@@ -20,6 +20,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/modelcontextprotocol/go-sdk/oauthex"
 	bolt "go.etcd.io/bbolt"
 	"golang.org/x/oauth2"
 	"golang.org/x/sys/unix"
@@ -108,6 +110,38 @@ func codeForm(code string, req *authorization) url.Values {
 		"redirect_uri":  {req.Redirect},
 		"resource":      {req.Resource},
 		"code_verifier": {verifier},
+	}
+}
+
+func TestBasePathSDKDiscovery(t *testing.T) {
+	server := httptest.NewUnstartedServer(nil)
+	defer server.Close()
+
+	settings := Defaults()
+	settings.BasePath = "/croton(v2)"
+	origin := "https://" + server.Listener.Addr().String()
+	a, err := Open(privateDir(t), origin, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	server.Config.Handler = a
+	server.StartTLS()
+
+	wantIssuer := origin + settings.BasePath
+	metadata, err := auth.GetAuthServerMetadata(t.Context(), wantIssuer, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if metadata == nil || metadata.Issuer != wantIssuer || !metadata.AuthorizationResponseIssParameterSupported {
+		t.Fatal("SDK did not discover the configured issuer with RFC 9207 support")
+	}
+
+	resource := wantIssuer + "/mcp"
+	metadataURL := origin + "/.well-known/oauth-protected-resource/croton%28v2%29/mcp"
+	_, err = oauthex.GetProtectedResourceMetadata(t.Context(), metadataURL, resource, server.Client())
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 

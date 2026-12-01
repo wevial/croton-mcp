@@ -176,15 +176,17 @@ func (a *Authority) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 	base := a.settings.BasePath
+	// The SDK re-escapes the issuer path when it inserts a well-known prefix.
+	escapedBase := (&url.URL{Path: base}).EscapedPath()
 	pairPath := base + "/owner/pair"
 	signinPath := base + "/owner/signin"
 	finishPath := base + "/owner/finish"
 	path := r.URL.EscapedPath()
 
 	switch r.Method + " " + path {
-	case "GET " + ResourceMetadataPath(base):
+	case "GET " + ResourceMetadataPath(base), "GET " + ResourceMetadataPath(escapedBase):
 		writeJSON(w, 200, map[string]any{"resource": a.issuer + "/mcp", "authorization_servers": []string{a.issuer}, "bearer_methods_supported": []string{"header"}})
-	case "GET " + AuthorizationMetadataPath(base):
+	case "GET " + AuthorizationMetadataPath(base), "GET " + AuthorizationMetadataPath(escapedBase):
 		writeJSON(w, http.StatusOK, oauth2.OAuth2AuthorizationServerMetadata{
 			Issuer:                            a.issuer,
 			AuthorizationEndpoint:             a.issuer + "/authorize",

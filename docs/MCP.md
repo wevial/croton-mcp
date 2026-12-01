@@ -125,6 +125,9 @@ resource is the origin plus `/croton/mcp`. Both discovery documents stay at
 the host root, at `/.well-known/oauth-protected-resource/croton/mcp` and
 `/.well-known/oauth-authorization-server/croton`. Registration, authorization,
 token exchange and owner pairing use routes under `/croton/`.
+For a base path such as `/croton(v2)`, both discovery routes also accept the
+SDK's escaped spelling `/croton%28v2%29` in the path. The metadata advertises
+the configured spelling `/croton(v2)` in its URLs.
 
 The issuer advertises dynamic registration and S256. The registration endpoint
 ignores unsupported client metadata, including extensions that contain `null`.
