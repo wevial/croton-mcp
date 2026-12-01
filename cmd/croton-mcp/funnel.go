@@ -419,8 +419,7 @@ func (f *tailscaleFunnel) preflight(ctx context.Context) error {
 	f.stale = occupied != nil
 	var existing string
 	if f.stale {
-		// Remove only our three keys in memory. Nothing else may use node
-		// port 443, and putting our route back must reproduce the original.
+		// Removing our route must free node port 443, and restoring it must reproduce the snapshot.
 		existing = sc.snapshot()
 		delete(sc.TCP, "443")
 		delete(sc.Web, node.host+":443")
