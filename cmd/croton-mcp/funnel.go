@@ -528,14 +528,11 @@ func (f *tailscaleFunnel) recheck(ctx context.Context, expected string, requireE
 	}
 
 	sc, err := f.config(ctx)
-	if err != nil {
-		return err
-	}
-	if sc.snapshot() != expected {
+	if err == nil && sc.snapshot() != expected {
 		return errChanged
 	}
 
-	return nil
+	return err
 }
 
 func (f *tailscaleFunnel) clear(ctx context.Context) error {
