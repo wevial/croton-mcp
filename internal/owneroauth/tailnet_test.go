@@ -25,9 +25,9 @@ import (
 const tailnetScript = `#!/bin/sh
 cd "${0%/*}"
 printf '%s\n' "$*" >> calls
-if [ -f slow ]; then exec sleep 30; fi
+if [ -f "slow-$1" ]; then exec sleep 30; fi
 case "$*" in
-  'status --json') exec cat status ;;
+  'status --json --peers=false') exec cat status ;;
   'whois --json '*) [ "$#" = 3 ] || exit 2; exec cat whois ;;
   *) exit 2 ;;
 esac
@@ -257,7 +257,7 @@ func TestTailnetOwnerPairing(t *testing.T) {
 			t.Fatal("approval did not send the owner back to the browser")
 		}
 		f.exchange(t, p, f.finish(t, p, p.finishForm(), p.cookies, http.StatusSeeOther))
-		if calls := f.calls(t); len(calls) != 4 || calls[2] != "status --json" || calls[3] != "whois --json "+f.lastLocalAddress() {
+		if calls := f.calls(t); len(calls) != 4 || calls[2] != "status --json --peers=false" || calls[3] != "whois --json "+f.lastLocalAddress() {
 			t.Fatalf("unexpected CLI calls %q", calls)
 		}
 
@@ -323,12 +323,16 @@ func TestTailnetOwnerPairing(t *testing.T) {
 			{"other tailnet", "status", strings.Replace(tailnetStatus, "Towner.test", "Tother.test", 1)},
 			{"stopped", "status", strings.Replace(tailnetStatus, "Running", "Stopped", 1)},
 			{"missing tailnet", "status", `{"BackendState":"Running","Self":{"ID":"nodeServer.test"}}`},
-			{"lookup timeout", "slow", ""},
+			{"missing serving node ID", "status", strings.Replace(tailnetStatus, `"ID":"nodeServer.test",`, "", 1)},
+			{"sharee node", "whois", strings.Replace(tailnetWhois, `"User":7`, `"User":7,"Hostinfo":{"ShareeNode":true}`, 1)},
+			{"status timeout", "slow-status", ""},
+			{"whois timeout", "slow-whois", ""},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				f.write(t, tc.file, tc.data)
 				defer func() {
-					os.Remove(filepath.Join(f.cli, "slow"))
+					os.Remove(filepath.Join(f.cli, "slow-status"))
+					os.Remove(filepath.Join(f.cli, "slow-whois"))
 					f.write(t, "status", tailnetStatus)
 					f.write(t, "whois", tailnetWhois)
 				}()
@@ -337,11 +341,14 @@ func TestTailnetOwnerPairing(t *testing.T) {
 				if status, _ := f.privateRequest(t, "GET", "", nil, "", nil); status != http.StatusForbidden {
 					t.Fatalf("private review returned %d", status)
 				}
+				if elapsed := time.Since(start); elapsed > tailnetLookupTimeout+time.Second {
+					t.Fatalf("peer check took %v", elapsed)
+				}
+				if calls := f.calls(t); tc.file == "slow-whois" && !strings.HasPrefix(calls[len(calls)-1], "whois --json ") {
+					t.Fatal("WhoIs did not run after status")
+				}
 				f.approve(t, p, "approve", http.StatusForbidden)
 				f.approve(t, p, "deny", http.StatusForbidden)
-				if elapsed := time.Since(start); elapsed > 4*tailnetLookupTimeout {
-					t.Fatalf("peer checks took %v", elapsed)
-				}
 				f.finish(t, p, p.finishForm(), p.cookies, http.StatusForbidden)
 			})
 		}

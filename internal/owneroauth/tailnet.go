@@ -72,10 +72,11 @@ func (a *Authority) tailnetOwner(ctx context.Context, remote string) bool {
 			StableID     string
 			User, Sharer int64
 			Tags         []string
+			Hostinfo     *struct{ ShareeNode bool }
 		}
 		UserProfile *struct{ ID int64 }
 	}
-	if !a.tailscale(ctx, &status, "status", "--json") || !a.tailscale(ctx, &whois, "whois", "--json", peer.String()) {
+	if !a.tailscale(ctx, &status, "status", "--json", "--peers=false") || !a.tailscale(ctx, &whois, "whois", "--json", peer.String()) {
 		return false
 	}
 
@@ -83,8 +84,8 @@ func (a *Authority) tailnetOwner(ctx context.Context, remote string) bool {
 	node := whois.Node
 	return status.BackendState == "Running" && status.Self != nil && status.CurrentTailnet != nil &&
 		matches(t.TailnetID, status.CurrentTailnet.StableID) &&
-		node != nil && whois.UserProfile != nil && node.StableID != "" && node.StableID != status.Self.ID &&
-		len(node.Tags) == 0 && node.Sharer == 0 && t.Owner > 0 && node.User == t.Owner && whois.UserProfile.ID == t.Owner
+		node != nil && whois.UserProfile != nil && status.Self.ID != "" && node.StableID != "" && node.StableID != status.Self.ID &&
+		len(node.Tags) == 0 && node.Sharer == 0 && (node.Hostinfo == nil || !node.Hostinfo.ShareeNode) && t.Owner > 0 && node.User == t.Owner && whois.UserProfile.ID == t.Owner
 }
 
 // PrivateHandler serves approval on the dedicated tailnet listener. Each

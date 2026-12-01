@@ -24,19 +24,38 @@ type privateListener struct {
 	tls     *tls.Config
 }
 
-// Browsers send a lowercase Origin without the default port, so require that spelling.
+// Browsers send a lowercase Origin without the default port and with IP
+// literals in their shortest form, so store that spelling.
 func parsePrivateOrigin(raw string) (string, error) {
 	invalid := errors.New("invalid tailnet HTTPS origin")
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || strings.ToLower(raw) != raw || (&url.URL{Scheme: "https", Host: u.Host}).String() != raw {
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || (&url.URL{Scheme: "https", Host: u.Host}).String() != raw {
 		return "", invalid
 	}
-	if port := u.Port(); port != "" {
+	port := u.Port()
+	if port != "" {
 		if _, ok := portNumber(port); !ok || port == "443" {
 			return "", invalid
 		}
 	}
-	return raw, nil
+
+	host := u.Hostname()
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if ip.Zone() != "" {
+			return "", invalid
+		}
+		host = httpHostname(ip)
+		if ip.Is6() {
+			host = "[" + host + "]"
+		}
+	} else if strings.ToLower(host) != host || ipv4Suffix.MatchString(host) {
+		return "", invalid
+	}
+
+	if port != "" {
+		host += ":" + port
+	}
+	return "https://" + host, nil
 }
 
 // tailnetApproval validates the opt-in for private owner approval. The
