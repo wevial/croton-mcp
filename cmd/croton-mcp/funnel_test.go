@@ -141,6 +141,9 @@ func newFunnelFixture(t *testing.T, config string) funnelFixture {
 
 var preflightCalls = []string{"version", "status --json", "serve status --json", "funnel status --json"}
 
+const publishCallPrefix = "funnel --bg --https=443 "
+const offCall = "funnel --https=443 off"
+
 func TestFunnelServePreflight(t *testing.T) {
 	const occupied = " configuration occupies port 443. Move it to another port or use a dedicated node"
 	const web8443 = `{"TCP":{"8443":{"HTTPS":true}},"Web":{"private.test:8443":{"Handlers":{"/":%s}}}}`
@@ -343,25 +346,32 @@ func (f funnelFixture) recordProbe(t *testing.T) string {
 	return path
 }
 
+func (f funnelFixture) start(t *testing.T) (context.CancelFunc, <-chan error) {
+	f.recordProbe(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	done := make(chan error, 1)
+	go func() {
+		defer close(done)
+		done <- runCLI(ctx, f.args, io.Discard, owneroauth.Defaults(), acceptFunnel)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+
+	return cancel, done
+}
+
 func TestFunnelServeRecover(t *testing.T) {
 	f := newFunnelFixture(t, writeServerConfig(t, fixtureBridge(t)))
 	f.write(t, "config", f.owned)
 	f.write(t, "hold-after-off", "")
 	f.write(t, "base-path", "/croton")
-	f.recordProbe(t)
+	f.args = append(f.args, "--base-path", "/croton")
 
-	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
-	done := make(chan error, 1)
-	go func() {
-		defer close(done)
-		done <- runCLI(ctx, append(f.args, "--base-path", "/croton"), io.Discard, owneroauth.Defaults(), acceptFunnel)
-	}()
-	defer func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	}()
+	cancel, done := f.start(t)
 
 	// The bind is reserved, but HTTP must wait for the second removal readback.
 	waitForMarker(t, filepath.Join(f.dir, "reading-removal"))
@@ -393,8 +403,8 @@ func TestFunnelServeRecover(t *testing.T) {
 
 	checkNodeAndConfig := preflightCalls[1:]
 	checkConfig := preflightCalls[2:]
-	off := []string{"funnel --https=443 off"}
-	publish := []string{"funnel --bg --https=443 " + f.target}
+	off := []string{offCall}
+	publish := []string{publishCallPrefix + f.target}
 	want := slices.Concat(preflightCalls, checkNodeAndConfig, off, checkConfig,
 		checkNodeAndConfig, publish, checkConfig, checkNodeAndConfig, off, checkConfig)
 	if calls := f.calls(t); !slices.Equal(calls, want) {
@@ -428,19 +438,8 @@ func TestFunnelServeLifecycle(t *testing.T) {
 			if tc.name == "wrong readback" {
 				f.write(t, "owned", `{"AllowFunnel":{"croton.tail.test:443":true}}`)
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 
-			f.recordProbe(t)
-
-			done := make(chan error, 1)
-			go func() {
-				defer close(done)
-				done <- runCLI(ctx, f.args, io.Discard, owneroauth.Defaults(), acceptFunnel)
-			}()
-			defer func() {
-				cancel()
-				<-done
-			}()
+			cancel, done := f.start(t)
 
 			if tc.serves {
 				waitForMarker(t, filepath.Join(f.dir, "readback"))
@@ -468,8 +467,8 @@ func TestFunnelServeLifecycle(t *testing.T) {
 				t.Fatal("Tailscale output leaked")
 			}
 
-			want := slices.Concat(preflightCalls, preflightCalls, []string{"funnel --bg --https=443 " + f.target})
-			readback := []string{"serve status --json", "funnel status --json"}
+			want := slices.Concat(preflightCalls, preflightCalls, []string{publishCallPrefix + f.target})
+			readback := preflightCalls[2:]
 			if tc.serves || tc.name == "fail-readback" || tc.name == "wrong readback" {
 				want = append(want, readback...)
 			}
@@ -481,7 +480,7 @@ func TestFunnelServeLifecycle(t *testing.T) {
 				}
 			}
 			if tc.removes {
-				want = append(want, "funnel --https=443 off")
+				want = append(want, offCall)
 				want = append(want, readback...)
 			}
 			if calls := f.calls(t); !slices.Equal(calls, want) {
@@ -553,8 +552,7 @@ func TestFunnelServeRecheck(t *testing.T) {
 				t.Fatalf("unexpected recovery result: %v", err)
 			}
 			calls := f.calls(t)
-			if slices.Contains(calls, "funnel --bg --https=443 "+f.target) ||
-				slices.Contains(calls, "funnel --https=443 off") != tc.off {
+			if slices.Contains(calls, publishCallPrefix+f.target) || slices.Contains(calls, offCall) != tc.off {
 				t.Fatalf("unexpected mutation in %q", calls)
 			}
 			if _, err := os.Stat(probe); tc.probed && err != nil || !tc.probed && !os.IsNotExist(err) {
