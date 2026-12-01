@@ -59,8 +59,7 @@ func (a *Authority) setRequestCookie(w http.ResponseWriter, req *authorization) 
 
 	path := a.settings.BasePath + "/owner/"
 	if strings.Contains(path, ";") {
-		// A cookie Path cannot contain a semicolon. The browser's default
-		// at the authorization endpoint scopes the cookie to the base path.
+		// Cookie Path forbids semicolons, so let the browser default to the authorization endpoint's directory.
 		path = ""
 	}
 
