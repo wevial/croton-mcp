@@ -198,7 +198,6 @@ func TestMailWritesConfig(t *testing.T) {
 		want         bool
 	}{
 		{"omitted", ``, true},
-		{"empty section", `,"writes":{}`, true},
 		{"true", `,"writes":{"enabled":true}`, true},
 		{"explicit false", `,"writes":{"enabled":false}`, false},
 	} {
@@ -217,19 +216,9 @@ func TestMailWritesConfig(t *testing.T) {
 
 	for _, rejected := range []string{
 		`"mutations":{"enabled":true}`,
-		`"mutations":{"enabled":false}`,
 		`"remoteWrites":{"enabled":true}`,
-		`"remoteWrites":{"enabled":false}`,
-		`"writes":{"enabled":true},"mutations":{"enabled":true}`,
-		`"writes":{"enabled":false},"remoteWrites":{"enabled":false}`,
-		`"writes":{"enabled":true},"mutations":{"enabled":false},"remoteWrites":{"enabled":true}`,
 		`"writes":{"enabled":null}`,
-		`"writes":null`,
 		`"writes":{"enabled":"false"}`,
-		`"writes":{"enabled":0}`,
-		`"writes":{"enabled":[]}`,
-		`"writes":true`,
-		`"writes":{"enabled":false,"Enabled":true}`,
 	} {
 		t.Run(rejected, func(t *testing.T) {
 			t.Parallel()

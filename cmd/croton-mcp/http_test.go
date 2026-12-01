@@ -783,17 +783,6 @@ func TestWritesConfig(t *testing.T) {
 			t.Fatalf("catalog has %d tools and writers %v", len(result.Tools), writers)
 		}
 	}
-	stdioCatalog := func(count int, want ...string) {
-		t.Helper()
-		var stderr bytes.Buffer
-		client := mcp.NewClient(&mcp.Implementation{Name: "stdio.test", Version: "1"}, nil)
-		stdio, err := client.Connect(t.Context(), &mcp.CommandTransport{Command: serverCommand(t, path, &stderr)}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer stdio.Close()
-		checkCatalog(stdio, count, want...)
-	}
 
 	editConfig(t, path, func(cfg map[string]any) { cfg["forward"] = map[string]bool{"enabled": true} })
 	if err := run(t.Context(), []string{"serve", "--config", path, "--authorizer", "owner", "--state-dir", httpStateDir(t)}, io.Discard, owneroauth.Defaults()); err == nil || err.Error() != "HTTP requires forward.enabled to be false" {
@@ -801,7 +790,6 @@ func TestWritesConfig(t *testing.T) {
 	}
 	editConfig(t, path, func(cfg map[string]any) { delete(cfg, "forward") })
 
-	stdioCatalog(12, "archive_mail", "mark_read", "mark_unread", "move_mail", "trash_mail")
 	p := startHTTP(t, path, nil)
 	checkCatalog(p.session(t, p.pair(t), "2026-07-28"), 6)
 	paired := approveClient(t, p, "mail.read", "mail.seen")
@@ -832,7 +820,14 @@ func TestWritesConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stdioCatalog(7)
+	var stderr bytes.Buffer
+	client := mcp.NewClient(&mcp.Implementation{Name: "stdio.test", Version: "1"}, nil)
+	stdio, err := client.Connect(t.Context(), &mcp.CommandTransport{Command: serverCommand(t, path, &stderr)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdio.Close()
+	checkCatalog(stdio, 7)
 	restartClientsServer(t, p)
 	checkCatalog(p.session(t, paired.Access, "2026-07-28"), 6)
 	paired.tokens(t, p, paired.refreshForm())

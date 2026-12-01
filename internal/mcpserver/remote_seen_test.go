@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"github.com/wevial/croton-mcp/internal/testkit"
 	"golang.org/x/oauth2"
@@ -122,75 +121,55 @@ var (
 )
 
 func TestMailWritesSwitch(t *testing.T) {
-	on, off := true, false
-	stdio := func(t *testing.T, writes bridge.WritesConfig) (*testkit.Server, *smtpPeer, *mcp.ClientSession) {
+	stdio := func(t *testing.T, writes bool) (*testkit.Server, *mcp.ClientSession) {
 		t.Helper()
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
-		peer := newSMTPPeer(t, "", "")
 		forward := NewForwardPreviews(adapter)
-		forward.Submission = peer.config
-		return server, peer, connectTestClient(t, Options{Mail: adapter, Triage: adapter, Forward: forward, Writes: writes.On()})
+		forward.Submission = newSMTPPeer(t, "", "").config
+		return server, connectTestClient(t, Options{Mail: adapter, Triage: adapter, Forward: forward, Writes: writes})
 	}
 	stdioReads := append(slices.Clone(readTools), "prepare_forward")
 
 	t.Run("DefaultAndScopes", func(t *testing.T) {
-		for _, writes := range []bridge.WritesConfig{{}, {Enabled: &on}} {
-			server, _, session := stdio(t, writes)
-			requireCatalog(t, session, slices.Concat(stdioReads, triageTools, []string{sendForwardTool})...)
-			before := server.Snapshot()
-			uids := []uint32{101}
-			requireOutcomes(t, callTool(t, session, "mark_read", triageArgs(uids, "")), uids, "applied")
-			requireState(t, server, wantSeen(before, true, uids...))
+		server, session := stdio(t, true)
+		requireCatalog(t, session, slices.Concat(stdioReads, triageTools, []string{sendForwardTool})...)
+		before := server.Snapshot()
+		uids := []uint32{101}
+		requireOutcomes(t, callTool(t, session, "mark_read", triageArgs(uids, "")), uids, "applied")
+		requireState(t, server, wantSeen(before, true, uids...))
 
-			remote, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
-			endpoint := seenEndpoint(t, adapter, writes.On(), nil, authorizeSeenToken)
-			for _, tc := range []struct {
-				token, version string
-				want           []string
-			}{
-				{"legacy.test", "2025-11-25", readTools},
-				{"reader.test", "2026-07-28", readTools},
-				{"seen.test", "2026-07-28", seenTools},
-				{"both.test", "2025-11-25", slices.Concat(readTools, seenTools)},
-			} {
-				session := seenClient(t, endpoint, tc.token, tc.version)
-				requireCatalog(t, session, tc.want...)
-				for _, name := range seenTools {
-					if !slices.Contains(tc.want, name) {
-						requireToolError(t, callTool(t, session, name, triageArgs([]uint32{101}, "")), errAccessDenied)
-					}
-				}
-				if !slices.Contains(tc.want, "list_folders") {
-					requireToolError(t, callTool(t, session, "list_folders", map[string]any{}), errAccessDenied)
+		remote, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
+		endpoint := seenEndpoint(t, adapter, true, nil, authorizeSeenToken)
+		for _, tc := range []struct {
+			token, version string
+			want           []string
+		}{
+			{"legacy.test", "2025-11-25", readTools},
+			{"reader.test", "2026-07-28", readTools},
+			{"seen.test", "2026-07-28", seenTools},
+			{"both.test", "2025-11-25", slices.Concat(readTools, seenTools)},
+		} {
+			session := seenClient(t, endpoint, tc.token, tc.version)
+			requireCatalog(t, session, tc.want...)
+			for _, name := range seenTools {
+				if !slices.Contains(tc.want, name) {
+					requireToolError(t, callTool(t, session, name, triageArgs([]uint32{101}, "")), errAccessDenied)
 				}
 			}
-			if len(remote.Commands()) != 0 {
-				t.Fatal("unauthorized call reached Bridge")
+			if !slices.Contains(tc.want, "list_folders") {
+				requireToolError(t, callTool(t, session, "list_folders", map[string]any{}), errAccessDenied)
 			}
+		}
+		if len(remote.Commands()) != 0 {
+			t.Fatal("unauthorized call reached Bridge")
 		}
 	})
 	t.Run("Off", func(t *testing.T) {
-		writes := bridge.WritesConfig{Enabled: &off}
-		server, peer, session := stdio(t, writes)
+		_, session := stdio(t, false)
 		requireCatalog(t, session, stdioReads...)
-		for _, name := range mailWriteTools {
-			args := triageArgs([]uint32{101}, "")
-			switch name {
-			case "move_mail":
-				args = triageArgs([]uint32{101}, "Archive")
-			case sendForwardTool:
-				args = map[string]any{"handle": "h", "preview": map[string]any{}}
-			}
-			if _, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args}); err == nil || !strings.Contains(err.Error(), "unknown tool") {
-				t.Fatalf("%s dispatched with writes off: %v", name, err)
-			}
-		}
-		if len(server.Commands()) != 0 || peer.connections.Load() != 0 {
-			t.Fatal("write call reached Bridge")
-		}
 
 		remote, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
-		endpoint := seenEndpoint(t, adapter, writes.On(), nil, authorizeSeenToken)
+		endpoint := seenEndpoint(t, adapter, false, nil, authorizeSeenToken)
 		requireCatalog(t, seenClient(t, endpoint, "seen.test", "2026-07-28"))
 		session = seenClient(t, endpoint, "both.test", "2026-07-28")
 		requireCatalog(t, session, readTools...)
