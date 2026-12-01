@@ -426,8 +426,6 @@ func (a *Authority) finish(owner, browser string) (string, error) {
 	var d delivery
 	var code string
 	err := a.db.Update(func(tx *bolt.Tx) error {
-		pending := tx.Bucket([]byte("deliveries"))
-		key := digest(a.issuer)
 		if u != nil {
 			if !matches(u.request.browser, browser) {
 				return errDenied
@@ -439,6 +437,8 @@ func (a *Authority) finish(owner, browser string) (string, error) {
 			d = delivery{grant: u.request.grant, State: u.request.state}
 			d.Expires = u.expires
 		} else {
+			pending := tx.Bucket([]byte("deliveries"))
+			key := digest(a.issuer)
 			data := pending.Get(key)
 			if data == nil {
 				return errDenied
@@ -451,17 +451,14 @@ func (a *Authority) finish(owner, browser string) (string, error) {
 				subtle.ConstantTimeCompare(d.BrowserHash, digest(browser)) != 1 {
 				return errDenied
 			}
+			if err := pending.Delete(key); err != nil {
+				return err
+			}
 		}
 
 		// The issued code inherits the deadline set by approval.
 		code = secret()
-		if err := put(tx, "codes", code, d.grant); err != nil {
-			return err
-		}
-		if u != nil {
-			return nil
-		}
-		return pending.Delete(key)
+		return put(tx, "codes", code, d.grant)
 	})
 	if errors.Is(err, errDenied) {
 		return "", errDenied
