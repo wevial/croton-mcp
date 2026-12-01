@@ -358,7 +358,6 @@ func (p *httpProcess) checkDiscovery(t *testing.T) {
 	t.Helper()
 
 	issuer := p.origin + p.basePath
-	resource := issuer + "/mcp"
 	metadataPath := "/.well-known/oauth-protected-resource" + p.basePath + "/mcp"
 	headers, _ := p.request(t, "GET", p.basePath+"/mcp", "", "", http.StatusUnauthorized)
 	if headers.Get("WWW-Authenticate") != `Bearer resource_metadata="`+p.origin+metadataPath+`"` {
@@ -370,7 +369,7 @@ func (p *httpProcess) checkDiscovery(t *testing.T) {
 		Resource string   `json:"resource"`
 		Issuers  []string `json:"authorization_servers"`
 	}
-	if json.Unmarshal(body, &metadata) != nil || metadata.Resource != resource || !slices.Equal(metadata.Issuers, []string{issuer}) {
+	if json.Unmarshal(body, &metadata) != nil || metadata.Resource != issuer+"/mcp" || !slices.Equal(metadata.Issuers, []string{issuer}) {
 		t.Fatal("incorrect protected resource metadata")
 	}
 
