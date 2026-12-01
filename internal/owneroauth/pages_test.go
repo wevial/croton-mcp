@@ -83,6 +83,10 @@ func TestOwnerPages(t *testing.T) {
 		form := url.Values{"request": {req.requestID}, "owner": {owner}}
 		w := request(a, "POST", "/owner/signin", form, auth.Result().Cookies()...)
 		body := checkPage(t, w, http.StatusOK, true)
+		if strings.Contains(w.Header().Get("Content-Security-Policy"), "form-action") {
+			t.Error("approval form must allow /owner/finish to redirect to the client's origin")
+		}
+
 		contains(t, html.UnescapeString(body), strconv.QuoteToASCII(name), strconv.QuoteToASCII(redirect))
 		if strings.Contains(body, "<em>sample.test</em>") {
 			t.Error("unescaped client name")

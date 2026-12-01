@@ -134,8 +134,13 @@ func renderPage(w http.ResponseWriter, status int, tmpl *template.Template, data
 	data.Title = tmpl.Name()
 	data.Nonce = secret()
 	source := "'nonce-" + data.Nonce + "'"
+	policy := "default-src 'none'; script-src " + source + "; style-src " + source + "; frame-ancestors 'none'; base-uri 'none'"
+	// The approval form posts to /owner/finish, which redirects to the client's origin.
+	if tmpl != approvePage {
+		policy += "; form-action 'self'"
+	}
 
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src "+source+"; style-src "+source+"; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+	w.Header().Set("Content-Security-Policy", policy)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_ = tmpl.Execute(w, data)
