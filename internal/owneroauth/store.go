@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"authelia.com/provider/oauth2"
+	"github.com/wevial/croton-mcp/bridge"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -28,7 +29,8 @@ var (
 )
 
 type Settings struct {
-	RemoteWrites       bool   // owner config permits terminal grants of mail.seen, mail.move and mail.archive
+	RemoteWrites       bool   // owner config permits terminal grants of mail.seen and mail.move
+	RemoteArchive      bool   // owner config explicitly enabled writes, also permitting mail.archive
 	BasePath           string // validated serve prefix, empty at the host root
 	BehindHTTPSProxy   bool   // owner configured an HTTPS origin for the loopback listener
 	PairingWindow      time.Duration
@@ -151,21 +153,33 @@ const (
 // writeScopes each admit exactly the HTTP writers mapped to them.
 var writeScopes = []string{ScopeSeen, ScopeMove, ScopeArchive}
 
-func (a *Authority) supportedScopes() oauth2.Arguments {
-	if a.settings.RemoteWrites {
-		return append(oauth2.Arguments{ScopeRead}, writeScopes...)
-	}
-	return oauth2.Arguments{ScopeRead}
+// SetWrites applies the owner's writes.enabled. Omitted or true permits the
+// Seen and Move scopes. Remote archive is default-off: only an explicit true
+// also permits mail.archive.
+func (s *Settings) SetWrites(writes bridge.WritesConfig) {
+	s.RemoteWrites = writes.On()
+	s.RemoteArchive = writes.Enabled != nil && *writes.Enabled
 }
 
-// A missing field in an older grant confers only read access. Apply the
-// current config even to a code or token issued before the last restart.
-func (a *Authority) effectiveScopes(stored oauth2.Arguments) oauth2.Arguments {
+func (s Settings) supportedScopes() oauth2.Arguments {
+	if !s.RemoteWrites {
+		return oauth2.Arguments{ScopeRead}
+	}
+	if !s.RemoteArchive {
+		return oauth2.Arguments{ScopeRead, ScopeSeen, ScopeMove}
+	}
+	return append(oauth2.Arguments{ScopeRead}, writeScopes...)
+}
+
+// EffectiveScopes narrows a stored grant to the scopes these settings permit.
+// A missing field in an older grant confers only read access. The current
+// config applies even to a code or token issued before the last restart.
+func (s Settings) EffectiveScopes(stored oauth2.Arguments) oauth2.Arguments {
 	if stored == nil {
 		return oauth2.Arguments{ScopeRead}
 	}
 
-	return slices.DeleteFunc(a.supportedScopes(), func(scope string) bool {
+	return slices.DeleteFunc(s.supportedScopes(), func(scope string) bool {
 		return !stored.Has(scope)
 	})
 }
@@ -272,7 +286,7 @@ func (a *Authority) redeem(form url.Values) (tokenPair, error) {
 			return errDenied
 		}
 
-		scopes := a.effectiveScopes(g.Scopes)
+		scopes := a.settings.EffectiveScopes(g.Scopes)
 		if len(scopes) == 0 {
 			return errDenied
 		}
@@ -349,7 +363,7 @@ func (a *Authority) Access(token string) (BearerAccess, bool) {
 		}
 
 		bearer = record.BearerAccess
-		bearer.Scopes = a.effectiveScopes(record.Scopes)
+		bearer.Scopes = a.settings.EffectiveScopes(record.Scopes)
 		if len(bearer.Scopes) == 0 || (bearer.Client == "" && bearer.Scopes.HasOneOf(writeScopes...)) {
 			return errDenied
 		}

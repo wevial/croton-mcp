@@ -5,6 +5,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"github.com/wevial/croton-mcp/internal/testkit"
 )
@@ -64,6 +65,35 @@ func TestRemoteArchive(t *testing.T) {
 		session = seenClient(t, disabled, "every.test", "2026-07-28")
 		requireCatalog(t, session, readTools...)
 		requireToolError(t, callTool(t, session, "archive_mail", args), errAccessDenied)
+
+		// The listener maps writes.enabled through owneroauth.Settings, and its
+		// bearer check applies the effective scopes. Omitting the setting keeps
+		// Seen and Move but leaves remote Archive off.
+		on, off := true, false
+		for _, tc := range []struct {
+			name   string
+			writes bridge.WritesConfig
+			want   []string
+		}{
+			{"Omitted", bridge.WritesConfig{}, slices.Concat(readTools, seenTools, []string{"move_mail"})},
+			{"False", bridge.WritesConfig{Enabled: &off}, readTools},
+			{"True", bridge.WritesConfig{Enabled: &on}, slices.Concat(readTools, seenTools, []string{"move_mail", "archive_mail"})},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var settings owneroauth.Settings
+				settings.SetWrites(tc.writes)
+				access := func(token string) (owneroauth.BearerAccess, bool) {
+					grant, ok := authorizeArchiveToken(token)
+					grant.Scopes = settings.EffectiveScopes(grant.Scopes)
+					return grant, ok && len(grant.Scopes) > 0
+				}
+				session := seenClient(t, seenEndpoint(t, adapter, settings.RemoteWrites, nil, access), "every.test", "2026-07-28")
+				requireCatalog(t, session, tc.want...)
+				if !slices.Contains(tc.want, "archive_mail") {
+					requireToolError(t, callTool(t, session, "archive_mail", args), errAccessDenied)
+				}
+			})
+		}
 		if len(remote.Commands()) != 0 {
 			t.Fatal("unauthorized archive reached Bridge")
 		}

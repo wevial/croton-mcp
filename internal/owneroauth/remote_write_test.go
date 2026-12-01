@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wevial/croton-mcp/bridge"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -51,7 +52,17 @@ func TestRemoteWriteGrant(t *testing.T) {
 		requireInvalidScope(get("/authorize?" + query.Encode()))
 	}
 
-	settings.RemoteWrites = true
+	// Omitted writes.enabled permits Seen and Move, but Archive stays off.
+	settings.SetWrites(bridge.WritesConfig{})
+	a = reopenTest(t, a, dir, settings)
+	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen, ScopeMove)
+	startWindow(t, a)
+	query = authorizationQuery(registerClient(t, a, registration{Redirects: []string{nativeRedirect}}), nativeRedirect)
+	query.Set("scope", "mail.read mail.archive")
+	requireInvalidScope(get("/authorize?" + query.Encode()))
+
+	on := true
+	settings.SetWrites(bridge.WritesConfig{Enabled: &on})
 	a = reopenTest(t, a, dir, settings)
 	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen, ScopeMove, ScopeArchive)
 	checkMetadata(ResourceMetadataPath(""), ScopeRead)
@@ -116,6 +127,16 @@ func TestRemoteWriteGrant(t *testing.T) {
 	form.Del("resource")
 	pair = IssuedPair(t, PostToken(a, form))
 	checkAccess("mail.read mail.seen mail.move mail.archive")
+
+	// Restarting with writes.enabled omitted withdraws Archive from the grant.
+	settings.SetWrites(bridge.WritesConfig{})
+	a = reopenTest(t, a, dir, settings)
+	if access, ok := a.Access(pair.Access); !ok || strings.Join(access.Scopes, " ") != "mail.read mail.seen mail.move" ||
+		a.DispatchWrite(ScopeArchive, pair.Access, func() { t.Fatal("archive dispatched without the explicit switch") }) {
+		t.Fatal("omitted writes.enabled kept the Archive grant")
+	}
+	settings.SetWrites(bridge.WritesConfig{Enabled: &on})
+	a = reopenTest(t, a, dir, settings)
 
 	form = refreshForm(id, pair.Refresh)
 	form.Set("scope", ScopeRead)

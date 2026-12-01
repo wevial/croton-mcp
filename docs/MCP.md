@@ -79,8 +79,10 @@ tools. Remote writes follow the owner’s `writes.enabled` setting, which
 is on unless the private config sets it to false (see
 [INSTALL.md](INSTALL.md#7-mail-writes)). With writes on, the client can
 request `scope=mail.read mail.seen` during pairing for the six reads plus
-`mark_read` and `mark_unread`, `mail.move` for `move_mail` and `mail.archive`
-for `archive_mail`. A request for only write scopes grants just those tools.
+`mark_read` and `mark_unread`, and `mail.move` for `move_mail`. Remote
+Archive is off unless the config explicitly sets `"writes": {"enabled": true}`;
+only then can a client also request `mail.archive` for `archive_mail`. A
+request for only write scopes grants just those tools.
 Unknown or disabled authorization scopes return `invalid_scope`.
 
 Remote `move_mail` is narrower than on stdio. Its destination must be exactly
@@ -118,8 +120,9 @@ reply was lost. Croton reports that UID as unknown and never replays it.
 The switch changes availability, not authorization: a bearer still needs the
 exact `mail.seen`, `mail.move` or `mail.archive` scope, and no existing grant
 gains it. Restarting the listener with `"writes": {"enabled": false}` removes
-all four HTTP writers, including for previously issued tokens, which keep
-their reads. The same setting controls stdio writes.
+all four HTTP writers, and restarting it with `writes.enabled` omitted removes
+`archive_mail`, including for previously issued tokens, which keep their
+other scopes. The same setting controls stdio writes.
 
 If sign-in was refused and an approval is pending, wait for its code to expire
 before pairing again. To retry, run `croton-mcp pair` and open the new link.
