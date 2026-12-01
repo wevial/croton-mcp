@@ -94,8 +94,8 @@ JSON: unknown, null, duplicate and case-folded-alias fields fail.
 | `bounds.maxBodyBytes` | 262144 | clamped to 1048576 |
 | `bounds.maxHeaderBytes` | 16384 | header-only reads; clamped to 65536 |
 | `audit.enabled` | false | tool-call audit lines on stderr |
-| `mutations.enabled` | false | see [Enabling writes](#7-enabling-writes) |
-| `forward.enabled` | false | expose `send_forward` in local stdio |
+| `writes.enabled` | true | mail writes over stdio and HTTP; see [Mail writes](#7-mail-writes) |
+| `forward.enabled` | false | with writes on, expose `send_forward` in local stdio |
 | `forward.smtpPort` | none | required Bridge SMTP port on `imap.host` |
 | `forward.smtpTLSMode` | `starttls` | verified STARTTLS or `implicit` TLS |
 | `forward.smtpSPKISHA256` | IMAP trust settings | optional lowercase hexadecimal SHA-256 pin for the SMTP public key |
@@ -125,7 +125,7 @@ hermes mcp test croton
 
 Use a separate configuration and credential helper pointed at a loopback Bridge
 or IMAP fixture containing **only synthetic mail**. Pin its certificate as in
-step 2 and leave `mutations.enabled` false. Claude reads from the account
+step 2 and set `"writes": {"enabled": false}`. Claude reads from the account
 selected by that helper. Give Croton a dedicated HTTPS origin with TLS
 termination on the operator's host and no CDN TLS termination.
 
@@ -260,27 +260,45 @@ secrets, mail, account identifiers, token-bearing URLs and raw requests.
 Listing tools validates the configuration but does not run the helper or dial
 Bridge. Both transports list `list_folders`, `search_mail`, `get_message`,
 `get_thread`, `list_attachments` and `select_digest_candidates`. Local stdio
-also lists `prepare_forward`. Resources and prompts are absent. The first
+also lists `prepare_forward` and, unless writes are off, the five triage tools
+in [step 7](#7-mail-writes). Resources and prompts are absent. The first
 `tools/call`, even `list_folders`, is the first helper run, Bridge connection
 and live read.
 
 A local preview handle expires after two minutes. Preparing another forward,
 reconnecting to Bridge, or restarting the stdio session invalidates it.
 
-## 7. Enabling writes
+## 7. Mail writes
 
-Add `"mutations": {"enabled": true}` to the configuration and restart the
-client's Croton session. The catalog then also lists `mark_read`,
-`mark_unread`, `move_mail`, `archive_mail` and `trash_mail` (see
-[MCP.md](MCP.md#triage-writes-opt-in)). A non-boolean `enabled`, including
-null, stops startup.
+One owner setting, `writes.enabled` in the private configuration, controls
+mail writes over both stdio and HTTP. Omitted or true, stdio also lists
+`mark_read`, `mark_unread`, `move_mail`, `archive_mail` and `trash_mail` (see
+[MCP.md](MCP.md#triage-writes)), plus `send_forward` when forwarding is
+configured. An HTTP client paired with `mail.seen` lists `mark_read` and
+`mark_unread` (see [MCP.md](MCP.md#terminal-paired-loopback-http)).
 
-Enabling makes the tools available; it approves no call. Croton cannot tell
-whether a human approved a write, so use a client that prompts before each
-write and leave auto-approval off; otherwise a prompt-injected client could
-mark, move, archive or trash mail.
-To turn triage writes off, remove `mutations` or set `"mutations": {"enabled": false}`
-and restart.
+To make both transports read-only, set:
+
+```json
+"writes": {"enabled": false}
+```
+
+The writers are then neither listed nor callable, and HTTP bearers keep their
+reads. A non-boolean `enabled`, including null, stops startup. Each process
+reads the setting only at startup, so restart every stdio session and the HTTP
+listener after changing it.
+
+The setting makes tools available; it approves no call and grants no HTTP
+scope. Croton cannot tell whether a human approved a write, so use a client
+that prompts before each write and leave auto-approval off; otherwise a
+prompt-injected client could mark, move, archive or trash mail.
+
+### Migrating from `mutations` and `remoteWrites`
+
+Earlier releases had `mutations.enabled` for stdio and `remoteWrites.enabled`
+for HTTP, both off when omitted. Croton now refuses to start with either
+section. Before upgrading, remove both sections. To stay read-only, including
+a configuration that relied on omitting them, add `"writes": {"enabled": false}`.
 
 ### Send one approved forward through local Bridge
 
@@ -290,7 +308,8 @@ mail as untrusted. HTTP requires forwarding to stay disabled.
 
 Add a `forward` object to the stdio configuration. Set `smtpPort` to the SMTP
 port shown by your Bridge installation. This example uses STARTTLS and the
-IMAP certificate pin or anchor. For implicit TLS, set `smtpTLSMode` to
+IMAP certificate pin or anchor. `send_forward` also needs writes on (see
+[step 7](#7-mail-writes)). For implicit TLS, set `smtpTLSMode` to
 `implicit`. Both modes verify the certificate before using the same Bridge
 credential helper and login as IMAP.
 
@@ -389,7 +408,9 @@ session to return to preview-only forwarding.
 ## Updating and rolling back
 
 Before upgrading, close all Croton sessions and owner commands. Back up the
-binary and configuration. If forwarding is configured, also back up the
+binary and configuration. Migrate any `mutations` or `remoteWrites` section
+as in [step 7](#migrating-from-mutations-and-remotewrites) before starting the
+new binary. If forwarding is configured, also back up the
 entire `forward.stateDir`, preserving its ownership and private permissions.
 Install the new binary over `~/bin/croton-mcp` with `install -m 0700`.
 If Bridge's certificate changes, pin it again.

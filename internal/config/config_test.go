@@ -189,3 +189,54 @@ func symlinkedTemporaryRoot(t *testing.T) string {
 
 	return linkedRoot
 }
+
+func TestMailWritesConfig(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		name, writes string
+		want         bool
+	}{
+		{"omitted", ``, true},
+		{"empty section", `,"writes":{}`, true},
+		{"true", `,"writes":{"enabled":true}`, true},
+		{"explicit false", `,"writes":{"enabled":false}`, false},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			loaded, err := Load(writeConfig(t, `{"imap":{}`+testCase.writes+`}`))
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if loaded.Writes.On() != testCase.want {
+				t.Fatalf("writes on = %v, want %v", loaded.Writes.On(), testCase.want)
+			}
+		})
+	}
+
+	for _, rejected := range []string{
+		`"mutations":{"enabled":true}`,
+		`"mutations":{"enabled":false}`,
+		`"remoteWrites":{"enabled":true}`,
+		`"remoteWrites":{"enabled":false}`,
+		`"writes":{"enabled":true},"mutations":{"enabled":true}`,
+		`"writes":{"enabled":false},"remoteWrites":{"enabled":false}`,
+		`"writes":{"enabled":true},"mutations":{"enabled":false},"remoteWrites":{"enabled":true}`,
+		`"writes":{"enabled":null}`,
+		`"writes":null`,
+		`"writes":{"enabled":"false"}`,
+		`"writes":{"enabled":0}`,
+		`"writes":{"enabled":[]}`,
+		`"writes":true`,
+		`"writes":{"enabled":false,"Enabled":true}`,
+	} {
+		t.Run(rejected, func(t *testing.T) {
+			t.Parallel()
+
+			if _, err := Load(writeConfig(t, `{"imap":{},`+rejected+`}`)); err != ErrConfigInvalid {
+				t.Fatalf("Load error = %v, want %v", err, ErrConfigInvalid)
+			}
+		})
+	}
+}

@@ -622,7 +622,7 @@ func TestForwardSend(t *testing.T) {
 		p := newSMTPPeer(t, "", "")
 		store := NewForwardPreviews(f.store.adapter)
 		store.Submission = p.config
-		server := New(Options{Mail: store.adapter, Forward: store})
+		server := New(Options{Mail: store.adapter, Forward: store, Writes: true})
 		local, remote := net.Pipe()
 		ss, err := server.sdk.Connect(t.Context(), stdioframe.NewTransport(local, local), nil)
 		requireForwardSetup(t, err)
@@ -713,7 +713,7 @@ func TestForwardSend(t *testing.T) {
 				store := NewForwardPreviews(f.store.adapter)
 				store.Submission = p.config
 				var audit bytes.Buffer
-				server := New(Options{Mail: store.adapter, Forward: store, Audit: NewAuditor(&audit)})
+				server := New(Options{Mail: store.adapter, Forward: store, Audit: NewAuditor(&audit), Writes: true})
 				local, remote := net.Pipe()
 				ss, err := server.sdk.Connect(t.Context(), stdioframe.NewTransport(local, local), nil)
 				requireForwardSetup(t, err)
