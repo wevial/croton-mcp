@@ -189,7 +189,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 			AuthorizationEndpoint:             a.issuer + "/authorize",
 			RegistrationEndpoint:              a.issuer + "/register",
 			TokenEndpoint:                     a.issuer + "/token",
-			ScopesSupported:                   a.supportedScopes(),
+			ScopesSupported:                   a.settings.supportedScopes(),
 			ResponseTypesSupported:            []string{"code"},
 			GrantTypesSupported:               a.supportedGrantTypes(),
 			TokenEndpointAuthMethodsSupported: []string{"none"},

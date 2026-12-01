@@ -306,6 +306,15 @@ configured. An HTTP client paired with `mail.seen` lists `mark_read` and
 `mark_unread`, and one paired with `mail.move` lists `move_mail` (see
 [MCP.md](MCP.md#terminal-paired-loopback-http)).
 
+Remote Archive stays off unless you opt in explicitly:
+
+```json
+"writes": {"enabled": true}
+```
+
+Only then can an HTTP client pair with `mail.archive` and list
+`archive_mail`. Stdio is unaffected.
+
 To make both transports read-only, set:
 
 ```json
