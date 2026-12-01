@@ -181,26 +181,45 @@ func (f *tailnetFixture) signIn(t *testing.T, scope string) *tailnetPending {
 	if proof == nil {
 		t.Fatal("missing owner proof")
 	}
+	return f.reachApproval(t, proof[1], scope)
+}
 
-	p := &tailnetPending{owner: proof[1], redirect: "http://127.0.0.1:9876/callback?source=test"}
-	p.clientID = registerClient(t, a, registration{Redirects: []string{nativeRedirect}})
+// unattendedSignIn starts sign-in on the public issuer without a terminal
+// window and reaches the comparison code in that browser.
+func (f *tailnetFixture) unattendedSignIn(t *testing.T) *tailnetPending {
+	t.Helper()
+	// The browser was never paired, so it posts no owner proof.
+	return f.reachApproval(t, "", "")
+}
+
+// reachApproval registers a client, signs in with the owner proof and keeps
+// the proof the approval page's finish form carries.
+func (f *tailnetFixture) reachApproval(t *testing.T, owner, scope string) *tailnetPending {
+	t.Helper()
+	p := &tailnetPending{redirect: "http://127.0.0.1:9876/callback?source=test"}
+	p.clientID = registerClient(t, f.a, registration{Redirects: []string{nativeRedirect}})
 	q := authorizationQuery(p.clientID, p.redirect)
 	if scope != "" {
 		q.Set("scope", scope)
 	}
-	authorize := publicRequest(a, "GET", "/authorize?"+q.Encode(), nil, nil, nil)
+	authorize := publicRequest(f.a, "GET", "/authorize?"+q.Encode(), nil, nil, nil)
 	if authorize.Code != http.StatusOK {
 		t.Fatalf("authorize returned %d", authorize.Code)
 	}
 	p.cookies = authorize.Result().Cookies()
-	p.req = a.window.requests[p.clientID]
+	p.req = f.a.window.requests[p.clientID]
+	if u := f.a.unattended[p.clientID]; u != nil {
+		p.req = u.request
+	}
 
-	signin := publicRequest(a, "POST", "/owner/signin", p.finishForm(), p.cookies, nil)
-	comparison := regexp.MustCompile(`<strong>([A-Z0-9_-]+)</strong>`).FindStringSubmatch(signin.Body.String())
-	if signin.Code != http.StatusOK || comparison == nil {
+	signin := publicRequest(f.a, "POST", "/owner/signin", url.Values{"owner": {owner}, "request": {p.req.requestID}}, p.cookies, nil)
+	body := signin.Body.String()
+	comparison := regexp.MustCompile(`<strong>([A-Z0-9_-]+)</strong>`).FindStringSubmatch(body)
+	proof := regexp.MustCompile(`name="owner" value="([A-Za-z0-9_-]+)"`).FindStringSubmatch(body)
+	if signin.Code != http.StatusOK || comparison == nil || proof == nil {
 		t.Fatal("public browser did not reach approval")
 	}
-	p.comparison, p.approvePage = comparison[1], signin.Body.String()
+	p.comparison, p.owner, p.approvePage = comparison[1], proof[1], body
 	return p
 }
 
@@ -451,35 +470,6 @@ func pairedCount(t *testing.T, a *Authority) int {
 		t.Fatal(err)
 	}
 	return n
-}
-
-// unattendedSignIn starts sign-in on the public issuer without a terminal
-// window and reaches the comparison code in that browser.
-func (f *tailnetFixture) unattendedSignIn(t *testing.T) *tailnetPending {
-	t.Helper()
-	p := &tailnetPending{redirect: "http://127.0.0.1:9876/callback?source=test"}
-	status, id := publicRegister(f.a)
-	if status != http.StatusCreated {
-		t.Fatalf("register returned %d", status)
-	}
-	p.clientID = id
-	authorize := publicRequest(f.a, "GET", "/authorize?"+authorizationQuery(id, p.redirect).Encode(), nil, nil, nil)
-	if authorize.Code != http.StatusOK {
-		t.Fatalf("authorize returned %d", authorize.Code)
-	}
-	p.cookies = authorize.Result().Cookies()
-	p.req = f.a.unattended[id].request
-
-	// The browser was never paired, so it posts no owner proof.
-	signin := publicRequest(f.a, "POST", "/owner/signin", url.Values{"owner": {""}, "request": {p.req.requestID}}, p.cookies, nil)
-	body := signin.Body.String()
-	comparison := regexp.MustCompile(`<strong>([A-Z0-9_-]+)</strong>`).FindStringSubmatch(body)
-	owner := regexp.MustCompile(`name="owner" value="([A-Za-z0-9_-]+)"`).FindStringSubmatch(body)
-	if signin.Code != http.StatusOK || comparison == nil || owner == nil {
-		t.Fatal("public browser did not reach approval")
-	}
-	p.comparison, p.owner, p.approvePage = comparison[1], owner[1], body
-	return p
 }
 
 func TestTailnetUnattendedPairing(t *testing.T) {
