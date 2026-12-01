@@ -227,8 +227,8 @@ func TestFunnelServeRefuse(t *testing.T) {
 				t.Fatal("offered recovery for a different configuration")
 				return errDeclined
 			})
-			if err == nil || !slices.Equal(f.calls(t), preflightCalls) {
-				t.Fatalf("expected refusal at preflight, got %v, calls %q", err, f.calls(t))
+			if calls := f.calls(t); err == nil || !slices.Equal(calls, preflightCalls) {
+				t.Fatalf("expected refusal at preflight, got %v, calls %q", err, calls)
 			}
 		})
 	}
@@ -499,17 +499,17 @@ func TestFunnelServeLifecycle(t *testing.T) {
 func TestFunnelServeRecheck(t *testing.T) {
 	config := writeServerConfig(t, fixtureBridge(t))
 	for _, tc := range []struct {
-		name, diagnostic string
-		off, probed      bool
+		name, file, data, diagnostic string
+		off, probed                  bool
 	}{
-		{"node ID", "changed", false, false},
-		{"DNS", "changed", false, false},
-		{"other port", "changed", false, false},
-		{"only Funnel status changed", "changed", false, false},
-		{"busy bind", "listener unavailable", false, false},
-		{"failed off", "removal", true, false},
-		{"lost other port", "removal", true, false},
-		{"drift after probe", "changed", true, true},
+		{"node ID", "node", strings.Replace(funnelNodeJSON, "node.test", "other.test", 1), "changed", false, false},
+		{"DNS", "node", strings.ReplaceAll(funnelNodeJSON, "croton.tail", "other.tail"), "changed", false, false},
+		{"other port", "", "", "changed", false, false},
+		{"only Funnel status changed", "inconsistent", "{}", "changed", false, false},
+		{"busy bind", "", "", "listener unavailable", false, false},
+		{"failed off", "fail-off", "", "removal", true, false},
+		{"lost other port", "before", "{}", "removal", true, false},
+		{"drift after probe", "drift-after-probe", "{}", "changed", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFunnelFixture(t, config)
@@ -524,26 +524,16 @@ func TestFunnelServeRecheck(t *testing.T) {
 				}
 
 				switch tc.name {
-				case "node ID":
-					f.write(t, "node", strings.Replace(funnelNodeJSON, "node.test", "other.test", 1))
-				case "DNS":
-					f.write(t, "node", strings.ReplaceAll(funnelNodeJSON, "croton.tail", "other.tail"))
 				case "other port":
 					f.write(t, "config", strings.ReplaceAll(f.owned, "8443", "9443"))
-				case "only Funnel status changed":
-					f.write(t, "inconsistent", "{}")
 				case "busy bind":
 					listener, err := net.Listen("tcp", strings.TrimPrefix(f.target, "http://"))
 					if err != nil {
 						t.Fatal(err)
 					}
 					t.Cleanup(func() { listener.Close() })
-				case "failed off":
-					f.write(t, "fail-off", "")
-				case "lost other port":
-					f.write(t, "before", "{}")
-				case "drift after probe":
-					f.write(t, "drift-after-probe", "{}")
+				default:
+					f.write(t, tc.file, tc.data)
 				}
 				return nil
 			})
