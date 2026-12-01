@@ -81,26 +81,20 @@ func TestRemoteSeen(t *testing.T) {
 		for _, tc := range []struct {
 			server         *httptest.Server
 			token, version string
-			reads, seen    bool
+			want           []string
 		}{
-			{off, "both.test", "2026-07-28", true, false},
-			{on, "legacy.test", "2025-11-25", true, false},
-			{on, "reader.test", "2026-07-28", true, false},
-			{on, "seen.test", "2026-07-28", false, true},
-			{on, "both.test", "2025-11-25", true, true},
+			{off, "both.test", "2026-07-28", reads},
+			{on, "legacy.test", "2025-11-25", reads},
+			{on, "reader.test", "2026-07-28", reads},
+			{on, "seen.test", "2026-07-28", writes},
+			{on, "both.test", "2025-11-25", slices.Concat(reads, writes)},
 		} {
 			session := seenClient(t, tc.server, tc.token, tc.version)
 			list, err := session.ListTools(t.Context(), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			var names, want []string
-			if tc.reads {
-				want = append(want, reads...)
-			}
-			if tc.seen {
-				want = append(want, writes...)
-			}
+			var names []string
 			for _, tool := range list.Tools {
 				names = append(names, tool.Name)
 				if tool.Annotations == nil || tool.Annotations.ReadOnlyHint == slices.Contains(writes, tool.Name) {
@@ -108,16 +102,16 @@ func TestRemoteSeen(t *testing.T) {
 				}
 			}
 			slices.Sort(names)
-			slices.Sort(want)
-			if !slices.Equal(names, want) {
-				t.Fatalf("catalog = %v, want %v", names, want)
+			slices.Sort(tc.want)
+			if !slices.Equal(names, tc.want) {
+				t.Fatalf("catalog = %v, want %v", names, tc.want)
 			}
-			if !tc.seen {
-				for _, name := range writes {
+			for _, name := range writes {
+				if !slices.Contains(tc.want, name) {
 					requireToolError(t, callTool(t, session, name, triageArgs([]uint32{101}, "")), "access_denied")
 				}
 			}
-			if !tc.reads {
+			if !slices.Contains(tc.want, "list_folders") {
 				requireToolError(t, callTool(t, session, "list_folders", map[string]any{}), "access_denied")
 			}
 		}

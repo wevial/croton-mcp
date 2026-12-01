@@ -52,8 +52,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	a = reopenTest(t, a, dir, settings)
 	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen)
 	checkMetadata(ResourceMetadataPath(""), ScopeRead)
-	link := startWindow(t, a)
-	owner, err := a.claim(link.Fragment)
+	owner, err := a.claim(startWindow(t, a).Fragment)
 	if err != nil {
 		t.Fatal(err)
 	}
