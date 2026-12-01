@@ -287,10 +287,21 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 		listener = tls.NewListener(listener, tlsConfig)
 	}
 
-	if funnel != nil {
-		return funnel.serve(ctx, listener, handler)
+	if funnel == nil {
+		return runHTTP(ctx, listener, handler)
 	}
-	return runHTTP(ctx, listener, handler)
+
+	if funnel.stale {
+		// Hold the bind without accepting requests from the existing route.
+		if err := funnel.recheck(ctx, funnel.published, true); err != nil {
+			return err
+		}
+		if err := funnel.clear(ctx); err != nil {
+			return err
+		}
+	}
+
+	return funnel.serve(ctx, listener, handler)
 }
 
 // After the one-second HTTP drain, owner IPC and database cleanup share one
