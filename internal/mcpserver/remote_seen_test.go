@@ -61,8 +61,10 @@ func requireWrites(t *testing.T, server *testkit.Server, write string, want ...s
 	t.Helper()
 
 	reads := []string{"CAPABILITY", "LOGIN", "SELECT", "UID SEARCH", "NOOP"}
+	label := "Seen STORE"
 	if write == "UID MOVE" {
 		reads = append(reads, "LIST")
+		label = "MOVE"
 	}
 	var writes []string
 	for _, recorded := range server.Commands() {
@@ -81,7 +83,7 @@ func requireWrites(t *testing.T, server *testkit.Server, write string, want ...s
 	}
 
 	if !slices.Equal(writes, want) {
-		t.Fatalf("%s sequence = %v, want %v", write, writes, want)
+		t.Fatalf("%s sequence = %v, want %v", label, writes, want)
 	}
 }
 

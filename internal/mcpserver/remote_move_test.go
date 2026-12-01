@@ -147,6 +147,30 @@ func TestRemoteMove(t *testing.T) {
 					requireWrites(t, server, "UID MOVE")
 				})
 			}
+
+			// A later UID relists rather than reusing the lookup that let the
+			// first UID move.
+			t.Run("AfterFirstMove", func(t *testing.T) {
+				var target atomic.Pointer[testkit.Server]
+				var searches atomic.Int32
+				changed := make(chan error, 1)
+				seeds := triageSeeds()
+				seeds.BeforeUIDSearch = func() {
+					if searches.Add(1) == 2 {
+						changed <- target.Load().SetMailboxAttributes("Folders/Existing", `\Trash`)
+					}
+				}
+				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+				target.Store(server)
+				session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeMoveToken), "move.test", "2026-07-28")
+
+				uids := []uint32{101, 103}
+				requireOutcomes(t, callTool(t, session, "move_mail", triageArgs(uids, "Folders/Existing")), uids, "applied", "refused:unsupported")
+				if err := waitFor(t, changed, "destination change"); err != nil {
+					t.Fatal(err)
+				}
+				requireWrites(t, server, "UID MOVE", `UID MOVE 101 "Folders/Existing"`)
+			})
 		})
 	})
 
