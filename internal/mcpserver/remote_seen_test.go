@@ -20,11 +20,11 @@ import (
 func seenEndpoint(t *testing.T, mail Mail, enabled bool, audit *Auditor, access func(string) (owneroauth.BearerAccess, bool)) *httptest.Server {
 	t.Helper()
 	s := httptest.NewUnstartedServer(nil)
-	var dispatchSeen func(string, func()) bool
+	var dispatchWrite func(string, string, func()) bool
 	if enabled {
-		dispatchSeen = func(token string, send func()) bool {
+		dispatchWrite = func(scope, token string, send func()) bool {
 			grant, ok := access(token)
-			if !ok || grant.Client == "" || !grant.Scopes.Has(owneroauth.ScopeSeen) {
+			if !ok || grant.Client == "" || !grant.Scopes.Has(scope) {
 				return false
 			}
 
@@ -33,7 +33,7 @@ func seenEndpoint(t *testing.T, mail Mail, enabled bool, audit *Auditor, access 
 		}
 	}
 
-	handler, err := NewHTTP("http://"+s.Listener.Addr().String(), "", false, mail, dispatchSeen, audit, 10*time.Second, access, http.NotFoundHandler())
+	handler, err := NewHTTP("http://"+s.Listener.Addr().String(), "", false, mail, dispatchWrite, audit, 10*time.Second, access, http.NotFoundHandler())
 	if err != nil {
 		t.Fatal(err)
 	}

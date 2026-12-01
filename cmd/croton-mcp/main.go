@@ -267,11 +267,11 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 		_ = authority.Close()
 	})
 
-	var dispatchSeen func(string, func()) bool
+	var dispatchWrite func(string, string, func()) bool
 	if settings.RemoteWrites {
-		dispatchSeen = authority.DispatchSeen
+		dispatchWrite = authority.DispatchWrite
 	}
-	handler, err := mcpserver.NewHTTP(origin, settings.BasePath, publicOrigin != "", adapter, dispatchSeen, auditor, time.Duration(validated.IMAP.CommandTimeoutMs)*time.Millisecond, authority.Access, authority)
+	handler, err := mcpserver.NewHTTP(origin, settings.BasePath, publicOrigin != "", adapter, dispatchWrite, auditor, time.Duration(validated.IMAP.CommandTimeoutMs)*time.Millisecond, authority.Access, authority)
 	if err != nil {
 		return err
 	}

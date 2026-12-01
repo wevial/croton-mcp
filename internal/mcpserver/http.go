@@ -26,8 +26,9 @@ type httpDispatch struct {
 }
 
 // NewHTTP mounts a scoped SDK server and the owner's OAuth endpoints on
-// the exact configured origin. Only Seen writers can be registered over HTTP.
-func NewHTTP(origin, basePath string, public bool, mail Mail, dispatchSeen func(string, func()) bool, audit *Auditor, timeout time.Duration, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
+// the exact configured origin. Only the Seen writers and the ordinary-folder
+// move_mail can be registered over HTTP.
+func NewHTTP(origin, basePath string, public bool, mail Mail, dispatchWrite func(scope, token string, send func()) bool, audit *Auditor, timeout time.Duration, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" || authorize == nil || oauth == nil || timeout <= 0 {
 		return nil, errors.New("HTTP authorizer unavailable")
@@ -39,16 +40,18 @@ func NewHTTP(origin, basePath string, public bool, mail Mail, dispatchSeen func(
 	}
 
 	var seen SeenWriter
-	if dispatchSeen != nil {
-		var ok bool
-		seen, ok = mail.(SeenWriter)
-		if !ok {
-			return nil, errors.New("HTTP Seen writer unavailable")
+	var folders FolderMover
+	if dispatchWrite != nil {
+		var seenOK, moveOK bool
+		seen, seenOK = mail.(SeenWriter)
+		folders, moveOK = mail.(FolderMover)
+		if !seenOK || !moveOK {
+			return nil, errors.New("HTTP mail writers unavailable")
 		}
 	}
 
-	server := New(Options{Mail: mail, seen: seen, Audit: audit})
-	server.sdk.AddReceivingMiddleware(scopedTools(dispatchSeen, authorize, audit))
+	server := New(Options{Mail: mail, seen: seen, folders: folders, Audit: audit})
+	server.sdk.AddReceivingMiddleware(scopedTools(dispatchWrite, authorize, audit))
 	// The SDK deliberately detaches legacy sessions from the POST context.
 	// Restore its deadline and shutdown signal for Bridge operations on every version.
 	server.sdk.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
@@ -148,8 +151,15 @@ func NewHTTP(origin, basePath string, public bool, mail Mail, dispatchSeen func(
 	}), nil
 }
 
+// writeScopes maps each HTTP writer to the one grant that admits it.
+var writeScopes = map[string]string{
+	markReadTool:   owneroauth.ScopeSeen,
+	markUnreadTool: owneroauth.ScopeSeen,
+	moveMailTool:   owneroauth.ScopeMove,
+}
+
 // All paired clients of this account share one write slot.
-func scopedTools(dispatchSeen func(string, func()) bool, authorize func(string) (owneroauth.BearerAccess, bool), audit *Auditor) mcp.Middleware {
+func scopedTools(dispatchWrite func(scope, token string, send func()) bool, authorize func(string) (owneroauth.BearerAccess, bool), audit *Auditor) mcp.Middleware {
 	writeSlot := make(chan struct{}, 1)
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
@@ -163,8 +173,12 @@ func scopedTools(dispatchSeen func(string, func()) bool, authorize func(string) 
 				return nil, errServerUnavailable
 			}
 			access, valid := authorize(dispatch.token)
-			canRead := valid && access.Scopes.Has(owneroauth.ScopeRead)
-			canSetSeen := valid && access.Client != "" && dispatchSeen != nil && access.Scopes.Has(owneroauth.ScopeSeen)
+			allowed := func(name string) bool {
+				if scope, write := writeScopes[name]; write {
+					return valid && access.Client != "" && dispatchWrite != nil && access.Scopes.Has(scope)
+				}
+				return valid && access.Scopes.Has(owneroauth.ScopeRead)
+			}
 			if method == "tools/list" {
 				result, err := next(ctx, method, req)
 				if err != nil {
@@ -174,17 +188,14 @@ func scopedTools(dispatchSeen func(string, func()) bool, authorize func(string) 
 				list := result.(*mcp.ListToolsResult)
 				list.CacheScope = "private"
 				list.Tools = slices.DeleteFunc(list.Tools, func(tool *mcp.Tool) bool {
-					if isSeenTool(tool.Name) {
-						return !canSetSeen
-					}
-					return !canRead
+					return !allowed(tool.Name)
 				})
 				return list, nil
 			}
 
 			name := req.(*mcp.CallToolRequest).Params.Name
-			if isSeenTool(name) {
-				if !canSetSeen {
+			if scope, write := writeScopes[name]; write {
+				if !allowed(name) {
 					audit.ToolCall(name, "error", errAccessDenied, false)
 					return errorResult(errAccessDenied), nil
 				}
@@ -196,18 +207,14 @@ func scopedTools(dispatchSeen func(string, func()) bool, authorize func(string) 
 					return errorResult(errBusy), nil
 				}
 
-				ctx = bridge.WithSeenDispatch(ctx, func(send func()) bool {
-					return dispatchSeen(dispatch.token, send)
+				ctx = bridge.WithWriteDispatch(ctx, func(send func()) bool {
+					return dispatchWrite(scope, dispatch.token, send)
 				})
-			} else if !canRead {
+			} else if !allowed(name) {
 				return errorResult(errAccessDenied), nil
 			}
 
 			return next(ctx, method, req)
 		}
 	}
-}
-
-func isSeenTool(name string) bool {
-	return name == markReadTool || name == markUnreadTool
 }

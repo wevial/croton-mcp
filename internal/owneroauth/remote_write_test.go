@@ -40,18 +40,20 @@ func TestRemoteWriteGrant(t *testing.T) {
 	startWindow(t, a)
 	id := registerClient(t, a, registration{Redirects: []string{nativeRedirect}})
 	query := authorizationQuery(id, nativeRedirect)
-	query.Set("scope", ScopeSeen)
 	requireInvalidScope := func(w *httptest.ResponseRecorder) {
 		t.Helper()
 		if w.Code != 400 || strings.TrimSpace(w.Body.String()) != `{"error":"invalid_scope"}` {
 			t.Fatalf("expected invalid_scope (HTTP %d)", w.Code)
 		}
 	}
-	requireInvalidScope(get("/authorize?" + query.Encode()))
+	for _, disabled := range []string{ScopeSeen, ScopeMove} {
+		query.Set("scope", disabled)
+		requireInvalidScope(get("/authorize?" + query.Encode()))
+	}
 
 	settings.RemoteWrites = true
 	a = reopenTest(t, a, dir, settings)
-	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen)
+	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen, ScopeMove)
 	checkMetadata(ResourceMetadataPath(""), ScopeRead)
 	owner, err := a.claim(startWindow(t, a).Fragment)
 	if err != nil {
@@ -59,11 +61,11 @@ func TestRemoteWriteGrant(t *testing.T) {
 	}
 	id = registerClient(t, a, registration{Redirects: []string{nativeRedirect}, Grants: []string{"authorization_code", "refresh_token"}})
 	query = authorizationQuery(id, nativeRedirect)
-	for _, invalid := range []string{"mail.move", "mail.read mail.send", "mail.read\tmail.seen", ""} {
+	for _, invalid := range []string{"mail.trash", "mail.read mail.send", "mail.read\tmail.seen", ""} {
 		query.Set("scope", invalid)
 		requireInvalidScope(get("/authorize?" + query.Encode()))
 	}
-	query.Set("scope", "mail.read mail.seen")
+	query.Set("scope", "mail.read mail.seen mail.move")
 	req, err := a.authorize(query)
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +81,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	display := bytes.NewBufferString(details.Code + "\n")
 	err = Terminal(t.Context(), dir, "approve", display)
 	stop()
-	if err != nil || !strings.Contains(display.String(), "Requested scopes: mail.read mail.seen\n") {
+	if err != nil || !strings.Contains(display.String(), "Requested scopes: mail.read mail.seen mail.move\n") {
 		t.Fatal("terminal approval did not show the requested scopes", err)
 	}
 
@@ -88,7 +90,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	form.Set("resource", req.Resource+"/")
 	requireGrantDenial(t, PostToken(a, form))
 	form.Set("resource", req.Resource)
-	form.Set("scope", "mail.move")
+	form.Set("scope", "mail.read mail.send")
 	requireInvalidScope(PostToken(a, form))
 	form.Del("scope")
 	pair := IssuedPair(t, PostToken(a, form))
@@ -99,19 +101,21 @@ func TestRemoteWriteGrant(t *testing.T) {
 			t.Fatalf("issued scopes = %q, stored = %v, want %s", pair.Scope, access.Scopes, want)
 		}
 
-		sent := false
-		admitted := a.DispatchSeen(pair.Access, func() { sent = true })
-		if sent != slices.Contains(strings.Fields(want), ScopeSeen) || admitted != sent {
-			t.Fatal("STORE dispatch disagrees with the issued scopes")
+		for _, scope := range []string{ScopeRead, ScopeSeen, ScopeMove} {
+			sent := false
+			admitted := a.DispatchWrite(scope, pair.Access, func() { sent = true })
+			if sent != (scope != ScopeRead && slices.Contains(strings.Fields(want), scope)) || admitted != sent {
+				t.Fatalf("%s dispatch disagrees with the issued scopes", scope)
+			}
 		}
 	}
-	checkAccess("mail.read mail.seen")
+	checkAccess("mail.read mail.seen mail.move")
 	form = refreshForm(id, pair.Refresh)
 	form.Set("resource", req.Resource+"/")
 	requireGrantDenial(t, PostToken(a, form))
 	form.Del("resource")
 	pair = IssuedPair(t, PostToken(a, form))
-	checkAccess("mail.read mail.seen")
+	checkAccess("mail.read mail.seen mail.move")
 
 	form = refreshForm(id, pair.Refresh)
 	form.Set("scope", ScopeRead)
@@ -134,11 +138,13 @@ func TestRemoteWriteGrant(t *testing.T) {
 	a = reopenTest(t, a, dir, settings)
 	checkReadOnlyRefresh()
 
-	// Even with Seen enabled, exchanging a default grant cannot add it.
+	// Even with writes enabled, exchanging a default grant cannot add one.
 	readCode, readReq := approvedGrant(t, a, "authorization_code", "refresh_token")
 	readForm := codeForm(readCode, readReq)
-	readForm.Set("scope", ScopeSeen)
-	requireInvalidScope(PostToken(a, readForm))
+	for _, write := range []string{ScopeSeen, ScopeMove} {
+		readForm.Set("scope", write)
+		requireInvalidScope(PostToken(a, readForm))
+	}
 	readForm.Set("scope", ScopeRead)
 	if issued := IssuedPair(t, PostToken(a, readForm)); issued.Scope != ScopeRead {
 		t.Fatal("code exchange did not preserve the default read grant")
@@ -189,7 +195,7 @@ func testUnpairDuringDispatch(t *testing.T) {
 	defer stop()
 
 	unpaired := make(chan error, 1)
-	admitted := a.DispatchSeen(token, func() {
+	admitted := a.DispatchWrite(ScopeSeen, token, func() {
 		// The bearer has passed its final check. Hold submission past the
 		// owner and terminal reply deadlines while unpair waits on the socket.
 		go func() { unpaired <- Admin(t.Context(), dir, "unpair", client, io.Discard) }()
@@ -207,7 +213,7 @@ func testUnpairDuringDispatch(t *testing.T) {
 		t.Fatal("unpair did not succeed after Seen submission", err)
 	}
 
-	if a.DispatchSeen(token, func() { t.Fatal("revoked bearer reached submission") }) {
+	if a.DispatchWrite(ScopeSeen, token, func() { t.Fatal("revoked bearer reached submission") }) {
 		t.Fatal("dispatch admitted after unpair")
 	}
 }

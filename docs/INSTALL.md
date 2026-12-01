@@ -275,7 +275,8 @@ mail writes over both stdio and HTTP. Omitted or true, stdio also lists
 `mark_read`, `mark_unread`, `move_mail`, `archive_mail` and `trash_mail` (see
 [MCP.md](MCP.md#triage-writes)), plus `send_forward` when forwarding is
 configured. An HTTP client paired with `mail.seen` lists `mark_read` and
-`mark_unread` (see [MCP.md](MCP.md#terminal-paired-loopback-http)).
+`mark_unread`, and one paired with `mail.move` lists `move_mail` (see
+[MCP.md](MCP.md#terminal-paired-loopback-http)).
 
 To make both transports read-only, set:
 

@@ -131,15 +131,17 @@ func registerTools(server *mcp.Server, options Options) {
 		}, makeHandler(definition, options))
 	}
 
-	if options.seen == nil {
-		return
-	}
-
 	// Annotations describe the tools to clients; they neither prompt for nor
 	// prove human approval.
-	definitions := seenToolDefinitions()
+	var definitions []triageTool
+	if options.seen != nil {
+		definitions = seenToolDefinitions()
+	}
 	if options.Triage != nil {
 		definitions = append(definitions, moveToolDefinitions()...)
+	}
+	if options.folders != nil {
+		definitions = append(definitions, folderMoveToolDefinition())
 	}
 	for _, definition := range definitions {
 		destructive := definition.destructive
