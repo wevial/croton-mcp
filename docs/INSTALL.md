@@ -181,7 +181,9 @@ on the published origin. Funnel still proxies the host root.
 2. In Claude's Connectors settings, add a custom web connector with the
    full HTTPS MCP URL, including any configured base path. Choose **Sign in now**
    and **Register automatically** (dynamic client registration). Leave client
-   credentials and request headers empty. Start sign-in in the paired browser while the window is open.
+   credentials and request headers empty. With terminal pairing, start
+   sign-in in the paired browser while the window is open. With tailnet
+   approval and no window open, start it in any browser you control.
    [Claude custom connector instructions](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
 3. When the browser shows a comparison code, run
    `~/bin/croton-mcp approve --state-dir "$HOME/.local/state/croton-synthetic"`.
@@ -218,16 +220,18 @@ unshared device of the configured user. It ignores identity and forwarding
 headers.
 
 With these flags, you can add the connector without running
-`croton-mcp pair`. While no terminal window is open, Croton holds each
-automatic registration in memory for `--pairing-window`, with at most one
-sign-in for it, and refuses new ones while `--pending-limit` are waiting. It
-records the client only when you approve it. A full queue never takes the
-slots of a terminal window, so `croton-mcp pair` still works. When the public
-browser shows the comparison code, open the displayed private URL. Find the
+`croton-mcp pair`: skip step 1 and do step 2 in any browser. While no
+terminal window is open, Croton holds each automatic registration in memory
+for three minutes, with at most one sign-in for it, and refuses new ones while
+eight are waiting. `--pairing-window` and `--pending-limit` do not change these
+bounds. A full queue never takes the slots of a terminal window, so
+`croton-mcp pair` still works. When the public browser shows the comparison
+code, open the displayed private URL. Find the
 request with the client, redirect, resource and scopes you expect. Enter the
 code and select **Approve read access**, or **Deny** to drop the request (or
 close the terminal window). Then select **Continue after approval** in the
-public browser. Opening the page approves nothing. A request for `mail.seen`
+public browser. Croton records the client only when that browser continues.
+Opening the page approves nothing. A request for `mail.seen`
 needs a terminal window and terminal approval even when remote writes are
 enabled.
 
@@ -242,7 +246,7 @@ commands on `owner.sock`. Without the flag, Linux uses
 | --- | --- | --- |
 | `--pairing-window` | `3m` | Time to register and approve a client |
 | `--handoff-lifetime` | `2m` | Time to claim the terminal link |
-| `--pending-limit` | `8` | Registrations per pairing window, and tailnet registrations waiting without one |
+| `--pending-limit` | `8` | Registrations per pairing window |
 | `--code-lifetime` | `1m` | Time after approval to finish and exchange the code |
 | `--access-lifetime` | `10m` | Access token lifetime |
 | `CROTON_REFRESH_IDLE_TIMEOUT` (environment) | `720h` | Idle lifetime, restarted on each refresh |

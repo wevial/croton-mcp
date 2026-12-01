@@ -44,7 +44,11 @@ func cookie(r *http.Request, name string) string {
 func (a *Authority) setRequestCookie(w http.ResponseWriter, req *authorization) {
 	// Both durations are positive. Their sum fits in uint64 even when it
 	// exceeds time.Duration, and Max-Age must round up to a whole second.
-	lifetime := uint64(a.settings.PairingWindow) + uint64(a.settings.CodeLifetime)
+	window := a.settings.PairingWindow
+	if req.owner != "" {
+		window = unattendedLifetime
+	}
+	lifetime := uint64(window) + uint64(a.settings.CodeLifetime)
 	seconds := 1 + (lifetime-1)/uint64(time.Second)
 
 	path := a.settings.BasePath + "/owner/"

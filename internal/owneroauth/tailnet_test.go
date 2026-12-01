@@ -163,12 +163,13 @@ type tailnetPending struct {
 	req                *authorization
 	cookies            []*http.Cookie
 	owner, comparison  string
+	request            string // rendered in the finish form
 	approvePage        string
 	clientID, redirect string
 }
 
 func (p *tailnetPending) finishForm() url.Values {
-	return url.Values{"owner": {p.owner}, "request": {p.req.requestID}}
+	return url.Values{"owner": {p.owner}, "request": {p.request}}
 }
 
 // signIn pairs the public browser and reaches the approval page in it.
@@ -192,12 +193,16 @@ func (f *tailnetFixture) unattendedSignIn(t *testing.T) *tailnetPending {
 	return f.reachApproval(t, "", "")
 }
 
-// reachApproval registers a client, signs in with the owner proof and keeps
-// the proof the approval page's finish form carries.
+// reachApproval registers a client through DCR, signs in with the owner proof
+// and keeps the values the approval page's finish form carries.
 func (f *tailnetFixture) reachApproval(t *testing.T, owner, scope string) *tailnetPending {
 	t.Helper()
 	p := &tailnetPending{redirect: "http://127.0.0.1:9876/callback?source=test"}
-	p.clientID = registerClient(t, f.a, registration{Redirects: []string{nativeRedirect}})
+	status, id := publicRegister(f.a)
+	if status != http.StatusCreated {
+		t.Fatalf("register returned %d", status)
+	}
+	p.clientID = id
 	q := authorizationQuery(p.clientID, p.redirect)
 	if scope != "" {
 		q.Set("scope", scope)
@@ -212,14 +217,20 @@ func (f *tailnetFixture) reachApproval(t *testing.T, owner, scope string) *tailn
 		p.req = u.request
 	}
 
-	signin := publicRequest(f.a, "POST", "/owner/signin", url.Values{"owner": {owner}, "request": {p.req.requestID}}, p.cookies, nil)
+	rendered := regexp.MustCompile(`name="request" value="([A-Za-z0-9_-]+)"`)
+	started := rendered.FindStringSubmatch(authorize.Body.String())
+	if started == nil {
+		t.Fatal("sign-in form carries no request")
+	}
+	signin := publicRequest(f.a, "POST", "/owner/signin", url.Values{"owner": {owner}, "request": {started[1]}}, p.cookies, nil)
 	body := signin.Body.String()
 	comparison := regexp.MustCompile(`<strong>([A-Z0-9_-]+)</strong>`).FindStringSubmatch(body)
 	proof := regexp.MustCompile(`name="owner" value="([A-Za-z0-9_-]+)"`).FindStringSubmatch(body)
-	if signin.Code != http.StatusOK || comparison == nil || proof == nil {
+	request := rendered.FindStringSubmatch(body)
+	if signin.Code != http.StatusOK || comparison == nil || proof == nil || request == nil {
 		t.Fatal("public browser did not reach approval")
 	}
-	p.comparison, p.owner, p.approvePage = comparison[1], proof[1], body
+	p.comparison, p.owner, p.request, p.approvePage = comparison[1], proof[1], request[1], body
 	return p
 }
 
@@ -504,15 +515,18 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 			t.Fatal("terminal approved without a window")
 		}
 		f.finish(t, p, p.finishForm(), p.cookies, http.StatusForbidden)
-		if pairedCount(t, f.a) != 0 {
-			t.Fatal("registration became durable before approval")
-		}
 
+		// The client becomes durable only when its browser completes the handoff.
 		f.approve(t, p, "approve", http.StatusOK)
-		if pairedCount(t, f.a) != 1 {
-			t.Fatal("approval did not record the client")
+		f.finish(t, p, p.finishForm(), other, http.StatusForbidden)
+		if pairedCount(t, f.a) != 0 {
+			t.Fatal("registration became durable before the browser handoff")
 		}
-		f.exchange(t, p, f.finish(t, p, p.finishForm(), p.cookies, http.StatusSeeOther))
+		callback := f.finish(t, p, p.finishForm(), p.cookies, http.StatusSeeOther)
+		if pairedCount(t, f.a) != 1 {
+			t.Fatal("handoff did not record the client")
+		}
+		f.exchange(t, p, callback)
 
 		// Write scopes cannot start here, and the refusal keeps the slot's request.
 		_, id := publicRegister(f.a)
@@ -541,54 +555,65 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 			t.Fatal("registered without a window or tailnet approval")
 		}
 
+		// Larger terminal settings do not widen the unattended lane.
 		settings := Defaults()
+		settings.PendingLimit = 9
+		settings.PairingWindow = 4 * time.Minute
 		f := newTailnetFixture(t, settings)
-		var ids []string
-		for i := range settings.PendingLimit {
-			if i == 1 {
-				f.offset.Add(int64(time.Minute))
-			}
+		waiting := f.unattendedSignIn(t)
+		_, idle := publicRegister(f.a)
+		f.offset.Add(int64(time.Minute))
+		var live []string
+		for range 6 {
 			status, id := publicRegister(f.a)
 			if status != http.StatusCreated {
-				t.Fatalf("registration %d returned %d", i+1, status)
+				t.Fatalf("registration returned %d", status)
 			}
-			ids = append(ids, id)
+			live = append(live, id)
 		}
 		if status, _ := publicRegister(f.a); status != http.StatusForbidden {
 			t.Fatal("ninth pending registration")
 		}
 
-		// The terminal window keeps its own slots while the public lane is full.
+		// A terminal window keeps its own slots while the public lane is full,
+		// and an uncollected unattended receipt does not block it.
 		stop, err := f.a.ListenOwner(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer stop()
 		p := f.signIn(t, "")
+		f.approve(t, waiting, "approve", http.StatusOK)
 		if err := Terminal(t.Context(), filepath.Dir(f.a.db.Path()), "approve", bytes.NewBufferString(p.comparison+"\n")); err != nil {
 			t.Fatal(err)
 		}
 		f.exchange(t, p, f.finish(t, p, p.finishForm(), p.cookies, http.StatusSeeOther))
+		f.exchange(t, waiting, f.finish(t, waiting, waiting.finishForm(), waiting.cookies, http.StatusSeeOther))
 
 		// The refused and terminal registrations displaced no live entry.
-		for _, id := range ids {
+		for _, id := range live {
 			if w := publicRequest(f.a, "GET", "/authorize?"+authorizationQuery(id, nativeRedirect).Encode(), nil, nil, nil); w.Code != http.StatusOK {
 				t.Fatal("live registration was displaced")
 			}
 		}
-		first := f.a.unattended[ids[0]].request.requestID
 
-		// Expiry of the first entry frees exactly one slot.
-		f.offset.Add(int64(settings.PairingWindow - time.Minute))
-		if status, _ := publicRegister(f.a); status != http.StatusCreated {
-			t.Fatal("expiry did not free capacity")
+		// Each entry lives three minutes whatever the pairing window, and
+		// expiry frees only its own slot.
+		f.offset.Add(int64(2*time.Minute + 30*time.Second))
+		if w := publicRequest(f.a, "GET", "/authorize?"+authorizationQuery(idle, nativeRedirect).Encode(), nil, nil, nil); w.Code != http.StatusForbidden {
+			t.Fatal("authorized an expired registration")
+		}
+		for range 2 {
+			if status, _ := publicRegister(f.a); status != http.StatusCreated {
+				t.Fatal("expiry did not free capacity")
+			}
 		}
 		if status, _ := publicRegister(f.a); status != http.StatusForbidden {
-			t.Fatal("expiry freed more than one slot")
+			t.Fatal("expiry freed more than its slot")
 		}
 		status, page := f.privateRequest(t, "GET", "", nil, "", nil)
-		if status != http.StatusOK || strings.Count(page, `name="request"`) != len(ids)-1 || strings.Contains(page, first) {
-			t.Fatal("private page lists expired requests")
+		if status != http.StatusOK || strings.Count(page, `name="request"`) != len(live) {
+			t.Fatal("private page lists other requests")
 		}
 	})
 }

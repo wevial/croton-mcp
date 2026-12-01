@@ -49,6 +49,12 @@ type authorization struct {
 	owner                                 string // finish proof for an unattended request
 }
 
+// The unattended lane has fixed bounds, independent of the terminal settings.
+const (
+	unattendedLimit    = 8
+	unattendedLifetime = 3 * time.Minute
+)
+
 // unattended is a registration made without a terminal window while tailnet
 // approval is configured. It stays in memory until the owner approves it on
 // the private listener, and it never takes a terminal window slot.
@@ -71,7 +77,12 @@ type delivery struct {
 	grant
 	State                  string
 	OwnerHash, BrowserHash []byte
+	Name                   string `json:",omitempty"` // unattended client, recorded on collection
 }
+
+// An unattended receipt is keyed by its request's own proof, so it never
+// blocks or replaces the terminal receipt keyed by the issuer.
+const unattendedDelivery = "unattended "
 
 func matches(a, b string) bool {
 	return a != "" && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
@@ -172,7 +183,7 @@ func (a *Authority) register(c registration) (string, error) {
 	if terminal && len(a.window.clients) >= a.settings.PendingLimit {
 		return "", errDenied
 	}
-	if !terminal && (a.settings.Tailnet.Origin == "" || len(a.unattended) >= a.settings.PendingLimit) {
+	if !terminal && (a.settings.Tailnet.Origin == "" || len(a.unattended) >= unattendedLimit) {
 		return "", errDenied
 	}
 	if len(c.Redirects) == 0 || len(c.Redirects) > 8 || len(c.Name) > maxClientNameBytes || (c.Auth != "" && c.Auth != "none") || (c.Application != "" && c.Application != "native" && c.Application != "web") {
@@ -195,7 +206,7 @@ func (a *Authority) register(c registration) (string, error) {
 	if terminal {
 		a.window.clients[id] = c
 	} else {
-		a.unattended[id] = &unattended{registration: c, expires: a.settings.Now().Add(a.settings.PairingWindow)}
+		a.unattended[id] = &unattended{registration: c, expires: a.settings.Now().Add(unattendedLifetime)}
 	}
 	return id, nil
 }
@@ -373,29 +384,23 @@ func (a *Authority) approve(id, comparison string, tailnet bool) error {
 		OwnerHash: digest(owner), BrowserHash: digest(r.browser),
 	}
 	d.Expires = now.Add(a.settings.CodeLifetime)
+	key := a.issuer
+	if unattendedID != "" {
+		d.Name, key = name, unattendedDelivery+owner
+	}
 
 	err := a.db.Update(func(tx *bolt.Tx) error {
 		if err := prune(tx, now); err != nil {
 			return err
 		}
-		// One receipt at a time: never replace one that is still collectable.
-		if tx.Bucket([]byte("deliveries")).Get(digest(a.issuer)) != nil {
-			return errDenied
+		if unattendedID == "" {
+			if err := recordClient(tx, r.Client, name); err != nil {
+				return err
+			}
 		}
 
-		clients, err := tx.CreateBucketIfNotExists([]byte("clients"))
-		if err != nil {
-			return err
-		}
-		if err := clients.Put([]byte(r.Client), []byte(name)); err != nil {
-			return err
-		}
-
-		return put(tx, "deliveries", a.issuer, d)
+		return put(tx, "deliveries", key, d)
 	})
-	if errors.Is(err, errDenied) {
-		return errDenied
-	}
 	if err != nil {
 		return errState
 	}
@@ -408,6 +413,14 @@ func (a *Authority) approve(id, comparison string, tailnet bool) error {
 	return nil
 }
 
+func recordClient(tx *bolt.Tx, id, name string) error {
+	clients, err := tx.CreateBucketIfNotExists([]byte("clients"))
+	if err != nil {
+		return err
+	}
+	return clients.Put([]byte(id), []byte(name))
+}
+
 func (a *Authority) finish(owner, browser string) (string, error) {
 	if owner == "" || browser == "" {
 		return "", errDenied
@@ -417,8 +430,13 @@ func (a *Authority) finish(owner, browser string) (string, error) {
 	var code string
 	err := a.db.Update(func(tx *bolt.Tx) error {
 		pending := tx.Bucket([]byte("deliveries"))
-		key := digest(a.issuer)
+		key := digest(unattendedDelivery + owner)
 		data := pending.Get(key)
+		unattended := data != nil
+		if !unattended {
+			key = digest(a.issuer)
+			data = pending.Get(key)
+		}
 		if data == nil {
 			return errDenied
 		}
@@ -429,6 +447,13 @@ func (a *Authority) finish(owner, browser string) (string, error) {
 			subtle.ConstantTimeCompare(d.OwnerHash, digest(owner)) != 1 ||
 			subtle.ConstantTimeCompare(d.BrowserHash, digest(browser)) != 1 {
 			return errDenied
+		}
+
+		// An unattended client becomes durable only once its browser collects the receipt.
+		if unattended {
+			if err := recordClient(tx, d.Client, d.Name); err != nil {
+				return err
+			}
 		}
 
 		// The issued code inherits the deadline set by terminal approval.
