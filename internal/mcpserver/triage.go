@@ -12,6 +12,12 @@ type SeenWriter interface {
 	SetSeen(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, seen bool) ([]bridge.TriageResult, error)
 }
 
+// FolderMover natively moves exact UIDs only to INBOX or an ordinary Folders/
+// folder. It is the one move surface a remote connector can reach.
+type FolderMover interface {
+	MoveToFolder(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string) ([]bridge.TriageResult, error)
+}
+
 // Triage is the opt-in Seen and native-move surface for stdio.
 type Triage interface {
 	SeenWriter
@@ -118,6 +124,20 @@ func moveToolDefinitions() []triageTool {
 	}
 }
 
+// folderMoveToolDefinition is the remote move_mail. It never reaches a
+// system-role mailbox, so it has no Archive or Trash counterpart.
+func folderMoveToolDefinition() triageTool {
+	return triageTool{
+		toolDefinition: toolDefinition{
+			name:        moveMailTool,
+			description: "Natively move the given UIDs of one mailbox generation to one exact existing destination: INBOX or a Folders/ folder without a system role. Call only for an exact payload the user approved.",
+			schema:      triageSchema(true),
+			run:         runMoveToFolder,
+		},
+		destructive: true,
+	}
+}
+
 func triageSchema(destination bool) json.RawMessage {
 	properties := map[string]json.RawMessage{
 		"mailbox":     stringSchema(maxMailboxArgumentBytes),
@@ -151,6 +171,24 @@ func runSetSeen(ctx context.Context, deps Options, arguments json.RawMessage, se
 }
 
 func runMoveMail(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
+	var move exactMove
+	if deps.Triage != nil {
+		move = deps.Triage.Move
+	}
+	return runExactMove(ctx, arguments, move)
+}
+
+func runMoveToFolder(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
+	var move exactMove
+	if deps.folders != nil {
+		move = deps.folders.MoveToFolder
+	}
+	return runExactMove(ctx, arguments, move)
+}
+
+type exactMove func(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string) ([]bridge.TriageResult, error)
+
+func runExactMove(ctx context.Context, arguments json.RawMessage, move exactMove) (any, string) {
 	var input triageMoveInput
 	if !decodeArguments(arguments, &input) {
 		return nil, errInvalidArgument
@@ -158,11 +196,11 @@ func runMoveMail(ctx context.Context, deps Options, arguments json.RawMessage) (
 	if !validTriageInput(triageInput{Mailbox: input.Mailbox, UIDValidity: input.UIDValidity, UIDs: input.UIDs}) || !validMailboxArgument(input.Destination) {
 		return nil, errInvalidArgument
 	}
-	if deps.Triage == nil {
+	if move == nil {
 		return nil, errUnavailable
 	}
 
-	outcomes, err := deps.Triage.Move(ctx, input.Mailbox, input.UIDValidity, input.UIDs, input.Destination)
+	outcomes, err := move(ctx, input.Mailbox, input.UIDValidity, input.UIDs, input.Destination)
 	if err != nil {
 		return nil, mapAdapterError(err)
 	}

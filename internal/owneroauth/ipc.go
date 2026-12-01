@@ -112,7 +112,7 @@ func (a *Authority) handleOwner(conn *net.UnixConn) {
 		out.OK = err == nil
 		out.UnknownClient = errors.Is(err, errUnknownClient)
 
-		// The lock can wait for a Seen submission, so the reply gets its own deadline.
+		// The lock can wait for a write submission, so the reply gets its own deadline.
 		if conn.SetDeadline(time.Now().Add(time.Second)) != nil {
 			return
 		}

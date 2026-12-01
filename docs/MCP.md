@@ -75,30 +75,42 @@ IP. The Bridge connection uses the TLS pin or anchor in the Croton configuration
 
 The protected resource advertises `mail.read` for basic use. An omitted
 authorization scope or a grant from before scope support allows the six read
-tools. Remote Seen writes follow the owner’s `writes.enabled` setting, which
+tools. Remote writes follow the owner’s `writes.enabled` setting, which
 is on unless the private config sets it to false (see
 [INSTALL.md](INSTALL.md#7-mail-writes)). With writes on, the client can
 request `scope=mail.read mail.seen` during pairing for the six reads plus
-`mark_read` and `mark_unread`. A request for `mail.seen` alone grants just
-those two tools. Unknown or disabled authorization scopes return `invalid_scope`.
+`mark_read` and `mark_unread`, and `mail.move` for `move_mail`. A request for
+only write scopes grants just those tools. Unknown or disabled authorization
+scopes return `invalid_scope`.
 
-The client owns tool approval, including **Always allow**. Each Seen call
+Remote `move_mail` is narrower than on stdio. Its destination must be exactly
+INBOX or a `Folders/` folder that passes the `move_mail` rules under
+**Triage writes** and carries no `\Sent`, `\Drafts`, `\Junk`, `\Archive` or
+`\Trash` attribute. Root system mailboxes, `Labels/` and every other name are
+`unsupported`, and there is no remote `archive_mail` or `trash_mail`. Croton
+never takes a destination from message content and never substitutes one.
+Each UID's fresh `LIST` rechecks the destination by name and attributes only,
+so a folder deleted and recreated under the same name counts as the same
+destination.
+
+The client owns tool approval, including **Always allow**. Each write call
 takes the exact mailbox, UIDVALIDITY and UIDs described under **Triage writes**.
 The server checks the bearer at tool dispatch and again after confirming each
-UID is present, immediately before issuing its STORE. Unpairing blocks new
-calls and any STORE still waiting for its UID presence check. A STORE already
-being issued finishes first, so `unpair` can wait up to the IMAP command
-timeout before it revokes and replies. A denial on the
-first UID returns `access_denied`. A later denial preserves earlier outcomes
-and marks the remaining UIDs `not_attempted`.
+UID is present (and, for a move, its destination), immediately before issuing
+its STORE or MOVE. Unpairing blocks new calls and any write still waiting for
+those checks. A write already being issued finishes first, so `unpair` can
+wait up to the IMAP command timeout before it revokes and replies. A Seen
+denial on the first UID, or a move denial before any UID applied, returns
+`access_denied`. A later denial preserves earlier outcomes and marks the
+remaining UIDs `not_attempted`.
 A competing write from any paired client receives `busy` while one write is
 in flight. An IMAP write already issued may have applied even if its
 reply was lost. Croton reports that UID as unknown and never replays it.
 
 The switch changes availability, not authorization: a bearer still needs the
-exact `mail.seen` scope, and no existing grant gains it. Restarting the
-listener with `"writes": {"enabled": false}` removes both HTTP writers,
-including for previously issued tokens, which keep their reads. The same
+exact `mail.seen` or `mail.move` scope, and no existing grant gains it.
+Restarting the listener with `"writes": {"enabled": false}` removes all three
+HTTP writers, including for previously issued tokens, which keep their reads. The same
 setting controls stdio writes.
 
 If sign-in was refused and an approval is pending, wait for its code to expire

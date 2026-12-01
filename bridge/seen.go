@@ -21,12 +21,24 @@ type TriageResult struct {
 	Code    string
 }
 
-type seenDispatchKey struct{}
+type writeDispatchKey struct{}
 
-// WithSeenDispatch binds a remote call to a guard that submits one STORE
-// while its bearer is authorized. The guard runs after each presence check.
-func WithSeenDispatch(ctx context.Context, dispatch func(func()) bool) context.Context {
-	return context.WithValue(ctx, seenDispatchKey{}, dispatch)
+// WithWriteDispatch binds a remote call to a guard that submits one STORE or
+// MOVE while its bearer is authorized. The guard runs after each UID's checks.
+func WithWriteDispatch(ctx context.Context, dispatch func(func()) bool) context.Context {
+	return context.WithValue(ctx, writeDispatchKey{}, dispatch)
+}
+
+// dispatchWrite submits send directly for a local call. A remote call submits
+// only through its guard and reports false when the guard refuses.
+func dispatchWrite(ctx context.Context, send func()) bool {
+	dispatch, remote := ctx.Value(writeDispatchKey{}).(func(func()) bool)
+	if !remote {
+		send()
+		return true
+	}
+
+	return dispatch != nil && dispatch(send)
 }
 
 // SetSeen adds or removes only the \Seen flag on each UID of one source

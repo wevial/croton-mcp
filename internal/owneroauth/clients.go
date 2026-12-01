@@ -173,7 +173,7 @@ func Admin(ctx context.Context, dir, command, id string, tty io.Writer) error {
 	}
 	defer conn.Close()
 
-	// The owner revokes only after any Seen submission, which a Bridge command timeout bounds.
+	// The owner revokes only after any write submission, which a Bridge command timeout bounds.
 	if command == "unpair" && conn.SetDeadline(time.Now().Add(bridge.MaxOperationTimeout+2*time.Second)) != nil {
 		return errState
 	}

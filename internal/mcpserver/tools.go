@@ -133,7 +133,8 @@ func registerTools(server *mcp.Server, options Options) {
 	}
 
 	// Stdio lists only the writers the owner's scopes grant. HTTP registers the
-	// Seen writers and checks each bearer's grant at dispatch.
+	// Seen writers and the folder-only move_mail and checks each bearer's grant
+	// at dispatch.
 	var definitions []triageTool
 	if options.Triage != nil {
 		for _, definition := range slices.Concat(seenToolDefinitions(), moveToolDefinitions()) {
@@ -141,8 +142,13 @@ func registerTools(server *mcp.Server, options Options) {
 				definitions = append(definitions, definition)
 			}
 		}
-	} else if options.seen != nil {
-		definitions = seenToolDefinitions()
+	} else {
+		if options.seen != nil {
+			definitions = seenToolDefinitions()
+		}
+		if options.folders != nil {
+			definitions = append(definitions, folderMoveToolDefinition())
+		}
 	}
 
 	// Annotations describe the tools to clients; they neither prompt for nor

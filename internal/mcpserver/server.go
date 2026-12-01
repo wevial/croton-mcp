@@ -32,8 +32,9 @@ type Options struct {
 	Mail Mail
 	// Triage registers the mark_read, mark_unread, move_mail, archive_mail
 	// and trash_mail tools when non-nil and Writes is set.
-	Triage Triage
-	seen   SeenWriter
+	Triage  Triage
+	seen    SeenWriter
+	folders FolderMover
 	// Forward enables inline preview only in the local stdio session.
 	Forward *ForwardPreviews
 	Audit   *Auditor
