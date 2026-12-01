@@ -37,7 +37,7 @@ croton-mcp serve --authorizer owner --config /absolute/path/to/croton.json
 The default Streamable HTTP endpoint is `http://127.0.0.1:8787/mcp`.
 To use `http://127.0.0.1:8787/croton/mcp`, add `--base-path /croton` to
 `serve`. The prefix must be an absolute URL path with no trailing slash,
-`.` or `..` segments, query, fragment or percent-encoding.
+`.` or `..` segments, query, fragment, percent-encoding or literal square brackets.
 
 `--bind` accepts a loopback IP literal and port. Omit port 80 for HTTP or
 port 443 for HTTPS in the endpoint URL, Host and Origin. Include any other

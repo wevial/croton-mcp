@@ -70,7 +70,7 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 		flags.Func("base-path", "absolute URL path prefix for MCP and owner OAuth", func(raw string) error {
 			path, err := url.ParseRequestURI(raw)
 			if err != nil || !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") || strings.HasSuffix(raw, "/") ||
-				strings.ContainsAny(raw, "%?#") || path.EscapedPath() != raw {
+				strings.ContainsAny(raw, "%?#[]") || path.EscapedPath() != raw {
 				return errors.New("invalid base path")
 			}
 			for segment := range strings.SplitSeq(path.Path, "/") {

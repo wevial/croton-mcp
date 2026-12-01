@@ -273,7 +273,10 @@ func TestBasePath(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		for _, bad := range []string{"", "/", "/croton/", "/a/../b", "/a/.", "/croton?", "/croton?q=1", "/croton#", "/cr%6fton", "croton", "//host.test/path"} {
+		for _, bad := range []string{
+			"", "/", "/croton/", "/a/../b", "/a/.", "/croton?", "/croton?q=1", "/croton#",
+			"/cr%6fton", "croton", "//host.test/path", "/croton[prod", "/croton]prod",
+		} {
 			cmd := exec.CommandContext(t.Context(), executable, "serve", "--base-path", bad)
 			cmd.Env = append(os.Environ(), runMainEnv+"=1")
 			output, err := cmd.CombinedOutput()
