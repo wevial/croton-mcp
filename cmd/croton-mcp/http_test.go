@@ -766,7 +766,7 @@ func TestHTTPTransportBackpressuredTLSShutdown(t *testing.T) {
 func TestRemoteWritesConfig(t *testing.T) {
 	bridge := fixtureBridge(t)
 	path := writeServerConfig(t, bridge)
-	checkCatalog := func(session *mcp.ClientSession, count int, wantSeen bool) {
+	checkCatalog := func(session *mcp.ClientSession, count int, want ...string) {
 		t.Helper()
 		result, err := session.ListTools(t.Context(), nil)
 		if err != nil {
@@ -779,16 +779,12 @@ func TestRemoteWritesConfig(t *testing.T) {
 			}
 		}
 		slices.Sort(writers)
-		var want []string
-		if wantSeen {
-			want = []string{"mark_read", "mark_unread"}
-		}
 		if len(result.Tools) != count || !slices.Equal(writers, want) {
 			t.Fatalf("catalog has %d tools and writers %v", len(result.Tools), writers)
 		}
 	}
 	p := startHTTP(t, path, nil)
-	checkCatalog(p.session(t, p.pair(t), "2026-07-28"), 6, false)
+	checkCatalog(p.session(t, p.pair(t), "2026-07-28"), 6)
 	p.stop(t)
 
 	editConfig(t, path, func(cfg map[string]any) { cfg["mutations"] = map[string]bool{"enabled": true} })
@@ -816,17 +812,17 @@ func TestRemoteWritesConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stdio.Close()
-	checkCatalog(stdio, 7, false)
+	checkCatalog(stdio, 7)
 
 	p = startHTTP(t, path, nil)
 	paired := approveClient(t, p, "mail.read", "mail.seen")
 	paired.tokens(t, p, paired.exchangeForm(t, p))
-	checkCatalog(p.session(t, paired.Access, "2026-07-28"), 8, true)
+	checkCatalog(p.session(t, paired.Access, "2026-07-28"), 8, "mark_read", "mark_unread")
 
 	revoked := approveClient(t, p, "mail.seen")
 	revoked.tokens(t, p, revoked.exchangeForm(t, p))
 	cached := p.session(t, revoked.Access, "2026-07-28")
-	checkCatalog(cached, 2, true)
+	checkCatalog(cached, 2, "mark_read", "mark_unread")
 	if _, err := adminCommand(t, p.dir, "unpair", revoked.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -838,9 +834,9 @@ func TestRemoteWritesConfig(t *testing.T) {
 
 	editConfig(t, path, func(cfg map[string]any) { cfg["remoteWrites"] = map[string]bool{"enabled": false} })
 	restartClientsServer(t, p)
-	checkCatalog(p.session(t, paired.Access, "2026-07-28"), 6, false)
+	checkCatalog(p.session(t, paired.Access, "2026-07-28"), 6)
 	paired.tokens(t, p, paired.refreshForm())
-	checkCatalog(p.session(t, paired.Access, "2026-07-28"), 6, false)
+	checkCatalog(p.session(t, paired.Access, "2026-07-28"), 6)
 	if len(bridge.Commands()) != 0 {
 		t.Fatal("catalog or revoked call reached Bridge")
 	}
