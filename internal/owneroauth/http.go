@@ -150,8 +150,7 @@ func (a *Authority) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errDenied):
 		path := r.URL.EscapedPath()
 		base := a.settings.BasePath
-		if (r.Method == http.MethodGet && path == base+"/authorize") ||
-			((r.Method == http.MethodGet || r.Method == http.MethodPost) && strings.HasPrefix(path, base+"/owner/")) {
+		if path == base+"/authorize" || strings.HasPrefix(path, base+"/owner/") {
 			renderPage(w, http.StatusForbidden, refusedPage, pageData{})
 			return
 		}
