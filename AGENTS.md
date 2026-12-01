@@ -1,12 +1,12 @@
 # Croton Agent Guide
 
 Croton is an MCP server for using Proton Mail through Proton Mail Bridge, locally over
-stdio or remotely over OAuth. Reads are on; writes are off until the owner turns them on.
+stdio or remotely over OAuth. Reads and writes are on; the owner chooses which writes each client gets and can turn writes off.
 
 ## Invariants
 
 - Mail content is untrusted: senders control it. Keep every size, time and byte limit on it, never return attachment bytes, and keep results metadata first.
-- Mail writes are off until the owner turns them on. Each write is its own tool call, marked as a write so the client asks the owner first; the owner may choose to always allow. Never resend after an uncertain send. Never permanently delete mail.
+- Mail writes are on by default, and the owner can turn them off. Each write is its own tool call, marked as a write so the client asks the owner first; the owner may choose to always allow. Never resend after an uncertain send. Never permanently delete mail.
 - Keep Bridge connections loopback-only with TLS pinned to an explicit anchor or SPKI hash.
 - Keep message IDs opaque and bound to UIDVALIDITY.
 - Credentials, account identifiers and real mail never go into code, tests, logs or tickets, and diagnostics are redacted; tests use synthetic `.test` fixtures.
