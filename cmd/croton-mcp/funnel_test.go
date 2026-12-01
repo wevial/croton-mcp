@@ -268,15 +268,36 @@ func TestFunnelServeApproval(t *testing.T) {
 			defer cancel()
 			confirm := func(ctx context.Context, funnel tailscaleFunnel) error {
 				var display bytes.Buffer
-				var answer io.Reader = strings.NewReader(tc.answer)
+				var err error
 				if tc.name == "cancel" {
-					r, w := io.Pipe()
+					r, w := net.Pipe()
+					defer r.Close()
 					defer w.Close()
-					answer = r
+
+					done := make(chan error, 1)
+					go func() { done <- readFunnelApproval(ctx, r, &display, funnel) }()
+
+					// The synchronous write returns once the prompt has read this partial line.
+					if err := w.SetWriteDeadline(time.Now().Add(2 * time.Second)); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := io.WriteString(w, "y"); err != nil {
+						t.Fatalf("waiting for approval to read input: %v", err)
+					}
 					cancel()
+
+					select {
+					case err = <-done:
+						if !errors.Is(err, context.Canceled) {
+							t.Fatalf("expected prompt cancellation, got %v", err)
+						}
+					case <-time.After(2 * time.Second):
+						t.Fatal("canceled prompt still waiting for input")
+					}
+				} else {
+					err = readFunnelApproval(ctx, strings.NewReader(tc.answer), &display, funnel)
 				}
 
-				err := readFunnelApproval(ctx, answer, &display, funnel)
 				review, prompt, _ := strings.Cut(display.String(), "Type yes")
 				if prompt == "" {
 					t.Fatal("missing confirmation")
@@ -354,12 +375,6 @@ func (f funnelFixture) start(t *testing.T) (context.CancelFunc, <-chan error) {
 		defer close(done)
 		done <- runCLI(ctx, f.args, io.Discard, owneroauth.Defaults(), acceptFunnel)
 	}()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	})
 
 	return cancel, done
 }
@@ -372,6 +387,12 @@ func TestFunnelServeRecover(t *testing.T) {
 	f.args = append(f.args, "--base-path", "/croton")
 
 	cancel, done := f.start(t)
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
 
 	// The bind is reserved, but HTTP must wait for the second removal readback.
 	waitForMarker(t, filepath.Join(f.dir, "reading-removal"))
@@ -440,6 +461,10 @@ func TestFunnelServeLifecycle(t *testing.T) {
 			}
 
 			cancel, done := f.start(t)
+			defer func() {
+				cancel()
+				<-done
+			}()
 
 			if tc.serves {
 				waitForMarker(t, filepath.Join(f.dir, "readback"))
