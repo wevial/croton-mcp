@@ -75,12 +75,6 @@ func requireRemoteOutcome(t *testing.T, result *mcp.CallToolResult, want string)
 	}
 }
 
-func (f *forwardFixture) commandCount() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.commands)
-}
-
 func TestRemoteForward(t *testing.T) {
 	if len(os.Args) > 2 && os.Args[len(os.Args)-2] == "--check-remote-quota" {
 		if err := forwardpolicy.ReserveQuota(bridge.ForwardConfig{StateDir: os.Args[len(os.Args)-1]}, forwardLogin); err != forwardpolicy.ErrLimit {
@@ -125,7 +119,10 @@ func TestRemoteForward(t *testing.T) {
 		if _, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: sendForwardTool, Arguments: args}); err == nil || !strings.Contains(err.Error(), "unknown tool") {
 			t.Fatal("send_forward dispatched without SMTP settings", err)
 		}
-		if f.commandCount() != 0 || p.connections.Load() != 0 {
+		f.mu.Lock()
+		commands := len(f.commands)
+		f.mu.Unlock()
+		if commands != 0 || p.connections.Load() != 0 {
 			t.Fatal("an unauthorized forward reached Bridge")
 		}
 

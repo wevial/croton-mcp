@@ -52,15 +52,11 @@ func NewHTTP(origin, basePath string, public bool, mail Mail, dispatchWrite func
 		var seenOK, moveOK bool
 		seen, seenOK = mail.(SeenWriter)
 		folders, moveOK = mail.(FolderMover)
-		if !seenOK || !moveOK {
+		_, forwardOK := mail.(forwardMail)
+		if !seenOK || !moveOK || forward != nil && !forwardOK {
 			return nil, errors.New("HTTP mail writers unavailable")
 		}
-		if forward != nil {
-			if _, ok := mail.(forwardMail); !ok {
-				return nil, errors.New("HTTP mail writers unavailable")
-			}
-			smtp = forward
-		}
+		smtp = forward
 	}
 
 	server := New(Options{Mail: mail, seen: seen, folders: folders, smtp: smtp, Audit: audit})
