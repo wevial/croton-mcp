@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -158,13 +159,10 @@ func (a *Authority) effectiveScopes(stored oauth2.Arguments) oauth2.Arguments {
 	if stored == nil {
 		return oauth2.Arguments{ScopeRead}
 	}
-	allowed := oauth2.Arguments{}
-	for _, scope := range a.supportedScopes() {
-		if stored.Has(scope) {
-			allowed = append(allowed, scope)
-		}
-	}
-	return allowed
+
+	return slices.DeleteFunc(a.supportedScopes(), func(scope string) bool {
+		return !stored.Has(scope)
+	})
 }
 
 // OAuth scope tokens are case-sensitive and separated by ASCII spaces.

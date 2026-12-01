@@ -87,12 +87,10 @@ func NewHTTP(origin, basePath string, public bool, mail Mail, seen SeenWriter, a
 			if len(r.Header.Values("Authorization")) == 1 && strings.EqualFold(scheme, "Bearer") && token != "" {
 				var access owneroauth.BearerAccess
 				access, valid = authorize(token)
-				client = access.Client
+				if valid {
+					client = access.Client
+				}
 			}
-		}
-
-		if !valid {
-			client = ""
 		}
 
 		w.Header().Set("Cache-Control", "no-store")
@@ -161,17 +159,19 @@ func scopedTools(seen SeenWriter, authorize func(string) (owneroauth.BearerAcces
 			canSetSeen := valid && access.Client != "" && seen != nil && access.Scopes.Has(owneroauth.ScopeSeen)
 			if method == "tools/list" {
 				result, err := next(ctx, method, req)
-				if err == nil {
-					list := result.(*mcp.ListToolsResult)
-					list.CacheScope = "private"
-					list.Tools = slices.DeleteFunc(list.Tools, func(tool *mcp.Tool) bool {
-						if isSeenTool(tool.Name) {
-							return !canSetSeen
-						}
-						return !canRead
-					})
+				if err != nil {
+					return result, err
 				}
-				return result, err
+
+				list := result.(*mcp.ListToolsResult)
+				list.CacheScope = "private"
+				list.Tools = slices.DeleteFunc(list.Tools, func(tool *mcp.Tool) bool {
+					if isSeenTool(tool.Name) {
+						return !canSetSeen
+					}
+					return !canRead
+				})
+				return list, nil
 			}
 
 			name := req.(*mcp.CallToolRequest).Params.Name
