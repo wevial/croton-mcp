@@ -14,6 +14,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"regexp"
@@ -460,6 +461,9 @@ func (server *Server) handle(rawConnection net.Conn, connectionID int) {
 		if session != nil {
 			if fault := server.claimFault(command, authenticated); fault != nil {
 				server.runFault(session, command, tag)
+				if fault.selector.Hold {
+					_, _ = io.Copy(io.Discard, reader)
+				}
 				_ = connection.Close()
 				fault.finish()
 				return

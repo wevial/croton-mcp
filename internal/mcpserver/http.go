@@ -20,6 +20,11 @@ import (
 
 type httpContextKey struct{}
 
+// responseGrace keeps the response stream open after the Bridge deadline so
+// an outcome assembled at that deadline, such as an unknown write, still
+// reaches the client.
+const responseGrace = 2 * time.Second
+
 type httpDispatch struct {
 	parent context.Context
 	token  string
@@ -131,7 +136,10 @@ func NewHTTP(origin, basePath string, public bool, mail Mail, dispatchWrite func
 			}
 		}
 
-		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		// Bridge work ends at ctx's deadline; the stream outlives it by responseGrace.
+		stream, cancelStream := context.WithTimeout(r.Context(), timeout+responseGrace)
+		defer cancelStream()
+		ctx, cancel := context.WithTimeout(stream, timeout)
 		defer cancel()
 		if r.Method == http.MethodPost || r.ContentLength != 0 {
 			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, stdioframe.MaxFrameBytes))
@@ -147,7 +155,7 @@ func NewHTTP(origin, basePath string, public bool, mail Mail, dispatchWrite func
 			r.Body = io.NopCloser(bytes.NewReader(body))
 		}
 
-		sdk.ServeHTTP(w, r.WithContext(context.WithValue(ctx, httpContextKey{}, httpDispatch{parent: ctx, token: token})))
+		sdk.ServeHTTP(w, r.WithContext(context.WithValue(stream, httpContextKey{}, httpDispatch{parent: ctx, token: token})))
 	}), nil
 }
 

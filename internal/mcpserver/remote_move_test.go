@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
@@ -222,5 +223,26 @@ func TestRemoteMove(t *testing.T) {
 		if audit.String() != events {
 			t.Fatalf("unexpected audit fields or codes: %s", audit.String())
 		}
+
+		// Bridge applies the MOVE and holds its reply past the request deadline.
+		t.Run("HeldOpen", func(t *testing.T) {
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
+			before := server.Snapshot()
+			fault, err := server.InjectFault(testkit.MutationFault{Command: "UID MOVE", UIDs: "103", Hold: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			session := seenClient(t, timedEndpoint(t, adapter, true, nil, authorizeMoveToken, 3*time.Second), "move.test", "2026-07-28")
+
+			uids := []uint32{101, 103, 105}
+			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "move_mail", Arguments: triageArgs(uids, "Folders/Existing")})
+			if err != nil {
+				t.Fatalf("no tool result after a held MOVE reply: %v", err)
+			}
+			requireOutcomes(t, result, uids, "applied", "unknown:timed_out", "not_attempted")
+			waitFor(t, fault.Finished(), "held MOVE connection closed")
+			requireWrites(t, server, "UID MOVE", `UID MOVE 101 "Folders/Existing"`, `UID MOVE 103 "Folders/Existing"`)
+			requireState(t, server, wantMoved(before, "Folders/Existing", 101, 103))
+		})
 	})
 }

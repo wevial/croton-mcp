@@ -10,6 +10,9 @@ type MutationFault struct {
 	Command string
 	// UIDs is the exact UID set operand as sent, for example "2" or "1:3".
 	UIDs string
+	// Hold keeps the connection open and silent until the client closes it,
+	// instead of dropping it after the target applies.
+	Hold bool
 }
 
 // FaultHandle observes one armed fault.
