@@ -365,12 +365,12 @@ func (a *Authority) approve(id, comparison string, tailnet bool) error {
 
 	var r *authorization
 	var u *unattended
-	var name, owner string
+	var owner string
 	if a.openWindow() && a.window.review != nil && matches(a.window.review.requestID, id) {
-		r, name, owner = a.window.review, a.window.clients[a.window.review.Client].Name, a.window.owner
+		r, owner = a.window.review, a.window.owner
 	} else if tailnet {
 		if u = a.unattendedRequest(id); u != nil {
-			r, name, owner = u.request, u.Name, u.request.owner
+			r, owner = u.request, u.request.owner
 		}
 	}
 	if r == nil || !matches(r.comparison, comparison) {
@@ -389,7 +389,7 @@ func (a *Authority) approve(id, comparison string, tailnet bool) error {
 	key := a.issuer
 	if u != nil {
 		// The receipt cannot outlive the registration it completes.
-		d.Name, key = name, unattendedDelivery+owner
+		d.Name, key = u.Name, unattendedDelivery+owner
 		if u.expires.Before(d.Expires) {
 			d.Expires = u.expires
 		}
@@ -400,7 +400,7 @@ func (a *Authority) approve(id, comparison string, tailnet bool) error {
 			return err
 		}
 		if u == nil {
-			if err := recordClient(tx, r.Client, name); err != nil {
+			if err := recordClient(tx, r.Client, a.window.clients[r.Client].Name); err != nil {
 				return err
 			}
 		}
