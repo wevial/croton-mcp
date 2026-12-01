@@ -186,7 +186,7 @@ func TestRemoteForward(t *testing.T) {
 			}
 		}
 		unpaired.Store(true)
-		close(held.greeting)
+		close(held.hold)
 		result := waitFor(t, done, "forward after unpair")
 		if result == nil {
 			t.Fatal("missing tool result after unpair")
@@ -194,6 +194,52 @@ func TestRemoteForward(t *testing.T) {
 		requireToolError(t, result, errAccessDenied)
 		if held.mail.Load() != 0 || held.rcpt.Load() != 0 || held.data.Load() != 0 {
 			t.Fatal("revoked bearer issued the SMTP envelope")
+		}
+
+		// A stalled SMTP reply never holds the owner's guard, and an unpair
+		// that completes during it stops the forward before its final dot.
+		stalled := newSMTPPeer(t, "", holdRcpt)
+		var guarded atomic.Bool
+		unpaired.Store(false)
+		cfg := stalled.config
+		cfg.Enabled = false
+		server := httptest.NewUnstartedServer(nil)
+		handler, err := NewHTTP("http://"+server.Listener.Addr().String(), "", false, f.store.adapter, func(scope, token string, send func()) bool {
+			grant, ok := access(token)
+			if !ok || !grant.Scopes.Has(scope) {
+				return false
+			}
+			guarded.Store(true)
+			defer guarded.Store(false)
+			send()
+			return true
+		}, &cfg, nil, 10*time.Second, access, http.NotFoundHandler())
+		requireForwardSetup(t, err)
+		server.Config.Handler = handler
+		server.Start()
+		t.Cleanup(server.Close)
+		session = seenClient(t, server, "forward.test", "2026-07-28")
+		go func() {
+			result, _ := session.CallTool(t.Context(), &mcp.CallToolParams{Name: sendForwardTool, Arguments: args})
+			done <- result
+		}()
+		for deadline := time.Now().Add(2 * time.Second); stalled.rcpt.Load() == 0; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("forward did not reach RCPT")
+			}
+		}
+		if guarded.Load() {
+			t.Fatal("the write guard is held across an SMTP reply")
+		}
+		unpaired.Store(true)
+		close(stalled.hold)
+		result = waitFor(t, done, "forward after unpair during RCPT")
+		if result == nil {
+			t.Fatal("missing tool result after unpair")
+		}
+		requireToolError(t, result, errAccessDenied)
+		if len(stalled.deliveries) != 0 {
+			t.Fatal("revoked bearer completed the message")
 		}
 	})
 
@@ -272,9 +318,10 @@ func TestRemoteForward(t *testing.T) {
 		f := plainForwardFixture(t)
 		p := newSMTPPeer(t, "", "")
 		p.config.DailyLimit = new(3)
-		// The listener's configuration seeds a recipient that stdio's does not.
+		// The listener's configuration seeds recipients that stdio's does not,
+		// one of them unusable. A remote call never reads either.
 		local := p.config
-		p.config.RememberedRecipients = []string{"seed@recipient.test"}
+		p.config.RememberedRecipients = []string{"seed@recipient.test", "not a mailbox"}
 		lost := newSMTPPeer(t, "", "lost final reply")
 		lost.config.StateDir = p.config.StateDir
 		args := f.arguments(false)
@@ -306,22 +353,24 @@ func TestRemoteForward(t *testing.T) {
 
 		// The reservation waits for the state lock only until the request
 		// deadline, and the client still receives a structured refusal.
-		t.Run("lock held", func(t *testing.T) {
-			p := newSMTPPeer(t, "", "")
-			p.config.Enabled, p.config.DailyLimit = false, new(1)
-			dir, err := os.Open(p.config.StateDir)
-			requireForwardSetup(t, err)
-			defer dir.Close()
-			requireForwardSetup(t, unix.Flock(int(dir.Fd()), unix.LOCK_EX))
+		for _, target := range []string{"", "quota.db"} {
+			t.Run("lock held/"+target, func(t *testing.T) {
+				p := newSMTPPeer(t, "", "")
+				p.config.Enabled, p.config.DailyLimit = false, new(1)
+				locked, err := os.Open(filepath.Join(p.config.StateDir, target))
+				requireForwardSetup(t, err)
+				defer locked.Close()
+				requireForwardSetup(t, unix.Flock(int(locked.Fd()), unix.LOCK_EX))
 
-			session := seenClient(t, timedEndpoint(t, f.store.adapter, true, &p.config, nil, authorizeForwardToken, time.Second), "forward.test", "2026-07-28")
-			requireToolError(t, callTool(t, session, sendForwardTool, args), errUnavailable)
-			requireForwardSetup(t, unix.Flock(int(dir.Fd()), unix.LOCK_UN))
-			if p.connections.Load() != 0 {
-				t.Fatal("expired reservation opened SMTP")
-			}
-			requireForwardSetup(t, forwardpolicy.ReserveQuota(t.Context(), p.config, forwardLogin))
-		})
+				session := seenClient(t, timedEndpoint(t, f.store.adapter, true, &p.config, nil, authorizeForwardToken, time.Second), "forward.test", "2026-07-28")
+				requireToolError(t, callTool(t, session, sendForwardTool, args), errUnavailable)
+				requireForwardSetup(t, unix.Flock(int(locked.Fd()), unix.LOCK_UN))
+				if p.connections.Load() != 0 {
+					t.Fatal("expired reservation opened SMTP")
+				}
+				requireForwardSetup(t, forwardpolicy.ReserveQuota(t.Context(), p.config, forwardLogin))
+			})
+		}
 
 		for _, damage := range []string{"damaged", "missing"} {
 			t.Run(damage, func(t *testing.T) {

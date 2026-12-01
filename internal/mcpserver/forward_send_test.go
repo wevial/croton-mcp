@@ -39,7 +39,7 @@ type smtpPeer struct {
 	config                                         bridge.ForwardConfig
 	connections, auth, clearAuth, mail, rcpt, data atomic.Int32
 	deliveries                                     chan smtpDelivery
-	finalReply, greeting                           chan struct{}
+	finalReply, hold                               chan struct{}
 }
 
 type smtpDelivery struct {
@@ -49,6 +49,7 @@ type smtpDelivery struct {
 const (
 	holdFinalReply = "hold final reply"
 	holdGreeting   = "hold greeting"
+	holdRcpt       = "hold rcpt"
 )
 
 func requireForwardSetup(t *testing.T, err error) {
@@ -92,8 +93,8 @@ func newSMTPPeer(t *testing.T, mode, fault string) *smtpPeer {
 	if fault == holdFinalReply {
 		peer.finalReply = make(chan struct{})
 	}
-	if fault == holdGreeting {
-		peer.greeting = make(chan struct{})
+	if fault == holdGreeting || fault == holdRcpt {
+		peer.hold = make(chan struct{})
 	}
 	if fault == "pin" {
 		peer.config.SMTPSPKISHA256 = strings.Repeat("0", 64)
@@ -125,12 +126,16 @@ func (p *smtpPeer) serve(conn net.Conn, policy *tls.Config, mode, fault string) 
 	if secure {
 		conn = tls.Server(conn, policy)
 	}
-	if p.greeting != nil {
+	held := func() bool {
 		select {
-		case <-p.greeting:
+		case <-p.hold:
+			return true
 		case <-time.After(3 * time.Second):
-			return
+			return false
 		}
+	}
+	if fault == holdGreeting && !held() {
+		return
 	}
 	if _, err := io.WriteString(conn, "220 bridge.test ready\r\n"); err != nil {
 		return
@@ -184,6 +189,9 @@ func (p *smtpPeer) serve(conn net.Conn, policy *tls.Config, mode, fault string) 
 		case envelope.from != "" && envelope.to == "" && strings.HasPrefix(line, "RCPT TO:"):
 			envelope.to = line
 			p.rcpt.Add(1)
+			if fault == holdRcpt && !held() {
+				return
+			}
 			if fault == "rcpt refused" {
 				io.WriteString(conn, "550 recipient refused\r\n")
 			} else {

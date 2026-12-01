@@ -39,7 +39,8 @@ func (p *Policy) allow(address string) error {
 
 // The quota and policy share one checksum, transaction and interprocess lock.
 // The first policy operation on a login seeds only its owner-editable fields.
-// A quotaOnly change neither seeds remembered recipients nor stores a policy.
+// A quotaOnly change reads only the effective daily limit: it never reads,
+// seeds or stores remembered recipients, nor stores a policy.
 func withPolicy(cfg bridge.ForwardConfig, login string, deadline time.Time, quotaOnly bool, change func(*Policy, *bolt.Bucket) error) error {
 	if !bridge.ValidForwardMailbox(login) {
 		return ErrUnavailable
@@ -62,20 +63,29 @@ func withPolicy(cfg bridge.ForwardConfig, login string, deadline time.Time, quot
 		key := accountKey(login)
 		record := policies.Get(key[:])
 		policy := Policy{DailyLimit: bridge.DefaultForwardDailyLimit, Version: uint64(tx.ID())}
-		if record == nil {
-			if cfg.DailyLimit != nil {
-				policy.DailyLimit = *cfg.DailyLimit
-			}
+		switch {
+		case record != nil && quotaOnly:
+			// Read only the stored limit; the recipient list stays opaque.
+			var stored struct{ DailyLimit int }
+			err = json.Unmarshal(record, &stored)
+			policy.DailyLimit = stored.DailyLimit
+		case record != nil:
+			err = json.Unmarshal(record, &policy)
+		case cfg.DailyLimit != nil:
+			policy.DailyLimit = *cfg.DailyLimit
+		}
+		if err != nil || policy.DailyLimit < 1 || policy.DailyLimit > bridge.MaxForwardDailyLimit {
+			return ErrUnavailable
+		}
+		if record == nil && !quotaOnly {
 			for _, recipient := range cfg.RememberedRecipients {
 				address, ok := bridge.CanonicalForwardMailbox(recipient)
-				if !ok || (!quotaOnly && policy.allow(address) != nil) {
+				if !ok || policy.allow(address) != nil {
 					return ErrUnavailable
 				}
 			}
-		} else if err := json.Unmarshal(record, &policy); err != nil {
-			return ErrUnavailable
 		}
-		if policy.DailyLimit < 1 || policy.DailyLimit > bridge.MaxForwardDailyLimit || len(policy.RememberedRecipients) > bridge.MaxRememberedRecipients {
+		if len(policy.RememberedRecipients) > bridge.MaxRememberedRecipients {
 			return ErrUnavailable
 		}
 

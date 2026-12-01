@@ -201,11 +201,11 @@ func update(dir string, create bool, deadline time.Time, write func(*bolt.Tx) er
 	flags := os.O_RDWR
 	if create {
 		flags |= os.O_CREATE | os.O_EXCL
-	} else if err := quotaTransaction(path, os.O_RDONLY, checkStructure); err != nil {
+	} else if err := quotaTransaction(path, os.O_RDONLY, deadline, checkStructure); err != nil {
 		return err
 	}
 
-	return quotaTransaction(path, flags, write)
+	return quotaTransaction(path, flags, deadline, write)
 }
 
 func checkStructure(tx *bolt.Tx) error {
@@ -218,7 +218,14 @@ func checkStructure(tx *bolt.Tx) error {
 	return err
 }
 
-func quotaTransaction(path string, flags int, run func(*bolt.Tx) error) (err error) {
+// The database file lock waits only until deadline. bbolt treats a zero
+// timeout as unbounded, so an expired deadline refuses before opening.
+func quotaTransaction(path string, flags int, deadline time.Time, run func(*bolt.Tx) error) (err error) {
+	wait := time.Until(deadline)
+	if wait <= 0 {
+		return ErrUnavailable
+	}
+
 	var file *os.File
 	var db *bolt.DB
 	defer func() {
@@ -237,7 +244,7 @@ func quotaTransaction(path string, flags int, run func(*bolt.Tx) error) (err err
 
 	readOnly := flags == os.O_RDONLY
 	db, err = bolt.Open(path, 0600, &bolt.Options{
-		Timeout:  5 * time.Second,
+		Timeout:  wait,
 		ReadOnly: readOnly,
 		OpenFile: func(path string, _ int, _ os.FileMode) (*os.File, error) {
 			file, err = openFile(path, flags)

@@ -137,22 +137,23 @@ does not deduplicate independently initiated calls, so two identical calls
 send two forwards.
 
 The bearer is checked at tool dispatch, again immediately before the quota
-reservation, and again after SMTP authentication, immediately before
-`MAIL FROM`. Unpairing before the reservation returns `access_denied` and
-spends no slot. Unpairing completed before `MAIL FROM` also returns
-`access_denied` and sends nothing, but the slot stays spent. Once Croton is
-issuing the envelope and message, `unpair` waits until the final dot is sent,
-up to the IMAP command timeout.
+reservation, again immediately before `MAIL FROM` and again immediately
+before the message's final dot. Unpairing before the reservation returns
+`access_denied` and spends no slot. Unpairing completed before `MAIL FROM`
+or the final dot also returns `access_denied`, and Bridge never receives a
+complete message, but the slot stays spent. No check waits for an SMTP reply,
+so a stalled Bridge never delays `unpair` or a terminal approval.
 
 Each call spends one slot of the rolling daily quota that stdio
 `send_forward` uses for the same Bridge login and `forward.stateDir`. It
-never reads, seeds, adds or forgets remembered recipients. For a login
-without stored policy, it uses the listener's `forward.dailyLimit` (default
-10) and stores nothing but the reservation. A full quota returns
+reads only the effective daily limit and never reads, seeds, adds or forgets
+remembered recipients. For a login without stored policy, it uses the
+listener's `forward.dailyLimit` (default 10) and stores nothing but the
+reservation. A full quota returns
 `quota_reached` and missing or damaged quota state returns `unavailable`,
 both before SMTP. The whole call shares the request's IMAP command timeout.
-Waiting for the quota lock ends at that deadline with `unavailable`, and an
-expired call reserves no slot.
+Waiting for the quota directory and database locks ends at that deadline
+with `unavailable`, and an expired call reserves no slot.
 The result's `outcome` is `accepted`, `not_submitted` or `unknown`, as for
 stdio. Croton never resends after `unknown`. For setup, see
 [Forward from a remote connector](INSTALL.md#forward-from-a-remote-connector).
