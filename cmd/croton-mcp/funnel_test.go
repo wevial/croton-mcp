@@ -29,7 +29,8 @@ set -eu
 cd "${0%/*}"
 # Snapshot Croton's own probe result as soon as the publication command starts.
 if [ "$1 ${2-}" = 'funnel --bg' ]; then
-  expected="GET $4/mcp croton.tail.test 401 "'Bearer resource_metadata="https://croton.tail.test/.well-known/oauth-protected-resource/mcp"'
+  base=$(cat base-path)
+  expected="GET $4$base/mcp croton.tail.test 401 Bearer resource_metadata=\"https://croton.tail.test/.well-known/oauth-protected-resource$base/mcp\""
   if [ ! -f probe-response ] || ! IFS= read -r response < probe-response || [ "$response" != "$expected" ]; then
     printf '%s\n' 'publication started before Croton received the expected bearer challenge' >> calls
   fi
@@ -92,8 +93,8 @@ func (f funnelFixture) calls(t *testing.T) []string {
 	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 }
 
-func acceptFunnel(ctx context.Context, host, target string) error {
-	return readFunnelApproval(ctx, strings.NewReader("yes\n"), io.Discard, host, target)
+func acceptFunnel(ctx context.Context, funnel tailscaleFunnel) error {
+	return readFunnelApproval(ctx, strings.NewReader("yes\n"), io.Discard, funnel)
 }
 
 func newFunnelFixture(t *testing.T, config string) funnelFixture {
@@ -118,6 +119,7 @@ func newFunnelFixture(t *testing.T, config string) funnelFixture {
 	f.write(t, "config", before)
 	f.write(t, "before", before)
 	f.write(t, "target", f.target)
+	f.write(t, "base-path", "")
 	f.owned = fmt.Sprintf(`{"TCP":{"8443":{"HTTPS":true},"443":{"HTTPS":true}},
 		"AllowFunnel":{"croton.tail.test:443":true},"Web":{"croton.tail.test:443":{"Handlers":{"/":{"Proxy":%q}}},%s}}`, f.target, otherWeb)
 	f.write(t, "owned", f.owned)
@@ -163,7 +165,7 @@ func TestFunnelServePreflight(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFunnelFixture(t, config)
 			f.write(t, tc.file, tc.data)
-			err := runCLI(t.Context(), f.args, io.Discard, owneroauth.Defaults(), func(context.Context, string, string) error {
+			err := runCLI(t.Context(), f.args, io.Discard, owneroauth.Defaults(), func(context.Context, tailscaleFunnel) error {
 				t.Fatal("preflight reached approval")
 				return errDeclined
 			})
@@ -187,7 +189,7 @@ func TestFunnelServeApproval(t *testing.T) {
 			f := newFunnelFixture(t, config)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			confirm := func(ctx context.Context, host, target string) error {
+			confirm := func(ctx context.Context, funnel tailscaleFunnel) error {
 				var display bytes.Buffer
 				var answer io.Reader = strings.NewReader(tc.answer)
 				if tc.name == "cancel" {
@@ -197,7 +199,7 @@ func TestFunnelServeApproval(t *testing.T) {
 					cancel()
 				}
 
-				err := readFunnelApproval(ctx, answer, &display, host, target)
+				err := readFunnelApproval(ctx, answer, &display, funnel)
 				review, prompt, _ := strings.Cut(display.String(), "Type yes")
 				if prompt == "" {
 					t.Fatal("missing confirmation")
@@ -359,10 +361,10 @@ func TestFunnelServeBind(t *testing.T) {
 			f := newFunnelFixture(t, config)
 			f.args[len(f.args)-1] = bind
 			asked := false
-			err := runCLI(t.Context(), f.args, io.Discard, owneroauth.Defaults(), func(_ context.Context, _, target string) error {
+			err := runCLI(t.Context(), f.args, io.Discard, owneroauth.Defaults(), func(_ context.Context, funnel tailscaleFunnel) error {
 				asked = true
-				if target != "http://"+bind {
-					t.Errorf("approval target %q", target)
+				if funnel.target != "http://"+bind {
+					t.Errorf("approval target %q", funnel.target)
 				}
 				return errDeclined
 			})

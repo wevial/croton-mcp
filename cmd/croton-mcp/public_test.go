@@ -93,16 +93,11 @@ func TestPublicServeProxy(t *testing.T) {
 	args = append(args, "--authorizer", "owner")
 	p := launchHTTP(t, dir, origin, args, transport, nil, "CROTON_TEST_BRIDGE_GATE="+marker)
 	p.checkDiscovery(t)
-	_, body := p.request(t, "GET", "/.well-known/oauth-authorization-server", "", "", 200)
-	var metadata struct{ Issuer string }
-	if json.Unmarshal(body, &metadata) != nil || metadata.Issuer != origin {
-		t.Fatal("incorrect external OAuth issuer")
-	}
 
 	for _, tc := range []struct{ host, origin string }{
 		{address, origin}, {"192.0.2.1", "https://foreign.test"},
 	} {
-		r, err := http.NewRequestWithContext(t.Context(), "GET", origin+owneroauth.ResourceMetadataPath, nil)
+		r, err := http.NewRequestWithContext(t.Context(), "GET", origin+owneroauth.ResourceMetadataPath(""), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -185,7 +180,7 @@ func TestPublicServeUnboundBearer(t *testing.T) {
 		{"local", "http://127.0.0.1:8787", false, http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			handler, err := mcpserver.NewHTTP(tc.origin, tc.public, nil, nil, time.Second, authorize, http.NotFoundHandler())
+			handler, err := mcpserver.NewHTTP(tc.origin, "", tc.public, nil, nil, time.Second, authorize, http.NotFoundHandler())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -226,7 +221,7 @@ func TestPublicServeRateLimits(t *testing.T) {
 		}
 
 		clients := map[string]string{"bearer-one": "one", "rotated-one": "one", "bearer-two": "two"}
-		handler, err := mcpserver.NewHTTP(origin, true, nil, nil, time.Second, func(token string) (string, bool) {
+		handler, err := mcpserver.NewHTTP(origin, "", true, nil, nil, time.Second, func(token string) (string, bool) {
 			if id, ok := clients[token]; ok {
 				return id, true
 			}

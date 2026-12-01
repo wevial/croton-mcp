@@ -46,9 +46,9 @@ type funnelNode struct {
 }
 
 type tailscaleFunnel struct {
-	node              funnelNode
-	cli, target       string
-	before, published string // canonical ServeConfig, including other ports
+	node                  funnelNode
+	cli, target, basePath string
+	before, published     string // canonical ServeConfig, including other ports
 }
 
 // Tailscale returns the same ServeConfig from both status commands. Services
@@ -423,22 +423,26 @@ func (f *tailscaleFunnel) preflight(ctx context.Context) error {
 	return nil
 }
 
-func confirmFunnel(ctx context.Context, host, target string) error {
+func confirmFunnel(ctx context.Context, f tailscaleFunnel) error {
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return errors.New("an owner terminal is required to approve Funnel publication")
 	}
 	defer tty.Close()
 
-	return readFunnelApproval(ctx, tty, tty, host, target)
+	return readFunnelApproval(ctx, tty, tty, f)
 }
 
-func readFunnelApproval(ctx context.Context, r io.Reader, w io.Writer, host, target string) error {
+func readFunnelApproval(ctx context.Context, r io.Reader, w io.Writer, f tailscaleFunnel) error {
+	routes := []string{f.basePath + "/mcp", owneroauth.ResourceMetadataPath(f.basePath), owneroauth.AuthorizationMetadataPath(f.basePath)}
+	for _, path := range []string{"/register", "/authorize", "/token", "/owner/pair", "/owner/signin", "/owner/finish"} {
+		routes = append(routes, f.basePath+path)
+	}
+
 	_, err := fmt.Fprintf(w, "Publish https://%s to the internet? All routes on port 443 will be public.\n"+
-		"Root proxy / -> %s\nCroton routes: /mcp, %s, /.well-known/oauth-authorization-server, "+
-		"/register, /authorize, /token, /owner/pair, /owner/signin, /owner/finish\n"+
+		"Root proxy / -> %s\nCroton routes: %s\n"+
 		"Confirm you have exclusive operator control of port 443 until Croton stops. Type yes to publish: ",
-		host, target, owneroauth.ResourceMetadataPath)
+		f.node.host, f.target, strings.Join(routes, ", "))
 	if err != nil {
 		return errDeclined
 	}
@@ -458,7 +462,7 @@ func readFunnelApproval(ctx context.Context, r io.Reader, w io.Writer, host, tar
 	return ctx.Err()
 }
 
-func approveFunnel(ctx context.Context, address netip.AddrPort, confirm func(context.Context, string, string) error) (*tailscaleFunnel, error) {
+func approveFunnel(ctx context.Context, address netip.AddrPort, basePath string, confirm func(context.Context, tailscaleFunnel) error) (*tailscaleFunnel, error) {
 	if ip := address.Addr(); ip.String() != "127.0.0.1" && ip != netip.IPv6Loopback() {
 		return nil, fmt.Errorf("use a loopback proxy target for Tailscale Funnel. Set --bind=127.0.0.1:%d", address.Port())
 	}
@@ -468,11 +472,11 @@ func approveFunnel(ctx context.Context, address netip.AddrPort, confirm func(con
 		return nil, errors.New("cannot find the Tailscale CLI. Check PATH for Tailscale 1.104.5 or later")
 	}
 
-	approved := tailscaleFunnel{cli: cli, target: "http://" + address.String()}
+	approved := tailscaleFunnel{cli: cli, basePath: basePath, target: "http://" + address.String()}
 	if err := approved.preflight(ctx); err != nil {
 		return nil, err
 	}
-	if err := confirm(ctx, approved.node.host, approved.target); err != nil {
+	if err := confirm(ctx, approved); err != nil {
 		return nil, err
 	}
 
@@ -524,7 +528,7 @@ func (f *tailscaleFunnel) serve(ctx context.Context, listener net.Listener, hand
 		err = errors.Join(err, <-done)
 	}()
 
-	req, err := http.NewRequestWithContext(active, http.MethodGet, f.target+"/mcp", nil)
+	req, err := http.NewRequestWithContext(active, http.MethodGet, f.target+f.basePath+"/mcp", nil)
 	if err != nil {
 		return errStatus
 	}
@@ -540,7 +544,7 @@ func (f *tailscaleFunnel) serve(ctx context.Context, listener net.Listener, hand
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get("WWW-Authenticate") !=
-		`Bearer resource_metadata="https://`+f.node.host+owneroauth.ResourceMetadataPath+`"` {
+		`Bearer resource_metadata="https://`+f.node.host+owneroauth.ResourceMetadataPath(f.basePath)+`"` {
 		return errors.New("protected loopback backend did not return the expected bearer challenge")
 	}
 

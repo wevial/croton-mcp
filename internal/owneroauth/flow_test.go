@@ -20,6 +20,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/modelcontextprotocol/go-sdk/oauthex"
 	bolt "go.etcd.io/bbolt"
 	"golang.org/x/oauth2"
 	"golang.org/x/sys/unix"
@@ -111,6 +113,38 @@ func codeForm(code string, req *authorization) url.Values {
 	}
 }
 
+func TestBasePathSDKDiscovery(t *testing.T) {
+	server := httptest.NewUnstartedServer(nil)
+	defer server.Close()
+
+	settings := Defaults()
+	settings.BasePath = "/croton(v2)"
+	origin := "https://" + server.Listener.Addr().String()
+	a, err := Open(privateDir(t), origin, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	server.Config.Handler = a
+	server.StartTLS()
+
+	wantIssuer := origin + settings.BasePath
+	metadata, err := auth.GetAuthServerMetadata(t.Context(), wantIssuer, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if metadata == nil || metadata.Issuer != wantIssuer || !metadata.AuthorizationResponseIssParameterSupported {
+		t.Fatal("SDK did not discover the configured issuer with RFC 9207 support")
+	}
+
+	resource := wantIssuer + "/mcp"
+	metadataURL := origin + "/.well-known/oauth-protected-resource/croton%28v2%29/mcp"
+	_, err = oauthex.GetProtectedResourceMetadata(t.Context(), metadataURL, resource, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestOwnerOAuthCodeWindow(t *testing.T) {
 	settings := Defaults()
 	now := time.Now()
@@ -145,7 +179,7 @@ func TestOwnerOAuthCodeWindow(t *testing.T) {
 		t.Fatal("retained expired registrations")
 	}
 
-	for _, p := range []string{"/.well-known/oauth-authorization-server", ResourceMetadataPath} {
+	for _, p := range []string{"/.well-known/oauth-authorization-server", ResourceMetadataPath("")} {
 		w := httptest.NewRecorder()
 		a.ServeHTTP(w, httptest.NewRequest("GET", issuer+p, nil))
 		var discovery struct {
@@ -159,7 +193,7 @@ func TestOwnerOAuthCodeWindow(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &discovery); err != nil {
 			t.Fatal(err)
 		}
-		if p == ResourceMetadataPath {
+		if p == ResourceMetadataPath("") {
 			if discovery.Resource != issuer+"/mcp" || len(discovery.Servers) != 1 || discovery.Servers[0] != issuer {
 				t.Fatal("resource metadata")
 			}

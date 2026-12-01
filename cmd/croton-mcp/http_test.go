@@ -132,12 +132,12 @@ func testTLS(t *testing.T, dir string) *tls.Config {
 }
 
 type httpProcess struct {
-	cmd            *exec.Cmd
-	done           chan struct{}
-	err            error
-	stdout, stderr bytes.Buffer
-	dir, origin    string
-	client         *http.Client
+	cmd                   *exec.Cmd
+	done                  chan struct{}
+	err                   error
+	stdout, stderr        bytes.Buffer
+	dir, origin, basePath string
+	client                *http.Client
 }
 
 func startHTTP(t *testing.T, config string, stderr *os.File, env ...string) *httpProcess {
@@ -264,6 +264,76 @@ func (p *httpProcess) request(t *testing.T, method, path, media, body string, st
 	return resp.Header, b
 }
 
+func TestBasePath(t *testing.T) {
+	config := writeServerConfig(t, fixtureBridge(t))
+
+	t.Run("Validate", func(t *testing.T) {
+		executable, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, bad := range []string{
+			"", "/", "/croton/", "/a/../b", "/a/.", "/croton?", "/croton?q=1", "/croton#",
+			"/cr%6fton", "croton", "//host.test/path", "/croton[prod", "/croton]prod",
+		} {
+			cmd := exec.CommandContext(t.Context(), executable, "serve", "--base-path", bad)
+			cmd.Env = append(os.Environ(), runMainEnv+"=1")
+			output, err := cmd.CombinedOutput()
+			var exit *exec.ExitError
+			if !isExitCode(err, 1, &exit) || string(output) != "croton-mcp: invalid arguments\n" {
+				t.Fatalf("base path %q did not exit during argument parsing", bad)
+			}
+		}
+
+		p := startHTTP(t, config, nil)
+		p.checkDiscovery(t)
+		p.stop(t)
+	})
+
+	const base = "/croton"
+	f := newFunnelFixture(t, config)
+	f.write(t, "base-path", base)
+	transport := funnelProbeTransport
+	funnelProbeTransport = recordingFunnelTransport{transport, filepath.Join(f.dir, "probe-response")}
+	defer func() { funnelProbeTransport = transport }()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- runCLI(ctx, append(f.args, "--base-path", base), io.Discard, owneroauth.Defaults(), acceptFunnel)
+	}()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	waitForMarker(t, filepath.Join(f.dir, "readback"))
+	if slices.Contains(f.calls(t), "publication started before Croton received the expected bearer challenge") {
+		t.Fatal("Funnel did not probe the prefixed MCP route before publication")
+	}
+
+	p := setupProxyClient(t, f.target)
+	p.dir, p.basePath = f.state, base
+	t.Run("Discovery", func(t *testing.T) {
+		p.checkDiscovery(t)
+		for _, path := range []string{"/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server",
+			base + "/.well-known/oauth-protected-resource/mcp", base + "/.well-known/oauth-authorization-server"} {
+			p.request(t, "GET", path, "", "", http.StatusNotFound)
+		}
+	})
+
+	t.Run("Flow", func(t *testing.T) {
+		token := p.pair(t)
+		setupFolderRead(t, p, p.origin+base+"/mcp", token, http.StatusOK)
+
+		p.request(t, "GET", "/mcp", "", "", http.StatusNotFound)
+		p.request(t, "GET", "/authorize", "", "", http.StatusNotFound)
+		p.request(t, "POST", "/token", "", "", http.StatusNotFound)
+	})
+}
+
 func TestHTTPTransportDefaultPortOrigin(t *testing.T) {
 	config := writeServerConfig(t, fixtureBridge(t))
 	for _, tc := range []struct{ address, origin string }{
@@ -290,13 +360,32 @@ func TestHTTPTransportDefaultPortOrigin(t *testing.T) {
 func (p *httpProcess) checkDiscovery(t *testing.T) {
 	t.Helper()
 
-	_, body := p.request(t, "GET", owneroauth.ResourceMetadataPath, "", "", http.StatusOK)
+	issuer := p.origin + p.basePath
+	metadataPath := "/.well-known/oauth-protected-resource" + p.basePath + "/mcp"
+	headers, _ := p.request(t, "GET", p.basePath+"/mcp", "", "", http.StatusUnauthorized)
+	if headers.Get("WWW-Authenticate") != `Bearer resource_metadata="`+p.origin+metadataPath+`"` {
+		t.Fatal("incorrect resource metadata URL in bearer challenge")
+	}
+
+	_, body := p.request(t, "GET", metadataPath, "", "", http.StatusOK)
 	var metadata struct {
 		Resource string   `json:"resource"`
 		Issuers  []string `json:"authorization_servers"`
 	}
-	if json.Unmarshal(body, &metadata) != nil || metadata.Resource != p.origin+"/mcp" || !slices.Equal(metadata.Issuers, []string{p.origin}) {
-		t.Fatal("incorrect origin in discovery metadata")
+	if json.Unmarshal(body, &metadata) != nil || metadata.Resource != issuer+"/mcp" || !slices.Equal(metadata.Issuers, []string{issuer}) {
+		t.Fatal("incorrect protected resource metadata")
+	}
+
+	_, body = p.request(t, "GET", "/.well-known/oauth-authorization-server"+p.basePath, "", "", http.StatusOK)
+	var server struct {
+		Issuer    string
+		Authorize string `json:"authorization_endpoint"`
+		Token     string `json:"token_endpoint"`
+		Register  string `json:"registration_endpoint"`
+	}
+	if json.Unmarshal(body, &server) != nil || server.Issuer != issuer || server.Authorize != issuer+"/authorize" ||
+		server.Token != issuer+"/token" || server.Register != issuer+"/register" {
+		t.Fatal("incorrect authorization server endpoints")
 	}
 }
 
@@ -328,7 +417,7 @@ func (p *httpProcess) pair(t *testing.T) string {
 		t.Fatal(err)
 	}
 	link, err := url.Parse(strings.TrimSpace(display.String()))
-	if err != nil || link.Fragment == "" {
+	if err != nil || link.Fragment == "" || link.Scheme+"://"+link.Host != p.origin || link.Path != p.basePath+"/owner/pair" {
 		t.Fatal("missing owner handoff")
 	}
 	const form = "application/x-www-form-urlencoded"
@@ -338,28 +427,30 @@ func (p *httpProcess) pair(t *testing.T) string {
 	if proof == nil {
 		t.Fatal("missing origin-scoped pairing proof")
 	}
-	owner := url.Values{"owner": {string(proof[1])}}
 
-	_, b = p.request(t, "POST", "/register", "application/json", `{"client_name":"Client\u001b\n.test","redirect_uris":["https://client.test/callback?tag=fixture"],"token_endpoint_auth_method":"none"}`, 201)
+	_, b = p.request(t, "POST", p.basePath+"/register", "application/json", `{"client_name":"Client\u001b\n.test","redirect_uris":["https://client.test/callback?tag=fixture"],"token_endpoint_auth_method":"none"}`, 201)
 	var dcr struct {
 		ID string `json:"client_id"`
 	}
 	if json.Unmarshal(b, &dcr) != nil || dcr.ID == "" {
 		t.Fatal("registration response")
 	}
-	const verifier = "verifier.test-000000000000000000000000000000000000000000"
-	params := url.Values{"client_id": {dcr.ID}, "redirect_uri": {"https://client.test/callback?tag=fixture"}, "response_type": {"code"}, "code_challenge_method": {"S256"}, "code_challenge": {oauth2.S256ChallengeFromVerifier(verifier)}, "resource": {p.origin + "/mcp"}}
-	h, b := p.request(t, "GET", "/authorize?"+params.Encode(), "", "", 200)
+	issuer := p.origin + p.basePath
+	params := url.Values{"client_id": {dcr.ID}, "redirect_uri": {"https://client.test/callback?tag=fixture"}, "response_type": {"code"}, "code_challenge_method": {"S256"}, "code_challenge": {oauth2.S256ChallengeFromVerifier(clientVerifier)}, "resource": {issuer + "/mcp"}}
+	h, b := p.request(t, "GET", p.basePath+"/authorize?"+params.Encode(), "", "", 200)
 	cookies := (&http.Response{Header: h}).Cookies()
-	if len(cookies) != 1 || !cookies[0].Secure || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteLaxMode {
+	if len(cookies) != 1 || !cookies[0].Secure || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteLaxMode || cookies[0].Path != p.basePath+"/owner/" {
 		t.Fatal("insecure request cookie")
 	}
-	request := regexp.MustCompile(`name="request" value="([A-Za-z0-9_-]+)"`).FindSubmatch(b)
-	if request == nil {
+	signinURL, signin := setupPostForm(t, issuer+"/authorize", setupDocument(t, b), "")
+	if !regexp.MustCompile(`^[A-Za-z0-9_-]+$`).MatchString(signin.Get("request")) {
 		t.Fatal("missing sign-in form")
 	}
-	signin := url.Values{"owner": {owner.Get("owner")}, "request": {string(request[1])}}
-	_, b = p.request(t, "POST", "/owner/signin", form, signin.Encode(), 200)
+	if signinURL != issuer+"/owner/signin" {
+		t.Fatal("incorrect owner sign-in form action")
+	}
+	signin.Set("owner", string(proof[1]))
+	_, b = p.request(t, "POST", p.basePath+"/owner/signin", form, signin.Encode(), 200)
 	match := regexp.MustCompile(`<strong>([A-Z0-9_-]+)</strong>`).FindSubmatch(b)
 	if match == nil {
 		t.Fatal("missing comparison code")
@@ -373,13 +464,17 @@ func (p *httpProcess) pair(t *testing.T) string {
 			t.Fatal("incomplete terminal review")
 		}
 	}
-	h, _ = p.request(t, "POST", "/owner/finish", form, signin.Encode(), 303)
+	finishURL, finish := setupPostForm(t, signinURL, setupDocument(t, b), "Continue after approval")
+	if finishURL != issuer+"/owner/finish" {
+		t.Fatal("incorrect owner approval form action")
+	}
+	h, _ = p.request(t, "POST", p.basePath+"/owner/finish", form, finish.Encode(), 303)
 	redirect, err := url.Parse(h.Get("Location"))
-	if err != nil || redirect.Host != "client.test" || redirect.Query().Get("iss") != p.origin {
+	if err != nil || redirect.Host != "client.test" || redirect.Query().Get("iss") != issuer {
 		t.Fatal("wrong callback")
 	}
-	exchange := url.Values{"grant_type": {"authorization_code"}, "client_id": {dcr.ID}, "redirect_uri": {params.Get("redirect_uri")}, "resource": {params.Get("resource")}, "code_verifier": {verifier}, "code": {redirect.Query().Get("code")}}
-	_, b = p.request(t, "POST", "/token", form, exchange.Encode(), 200)
+	exchange := url.Values{"grant_type": {"authorization_code"}, "client_id": {dcr.ID}, "redirect_uri": {params.Get("redirect_uri")}, "resource": {params.Get("resource")}, "code_verifier": {clientVerifier}, "code": {redirect.Query().Get("code")}}
+	_, b = p.request(t, "POST", p.basePath+"/token", form, exchange.Encode(), 200)
 	var token struct {
 		Access   string `json:"access_token"`
 		Lifetime int    `json:"expires_in"`

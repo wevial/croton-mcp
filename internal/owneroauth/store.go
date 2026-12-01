@@ -25,7 +25,8 @@ var (
 )
 
 type Settings struct {
-	BehindHTTPSProxy   bool // owner configured an HTTPS origin for the loopback listener
+	BasePath           string // validated serve prefix, empty at the host root
+	BehindHTTPSProxy   bool   // owner configured an HTTPS origin for the loopback listener
 	PairingWindow      time.Duration
 	HandoffLifetime    time.Duration
 	CodeLifetime       time.Duration
@@ -48,11 +49,11 @@ func Defaults() Settings {
 }
 
 type Authority struct {
-	mu       sync.Mutex
-	issuer   string
-	settings Settings
-	db       *bolt.DB
-	window   window
+	mu             sync.Mutex
+	origin, issuer string
+	settings       Settings
+	db             *bolt.DB
+	window         window
 }
 
 func DefaultDir() (string, error) {
@@ -74,7 +75,7 @@ func DefaultDir() (string, error) {
 	return "", errState
 }
 
-func Open(dir, issuer string, settings Settings) (*Authority, error) {
+func Open(dir, origin string, settings Settings) (*Authority, error) {
 	if value, ok := os.LookupEnv("CROTON_REFRESH_IDLE_TIMEOUT"); ok {
 		idle, err := time.ParseDuration(value)
 		if err != nil {
@@ -104,7 +105,7 @@ func Open(dir, issuer string, settings Settings) (*Authority, error) {
 		db.Close()
 		return nil, errState
 	}
-	return &Authority{issuer: issuer, settings: settings, db: db}, nil
+	return &Authority{origin: origin, issuer: origin + settings.BasePath, settings: settings, db: db}, nil
 }
 
 func openStore(dir string, create bool) (*bolt.DB, error) {
