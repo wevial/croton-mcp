@@ -254,13 +254,18 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 		case signinPath:
 			owner := form.Get("owner")
 			id := form.Get("request")
-			details, err := a.signin(owner, cookie(r, requestCookiePrefix+id), id)
+			browser := cookie(r, requestCookiePrefix+id)
+			details, err := a.signin(owner, browser, id)
+			data := pageData{review: details, FormOwner: owner}
+			if err != nil {
+				data.review, data.FormOwner, err = a.signinUnattended(browser, id)
+				data.TailnetOnly = true
+			}
 			if err != nil {
 				return err
 			}
 
-			data := pageData{review: details, FormOwner: owner}
-			if origin := a.settings.Tailnet.Origin; origin != "" && details.Scopes == ScopeRead {
+			if origin := a.settings.Tailnet.Origin; origin != "" && data.Scopes == ScopeRead {
 				data.TailnetApprove = origin + base + "/owner/approve"
 			}
 			renderPage(w, http.StatusOK, approvePage, data)

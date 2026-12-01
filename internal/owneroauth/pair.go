@@ -46,6 +46,16 @@ func (c registration) grantTypes() oauth2.Arguments {
 type authorization struct {
 	grant
 	state, requestID, browser, comparison string
+	owner                                 string // finish proof for an unattended request
+}
+
+// unattended is a registration made without a terminal window while tailnet
+// approval is configured. It stays in memory until the owner approves it on
+// the private listener, and it never takes a terminal window slot.
+type unattended struct {
+	registration
+	expires time.Time
+	request *authorization
 }
 
 type window struct {
@@ -103,6 +113,16 @@ func (a *Authority) start() (string, error) {
 	return a.issuer + "/owner/pair#" + a.window.handoff, nil
 }
 
+// Caller holds mu. Expired entries free their slots without displacing live ones.
+func (a *Authority) pruneUnattended() {
+	now := a.settings.Now()
+	for id, u := range a.unattended {
+		if !now.Before(u.expires) {
+			delete(a.unattended, id)
+		}
+	}
+}
+
 // Caller holds mu for the entire transition, including any grant transaction.
 func (a *Authority) openWindow() bool {
 	if !a.settings.Now().Before(a.window.expires) {
@@ -147,7 +167,12 @@ func (a *Authority) register(c registration) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	if !a.openWindow() || len(a.window.clients) >= a.settings.PendingLimit {
+	terminal := a.openWindow()
+	a.pruneUnattended()
+	if terminal && len(a.window.clients) >= a.settings.PendingLimit {
+		return "", errDenied
+	}
+	if !terminal && (a.settings.Tailnet.Origin == "" || len(a.unattended) >= a.settings.PendingLimit) {
 		return "", errDenied
 	}
 	if len(c.Redirects) == 0 || len(c.Redirects) > 8 || len(c.Name) > maxClientNameBytes || (c.Auth != "" && c.Auth != "none") || (c.Application != "" && c.Application != "native" && c.Application != "web") {
@@ -167,7 +192,11 @@ func (a *Authority) register(c registration) (string, error) {
 	}
 
 	id := secret()
-	a.window.clients[id] = c
+	if terminal {
+		a.window.clients[id] = c
+	} else {
+		a.unattended[id] = &unattended{registration: c, expires: a.settings.Now().Add(a.settings.PairingWindow)}
+	}
 	return id, nil
 }
 
@@ -200,12 +229,16 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	if !a.openWindow() {
-		return nil, errDenied
-	}
+	a.openWindow()
+	a.pruneUnattended()
 	clientID, raw := q.Get("client_id"), q.Get("redirect_uri")
 	client, ok := a.window.clients[clientID]
-	if !ok || a.window.requests[clientID] != nil {
+	u := a.unattended[clientID]
+	switch {
+	case ok && a.window.requests[clientID] == nil:
+	case u != nil && u.request == nil:
+		client = u.registration
+	default:
 		return nil, errDenied
 	}
 
@@ -225,6 +258,10 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 			return nil, err
 		}
 	}
+	// Only a read grant can be approved from the tailnet.
+	if u != nil && !slices.Equal(scopes, oauth2.Arguments{ScopeRead}) {
+		return nil, errDenied
+	}
 
 	request := &authorization{
 		grant: grant{
@@ -236,7 +273,12 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 		browser:    secret(),
 		comparison: strings.ToUpper(secret()[:10]),
 	}
-	a.window.requests[clientID] = request
+	if u != nil {
+		request.owner = secret()
+		u.request = request
+	} else {
+		a.window.requests[clientID] = request
+	}
 	return request, nil
 }
 
@@ -256,6 +298,21 @@ func (a *Authority) signin(owner, browser, id string) (review, error) {
 	return review{}, errDenied
 }
 
+// signinUnattended shows the comparison code only to the browser that started
+// the request, and returns the proof its finish form carries.
+func (a *Authority) signinUnattended(browser, id string) (review, string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.pruneUnattended()
+	for _, u := range a.unattended {
+		if r := u.request; r != nil && matches(r.requestID, id) && matches(r.browser, browser) {
+			return r.details(u.Name), r.owner, nil
+		}
+	}
+	return review{}, "", errDenied
+}
+
 type review struct {
 	RequestID, Name, Client, Redirect, Resource, Challenge, Code, Scopes string
 }
@@ -271,9 +328,12 @@ func (a *Authority) inspect() (review, error) {
 }
 
 func (w *window) details() review {
-	r := w.review
+	return w.review.details(w.clients[w.review.Client].Name)
+}
+
+func (r *authorization) details(name string) review {
 	return review{
-		RequestID: r.requestID, Name: w.clients[r.Client].Name, Client: r.Client,
+		RequestID: r.requestID, Name: name, Client: r.Client,
 		Redirect: r.Redirect, Resource: r.Resource, Challenge: r.Challenge, Code: r.comparison, Scopes: strings.Join(r.Scopes, " "),
 	}
 }
@@ -282,18 +342,29 @@ func (a *Authority) approve(id, comparison string, tailnet bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	if !a.openWindow() || a.window.review == nil || !matches(a.window.review.requestID, id) || !matches(a.window.review.comparison, comparison) {
+	var r *authorization
+	var name, owner, unattendedID string
+	if a.openWindow() && a.window.review != nil && matches(a.window.review.requestID, id) {
+		r, name, owner = a.window.review, a.window.clients[a.window.review.Client].Name, a.window.owner
+	} else if tailnet {
+		a.pruneUnattended()
+		for clientID, u := range a.unattended {
+			if u.request != nil && matches(u.request.requestID, id) {
+				r, name, owner, unattendedID = u.request, u.Name, u.request.owner, clientID
+			}
+		}
+	}
+	if r == nil || !matches(r.comparison, comparison) {
 		return errDenied
 	}
-	if tailnet && !slices.Equal(a.window.review.Scopes, oauth2.Arguments{ScopeRead}) {
+	if tailnet && !slices.Equal(r.Scopes, oauth2.Arguments{ScopeRead}) {
 		return errDenied
 	}
 
-	r := a.window.review
 	now := a.settings.Now()
 	d := delivery{
 		grant: r.grant, State: r.state,
-		OwnerHash: digest(a.window.owner), BrowserHash: digest(r.browser),
+		OwnerHash: digest(owner), BrowserHash: digest(r.browser),
 	}
 	d.Expires = now.Add(a.settings.CodeLifetime)
 
@@ -301,22 +372,33 @@ func (a *Authority) approve(id, comparison string, tailnet bool) error {
 		if err := prune(tx, now); err != nil {
 			return err
 		}
+		// One receipt at a time: never replace one that is still collectable.
+		if tx.Bucket([]byte("deliveries")).Get(digest(a.issuer)) != nil {
+			return errDenied
+		}
 
 		clients, err := tx.CreateBucketIfNotExists([]byte("clients"))
 		if err != nil {
 			return err
 		}
-		if err := clients.Put([]byte(r.Client), []byte(a.window.clients[r.Client].Name)); err != nil {
+		if err := clients.Put([]byte(r.Client), []byte(name)); err != nil {
 			return err
 		}
 
 		return put(tx, "deliveries", a.issuer, d)
 	})
+	if errors.Is(err, errDenied) {
+		return errDenied
+	}
 	if err != nil {
 		return errState
 	}
 
-	a.window = window{}
+	if unattendedID != "" {
+		delete(a.unattended, unattendedID)
+	} else {
+		a.window = window{}
+	}
 	return nil
 }
 
