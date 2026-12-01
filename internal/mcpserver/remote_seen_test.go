@@ -347,18 +347,20 @@ func TestRemoteSeen(t *testing.T) {
 func TestLocalWriteScopes(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
+		writes bool
 		scopes bridge.WriteScopes
 		want   []string
 	}{
-		{"empty", bridge.WriteScopes{}, nil},
-		{"mail.seen", bridge.WriteScopes{"mail.seen"}, seenTools},
-		{"mail.move", bridge.WriteScopes{"mail.move"}, []string{"move_mail"}},
-		{"mail.archive", bridge.WriteScopes{"mail.archive"}, []string{"archive_mail"}},
-		{"mail.trash", bridge.WriteScopes{"mail.trash"}, []string{"trash_mail"}},
-		{"mail.forward", bridge.WriteScopes{"mail.forward"}, []string{sendForwardTool}},
+		{"empty", true, bridge.WriteScopes{}, nil},
+		{"off with every scope", false, bridge.WriteScopes{"mail.seen", "mail.move", "mail.archive", "mail.trash", "mail.forward"}, nil},
+		{"mail.seen", true, bridge.WriteScopes{"mail.seen"}, seenTools},
+		{"mail.move", true, bridge.WriteScopes{"mail.move"}, []string{"move_mail"}},
+		{"mail.archive", true, bridge.WriteScopes{"mail.archive"}, []string{"archive_mail"}},
+		{"mail.trash", true, bridge.WriteScopes{"mail.trash"}, []string{"trash_mail"}},
+		{"mail.forward", true, bridge.WriteScopes{"mail.forward"}, []string{sendForwardTool}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server, peer, session := startStdioWrites(t, true, &tc.scopes)
+			server, peer, session := startStdioWrites(t, tc.writes, &tc.scopes)
 			requireCatalog(t, session, slices.Concat(stdioReads, tc.want)...)
 			requireUnknownWriters(t, session, slices.DeleteFunc(slices.Clone(mailWriteTools), func(name string) bool { return slices.Contains(tc.want, name) })...)
 			if len(server.Commands()) != 0 || peer.connections.Load() != 0 {
