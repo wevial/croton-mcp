@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
+	"github.com/wevial/croton-mcp/bridge"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -170,6 +172,11 @@ func Admin(ctx context.Context, dir, command, id string, tty io.Writer) error {
 		return err
 	}
 	defer conn.Close()
+
+	// The owner revokes only after any Seen submission, which a Bridge command timeout bounds.
+	if command == "unpair" && conn.SetDeadline(time.Now().Add(bridge.MaxOperationTimeout+2*time.Second)) != nil {
+		return errState
+	}
 
 	// One bounded JSON line per client, followed by the final status.
 	rows := bufio.NewScanner(conn)

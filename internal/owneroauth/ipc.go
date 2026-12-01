@@ -111,6 +111,11 @@ func (a *Authority) handleOwner(conn *net.UnixConn) {
 		a.mu.Unlock()
 		out.OK = err == nil
 		out.UnknownClient = errors.Is(err, errUnknownClient)
+
+		// The lock can wait for a Seen submission, so the reply gets its own deadline.
+		if conn.SetDeadline(time.Now().Add(time.Second)) != nil {
+			return
+		}
 	case command == "approve":
 		id, code, _ := strings.Cut(arg, " ")
 		out.OK = a.approve(id, code) == nil

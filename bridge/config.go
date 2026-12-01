@@ -15,8 +15,10 @@ const (
 	defaultPort           = 1143
 	defaultConnectTimeout = 5 * time.Second
 	defaultCommandTimeout = 5 * time.Second
-	maxOperationTimeout   = time.Minute
 )
+
+// MaxOperationTimeout caps every configured connect and command timeout.
+const MaxOperationTimeout = time.Minute
 
 // Config is the untrusted, in-memory connection configuration supplied to bridge.
 // CredentialCommand is an exception: it is an operator-controlled privileged
@@ -194,7 +196,7 @@ func timeoutMilliseconds(value int, fallback time.Duration) (int, error) {
 	if value == 0 {
 		return int(fallback / time.Millisecond), nil
 	}
-	if value < 0 || value > int(maxOperationTimeout/time.Millisecond) {
+	if value < 0 || value > int(MaxOperationTimeout/time.Millisecond) {
 		return 0, errorCode(CodeInvalidConfig)
 	}
 	return value, nil

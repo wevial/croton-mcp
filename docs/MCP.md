@@ -85,7 +85,9 @@ The client owns tool approval, including **Always allow**. Each Seen call
 takes the exact mailbox, UIDVALIDITY and UIDs described under **Triage writes**.
 The server checks the bearer at tool dispatch and again after confirming each
 UID is present, immediately before issuing its STORE. Unpairing blocks new
-calls and any STORE still waiting for its UID presence check. A denial on the
+calls and any STORE still waiting for its UID presence check. A STORE already
+being issued finishes first, so `unpair` can wait up to the IMAP command
+timeout before it revokes and replies. A denial on the
 first UID returns `access_denied`. A later denial preserves earlier outcomes
 and marks the remaining UIDs `not_attempted`.
 A competing write from any paired client receives `busy` while one write is

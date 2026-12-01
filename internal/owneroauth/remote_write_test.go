@@ -5,11 +5,9 @@ package owneroauth
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
-	"net"
+	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -190,33 +188,22 @@ func testUnpairDuringDispatch(t *testing.T) {
 	}
 	defer stop()
 
-	var conn net.Conn
+	unpaired := make(chan error, 1)
 	admitted := a.DispatchSeen(token, func() {
-		// The bearer has passed its final check. Hold submission here while
-		// the owner requests unpair on the live socket.
-		conn, err = sendOwnerRequest(t.Context(), dir, "unpair "+client)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { conn.Close() })
-
-		if err := conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
-			t.Fatal(err)
-		}
-		var first [1]byte
-		if n, err := conn.Read(first[:]); n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
+		// The bearer has passed its final check. Hold submission past the
+		// owner and terminal reply deadlines while unpair waits on the socket.
+		go func() { unpaired <- Admin(t.Context(), dir, "unpair", client, io.Discard) }()
+		select {
+		case err := <-unpaired:
 			t.Fatal("unpair did not wait for Seen submission", err)
+		case <-time.After(2500 * time.Millisecond):
 		}
 	})
 	if !admitted {
 		t.Fatal("valid Seen dispatch refused")
 	}
 
-	if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	var out reply
-	if err := json.NewDecoder(conn).Decode(&out); err != nil || !out.OK {
+	if err := <-unpaired; err != nil {
 		t.Fatal("unpair did not succeed after Seen submission", err)
 	}
 
