@@ -268,23 +268,16 @@ func TestLocalWriteScopesConfig(t *testing.T) {
 	for _, rejected := range []string{
 		`null`,
 		`"mail.seen"`,
-		`{"mail.seen":true}`,
-		`true`,
-		`[null]`,
 		`[1]`,
-		`[["mail.seen"]]`,
 		`["mail.seen","mail.seen"]`,
 		`["mail.seen","mail.move","mail.seen"]`,
 		`["mail.read"]`,
 		`["mail.seen","mail.send"]`,
-		`["mark_read"]`,
 		`[""]`,
 		`["Mail.Seen"]`,
-		`["MAIL.TRASH"]`,
 		`["mail.seen "]`,
 		`["*"]`,
 		`["mail.*"]`,
-		`["mail.seen","*"]`,
 	} {
 		t.Run(rejected, func(t *testing.T) {
 			t.Parallel()

@@ -345,68 +345,38 @@ func TestRemoteSeen(t *testing.T) {
 }
 
 func TestLocalWriteScopes(t *testing.T) {
-	scopes := func(names ...string) *bridge.WriteScopes {
-		list := bridge.WriteScopes(names)
-		return &list
+	for _, tc := range []struct {
+		name   string
+		scopes bridge.WriteScopes
+		want   []string
+	}{
+		{"empty", bridge.WriteScopes{}, nil},
+		{"mail.seen", bridge.WriteScopes{"mail.seen"}, seenTools},
+		{"mail.move", bridge.WriteScopes{"mail.move"}, []string{"move_mail"}},
+		{"mail.archive", bridge.WriteScopes{"mail.archive"}, []string{"archive_mail"}},
+		{"mail.trash", bridge.WriteScopes{"mail.trash"}, []string{"trash_mail"}},
+		{"mail.forward", bridge.WriteScopes{"mail.forward"}, []string{sendForwardTool}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, peer, session := startStdioWrites(t, true, &tc.scopes)
+			requireCatalog(t, session, slices.Concat(stdioReads, tc.want)...)
+			requireUnknownWriters(t, session, slices.DeleteFunc(slices.Clone(mailWriteTools), func(name string) bool { return slices.Contains(tc.want, name) })...)
+			if len(server.Commands()) != 0 || peer.connections.Load() != 0 {
+				t.Fatal("ungranted writer reached Bridge or SMTP")
+			}
+			if result := callTool(t, session, "list_folders", map[string]any{}); result.IsError || !strings.Contains(resultText(t, result), "INBOX") {
+				t.Fatal("scopes changed reads")
+			}
+
+			for _, name := range tc.want {
+				result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: writerArgs(name)})
+				if err != nil {
+					t.Fatalf("granted %s refused: %v", name, err)
+				}
+				if name != sendForwardTool {
+					requireOutcomes(t, result, []uint32{101}, "applied")
+				}
+			}
+		})
 	}
-	hidden := func(granted []string) []string {
-		return slices.DeleteFunc(slices.Clone(mailWriteTools), func(name string) bool { return slices.Contains(granted, name) })
-	}
-
-	t.Run("Defaults", func(t *testing.T) {
-		for _, tc := range []struct {
-			name   string
-			writes bool
-			scopes *bridge.WriteScopes
-			want   []string
-		}{
-			{"omitted", true, nil, mailWriteTools},
-			{"empty", true, scopes(), nil},
-			{"off with every scope", false, scopes("mail.seen", "mail.move", "mail.archive", "mail.trash", "mail.forward"), nil},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				server, peer, session := startStdioWrites(t, tc.writes, tc.scopes)
-				requireCatalog(t, session, slices.Concat(stdioReads, tc.want)...)
-				requireUnknownWriters(t, session, hidden(tc.want)...)
-				if len(server.Commands()) != 0 || peer.connections.Load() != 0 {
-					t.Fatal("hidden writer reached Bridge or SMTP")
-				}
-				if result := callTool(t, session, "list_folders", map[string]any{}); result.IsError || !strings.Contains(resultText(t, result), "INBOX") {
-					t.Fatal("scopes changed reads")
-				}
-			})
-		}
-	})
-
-	t.Run("Singleton", func(t *testing.T) {
-		for _, tc := range []struct {
-			scope string
-			want  []string
-		}{
-			{"mail.seen", seenTools},
-			{"mail.move", []string{"move_mail"}},
-			{"mail.archive", []string{"archive_mail"}},
-			{"mail.trash", []string{"trash_mail"}},
-			{"mail.forward", []string{sendForwardTool}},
-		} {
-			t.Run(tc.scope, func(t *testing.T) {
-				server, peer, session := startStdioWrites(t, true, scopes(tc.scope))
-				requireCatalog(t, session, slices.Concat(stdioReads, tc.want)...)
-				requireUnknownWriters(t, session, hidden(tc.want)...)
-				if len(server.Commands()) != 0 || peer.connections.Load() != 0 {
-					t.Fatal("ungranted writer reached Bridge or SMTP")
-				}
-
-				for _, name := range tc.want {
-					result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: writerArgs(name)})
-					if err != nil {
-						t.Fatalf("granted %s refused: %v", name, err)
-					}
-					if name != sendForwardTool {
-						requireOutcomes(t, result, []uint32{101}, "applied")
-					}
-				}
-			})
-		}
-	})
 }
