@@ -61,8 +61,7 @@ var localWriteScopes = map[string]string{
 // localWrite reports whether the launched configuration grants a stdio writer.
 // It is policy for that configuration, not proof of the calling app.
 func (options Options) localWrite(tool string) bool {
-	scope, ok := localWriteScopes[tool]
-	return ok && options.Writes && options.WriteScopes.Grants(scope)
+	return options.Writes && options.WriteScopes.Grants(localWriteScopes[tool])
 }
 
 // Server is Croton's configured SDK server.
