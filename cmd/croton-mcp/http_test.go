@@ -278,7 +278,7 @@ func TestBasePath(t *testing.T) {
 			cmd.Env = append(os.Environ(), runMainEnv+"=1")
 			output, err := cmd.CombinedOutput()
 			var exit *exec.ExitError
-			if !errors.As(err, &exit) || exit.ExitCode() != 1 || string(output) != "croton-mcp: invalid arguments\n" {
+			if !isExitCode(err, 1, &exit) || string(output) != "croton-mcp: invalid arguments\n" {
 				t.Fatalf("base path %q did not exit during argument parsing", bad)
 			}
 		}
@@ -434,8 +434,8 @@ func (p *httpProcess) pair(t *testing.T) string {
 	if json.Unmarshal(b, &dcr) != nil || dcr.ID == "" {
 		t.Fatal("registration response")
 	}
-	const verifier = "verifier.test-000000000000000000000000000000000000000000"
-	params := url.Values{"client_id": {dcr.ID}, "redirect_uri": {"https://client.test/callback?tag=fixture"}, "response_type": {"code"}, "code_challenge_method": {"S256"}, "code_challenge": {oauth2.S256ChallengeFromVerifier(verifier)}, "resource": {p.origin + p.basePath + "/mcp"}}
+	issuer := p.origin + p.basePath
+	params := url.Values{"client_id": {dcr.ID}, "redirect_uri": {"https://client.test/callback?tag=fixture"}, "response_type": {"code"}, "code_challenge_method": {"S256"}, "code_challenge": {oauth2.S256ChallengeFromVerifier(clientVerifier)}, "resource": {issuer + "/mcp"}}
 	h, b := p.request(t, "GET", p.basePath+"/authorize?"+params.Encode(), "", "", 200)
 	cookies := (&http.Response{Header: h}).Cookies()
 	if len(cookies) != 1 || !cookies[0].Secure || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteLaxMode || cookies[0].Path != p.basePath+"/owner/" {
@@ -446,8 +446,8 @@ func (p *httpProcess) pair(t *testing.T) string {
 		t.Fatal("missing sign-in form")
 	}
 	signin := url.Values{"owner": {owner.Get("owner")}, "request": {string(request[1])}}
-	signinURL, _ := setupPostForm(t, p.origin+p.basePath+"/authorize", setupDocument(t, b), "")
-	if signinURL != p.origin+p.basePath+"/owner/signin" {
+	signinURL, _ := setupPostForm(t, issuer+"/authorize", setupDocument(t, b), "")
+	if signinURL != issuer+"/owner/signin" {
 		t.Fatal("incorrect owner sign-in form action")
 	}
 	_, b = p.request(t, "POST", p.basePath+"/owner/signin", form, signin.Encode(), 200)
@@ -465,15 +465,15 @@ func (p *httpProcess) pair(t *testing.T) string {
 		}
 	}
 	finishURL, _ := setupPostForm(t, signinURL, setupDocument(t, b), "Continue after approval")
-	if finishURL != p.origin+p.basePath+"/owner/finish" {
+	if finishURL != issuer+"/owner/finish" {
 		t.Fatal("incorrect owner approval form action")
 	}
 	h, _ = p.request(t, "POST", p.basePath+"/owner/finish", form, signin.Encode(), 303)
 	redirect, err := url.Parse(h.Get("Location"))
-	if err != nil || redirect.Host != "client.test" || redirect.Query().Get("iss") != p.origin+p.basePath {
+	if err != nil || redirect.Host != "client.test" || redirect.Query().Get("iss") != issuer {
 		t.Fatal("wrong callback")
 	}
-	exchange := url.Values{"grant_type": {"authorization_code"}, "client_id": {dcr.ID}, "redirect_uri": {params.Get("redirect_uri")}, "resource": {params.Get("resource")}, "code_verifier": {verifier}, "code": {redirect.Query().Get("code")}}
+	exchange := url.Values{"grant_type": {"authorization_code"}, "client_id": {dcr.ID}, "redirect_uri": {params.Get("redirect_uri")}, "resource": {params.Get("resource")}, "code_verifier": {clientVerifier}, "code": {redirect.Query().Get("code")}}
 	_, b = p.request(t, "POST", p.basePath+"/token", form, exchange.Encode(), 200)
 	var token struct {
 		Access   string `json:"access_token"`

@@ -150,9 +150,7 @@ and under your exclusive control until Croton stops. Use your synthetic paths.
 Check the displayed node hostname and loopback target (default
 `http://127.0.0.1:8787`). Type `yes` only if you approve publishing **every
 path on that host's port 443**. Leave Croton running. Append `/mcp` to the
-displayed HTTPS origin, e.g. `https://croton.tail.test/mcp`. For a named
-connector URL, add `--base-path /croton` to the serve command and use
-`https://croton.tail.test/croton/mcp`. Funnel still proxies the host root.
+displayed HTTPS origin, e.g. `https://croton.tail.test/mcp`.
 
 For an owner-managed HTTPS proxy, start Croton with the synthetic
 configuration and the state directory used by the owner commands below.
@@ -163,11 +161,12 @@ configuration and the state directory used by the owner commands below.
   --state-dir "$HOME/.local/state/croton-synthetic"
 ```
 
-Replace `https://mail.example.test` with your approved origin and configure
-the proxy to forward all paths to Croton before pairing. For
-`https://mail.example.test/croton/mcp`, add `--base-path /croton` to the
-same command. Forward paths intact, including discovery under `/.well-known/`.
+Replace `https://mail.example.test` with your approved origin. Before pairing,
+forward all paths intact, including discovery under `/.well-known/`.
 [Owner-managed HTTPS proxy configuration](MCP.md#owner-managed-https-proxy)
+
+With either proxy, add `--base-path /croton` to serve MCP at `/croton/mcp`
+on the published origin. Funnel still proxies the host root.
 
 **Pair the browser and sign in.**
 

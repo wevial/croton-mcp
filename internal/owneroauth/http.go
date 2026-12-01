@@ -177,11 +177,14 @@ func (a *Authority) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 	base := a.settings.BasePath
+	pairPath := base + "/owner/pair"
+	signinPath := base + "/owner/signin"
+	finishPath := base + "/owner/finish"
 	path := r.URL.EscapedPath()
+
 	switch r.Method + " " + path {
 	case "GET " + ResourceMetadataPath(base):
 		writeJSON(w, 200, map[string]any{"resource": a.issuer + "/mcp", "authorization_servers": []string{a.issuer}, "bearer_methods_supported": []string{"header"}})
-		return nil
 	case "GET " + AuthorizationMetadataPath(base):
 		writeJSON(w, http.StatusOK, oauth2.OAuth2AuthorizationServerMetadata{
 			Issuer:                            a.issuer,
@@ -196,17 +199,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 				AuthorizationResponseISSParameterSupported: true,
 			},
 		})
-		return nil
-	}
-
-	route, ok := strings.CutPrefix(path, base)
-	if !ok {
-		w.WriteHeader(http.StatusNotFound)
-		return nil
-	}
-
-	switch r.Method + " " + route {
-	case "POST /register":
+	case "POST " + base + "/register":
 		c, err := readRegistration(w, r)
 		if err != nil {
 			return err
@@ -222,7 +215,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 			"token_endpoint_auth_method": "none",
 			"grant_types":                c.grantTypes(), "response_types": []string{"code"},
 		})
-	case "GET /authorize":
+	case "GET " + base + "/authorize":
 		q, err := parseValues(r.URL.RawQuery)
 		if err != nil {
 			return err
@@ -237,7 +230,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 		fmt.Fprintf(w, `<!doctype html><title>Sign in to Croton</title>
 <form method="post" action="owner/signin"><input type="hidden" name="request" value="%s"><input type="hidden" name="owner"></form>
 <script nonce="%s">const form=document.forms[0];form.elements.owner.value=localStorage.getItem("croton-owner") || "";form.submit()</script>`, req.requestID, nonce)
-	case "GET /owner/pair":
+	case "GET " + pairPath:
 		a.mu.Lock()
 		open := a.openWindow() && a.window.handoff != "" && a.settings.Now().Before(a.window.handoffExpires)
 		a.mu.Unlock()
@@ -247,7 +240,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 
 		nonce := browserPage(w)
 		fmt.Fprintf(w, `<!doctype html><title>Pair Croton</title><form method="post"><input name="handoff" type="hidden"><button>Pair this browser</button></form><script nonce="%s">document.forms[0].handoff.value=location.hash.slice(1);history.replaceState(null,"",location.pathname)</script>`, nonce)
-	case "POST /owner/pair", "POST /owner/signin", "POST /owner/finish":
+	case "POST " + pairPath, "POST " + signinPath, "POST " + finishPath:
 		if r.Header.Get("Origin") != a.origin {
 			return errDenied
 		}
@@ -255,8 +248,8 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		switch route {
-		case "/owner/pair":
+		switch path {
+		case pairPath:
 			owner, err := a.claim(form.Get("handoff"))
 			if err != nil {
 				return err
@@ -266,7 +259,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 			fmt.Fprintf(w, `<!doctype html><title>Browser paired</title><body data-owner="%s">
 <p>Start authorization in your MCP client using this browser.</p>
 <script nonce="%s">localStorage.setItem("croton-owner", document.body.dataset.owner)</script>`, owner, nonce)
-		case "/owner/signin":
+		case signinPath:
 			owner := form.Get("owner")
 			id := form.Get("request")
 			details, err := a.signin(owner, cookie(r, requestCookiePrefix+id), id)
@@ -279,7 +272,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 				review
 				Owner string
 			}{details, owner})
-		case "/owner/finish":
+		case finishPath:
 			location, err := a.finish(form.Get("owner"), cookie(r, requestCookiePrefix+form.Get("request")))
 			if err != nil {
 				return err
@@ -288,7 +281,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 			w.Header().Set("Location", location)
 			w.WriteHeader(http.StatusSeeOther)
 		}
-	case "POST /token":
+	case "POST " + base + "/token":
 		if r.TLS == nil && !a.settings.BehindHTTPSProxy && strings.HasPrefix(a.issuer, "https://") {
 			return errDenied
 		}
