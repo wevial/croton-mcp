@@ -21,5 +21,5 @@ stdio or remotely over OAuth. Reads and writes are on; the owner chooses which w
 
 ## Workflow
 
-- Run `gofmt -l`, `go vet ./...`, `staticcheck ./...` and `go test -race ./...` before submitting.
+- Run `gofmt -l .`, `go vet ./...`, `staticcheck ./...` and `go test -race ./...` before submitting.
 - Follow Conventional Commits and `.github/PULL_REQUEST_TEMPLATE.md`.
