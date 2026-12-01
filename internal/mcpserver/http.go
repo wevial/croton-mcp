@@ -138,8 +138,7 @@ func NewHTTP(origin, basePath string, public bool, mail Mail, seen SeenWriter, a
 	}), nil
 }
 
-// scopedTools checks the current bearer at tool dispatch on every protocol
-// version. All paired clients of this account compete for one write slot.
+// All paired clients of this account share one write slot.
 func scopedTools(seen SeenWriter, authorize func(string) (owneroauth.BearerAccess, bool), audit *Auditor) mcp.Middleware {
 	writeSlot := make(chan struct{}, 1)
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
@@ -148,8 +147,7 @@ func scopedTools(seen SeenWriter, authorize func(string) (owneroauth.BearerAcces
 				return next(ctx, method, req)
 			}
 
-			// The bearer may have expired, rotated or been unpaired since HTTP
-			// admission (including while the request body was being read).
+			// The bearer can expire, rotate or be revoked while HTTP reads the body.
 			dispatch, ok := ctx.Value(httpContextKey{}).(httpDispatch)
 			if !ok {
 				return nil, errServerUnavailable

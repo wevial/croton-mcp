@@ -128,8 +128,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	a = reopenTest(t, a, dir, settings)
 	checkReadOnlyRefresh()
 
-	// A code from a default grant cannot be upgraded at exchange, even
-	// when the new scope is supported by the server.
+	// Even with Seen enabled, exchanging a default grant cannot add it.
 	readCode, readReq := approvedGrant(t, a, "authorization_code", "refresh_token")
 	readForm := codeForm(readCode, readReq)
 	readForm.Set("scope", ScopeSeen)
@@ -139,7 +138,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 		t.Fatal("code exchange did not preserve the default read grant")
 	}
 
-	// Seed pre-scope JSON as persisted by the previous release.
+	// Legacy access and refresh records lack a Scopes field.
 	err = a.db.Update(func(tx *bolt.Tx) error {
 		legacy := map[string]any{"Client": id, "Resource": req.Resource, "Expires": time.Now().Add(time.Hour)}
 		if err := put(tx, "access", "legacy.test", legacy); err != nil {

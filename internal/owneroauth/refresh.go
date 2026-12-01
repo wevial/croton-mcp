@@ -138,8 +138,7 @@ func (a *Authority) refresh(ctx context.Context, form url.Values) (tokenPair, er
 		if len(req.GetGrantedScopes()) == 0 {
 			return errDenied
 		}
-		// The provider restores original scopes when saving its refresh session.
-		// Croton rotates the whole family down to the new access grant instead.
+		// Capture the narrowed family grant before the provider restores the original scopes.
 		s.family.Scopes = req.GetGrantedScopes()
 
 		// Use the authority's clock for durable deadlines as on code exchange.
