@@ -7,11 +7,14 @@ import (
 	"github.com/wevial/croton-mcp/bridge"
 )
 
-// Triage is the opt-in Seen and native-move mutation surface. *bridge.Adapter
-// satisfies it. The tools that use it are registered only when Options.Triage
-// is non-nil.
-type Triage interface {
+// SeenWriter changes only the Seen flag on an exact mailbox generation.
+type SeenWriter interface {
 	SetSeen(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, seen bool) ([]bridge.TriageResult, error)
+}
+
+// Triage is the opt-in Seen and native-move surface for stdio.
+type Triage interface {
+	SeenWriter
 	Move(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string) ([]bridge.TriageResult, error)
 	Archive(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) ([]bridge.TriageResult, error)
 	Trash(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) ([]bridge.TriageResult, error)
@@ -54,7 +57,7 @@ type triageTool struct {
 	idempotent  bool
 }
 
-func triageToolDefinitions() []triageTool {
+func seenToolDefinitions() []triageTool {
 	return []triageTool{
 		{
 			toolDefinition: toolDefinition{
@@ -74,6 +77,11 @@ func triageToolDefinitions() []triageTool {
 			},
 			idempotent: true,
 		},
+	}
+}
+
+func moveToolDefinitions() []triageTool {
+	return []triageTool{
 		{
 			toolDefinition: toolDefinition{
 				name:        "move_mail",
@@ -132,11 +140,11 @@ func runSetSeen(ctx context.Context, deps Options, arguments json.RawMessage, se
 	if !decodeArguments(arguments, &input) || !validTriageInput(input) {
 		return nil, errInvalidArgument
 	}
-	if deps.Triage == nil {
+	if deps.seen == nil {
 		return nil, errUnavailable
 	}
 
-	outcomes, err := deps.Triage.SetSeen(ctx, input.Mailbox, input.UIDValidity, input.UIDs, seen)
+	outcomes, err := deps.seen.SetSeen(ctx, input.Mailbox, input.UIDValidity, input.UIDs, seen)
 	if err != nil {
 		return nil, mapAdapterError(err)
 	}

@@ -15,6 +15,7 @@ import (
 )
 
 type tokenPair struct {
+	Scope     string `json:"scope"`
 	Access    string `json:"access_token"`
 	Refresh   string `json:"refresh_token,omitempty"`
 	Type      string `json:"token_type"`
@@ -24,6 +25,7 @@ type tokenPair struct {
 // Each approval gets a fresh client ID whose bucket holds the current pair's
 // hashes and a hash for each consumed refresh token.
 type refreshFamily struct {
+	Scopes          oauth2.Arguments
 	Resource        string
 	Access, Refresh []byte
 	Expires         time.Time
@@ -87,7 +89,7 @@ func (a *Authority) refresh(ctx context.Context, form url.Values) (tokenPair, er
 		s := refreshTx{
 			bucket: bucket, now: a.settings.Now(),
 			client: &oauth2.DefaultClient{
-				ID: client, Public: true, GrantTypes: []string{"refresh_token"}, Resource: []string{resource},
+				ID: client, Scopes: a.supportedScopes(), Public: true, GrantTypes: []string{"refresh_token"}, Resource: []string{resource},
 			},
 		}
 		if err := json.Unmarshal(bucket.Get([]byte("current")), &s.family); err != nil {
@@ -100,11 +102,15 @@ func (a *Authority) refresh(ctx context.Context, form url.Values) (tokenPair, er
 			return families.DeleteBucket(key)
 		}
 
+		s.family.Scopes = a.effectiveScopes(s.family.Scopes)
 		req := oauth2.NewAccessRequest(&oauth2.DefaultSession{})
 		req.Client = s.client
 		req.GrantTypes = oauth2.Arguments{"refresh_token"}
 		req.Form = form
-		req.SetRequestedScopes(strings.Fields(form.Get("scope")))
+		if form.Has("scope") {
+			// Leave the subset check to the grant handler, after replay detection.
+			req.SetRequestedScopes(strings.Split(form.Get("scope"), " "))
+		}
 		req.SetRequestedResource(oauth2.Arguments{resource})
 		req.SetRequestedAudience(strings.Fields(form.Get("audience")))
 
@@ -129,6 +135,13 @@ func (a *Authority) refresh(ctx context.Context, form url.Values) (tokenPair, er
 			}
 		}
 
+		if len(req.GetGrantedScopes()) == 0 {
+			return errDenied
+		}
+		// The provider restores original scopes when saving its refresh session.
+		// Croton rotates the whole family down to the new access grant instead.
+		s.family.Scopes = req.GetGrantedScopes()
+
 		// Use the authority's clock for durable deadlines as on code exchange.
 		req.GetSession().SetExpiresAt(oauth2.AccessToken, s.now.Add(a.settings.AccessLifetime))
 		req.GetSession().SetExpiresAt(oauth2.RefreshToken, s.now.Add(a.settings.RefreshIdleTimeout))
@@ -137,6 +150,7 @@ func (a *Authority) refresh(ctx context.Context, form url.Values) (tokenPair, er
 			return errState
 		}
 
+		pair.Scope = strings.Join(s.family.Scopes, " ")
 		pair.Access = response.GetAccessToken()
 		pair.Refresh, _ = response.GetExtra("refresh_token").(string)
 		if pair.Access == "" || pair.Refresh == "" {
@@ -168,6 +182,9 @@ func (s *refreshTx) GetRefreshTokenSession(_ context.Context, signature string, 
 	req := oauth2.NewRequest()
 	req.ID = s.client.ID
 	req.Client = s.client
+	for _, scope := range s.family.Scopes {
+		req.GrantScope(scope)
+	}
 	req.GrantResource(s.family.Resource)
 	req.Session = &oauth2.DefaultSession{}
 	req.Session.SetExpiresAt(oauth2.RefreshToken, s.family.Expires)
@@ -191,7 +208,10 @@ func (s *refreshTx) RotateRefreshToken(ctx context.Context, id, signature string
 }
 
 func (s *refreshTx) CreateAccessTokenSession(_ context.Context, signature string, req oauth2.Requester) error {
-	record := access{Client: s.client.ID, Resource: s.family.Resource, Expires: req.GetSession().GetExpiresAt(oauth2.AccessToken)}
+	record := access{
+		BearerAccess: BearerAccess{Client: s.client.ID, Scopes: req.GetGrantedScopes()},
+		Resource:     s.family.Resource, Expires: req.GetSession().GetExpiresAt(oauth2.AccessToken),
+	}
 	return putRecord(s.bucket.Tx().Bucket([]byte("access")), []byte(signature), record)
 }
 

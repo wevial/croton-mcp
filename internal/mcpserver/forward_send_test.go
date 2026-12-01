@@ -31,6 +31,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/forwardpolicy"
+	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"github.com/wevial/croton-mcp/internal/stdioframe"
 	bolt "go.etcd.io/bbolt"
 )
@@ -345,7 +346,9 @@ func TestForwardSend(t *testing.T) {
 			t.Fatal("default stdio exposed submission")
 		}
 		const origin = "http://127.0.0.1:8787"
-		handler, err := NewHTTP(origin, "", false, f.store.adapter, nil, time.Second, func(string) (string, bool) { return "synthetic", true }, http.NotFoundHandler())
+		handler, err := NewHTTP(origin, "", false, f.store.adapter, nil, nil, time.Second, func(string) (owneroauth.BearerAccess, bool) {
+			return owneroauth.BearerAccess{Client: "synthetic", Scopes: []string{owneroauth.ScopeRead}}, true
+		}, http.NotFoundHandler())
 		requireForwardSetup(t, err)
 		httpReq := httptest.NewRequest(http.MethodPost, origin+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_forward","arguments":`+string(original)+`}}`))
 		httpReq.Header.Set("Authorization", "Bearer synthetic")

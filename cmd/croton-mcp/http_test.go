@@ -95,10 +95,6 @@ func TestHTTPTransportStartup(t *testing.T) {
 			t.Fatal("accepted invalid bind")
 		}
 	}
-	editConfig(t, config, func(cfg map[string]any) { cfg["mutations"] = map[string]bool{"enabled": true} })
-	if err := run(t.Context(), []string{"serve", "--config", config, "--authorizer", "owner", "--state-dir", dir}, io.Discard, owneroauth.Defaults()); err == nil || err.Error() != "HTTP requires read-only configuration" {
-		t.Fatal("mutation configuration")
-	}
 	if _, err := os.Lstat(filepath.Join(dir, "owner.sock")); !os.IsNotExist(err) {
 		t.Fatal("IPC listener after startup failure")
 	}
@@ -764,5 +760,88 @@ func TestHTTPTransportBackpressuredTLSShutdown(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("TLS close notification blocked HTTP shutdown")
+	}
+}
+
+func TestRemoteWritesConfig(t *testing.T) {
+	bridge := fixtureBridge(t)
+	path := writeServerConfig(t, bridge)
+	checkCatalog := func(session *mcp.ClientSession, count int, wantSeen bool) {
+		t.Helper()
+		result, err := session.ListTools(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var writers []string
+		for _, tool := range result.Tools {
+			if !tool.Annotations.ReadOnlyHint {
+				writers = append(writers, tool.Name)
+			}
+		}
+		slices.Sort(writers)
+		var want []string
+		if wantSeen {
+			want = []string{"mark_read", "mark_unread"}
+		}
+		if len(result.Tools) != count || !slices.Equal(writers, want) {
+			t.Fatalf("catalog has %d tools and writers %v", len(result.Tools), writers)
+		}
+	}
+	p := startHTTP(t, path, nil)
+	checkCatalog(p.session(t, p.pair(t), "2026-07-28"), 6, false)
+	p.stop(t)
+
+	editConfig(t, path, func(cfg map[string]any) { cfg["mutations"] = map[string]bool{"enabled": true} })
+	if err := run(t.Context(), []string{"serve", "--config", path, "--authorizer", "owner", "--state-dir", p.dir}, io.Discard, owneroauth.Defaults()); err == nil || err.Error() != "HTTP requires mutations.enabled and forward.enabled to be false" {
+		t.Fatal("mutation configuration")
+	}
+	editConfig(t, path, func(cfg map[string]any) {
+		delete(cfg, "mutations")
+		cfg["remoteWrites"] = map[string]bool{"enabled": true}
+	})
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(t.Context(), p.cmd.Args[1:], io.Discard, owneroauth.Defaults()); err == nil || err.Error() != "configuration file is unreadable" {
+		t.Fatal("accepted remote opt-in from non-private config", err)
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stderr bytes.Buffer
+	client := mcp.NewClient(&mcp.Implementation{Name: "stdio.test", Version: "1"}, nil)
+	stdio, err := client.Connect(t.Context(), &mcp.CommandTransport{Command: serverCommand(t, path, &stderr)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdio.Close()
+	checkCatalog(stdio, 7, false)
+
+	p = startHTTP(t, path, nil)
+	paired := approveClient(t, p, "mail.read", "mail.seen")
+	paired.tokens(t, p, paired.exchangeForm(t, p))
+	checkCatalog(p.session(t, paired.Access, "2026-07-28"), 8, true)
+
+	revoked := approveClient(t, p, "mail.seen")
+	revoked.tokens(t, p, revoked.exchangeForm(t, p))
+	cached := p.session(t, revoked.Access, "2026-07-28")
+	checkCatalog(cached, 2, true)
+	if _, err := adminCommand(t, p.dir, "unpair", revoked.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = cached.CallTool(t.Context(), &mcp.CallToolParams{Name: "mark_read", Arguments: map[string]any{"mailbox": "INBOX", "uidvalidity": 1, "uids": []int{1}}})
+	if err == nil {
+		t.Fatal("unpaired bearer admitted for cached write")
+	}
+	p.stop(t)
+
+	editConfig(t, path, func(cfg map[string]any) { cfg["remoteWrites"] = map[string]bool{"enabled": false} })
+	restartClientsServer(t, p)
+	checkCatalog(p.session(t, paired.Access, "2026-07-28"), 6, false)
+	paired.tokens(t, p, paired.refreshForm())
+	checkCatalog(p.session(t, paired.Access, "2026-07-28"), 6, false)
+	if len(bridge.Commands()) != 0 {
+		t.Fatal("catalog or revoked call reached Bridge")
 	}
 }

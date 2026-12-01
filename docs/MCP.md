@@ -26,9 +26,9 @@ registration steps are in [INSTALL.md](INSTALL.md).
   on rune boundaries) and set `truncated`; JSON is never byte-sliced. A result
   that cannot shrink below the cap fails with `bounds_exceeded`.
 
-## Read-only loopback HTTP
+## Terminal-paired loopback HTTP
 
-Start the listener with a configuration that has mutations disabled.
+Start the listener with `mutations.enabled` and `forward.enabled` disabled.
 
 ```sh
 croton-mcp serve --authorizer owner --config /absolute/path/to/croton.json
@@ -61,17 +61,36 @@ IP. The Bridge connection uses the TLS pin or anchor in the Croton configuration
    comparison code. Select **Copy code**. If clipboard access is unavailable,
    copy the selected code manually.
 3. Run `croton-mcp approve` in the terminal. Check the self-reported client
-   name, client ID, full redirect URI, S256 challenge, resource and browser
-   code. Enter the matching code to approve that request.
+   name, client ID, full redirect URI, S256 challenge, exact resource, requested
+   scopes and browser code. Enter the matching code to approve that request.
 4. Select **Continue after approval** in the approved request’s browser tab.
    The client receives the code and issuer at its redirect URI. It has 60 seconds
    from terminal approval to collect and exchange the code with the original redirect,
    resource and PKCE verifier. If the exchange returns `500 server_error`, the
    client can retry the same code before it expires. The bearer grants ten
-   minutes of access to the six read tools. Omitting `grant_types` registers
+   minutes of access with the reviewed scopes. Omitting `grant_types` registers
    the client for `authorization_code` only. To receive an opaque refresh
    token, use the HTTPS listener and explicitly register for both
    `authorization_code` and `refresh_token`.
+
+The protected resource advertises `mail.read` for basic use. An omitted
+authorization scope or a grant from before scope support allows the six read
+tools. To enable remote Seen writes, set `"remoteWrites": {"enabled": true}`
+in the owner’s private config and restart the listener. The client can then
+request `scope=mail.read mail.seen` during pairing for the six reads plus
+`mark_read` and `mark_unread`. A request for `mail.seen` alone grants just
+those two tools. Unknown or disabled authorization scopes return `invalid_scope`.
+
+The client owns tool approval, including **Always allow**. Each Seen call
+takes the exact mailbox, UIDVALIDITY and UIDs described under **Triage writes**.
+The server checks the bearer again at tool dispatch. A competing write from
+any paired client receives `busy` while one write is in flight. Unpairing
+blocks new calls. An IMAP write already issued may have applied even if its
+reply was lost. Croton reports that UID as unknown and never replays it.
+
+Remote writes default to off. Restarting with the switch disabled removes both
+HTTP writers, including for previously issued tokens. Stdio triage uses its
+own `mutations.enabled` setting.
 
 If sign-in was refused and an approval is pending, wait for its code to expire
 before pairing again. To retry, run `croton-mcp pair` and open the new link.
@@ -79,9 +98,12 @@ before pairing again. To retry, run `croton-mcp pair` and open the new link.
 After bearer expiry, the client can POST a URL-encoded form to the advertised HTTPS
 token endpoint with the pairing window closed. Send `grant_type=refresh_token`,
 the original `client_id` and the latest `refresh_token`. Omit `resource` or send
-the exact approved MCP resource URL. Read permissions stay the same. Send one request
-at a time and replace both tokens on success. Reusing a consumed refresh token
-revokes the family, including its current bearer and refresh token. Pair again
+the exact approved MCP resource URL. Omit `scope` to preserve current
+permissions or request a subset to narrow both replacement tokens. Later
+rotations keep the narrower grant. Regaining a removed scope requires a new
+terminal approval. Send one request at a time and replace both tokens on
+success. Reusing a consumed refresh token revokes the family, including its
+current bearer and refresh token. Pair again
 after revocation or idle expiry. Clients previously issued a refresh token over
 HTTP must pair again over HTTPS to renew access.
 
@@ -347,7 +369,7 @@ two counters are mailbox STATUS values, not the number of matches examined.
 
 ## Triage writes (opt-in)
 
-With `"mutations": {"enabled": true}` in the configuration, five more tools
+On stdio, with `"mutations": {"enabled": true}` in the configuration, five more tools
 are registered, with `readOnlyHint: false` and `openWorldHint: false`. Absent
 or false, the default, they do not exist and Croton sends no write. Croton
 never sends, deletes, expunges, copies or changes labels.
@@ -417,7 +439,8 @@ Each IMAP step runs under `imap.commandTimeoutMs`, so a batch is bounded.
 
 Every failure is `{"error": {"code": ...}}` with `isError: true` and one code
 from `invalid_argument`, `not_found`, `stale_id`, `bounds_exceeded`,
-`timed_out`, `canceled`, `unavailable`, `unsupported` or `internal`. Unknown
+`timed_out`, `canceled`, `unavailable`, `unsupported` or `internal`. HTTP tool
+admission also uses `access_denied` and `busy`. Unknown
 errors and handler panics collapse to `internal`; no error text, credential,
 endpoint or mailbox data reaches the client.
 
@@ -431,8 +454,7 @@ row outcomes are not logged.
 
 ### Owner-managed HTTPS proxy
 
-Start the read-only backend with an
-explicit external origin. For example, run
+Start the loopback backend with an explicit external origin. For example, run
 `croton-mcp serve --authorizer owner --public-url https://mail.example.test --config /absolute/path/to/croton.json`.
 Configure the proxy to terminate HTTPS on port 443 and forward all paths to
 the loopback listener with `Host: mail.example.test`. Preserve the browser's

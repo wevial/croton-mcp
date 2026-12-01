@@ -166,7 +166,9 @@ func TestPublicServeProxy(t *testing.T) {
 
 func TestPublicServeUnboundBearer(t *testing.T) {
 	const token = "legacy-bearer.test"
-	authorize := func(bearer string) (string, bool) { return "", bearer == token }
+	authorize := func(bearer string) (owneroauth.BearerAccess, bool) {
+		return owneroauth.BearerAccess{Scopes: []string{owneroauth.ScopeRead}}, bearer == token
+	}
 	const initialize = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{
 		"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"client.test","version":"1"}
 	}}`
@@ -180,7 +182,7 @@ func TestPublicServeUnboundBearer(t *testing.T) {
 		{"local", "http://127.0.0.1:8787", false, http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			handler, err := mcpserver.NewHTTP(tc.origin, "", tc.public, nil, nil, time.Second, authorize, http.NotFoundHandler())
+			handler, err := mcpserver.NewHTTP(tc.origin, "", tc.public, nil, nil, nil, time.Second, authorize, http.NotFoundHandler())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -221,11 +223,9 @@ func TestPublicServeRateLimits(t *testing.T) {
 		}
 
 		clients := map[string]string{"bearer-one": "one", "rotated-one": "one", "bearer-two": "two"}
-		handler, err := mcpserver.NewHTTP(origin, "", true, nil, nil, time.Second, func(token string) (string, bool) {
-			if id, ok := clients[token]; ok {
-				return id, true
-			}
-			return token, false
+		handler, err := mcpserver.NewHTTP(origin, "", true, nil, nil, nil, time.Second, func(token string) (owneroauth.BearerAccess, bool) {
+			id, ok := clients[token]
+			return owneroauth.BearerAccess{Client: id, Scopes: []string{owneroauth.ScopeRead}}, ok
 		}, oauth)
 		if err != nil {
 			t.Fatal(err)

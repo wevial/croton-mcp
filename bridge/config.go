@@ -22,11 +22,12 @@ const (
 // CredentialCommand is an exception: it is an operator-controlled privileged
 // capability that executes the configured absolute argv verbatim.
 type Config struct {
-	IMAP      IMAPConfig      `json:"imap"`
-	Bounds    BoundsPatch     `json:"bounds"`
-	Audit     AuditConfig     `json:"audit"`
-	Mutations MutationsConfig `json:"mutations"`
-	Forward   ForwardConfig   `json:"forward"`
+	IMAP         IMAPConfig      `json:"imap"`
+	Bounds       BoundsPatch     `json:"bounds"`
+	Audit        AuditConfig     `json:"audit"`
+	Mutations    MutationsConfig `json:"mutations"`
+	RemoteWrites MutationsConfig `json:"remoteWrites"`
+	Forward      ForwardConfig   `json:"forward"`
 }
 
 // IMAPConfig configures the local Proton Mail Bridge endpoint.

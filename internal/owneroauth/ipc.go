@@ -188,7 +188,7 @@ func Terminal(ctx context.Context, dir, command string, tty io.ReadWriter) error
 		return errDenied
 	}
 	r := out.Review
-	_, err = fmt.Fprintf(tty, "Self-reported client name: %+q\nClient ID: %+q\nFull redirect: %+q\nResource: %+q\nS256 challenge: %+q\nComparison code: %s\nEnter the matching browser code to approve: ", r.Name, r.Client, r.Redirect, r.Resource, r.Challenge, r.Code)
+	_, err = fmt.Fprintf(tty, "Self-reported client name: %+q\nClient ID: %+q\nFull redirect: %+q\nResource: %+q\nRequested scopes: %s\nS256 challenge: %+q\nComparison code: %s\nEnter the matching browser code to approve: ", r.Name, r.Client, r.Redirect, r.Resource, r.Scopes, r.Challenge, r.Code)
 	if err != nil {
 		return errDenied
 	}

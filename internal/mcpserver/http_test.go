@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"github.com/wevial/croton-mcp/internal/stdioframe"
 )
 
@@ -15,9 +16,9 @@ func TestHTTPTransportAdmission(t *testing.T) {
 	now := time.Unix(100, 0)
 	tokens := map[string]time.Time{"valid": now.Add(time.Minute), "expired": now}
 	var checks int
-	handler, err := NewHTTP(origin, "", false, nil, nil, time.Second, func(token string) (string, bool) {
+	handler, err := NewHTTP(origin, "", false, nil, nil, nil, time.Second, func(token string) (owneroauth.BearerAccess, bool) {
 		checks++
-		return "", now.Before(tokens[token])
+		return owneroauth.BearerAccess{Scopes: []string{owneroauth.ScopeRead}}, now.Before(tokens[token])
 	}, http.NotFoundHandler())
 	if err != nil {
 		t.Fatal(err)
