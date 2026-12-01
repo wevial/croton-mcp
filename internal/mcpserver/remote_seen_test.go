@@ -2,6 +2,8 @@ package mcpserver
 
 import (
 	"bytes"
+	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -14,6 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"github.com/wevial/croton-mcp/internal/stdioframe"
 	"github.com/wevial/croton-mcp/internal/testkit"
 	"golang.org/x/oauth2"
 )
@@ -371,14 +374,46 @@ func TestLocalWriteScopes(t *testing.T) {
 			}
 
 			for _, name := range tc.want {
-				result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: writerArgs(name)})
-				if err != nil {
-					t.Fatalf("granted %s refused: %v", name, err)
+				if name == sendForwardTool {
+					requireScopedForward(t, &tc.scopes)
+					continue
 				}
-				if name != sendForwardTool {
-					requireOutcomes(t, result, []uint32{101}, "applied")
-				}
+				requireOutcomes(t, callTool(t, session, name, writerArgs(name)), []uint32{101}, "applied")
 			}
 		})
+	}
+}
+
+// requireScopedForward sends one prepared forward over the stdio frame
+// transport under the given scopes and requires it to reach the confirmation
+// form and then SMTP.
+func requireScopedForward(t *testing.T, scopes *bridge.WriteScopes) {
+	t.Helper()
+	f := plainForwardFixture(t)
+	p := newSMTPPeer(t, "", "")
+	store := NewForwardPreviews(f.store.adapter)
+	store.Submission = p.config
+	server := New(Options{Mail: store.adapter, Forward: store, Writes: true, WriteScopes: scopes})
+	local, remote := net.Pipe()
+	ss, err := server.sdk.Connect(t.Context(), stdioframe.NewTransport(local, local), nil)
+	requireForwardSetup(t, err)
+	t.Cleanup(func() { ss.Close() })
+
+	var forms atomic.Int32
+	client := mcp.NewClient(&mcp.Implementation{Name: "synthetic", Version: "1"}, &mcp.ClientOptions{
+		ElicitationHandler: func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+			forms.Add(1)
+			return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
+		},
+	})
+	cs, err := client.Connect(t.Context(), &mcp.IOTransport{Reader: remote, Writer: remote}, nil)
+	requireForwardSetup(t, err)
+	t.Cleanup(func() { cs.Close() })
+
+	var r forwardResult
+	callJSON(t, cs, forwardTool, f.arguments(false), &r)
+	requireSendOutcome(t, callTool(t, cs, sendForwardTool, r), "accepted")
+	if forms.Load() != 1 || p.connections.Load() != 1 {
+		t.Fatal("scoped forward skipped confirmation or SMTP")
 	}
 }
