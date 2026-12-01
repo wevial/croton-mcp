@@ -48,7 +48,6 @@ type Options struct {
 // localWriteScopes maps each stdio writer to the owner scope that grants it.
 // Discovery and dispatch both follow it: a writer it does not grant is never
 // registered, so the SDK refuses a call by name before any handler runs.
-// Extend it only as each new writer lands.
 var localWriteScopes = map[string]string{
 	markReadTool:    bridge.WriteScopeSeen,
 	markUnreadTool:  bridge.WriteScopeSeen,
