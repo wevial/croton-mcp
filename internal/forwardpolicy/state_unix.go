@@ -3,6 +3,7 @@
 package forwardpolicy
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -34,26 +35,38 @@ func checkDirectory(path string, private bool) error {
 	return checkACL(path, info)
 }
 
-func lockDirectory(dir string, deadline time.Time) (*os.File, error) {
+func lockDirectory(ctx context.Context, dir string) (*os.File, error) {
 	f, err := os.OpenFile(dir, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, ErrUnavailable
 	}
+	if err := lock(ctx, f, unix.LOCK_EX); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
 
+// lock polls for an advisory lock until ctx ends.
+func lock(ctx context.Context, f *os.File, how int) error {
 	for {
-		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		err := unix.Flock(int(f.Fd()), how|unix.LOCK_NB)
 		if err == nil {
-			return f, nil
+			return nil
 		}
-		if err != unix.EWOULDBLOCK || !time.Now().Before(deadline) {
-			_ = f.Close()
-			return nil, ErrUnavailable
+		if err != unix.EWOULDBLOCK {
+			return ErrUnavailable
 		}
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return ErrUnavailable
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 }
 
-func openFile(path string, flags int) (*os.File, error) {
+// openFile holds bbolt's lock, shared for O_RDONLY, before bbolt asks for it.
+func openFile(ctx context.Context, path string, flags int) (*os.File, error) {
 	f, err := os.OpenFile(path, flags|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
 	if err != nil {
 		return nil, ErrUnavailable
@@ -62,7 +75,11 @@ func openFile(path string, flags int) (*os.File, error) {
 	info, err := f.Stat()
 	if err == nil && info.Mode().IsRegular() && info.Mode().Perm() == 0600 && (flags&os.O_EXCL != 0 || info.Size() > 0) {
 		stat := info.Sys().(*syscall.Stat_t)
-		if int(stat.Uid) == os.Geteuid() && stat.Nlink == 1 && checkACL(path, info) == nil {
+		how := unix.LOCK_EX
+		if flags == os.O_RDONLY {
+			how = unix.LOCK_SH
+		}
+		if int(stat.Uid) == os.Geteuid() && stat.Nlink == 1 && checkACL(path, info) == nil && lock(ctx, f, how) == nil {
 			return f, nil
 		}
 	}

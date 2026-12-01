@@ -419,6 +419,16 @@ func TestRemoteForward(t *testing.T) {
 
 				session := seenClient(t, timedEndpoint(t, f.store.adapter, true, &p.config, nil, authorizeForwardToken, time.Second), "forward.test", "2026-07-28")
 				requireToolError(t, callTool(t, session, sendForwardTool, args), errUnavailable)
+				// Cancellation ends the wait well before the five-second bound.
+				canceled, cancel := context.WithCancel(t.Context())
+				time.AfterFunc(50*time.Millisecond, cancel)
+				start := time.Now()
+				if err := forwardpolicy.ReserveQuota(canceled, p.config, forwardLogin); err != forwardpolicy.ErrUnavailable {
+					t.Fatalf("canceled reservation returned %v", err)
+				}
+				if waited := time.Since(start); waited > time.Second {
+					t.Fatalf("canceled reservation waited %v for the lock", waited)
+				}
 				requireForwardSetup(t, unix.Flock(int(locked.Fd()), unix.LOCK_UN))
 				if p.connections.Load() != 0 {
 					t.Fatal("expired reservation opened SMTP")

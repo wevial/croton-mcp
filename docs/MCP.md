@@ -153,8 +153,9 @@ listener's `forward.dailyLimit` (default 10) and stores nothing but the
 reservation. A full quota returns
 `quota_reached` and missing or damaged quota state returns `unavailable`,
 both before SMTP. The whole call shares the request's IMAP command timeout.
-Waiting for the quota directory and database locks ends at that deadline
-with `unavailable`, and an expired call reserves no slot.
+Waiting for the quota directory and database locks ends at that deadline,
+or as soon as the call is cancelled, with `unavailable`, and an expired or
+cancelled call reserves no slot.
 The result's `outcome` is `accepted`, `not_submitted` or `unknown`, as for
 stdio. Croton never resends after `unknown`. For setup, see
 [Forward from a remote connector](INSTALL.md#forward-from-a-remote-connector).

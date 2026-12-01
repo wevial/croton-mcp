@@ -42,7 +42,7 @@ func Initialize(dir string) error {
 		return ErrUnavailable
 	}
 
-	err := update(dir, true, lockDeadline(), func(tx *bolt.Tx) error {
+	err := update(context.Background(), dir, true, func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucket([]byte(bucket))
 		if err != nil {
 			return err
@@ -75,7 +75,7 @@ func Reserve(cfg bridge.ForwardConfig, login, recipient string, confirmed bool) 
 		return ErrUnavailable
 	}
 
-	return withPolicy(cfg, login, lockDeadline(), false, func(policy *Policy, policies *bolt.Bucket) error {
+	return withPolicy(context.Background(), cfg, login, false, func(policy *Policy, policies *bolt.Bucket) error {
 		if !confirmed && !policy.Remembers(recipient) {
 			return ErrUnavailable
 		}
@@ -85,15 +85,10 @@ func Reserve(cfg bridge.ForwardConfig, login, recipient string, confirmed bool) 
 
 // ReserveQuota spends one slot of the same rolling quota for a call the
 // client approved. It never reads, seeds or learns remembered recipients, and
-// a login without a stored policy uses the configured or default limit. The
-// lock wait ends at ctx's deadline, and an expired call commits no slot.
+// a login without a stored policy uses the configured or default limit. Both
+// lock waits end when ctx ends, and an ended call commits no slot.
 func ReserveQuota(ctx context.Context, cfg bridge.ForwardConfig, login string) error {
-	deadline := lockDeadline()
-	if call, ok := ctx.Deadline(); ok && call.Before(deadline) {
-		deadline = call
-	}
-
-	return withPolicy(cfg, login, deadline, true, func(policy *Policy, policies *bolt.Bucket) error {
+	return withPolicy(ctx, cfg, login, true, func(policy *Policy, policies *bolt.Bucket) error {
 		if ctx.Err() != nil {
 			return ErrUnavailable
 		}
@@ -176,22 +171,21 @@ func stateChecksum(b *bolt.Bucket) ([]byte, error) {
 	return hash.Sum(nil), err
 }
 
-// lockDeadline bounds the wait for another process's transaction.
-func lockDeadline() time.Time {
-	return time.Now().Add(5 * time.Second)
-}
-
-func update(dir string, create bool, deadline time.Time, write func(*bolt.Tx) error) error {
+// update waits for another process's transaction for at most five seconds,
+// or until ctx ends.
+func update(ctx context.Context, dir string, create bool, write func(*bolt.Tx) error) error {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == "/" {
 		return ErrUnavailable
 	}
 	if err := checkDirectory(dir, true); err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 
 	// Keep other reservers out between closing the checked snapshot and
 	// acquiring bbolt's writable lock, including across processes.
-	lock, err := lockDirectory(dir, deadline)
+	lock, err := lockDirectory(ctx, dir)
 	if err != nil {
 		return err
 	}
@@ -201,11 +195,11 @@ func update(dir string, create bool, deadline time.Time, write func(*bolt.Tx) er
 	flags := os.O_RDWR
 	if create {
 		flags |= os.O_CREATE | os.O_EXCL
-	} else if err := quotaTransaction(path, os.O_RDONLY, deadline, checkStructure); err != nil {
+	} else if err := quotaTransaction(ctx, path, os.O_RDONLY, checkStructure); err != nil {
 		return err
 	}
 
-	return quotaTransaction(path, flags, deadline, write)
+	return quotaTransaction(ctx, path, flags, write)
 }
 
 func checkStructure(tx *bolt.Tx) error {
@@ -218,11 +212,13 @@ func checkStructure(tx *bolt.Tx) error {
 	return err
 }
 
-// The database file lock waits only until deadline. bbolt treats a zero
-// timeout as unbounded, so an expired deadline refuses before opening.
-func quotaTransaction(path string, flags int, deadline time.Time, run func(*bolt.Tx) error) (err error) {
+// openFile takes the database file lock while ctx lasts, because bbolt's own
+// wait ignores cancellation. bbolt then relocks that descriptor at once.
+// bbolt treats a zero timeout as unbounded, so an ended ctx refuses first.
+func quotaTransaction(ctx context.Context, path string, flags int, run func(*bolt.Tx) error) (err error) {
+	deadline, _ := ctx.Deadline()
 	wait := time.Until(deadline)
-	if wait <= 0 {
+	if ctx.Err() != nil || wait <= 0 {
 		return ErrUnavailable
 	}
 
@@ -247,7 +243,7 @@ func quotaTransaction(path string, flags int, deadline time.Time, run func(*bolt
 		Timeout:  wait,
 		ReadOnly: readOnly,
 		OpenFile: func(path string, _ int, _ os.FileMode) (*os.File, error) {
-			file, err = openFile(path, flags)
+			file, err = openFile(ctx, path, flags)
 			return file, err
 		},
 	})
