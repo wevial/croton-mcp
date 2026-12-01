@@ -131,12 +131,16 @@ func readRegistration(w http.ResponseWriter, r *http.Request) (registration, err
 }
 
 func (a *Authority) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.serve(w, r, a.route)
+}
+
+func (a *Authority) serve(w http.ResponseWriter, r *http.Request, route func(http.ResponseWriter, *http.Request) error) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "same-origin")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
 
-	err := a.route(w, r)
+	err := route(w, r)
 	var limit *http.MaxBytesError
 	switch {
 	case err == nil:
@@ -255,7 +259,11 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 				return err
 			}
 
-			renderPage(w, http.StatusOK, approvePage, pageData{review: details, FormOwner: owner})
+			data := pageData{review: details, FormOwner: owner}
+			if origin := a.settings.Tailnet.Origin; origin != "" && details.Scopes == ScopeRead {
+				data.TailnetApprove = origin + base + "/owner/approve"
+			}
+			renderPage(w, http.StatusOK, approvePage, data)
 		case finishPath:
 			location, err := a.finish(form.Get("owner"), cookie(r, requestCookiePrefix+form.Get("request")))
 			if err != nil {

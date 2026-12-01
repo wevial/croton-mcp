@@ -10,6 +10,7 @@ type pageData struct {
 	review
 	Title, Nonce           string
 	PairedOwner, FormOwner string // Keep the approval form's proof out of data-owner.
+	TailnetApprove         string // private approval URL when the owner opted in
 }
 
 const pageHeader = `<!doctype html>
@@ -55,7 +56,9 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 	background: var(--background); border: 1px solid var(--border); border-radius: .5rem;
 }
 #comparison-code { font-size: 1.5rem; letter-spacing: .06em; }
-#copy-code { margin-left: auto; color: var(--accent); background: var(--card); }
+#copy-code, .secondary { margin-left: auto; color: var(--accent); background: var(--card); }
+label { display: block; font-weight: 600; }
+#code { font: inherit; margin: .25rem 0 1rem; padding: .4rem; width: 100%; }
 [role="status"] { font-size: .9rem; }
 </style>
 </head>
@@ -99,6 +102,8 @@ var approvePage = page("Approve Croton client", `
 	<dt>Redirect URI</dt><dd><code>{{quote .Redirect}}</code></dd>
 </dl>
 <p>Run <code>croton-mcp approve</code> in your terminal. Check the client and redirect, then enter the comparison code.</p>
+{{with .TailnetApprove}}<p>To approve read access from a browser on your tailnet instead, open <code>{{.}}</code>.</p>
+{{end}}
 <div class="comparison">
 	<code id="comparison-code"><strong>{{.Code}}</strong></code>
 	<button type="button" id="copy-code">Copy code</button>
@@ -126,6 +131,28 @@ document.getElementById("copy-code").addEventListener("click", async () => {
 	}
 });
 </script>`)
+
+var privateApprovePage = page("Approve read access", `
+<dl>
+	<dt>Self-reported client name</dt><dd><code>{{quote .Name}}</code></dd>
+	<dt>Client ID</dt><dd><code>{{quote .Client}}</code></dd>
+	<dt>Redirect URI</dt><dd><code>{{quote .Redirect}}</code></dd>
+	<dt>Resource</dt><dd><code>{{quote .Resource}}</code></dd>
+	<dt>Requested scopes</dt><dd><code>{{.Scopes}}</code></dd>
+</dl>
+<form method="post">
+	<input type="hidden" name="request" value="{{.RequestID}}">
+	<label for="code">Comparison code shown in the browser that started sign-in</label>
+	<input id="code" name="code" autocomplete="off" required>
+	<button name="decision" value="approve">Approve read access</button>
+	<button class="secondary" name="decision" value="deny" formnovalidate>Deny</button>
+</form>`)
+
+var privateApprovedPage = page("Read access approved", `
+<p>Return to the browser that started sign-in and select <strong>Continue after approval</strong>.</p>`)
+
+var privateDeniedPage = page("Request denied", `
+<p>The pairing window is closed. Run <code>croton-mcp pair</code> in your terminal to start again.</p>`)
 
 var refusedPage = page("Sign-in was refused", `
 <p>If an approval is pending, it blocks new pairing. Wait for its code to expire before retrying.</p>

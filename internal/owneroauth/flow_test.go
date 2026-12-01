@@ -299,7 +299,7 @@ func approveRequest(t *testing.T, a *Authority, grants ...string) (string, *auth
 	if _, err := a.signin(owner, "other-browser", req.requestID); err == nil {
 		t.Fatal("relayed sign-in")
 	}
-	if err := a.approve(req.requestID, req.comparison); err == nil {
+	if err := a.approve(req.requestID, req.comparison, false); err == nil {
 		t.Fatal("approved without sign-in")
 	}
 	details, err := a.signin(owner, req.browser, req.requestID)
@@ -314,19 +314,19 @@ func approveRequest(t *testing.T, a *Authority, grants ...string) (string, *auth
 	if _, err := a.signin(owner, second.browser, second.requestID); err == nil {
 		t.Fatal("replaced terminal review with a second client")
 	}
-	if err := a.approve(second.requestID, details.Code); err == nil {
+	if err := a.approve(second.requestID, details.Code, false); err == nil {
 		t.Fatal("approved an unreviewed request")
 	}
-	if err := a.approve(req.requestID, "incorrect"); err == nil {
+	if err := a.approve(req.requestID, "incorrect", false); err == nil {
 		t.Fatal("wrong comparison")
 	}
-	if err := a.approve(req.requestID, details.Code); err != nil {
+	if err := a.approve(req.requestID, details.Code, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.register(registration{Redirects: []string{nativeRedirect}}); err == nil {
 		t.Fatal("window left open")
 	}
-	if err := a.approve(req.requestID, details.Code); err == nil {
+	if err := a.approve(req.requestID, details.Code, false); err == nil {
 		t.Fatal("second approval")
 	}
 
@@ -556,7 +556,7 @@ func TestOwnerOAuthCodeLateApprovalCookie(t *testing.T) {
 
 		// Approve at 12.8s, then continue at 16.3s, before delivery expires at 16.7s.
 		time.Sleep(12700 * time.Millisecond)
-		if err := a.approve(req.requestID, details.Code); err != nil {
+		if err := a.approve(req.requestID, details.Code, false); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(3500 * time.Millisecond)

@@ -39,6 +39,7 @@ type Settings struct {
 	AccessLifetime     time.Duration
 	RefreshIdleTimeout time.Duration
 	PendingLimit       int
+	Tailnet            Tailnet // zero unless the owner opted in to tailnet approval
 	Now                func() time.Time
 }
 
@@ -60,6 +61,7 @@ type Authority struct {
 	settings       Settings
 	db             *bolt.DB
 	window         window
+	lookups        chan struct{} // serializes tailnet peer checks
 }
 
 func DefaultDir() (string, error) {
@@ -111,7 +113,7 @@ func Open(dir, origin string, settings Settings) (*Authority, error) {
 		db.Close()
 		return nil, errState
 	}
-	return &Authority{origin: origin, issuer: origin + settings.BasePath, settings: settings, db: db}, nil
+	return &Authority{origin: origin, issuer: origin + settings.BasePath, settings: settings, db: db, lookups: make(chan struct{}, 1)}, nil
 }
 
 func openStore(dir string, create bool) (*bolt.DB, error) {
