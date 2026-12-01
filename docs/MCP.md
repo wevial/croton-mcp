@@ -315,15 +315,16 @@ Each successful preview replaces the previous handle in that stdio session.
 The handle binds the envelope, preview and serialized message for two minutes
 on the same authenticated Bridge connection. Reconnecting or restarting
 invalidates it. Authored and quoted text share the same size limit. In the
-default preview-only configuration, or with writes off, the catalog omits
-`send_forward`.
+default preview-only configuration, with writes off, or when `writes.scopes`
+omits `mail.forward`, the catalog omits `send_forward`.
 Croton sizes the preview using a compact JSON-RPC 2.0 `tools/call` with
 numeric ID 1, name `send_forward`, the returned object as `arguments` and
 a final newline. Oversize previews fail with `bounds_exceeded`.
 
 ### `send_forward` (opt-in, local stdio)
 
-With `forward.enabled` set to true and writes on, pass the handle and complete, unchanged
+With `forward.enabled` set to true, writes on and `mail.forward` granted by
+any `writes.scopes` list, pass the handle and complete, unchanged
 preview to `send_forward`. A trusted client must show the full preview and
 obtain explicit approval for that call in the same turn. Keep auto-approval
 off. The form requires `accept` with one boolean `confirm` set to `true`.
@@ -382,7 +383,11 @@ two counters are mailbox STATUS values, not the number of matches examined.
 On stdio, unless the configuration sets `"writes": {"enabled": false}`, five
 more tools are registered, with `readOnlyHint: false` and
 `openWorldHint: false`. With writes off, they do not exist and Croton sends no
-write. Croton
+write. A `writes.scopes` list registers only the tools it grants: `mail.seen`
+for `mark_read` and `mark_unread`, `mail.move`, `mail.archive` and
+`mail.trash` for the matching tool. Calling any other writer by name fails as
+an unknown tool before Bridge is contacted (see
+[INSTALL.md](INSTALL.md#limit-local-writes-by-action)). Croton
 never sends, deletes, expunges, copies or changes labels.
 
 | Tool | Write | Hints |

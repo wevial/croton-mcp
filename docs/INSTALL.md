@@ -260,8 +260,8 @@ secrets, mail, account identifiers, token-bearing URLs and raw requests.
 Listing tools validates the configuration but does not run the helper or dial
 Bridge. Both transports list `list_folders`, `search_mail`, `get_message`,
 `get_thread`, `list_attachments` and `select_digest_candidates`. Local stdio
-also lists `prepare_forward` and, unless writes are off, the five triage tools
-in [step 7](#7-mail-writes). Resources and prompts are absent. The first
+also lists `prepare_forward` and, unless writes are off, the triage tools
+that `writes.scopes` grants in [step 7](#7-mail-writes). Resources and prompts are absent. The first
 `tools/call`, even `list_folders`, is the first helper run, Bridge connection
 and live read.
 
@@ -287,6 +287,36 @@ The writers are then neither listed nor callable, and HTTP bearers keep their
 reads. A non-boolean `enabled`, including null, stops startup. Each process
 reads the setting only at startup, so restart every stdio session and the HTTP
 listener after changing it.
+
+### Limit local writes by action
+
+To narrow stdio writes, add a `scopes` list to the same section:
+
+```json
+"writes": {"enabled": true, "scopes": ["mail.seen", "mail.archive"]}
+```
+
+| Scope | Stdio tools |
+| --- | --- |
+| `mail.seen` | `mark_read`, `mark_unread` |
+| `mail.move` | `move_mail` |
+| `mail.archive` | `archive_mail` |
+| `mail.trash` | `trash_mail` |
+| `mail.forward` | `send_forward` |
+
+Omitting `scopes` allows every supported local write; an empty list allows
+none. A nonempty list allows only the writers it names; the others are
+neither listed nor callable, and a call by name fails as an unknown tool
+before any Bridge or SMTP connection. Reads and `prepare_forward` are
+unchanged. `"enabled": false` takes precedence over any list. A null or
+non-array value, a non-string, duplicate, unknown or differently cased name,
+or a wildcard stops startup. Croton reads the list only at startup, so
+restart each stdio session after changing it.
+
+The list is policy for every client launched with this configuration; it
+does not identify the calling app. `mail.forward` still needs forwarding
+configured, the preview, the confirmation and the daily limit. HTTP ignores
+the list: a paired client's writes follow its own grant.
 
 The setting makes tools available; it approves no call and grants no HTTP
 scope. Croton cannot tell whether a human approved a write, so use a client

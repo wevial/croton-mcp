@@ -40,6 +40,27 @@ type Options struct {
 	// Writes is the owner's writes.enabled switch. Without it, neither Triage
 	// nor a configured send_forward is listed or callable.
 	Writes bool
+	// WriteScopes is the owner's writes.scopes list, loaded at startup. It
+	// narrows the stdio writers that Writes allows; nil allows all of them.
+	WriteScopes *bridge.WriteScopes
+}
+
+// localWriteScopes maps each stdio writer to the owner scope that grants it.
+// Discovery and dispatch both follow it: a writer it does not grant is never
+// registered, so the SDK refuses a call by name before any handler runs.
+var localWriteScopes = map[string]string{
+	markReadTool:    bridge.WriteScopeSeen,
+	markUnreadTool:  bridge.WriteScopeSeen,
+	moveMailTool:    bridge.WriteScopeMove,
+	archiveMailTool: bridge.WriteScopeArchive,
+	trashMailTool:   bridge.WriteScopeTrash,
+	sendForwardTool: bridge.WriteScopeForward,
+}
+
+// localWrite reports whether the launched configuration grants a stdio writer.
+// It is policy for that configuration, not proof of the calling app.
+func (options Options) localWrite(tool string) bool {
+	return options.Writes && options.WriteScopes.Grants(localWriteScopes[tool])
 }
 
 // Server is Croton's configured SDK server.
