@@ -106,7 +106,9 @@ func (a *Authority) handleOwner(conn *net.UnixConn) {
 			return encoder.Encode(reply{OK: true, Client: &client})
 		}) == nil
 	case command == "unpair" && validClientID(arg):
+		a.mu.Lock()
 		err := unpair(a.db, arg)
+		a.mu.Unlock()
 		out.OK = err == nil
 		out.UnknownClient = errors.Is(err, errUnknownClient)
 	case command == "approve":

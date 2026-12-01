@@ -2,25 +2,38 @@ package mcpserver
 
 import (
 	"bytes"
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"github.com/wevial/croton-mcp/internal/testkit"
 	"golang.org/x/oauth2"
 )
 
-func seenEndpoint(t *testing.T, mail Mail, writer SeenWriter, audit *Auditor, access func(string) (owneroauth.BearerAccess, bool)) *httptest.Server {
+func seenEndpoint(t *testing.T, mail Mail, enabled bool, audit *Auditor, access func(string) (owneroauth.BearerAccess, bool)) *httptest.Server {
 	t.Helper()
 	s := httptest.NewUnstartedServer(nil)
-	handler, err := NewHTTP("http://"+s.Listener.Addr().String(), "", false, mail, writer, audit, 10*time.Second, access, http.NotFoundHandler())
+	var dispatchSeen func(string, func()) bool
+	if enabled {
+		dispatchSeen = func(token string, send func()) bool {
+			grant, ok := access(token)
+			if !ok || grant.Client == "" || !grant.Scopes.Has(owneroauth.ScopeSeen) {
+				return false
+			}
+
+			send()
+			return true
+		}
+	}
+
+	handler, err := NewHTTP("http://"+s.Listener.Addr().String(), "", false, mail, dispatchSeen, audit, 10*time.Second, access, http.NotFoundHandler())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,22 +55,29 @@ func seenClient(t *testing.T, server *httptest.Server, token, version string) *m
 	return session
 }
 
-type blockedSeen struct {
-	started chan struct{}
-	release chan struct{}
-}
+// Check every command, including attempts that Bridge refused without changing state.
+func requireSeenStores(t *testing.T, server *testkit.Server, want ...string) {
+	t.Helper()
 
-func (b *blockedSeen) SetSeen(ctx context.Context, _ string, _ uint32, uids []uint32, _ bool) ([]bridge.TriageResult, error) {
-	select {
-	case b.started <- struct{}{}:
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	var stores []string
+	for _, recorded := range server.Commands() {
+		command := testkit.ParseTranscriptCommand(recorded)
+		if !command.TLS {
+			t.Fatalf("plaintext command at sequence %d", command.Sequence)
+		}
+
+		switch command.Verb {
+		case "CAPABILITY", "LOGIN", "SELECT", "UID SEARCH", "NOOP":
+		case "UID STORE":
+			_, store, _ := strings.Cut(command.Raw, " ")
+			stores = append(stores, store)
+		default:
+			t.Fatalf("unexpected %s at sequence %d", command.Verb, command.Sequence)
+		}
 	}
-	select {
-	case <-b.release:
-		return []bridge.TriageResult{{UID: uids[0], Outcome: bridge.OutcomeApplied}}, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
+
+	if !slices.Equal(stores, want) {
+		t.Fatalf("Seen STORE sequence = %v, want %v", stores, want)
 	}
 }
 
@@ -74,8 +94,8 @@ func TestRemoteSeen(t *testing.T) {
 	}
 	t.Run("Access", func(t *testing.T) {
 		bridge, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
-		on := seenEndpoint(t, adapter, adapter, nil, authorize)
-		off := seenEndpoint(t, adapter, nil, nil, authorize)
+		on := seenEndpoint(t, adapter, true, nil, authorize)
+		off := seenEndpoint(t, adapter, false, nil, authorize)
 		reads := []string{"get_message", "get_thread", "list_attachments", "list_folders", "search_mail", "select_digest_candidates"}
 		writes := []string{"mark_read", "mark_unread"}
 		for _, tc := range []struct {
@@ -121,14 +141,15 @@ func TestRemoteSeen(t *testing.T) {
 	})
 	t.Run("Wire", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
-		session := seenClient(t, seenEndpoint(t, adapter, adapter, nil, authorize), "both.test", "2026-07-28")
+		session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorize), "both.test", "2026-07-28")
 		before := server.Snapshot()
 		stale := triageArgs([]uint32{101}, "")
 		stale["uidvalidity"] = 7002
 		requireToolError(t, callTool(t, session, "mark_read", stale), errStaleID)
 		absent := []uint32{999}
 		requireOutcomes(t, callTool(t, session, "mark_unread", triageArgs(absent, "")), absent, "refused:not_found")
-		requireNoWrites(t, server, before)
+		requireSeenStores(t, server)
+		requireState(t, server, before)
 
 		uids := []uint32{103, 101}
 		requireOutcomes(t, callTool(t, session, "mark_read", triageArgs(uids, "")), uids, "applied", "applied")
@@ -146,7 +167,12 @@ func TestRemoteSeen(t *testing.T) {
 		uids = []uint32{105, 107}
 		requireOutcomes(t, callTool(t, session, "mark_read", triageArgs(uids, "")), uids, "unknown:unavailable", "not_attempted")
 		waitFor(t, fault.Finished(), "lost STORE reply")
-		requireSets(t, dispatches(t, server, "UID STORE"), 103, 101, 102, 105)
+		requireSeenStores(t, server,
+			`UID STORE 103 +FLAGS.SILENT (\Seen)`,
+			`UID STORE 101 +FLAGS.SILENT (\Seen)`,
+			`UID STORE 102 -FLAGS.SILENT (\Seen)`,
+			`UID STORE 105 +FLAGS.SILENT (\Seen)`,
+		)
 		requireState(t, server, wantSeen(want, true, 105))
 	})
 	t.Run("Admission", func(t *testing.T) {
@@ -154,42 +180,87 @@ func TestRemoteSeen(t *testing.T) {
 		var revoked atomic.Bool
 		var checks atomic.Int32
 		access := func(token string) (owneroauth.BearerAccess, bool) {
-			// Admit this request at HTTP, then simulate unpair before SDK dispatch.
-			if token == "seen.test" && revoked.Load() && checks.Add(1) > 1 {
-				return owneroauth.BearerAccess{}, false
+			if revoked.Load() {
+				// Revoke the active writer. Admit the second client at HTTP once
+				// so its cached call also exercises the pre-Bridge check.
+				if token == "both.test" || (token == "seen.test" && checks.Add(1) > 1) {
+					return owneroauth.BearerAccess{}, false
+				}
 			}
 			return authorize(token)
 		}
-		writer := &blockedSeen{started: make(chan struct{}, 1), release: make(chan struct{})}
-		server := seenEndpoint(t, &fakeMail{}, writer, NewAuditor(&audit), access)
-		one := seenClient(t, server, "both.test", "2026-07-28")
-		two := seenClient(t, server, "seen.test", "2026-07-28")
-		args := triageArgs([]uint32{101}, "")
-		done := make(chan error, 1)
+
+		pending, release := make(chan struct{}), make(chan struct{})
+		resume := sync.OnceFunc(func() { close(release) })
+		seeds := triageSeeds()
+		seeds.BeforeUIDSearch = sync.OnceFunc(func() {
+			close(pending)
+			<-release
+		})
+
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+		before := server.Snapshot()
+		endpoint := seenEndpoint(t, adapter, true, NewAuditor(&audit), access)
+		one := seenClient(t, endpoint, "both.test", "2026-07-28")
+		two := seenClient(t, endpoint, "seen.test", "2026-07-28")
+		defer resume()
+
+		args := triageArgs([]uint32{101, 103}, "")
+		done := make(chan *mcp.CallToolResult, 1)
 		go func() {
-			result, err := one.CallTool(t.Context(), &mcp.CallToolParams{Name: "mark_read", Arguments: args})
-			if err == nil && result.IsError {
-				err = errServerUnavailable
-			}
-			done <- err
+			result, _ := one.CallTool(t.Context(), &mcp.CallToolParams{Name: "mark_read", Arguments: args})
+			done <- result
 		}()
-		waitFor(t, writer.started, "first write")
+		waitFor(t, pending, "UID presence check")
 		requireToolError(t, callTool(t, two, "mark_unread", args), "busy")
-		close(writer.release)
-		if err := waitFor(t, done, "first write completion"); err != nil {
-			t.Fatal(err)
-		}
+
 		revoked.Store(true)
-		requireToolError(t, callTool(t, two, "mark_read", args), "access_denied")
-		if len(writer.started) != 0 {
-			t.Fatal("revoked client reached adapter")
+		resume()
+		result := waitFor(t, done, "in-flight revocation")
+		if result == nil {
+			t.Fatal("missing tool result after revocation")
 		}
+		requireToolError(t, result, "access_denied")
+		requireSeenStores(t, server)
+		requireState(t, server, before)
+
+		count := len(server.Commands())
+		requireToolError(t, callTool(t, two, "mark_read", args), "access_denied")
+		if len(server.Commands()) != count {
+			t.Fatal("revoked client reached Bridge")
+		}
+
 		const events = `{"event":"tool_call","tool":"mark_unread","outcome":"error","code":"busy"}
-{"event":"tool_call","tool":"mark_read","outcome":"ok"}
+{"event":"tool_call","tool":"mark_read","outcome":"error","code":"access_denied"}
 {"event":"tool_call","tool":"mark_read","outcome":"error","code":"access_denied"}
 `
 		if audit.String() != events {
 			t.Fatal("unexpected audit fields or codes")
 		}
+
+		t.Run("BetweenUIDs", func(t *testing.T) {
+			var searches atomic.Int32
+			seeds := triageSeeds()
+			seeds.BeforeUIDSearch = func() { searches.Add(1) }
+			access := func(token string) (owneroauth.BearerAccess, bool) {
+				if searches.Load() >= 2 {
+					return owneroauth.BearerAccess{}, false
+				}
+				return authorize(token)
+			}
+
+			var audit bytes.Buffer
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+			before := server.Snapshot()
+			session := seenClient(t, seenEndpoint(t, adapter, true, NewAuditor(&audit), access), "seen.test", "2025-11-25")
+			uids := []uint32{101, 103, 105}
+			requireOutcomes(t, callTool(t, session, "mark_read", triageArgs(uids, "")), uids,
+				"applied", "not_attempted:access_denied", "not_attempted")
+			requireSeenStores(t, server, `UID STORE 101 +FLAGS.SILENT (\Seen)`)
+			requireState(t, server, wantSeen(before, true, 101))
+			if audit.String() != `{"event":"tool_call","tool":"mark_read","outcome":"ok"}`+"\n" {
+				t.Fatal("unexpected batch audit event")
+			}
+		})
 	})
 }

@@ -318,6 +318,21 @@ func (a *Authority) redeem(form url.Values) (tokenPair, error) {
 	return pair, nil
 }
 
+// DispatchSeen holds off unpair and token rotation until send has issued one
+// STORE. The caller waits for the Bridge reply after this returns.
+func (a *Authority) DispatchSeen(token string, send func()) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	access, ok := a.Access(token)
+	if !ok || access.Client == "" || !access.Scopes.Has(ScopeSeen) {
+		return false
+	}
+
+	send()
+	return true
+}
+
 // Access validates the exact resource and deadline on each lookup.
 func (a *Authority) Access(token string) (BearerAccess, bool) {
 	var bearer BearerAccess

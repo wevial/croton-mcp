@@ -17,6 +17,7 @@ const (
 	CodeBoundsExceeded     = "bounds_exceeded"
 	CodeOperationCanceled  = "operation_canceled"
 	CodeCommandTimedOut    = "command_timed_out"
+	CodeAccessDenied       = "access_denied"
 	CodeAuthentication     = "authentication_failed"
 	CodeMailboxNotFound    = "mailbox_not_found"
 	CodeStaleMessageID     = "stale_message_id"

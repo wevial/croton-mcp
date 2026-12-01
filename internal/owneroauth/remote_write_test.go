@@ -97,6 +97,12 @@ func TestRemoteWriteGrant(t *testing.T) {
 		if !ok || access.Client != id || strings.Join(access.Scopes, " ") != want || pair.Scope != want {
 			t.Fatalf("issued scopes = %q, stored = %v, want %s", pair.Scope, access.Scopes, want)
 		}
+
+		sent := false
+		admitted := a.DispatchSeen(pair.Access, func() { sent = true })
+		if sent != slices.Contains(strings.Fields(want), ScopeSeen) || admitted != sent {
+			t.Fatal("STORE dispatch disagrees with the issued scopes")
+		}
 	}
 	checkAccess("mail.read mail.seen")
 	form = refreshForm(id, pair.Refresh)

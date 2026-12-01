@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"github.com/wevial/croton-mcp/internal/stdioframe"
 	"github.com/wevial/croton-mcp/internal/strictjson"
@@ -26,7 +27,7 @@ type httpDispatch struct {
 
 // NewHTTP mounts a scoped SDK server and the owner's OAuth endpoints on
 // the exact configured origin. Only Seen writers can be registered over HTTP.
-func NewHTTP(origin, basePath string, public bool, mail Mail, seen SeenWriter, audit *Auditor, timeout time.Duration, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
+func NewHTTP(origin, basePath string, public bool, mail Mail, dispatchSeen func(string, func()) bool, audit *Auditor, timeout time.Duration, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" || authorize == nil || oauth == nil || timeout <= 0 {
 		return nil, errors.New("HTTP authorizer unavailable")
@@ -37,8 +38,17 @@ func NewHTTP(origin, basePath string, public bool, mail Mail, seen SeenWriter, a
 		limits = &publicAdmission{recent: make(map[string][]time.Time), inFlight: make(chan struct{}, 2)}
 	}
 
+	var seen SeenWriter
+	if dispatchSeen != nil {
+		var ok bool
+		seen, ok = mail.(SeenWriter)
+		if !ok {
+			return nil, errors.New("HTTP Seen writer unavailable")
+		}
+	}
+
 	server := New(Options{Mail: mail, seen: seen, Audit: audit})
-	server.sdk.AddReceivingMiddleware(scopedTools(seen, authorize, audit))
+	server.sdk.AddReceivingMiddleware(scopedTools(dispatchSeen, authorize, audit))
 	// The SDK deliberately detaches legacy sessions from the POST context.
 	// Restore its deadline and shutdown signal for Bridge operations on every version.
 	server.sdk.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
@@ -139,7 +149,7 @@ func NewHTTP(origin, basePath string, public bool, mail Mail, seen SeenWriter, a
 }
 
 // All paired clients of this account share one write slot.
-func scopedTools(seen SeenWriter, authorize func(string) (owneroauth.BearerAccess, bool), audit *Auditor) mcp.Middleware {
+func scopedTools(dispatchSeen func(string, func()) bool, authorize func(string) (owneroauth.BearerAccess, bool), audit *Auditor) mcp.Middleware {
 	writeSlot := make(chan struct{}, 1)
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
@@ -154,7 +164,7 @@ func scopedTools(seen SeenWriter, authorize func(string) (owneroauth.BearerAcces
 			}
 			access, valid := authorize(dispatch.token)
 			canRead := valid && access.Scopes.Has(owneroauth.ScopeRead)
-			canSetSeen := valid && access.Client != "" && seen != nil && access.Scopes.Has(owneroauth.ScopeSeen)
+			canSetSeen := valid && access.Client != "" && dispatchSeen != nil && access.Scopes.Has(owneroauth.ScopeSeen)
 			if method == "tools/list" {
 				result, err := next(ctx, method, req)
 				if err != nil {
@@ -185,6 +195,10 @@ func scopedTools(seen SeenWriter, authorize func(string) (owneroauth.BearerAcces
 					audit.ToolCall(name, "error", errBusy, false)
 					return errorResult(errBusy), nil
 				}
+
+				ctx = bridge.WithSeenDispatch(ctx, func(send func()) bool {
+					return dispatchSeen(dispatch.token, send)
+				})
 			} else if !canRead {
 				return errorResult(errAccessDenied), nil
 			}

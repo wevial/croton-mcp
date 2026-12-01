@@ -9,6 +9,8 @@ func mapAdapterError(err error) string {
 	switch bridge.CodeOf(err) {
 	case bridge.CodeMailboxNotFound, bridge.CodeMessageNotFound:
 		return errNotFound
+	case bridge.CodeAccessDenied:
+		return errAccessDenied
 	case bridge.CodeInvalidRequest:
 		return errInvalidArgument
 	case bridge.CodeUnsupported:

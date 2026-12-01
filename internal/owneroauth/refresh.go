@@ -74,6 +74,9 @@ func (a *Authority) refresh(ctx context.Context, form url.Values) (tokenPair, er
 		return tokenPair{}, errDenied
 	}
 
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
 	var pair tokenPair
 	err := a.db.Update(func(tx *bolt.Tx) error {
 		families := tx.Bucket([]byte("families"))

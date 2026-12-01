@@ -83,9 +83,13 @@ those two tools. Unknown or disabled authorization scopes return `invalid_scope`
 
 The client owns tool approval, including **Always allow**. Each Seen call
 takes the exact mailbox, UIDVALIDITY and UIDs described under **Triage writes**.
-The server checks the bearer again at tool dispatch. A competing write from
-any paired client receives `busy` while one write is in flight. Unpairing
-blocks new calls. An IMAP write already issued may have applied even if its
+The server checks the bearer at tool dispatch and again after confirming each
+UID is present, immediately before issuing its STORE. Unpairing blocks new
+calls and any STORE still waiting for its UID presence check. A denial on the
+first UID returns `access_denied`. A later denial preserves earlier outcomes
+and marks the remaining UIDs `not_attempted`.
+A competing write from any paired client receives `busy` while one write is
+in flight. An IMAP write already issued may have applied even if its
 reply was lost. Croton reports that UID as unknown and never replays it.
 
 Remote writes default to off. Restarting with the switch disabled removes both

@@ -19,6 +19,8 @@ type StatefulOptions struct {
 	Mailboxes []MailboxSeed
 	// Move advertises the MOVE capability and enables UID MOVE.
 	Move bool
+	// BeforeUIDSearch runs before the fixture answers an authenticated UID SEARCH.
+	BeforeUIDSearch func()
 }
 
 // MailboxSeed describes one synthetic mailbox.
@@ -606,7 +608,11 @@ func (server *Server) statefulUID(session *statefulSession, tag string, argument
 
 	subcommand := strings.ToUpper(arguments[0].value)
 	switch subcommand {
-	case "FETCH", "SEARCH", "STORE":
+	case "SEARCH":
+		if before := server.options.Stateful.BeforeUIDSearch; before != nil {
+			before()
+		}
+	case "FETCH", "STORE":
 	case "MOVE":
 		if !server.stateful.move {
 			return []string{tagged(tag, "BAD MOVE is not enabled")}
