@@ -346,7 +346,7 @@ func TestForwardSend(t *testing.T) {
 			t.Fatal("default stdio exposed submission")
 		}
 		const origin = "http://127.0.0.1:8787"
-		handler, err := NewHTTP(origin, "", false, f.store.adapter, nil, nil, time.Second, func(string) (owneroauth.BearerAccess, bool) {
+		handler, err := NewHTTP(origin, "", false, f.store.adapter, nil, nil, nil, time.Second, func(string) (owneroauth.BearerAccess, bool) {
 			return owneroauth.BearerAccess{Client: "synthetic", Scopes: []string{owneroauth.ScopeRead}}, true
 		}, http.NotFoundHandler())
 		requireForwardSetup(t, err)

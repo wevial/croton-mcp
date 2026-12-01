@@ -147,6 +147,12 @@ func CanonicalForwardMailbox(address string) (string, bool) {
 	return local + "@" + strings.ToLower(domain), true
 }
 
+// SMTPConfigured reports whether the owner named a Bridge SMTP port. A remote
+// send_forward needs it; stdio submission also needs Enabled.
+func (cfg ForwardConfig) SMTPConfigured() bool {
+	return cfg.SMTPPort != 0
+}
+
 func (cfg ForwardConfig) AutoRememberEnabled() bool {
 	return cfg.AutoRemember == nil || *cfg.AutoRemember
 }
@@ -225,7 +231,8 @@ func ValidateConfig(input Config) (ValidatedConfig, error) {
 		return ValidatedConfig{}, errorCode(CodeInvalidConfig)
 	}
 
-	if forward := input.Forward; forward.Enabled {
+	// Named SMTP settings must be valid even while stdio submission is off.
+	if forward := input.Forward; forward.Enabled || forward.SMTPConfigured() {
 		if _, err := ParseLoopbackEndpoint(imap.Host, forward.SMTPPort); err != nil {
 			return ValidatedConfig{}, err
 		}

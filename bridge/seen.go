@@ -24,7 +24,8 @@ type TriageResult struct {
 type writeDispatchKey struct{}
 
 // WithWriteDispatch binds a remote call to a guard that submits one STORE or
-// MOVE while its bearer is authorized. The guard runs after each UID's checks.
+// MOVE, or reserves one forward, while its bearer is authorized. The guard
+// runs after each UID's checks or after the forward's login recheck.
 func WithWriteDispatch(ctx context.Context, dispatch func(func()) bool) context.Context {
 	return context.WithValue(ctx, writeDispatchKey{}, dispatch)
 }

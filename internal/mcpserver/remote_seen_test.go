@@ -23,12 +23,12 @@ import (
 
 func seenEndpoint(t *testing.T, mail Mail, enabled bool, audit *Auditor, access func(string) (owneroauth.BearerAccess, bool)) *httptest.Server {
 	t.Helper()
-	return timedEndpoint(t, mail, enabled, audit, access, 10*time.Second)
+	return timedEndpoint(t, mail, enabled, nil, audit, access, 10*time.Second)
 }
 
 // timedEndpoint uses timeout for both the request and its Bridge work, as the
-// listener does with imap.commandTimeoutMs.
-func timedEndpoint(t *testing.T, mail Mail, enabled bool, audit *Auditor, access func(string) (owneroauth.BearerAccess, bool), timeout time.Duration) *httptest.Server {
+// listener does with imap.commandTimeoutMs. A non-nil forward names SMTP.
+func timedEndpoint(t *testing.T, mail Mail, enabled bool, forward *bridge.ForwardConfig, audit *Auditor, access func(string) (owneroauth.BearerAccess, bool), timeout time.Duration) *httptest.Server {
 	t.Helper()
 	s := httptest.NewUnstartedServer(nil)
 	var dispatchWrite func(string, string, func()) bool
@@ -44,7 +44,7 @@ func timedEndpoint(t *testing.T, mail Mail, enabled bool, audit *Auditor, access
 		}
 	}
 
-	handler, err := NewHTTP("http://"+s.Listener.Addr().String(), "", false, mail, dispatchWrite, audit, timeout, access, http.NotFoundHandler())
+	handler, err := NewHTTP("http://"+s.Listener.Addr().String(), "", false, mail, dispatchWrite, forward, audit, timeout, access, http.NotFoundHandler())
 	if err != nil {
 		t.Fatal(err)
 	}

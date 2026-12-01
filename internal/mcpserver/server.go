@@ -37,7 +37,10 @@ type Options struct {
 	folders FolderMover
 	// Forward enables inline preview only in the local stdio session.
 	Forward *ForwardPreviews
-	Audit   *Auditor
+	// smtp registers the remote send_forward. Only NewHTTP sets it, and Mail
+	// then also reads and submits forwards.
+	smtp  *bridge.ForwardConfig
+	Audit *Auditor
 	// Writes is the owner's writes.enabled switch. Without it, neither Triage
 	// nor a configured send_forward is listed or callable.
 	Writes bool
@@ -96,6 +99,9 @@ func New(options Options) *Server {
 	registerTools(sdkServer, options)
 	if options.Forward != nil {
 		registerForward(sdkServer, options)
+	}
+	if options.smtp != nil {
+		registerRemoteForward(sdkServer, options)
 	}
 
 	return &Server{sdk: sdkServer}

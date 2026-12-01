@@ -14,9 +14,9 @@ registration steps are in [INSTALL.md](INSTALL.md).
 - No resources, prompts, Roots, Sampling or MCP Logging.
 - Each inbound frame must be one strictly decoded JSON object of at most
   64 KiB before the SDK sees it.
-- Tool arguments are capped at 24 KiB except for `prepare_forward` and the
-  opt-in `send_forward`, which may use the space available in the 64 KiB
-  stdio request frame.
+- Tool arguments are capped at 24 KiB except for `prepare_forward` and
+  `send_forward`, which may use the space available in the 64 KiB stdio
+  request frame or HTTP request body.
   Every tool requires one strictly decoded arguments object with no unknown,
   null, duplicate or case-folded-alias fields and no trailing values.
   Schemas are closed (`additionalProperties: false`) and publish `maxLength`
@@ -79,7 +79,9 @@ tools. Remote writes follow the owner’s `writes.enabled` setting, which
 is on unless the private config sets it to false (see
 [INSTALL.md](INSTALL.md#7-mail-writes)). With writes on, the client can
 request `scope=mail.read mail.seen` during pairing for the six reads plus
-`mark_read` and `mark_unread`, and `mail.move` for `move_mail`. A request for
+`mark_read` and `mark_unread`, and `mail.move` for `move_mail`. When the
+configuration also names `forward.smtpPort`, `mail.forward` grants
+`send_forward` (see [Remote `send_forward`](#remote-send_forward)). A request for
 only write scopes grants just those tools. Unknown or disabled authorization
 scopes return `invalid_scope`.
 
@@ -108,10 +110,42 @@ in flight. An IMAP write already issued may have applied even if its
 reply was lost. Croton reports that UID as unknown and never replays it.
 
 The switch changes availability, not authorization: a bearer still needs the
-exact `mail.seen` or `mail.move` scope, and no existing grant gains it.
-Restarting the listener with `"writes": {"enabled": false}` removes all three
-HTTP writers, including for previously issued tokens, which keep their reads. The same
+exact `mail.seen`, `mail.move` or `mail.forward` scope, and no existing grant
+gains it. Restarting the listener with `"writes": {"enabled": false}` removes
+every HTTP writer, including for previously issued tokens, which keep their
+reads. Removing `forward.smtpPort` removes `send_forward` the same way. The same
 setting controls stdio writes.
+
+### Remote `send_forward`
+
+Remote `send_forward` forwards one message in a single call. It takes the
+`prepare_forward` arguments: the opaque `messageId`, one plain mailbox address
+in `to`, optional `text` and optional `text_only`. Croton reads and renders
+the forward exactly as `prepare_forward` does, with the same source checks,
+bounds, omission consent and From taken from the Bridge login. Within the same
+call, it fixes the envelope and MIME and submits them on the same
+authenticated Bridge session. Only the caller supplies the recipient. Croton
+never takes one from message content. A stale `messageId` returns `stale_id`
+and a file or attached message without `text_only: true` returns
+`unsupported`, both before any SMTP connection.
+
+The tool is annotated as a destructive, non-idempotent, open-world write.
+There is no preview handle, form or other follow-up question from Croton.
+The client's approval prompt is the only one. If the owner chooses
+**Always allow**, later forwards send without the owner seeing them. Croton
+does not deduplicate independently initiated calls, so two identical calls
+send two forwards.
+
+The bearer is checked at tool dispatch and again immediately before the
+quota reservation. Unpairing before that recheck returns `access_denied` and
+spends no slot. Each call spends one slot of the rolling daily quota that
+stdio `send_forward` uses for the same Bridge login and `forward.stateDir`.
+It never consults, adds or forgets remembered recipients. A full quota returns
+`quota_reached` and missing or damaged quota state returns `unavailable`,
+both before SMTP. The whole call shares the request's IMAP command timeout.
+The result's `outcome` is `accepted`, `not_submitted` or `unknown`, as for
+stdio. Croton never resends after `unknown`. For setup, see
+[Forward from a remote connector](INSTALL.md#forward-from-a-remote-connector).
 
 If sign-in was refused and an approval is pending, wait for its code to expire
 before pairing again. To retry, run `croton-mcp pair` and open the new link.

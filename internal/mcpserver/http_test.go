@@ -16,7 +16,7 @@ func TestHTTPTransportAdmission(t *testing.T) {
 	now := time.Unix(100, 0)
 	tokens := map[string]time.Time{"valid": now.Add(time.Minute), "expired": now}
 	var checks int
-	handler, err := NewHTTP(origin, "", false, nil, nil, nil, time.Second, func(token string) (owneroauth.BearerAccess, bool) {
+	handler, err := NewHTTP(origin, "", false, nil, nil, nil, nil, time.Second, func(token string) (owneroauth.BearerAccess, bool) {
 		checks++
 		return owneroauth.BearerAccess{Scopes: []string{owneroauth.ScopeRead}}, now.Before(tokens[token])
 	}, http.NotFoundHandler())

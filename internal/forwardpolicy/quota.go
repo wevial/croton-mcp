@@ -78,30 +78,41 @@ func Reserve(cfg bridge.ForwardConfig, login, recipient string, confirmed bool) 
 		if !confirmed && !policy.Remembers(recipient) {
 			return ErrUnavailable
 		}
-
-		b := policies.Tx().Bucket([]byte(bucket))
-		key := accountKey(login)
-		record := b.Get(key[:])
-
-		now := time.Now()
-		cutoff := now.Add(-24 * time.Hour).UnixNano()
-		times := make([]byte, 0, len(record)+8)
-		for len(record) != 0 {
-			stamp := int64(binary.BigEndian.Uint64(record))
-			if stamp <= 0 {
-				return ErrUnavailable
-			}
-			if stamp > cutoff {
-				times = append(times, record[:8]...)
-			}
-			record = record[8:]
-		}
-		if len(times)/8 >= policy.DailyLimit {
-			return ErrLimit
-		}
-
-		return b.Put(key[:], binary.BigEndian.AppendUint64(times, uint64(now.UnixNano())))
+		return reserveSlot(policy, policies, login)
 	})
+}
+
+// ReserveQuota spends one slot of the same rolling quota for a call the
+// client approved. It never consults or learns remembered recipients.
+func ReserveQuota(cfg bridge.ForwardConfig, login string) error {
+	return withPolicy(cfg, login, func(policy *Policy, policies *bolt.Bucket) error {
+		return reserveSlot(policy, policies, login)
+	})
+}
+
+func reserveSlot(policy *Policy, policies *bolt.Bucket, login string) error {
+	b := policies.Tx().Bucket([]byte(bucket))
+	key := accountKey(login)
+	record := b.Get(key[:])
+
+	now := time.Now()
+	cutoff := now.Add(-24 * time.Hour).UnixNano()
+	times := make([]byte, 0, len(record)+8)
+	for len(record) != 0 {
+		stamp := int64(binary.BigEndian.Uint64(record))
+		if stamp <= 0 {
+			return ErrUnavailable
+		}
+		if stamp > cutoff {
+			times = append(times, record[:8]...)
+		}
+		record = record[8:]
+	}
+	if len(times)/8 >= policy.DailyLimit {
+		return ErrLimit
+	}
+
+	return b.Put(key[:], binary.BigEndian.AppendUint64(times, uint64(now.UnixNano())))
 }
 
 func accountKey(login string) [sha256.Size]byte {

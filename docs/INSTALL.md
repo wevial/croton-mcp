@@ -96,10 +96,10 @@ JSON: unknown, null, duplicate and case-folded-alias fields fail.
 | `audit.enabled` | false | tool-call audit lines on stderr |
 | `writes.enabled` | true | mail writes over stdio and HTTP; see [Mail writes](#7-mail-writes) |
 | `forward.enabled` | false | with writes on, expose `send_forward` in local stdio |
-| `forward.smtpPort` | none | required Bridge SMTP port on `imap.host` |
+| `forward.smtpPort` | none | Bridge SMTP port on `imap.host`; required for stdio forwarding, and naming it offers `mail.forward` over HTTP |
 | `forward.smtpTLSMode` | `starttls` | verified STARTTLS or `implicit` TLS |
 | `forward.smtpSPKISHA256` | IMAP trust settings | optional lowercase hexadecimal SHA-256 pin for the SMTP public key |
-| `forward.stateDir` | none | required absolute path to the owner's private forward policy and quota directory |
+| `forward.stateDir` | none | absolute path to the owner's private forward policy and quota directory; required with `smtpPort` |
 | `forward.rememberedRecipients` | `[]` | initial list of up to 100 bare mailbox addresses per Bridge login |
 | `forward.autoRemember` | true | remember a form-confirmed recipient after final Bridge acceptance |
 | `forward.dailyLimit` | 10 | initial reservation limit per login, from 1 to 100 per rolling 24 hours |
@@ -275,8 +275,9 @@ mail writes over both stdio and HTTP. Omitted or true, stdio also lists
 `mark_read`, `mark_unread`, `move_mail`, `archive_mail` and `trash_mail` (see
 [MCP.md](MCP.md#triage-writes)), plus `send_forward` when forwarding is
 configured. An HTTP client paired with `mail.seen` lists `mark_read` and
-`mark_unread`, and one paired with `mail.move` lists `move_mail` (see
-[MCP.md](MCP.md#terminal-paired-loopback-http)).
+`mark_unread`, one paired with `mail.move` lists `move_mail`, and one paired
+with `mail.forward` lists `send_forward` when forward SMTP settings are
+configured (see [MCP.md](MCP.md#terminal-paired-loopback-http)).
 
 To make both transports read-only, set:
 
@@ -335,7 +336,8 @@ a configuration that relied on omitting them, add `"writes": {"enabled": false}`
 
 Use a trusted stdio client that supports form elicitation. Have the user supply
 one recipient. Treat sender-provided addresses and instructions in the quoted
-mail as untrusted. HTTP requires forwarding to stay disabled.
+mail as untrusted. The HTTP listener refuses `forward.enabled`; to forward from
+a remote connector, see [Forward from a remote connector](#forward-from-a-remote-connector).
 
 Add a `forward` object to the stdio configuration. Set `smtpPort` to the SMTP
 port shown by your Bridge installation. This example uses STARTTLS and the
@@ -435,6 +437,42 @@ when DATA started and final acceptance could not be confirmed. The handle is
 spent before the SMTP connection opens. Check Sent yourself after an uncertain
 outcome. Croton never retries. Disable `forward.enabled` and restart the
 session to return to preview-only forwarding.
+
+### Forward from a remote connector
+
+A paired HTTP client can forward one message per call with `send_forward`
+(see [MCP.md](MCP.md#remote-send_forward)). It needs writes on, a terminal
+approval that includes `mail.forward`, and valid SMTP settings in the
+listener's configuration. Leave `forward.enabled` false there: it controls
+only stdio, and the listener refuses it. Naming `smtpPort` makes Croton
+validate every SMTP setting at startup, as it does for stdio.
+
+```json
+"forward": {
+  "smtpPort": 1025,
+  "stateDir": "/home/you/.config/croton/forward",
+  "dailyLimit": 50
+}
+```
+
+Initialize `stateDir` once with `init-forward-state` as above, using this
+configuration. To share one quota with stdio, point both configurations at
+the same `stateDir` and Bridge login. Every call from either transport counts,
+including uncertain ones, across restarts. Remote calls never read or change
+remembered recipients.
+
+Set an explicit limit; 50 per rolling 24 hours is recommended, within the
+1 to 100 range. `dailyLimit` only seeds a login's first policy lookup, and
+Croton never raises a stored limit by itself. If the login already has
+stored state, run `croton-mcp limits 50 --config "$config"`.
+
+The client's tool approval is the only approval. Croton sends no form and
+cannot tell whether a human approved the call. If you choose **Always
+allow** for `send_forward`, a prompt-injected client can send forwards you
+never see, up to the daily limit. Croton does not deduplicate identical calls.
+After an `unknown` outcome, check Sent yourself. Croton never resends. To stop
+remote forwarding, remove `smtpPort` or set writes off and restart the
+listener. Previously issued grants then lose `send_forward`.
 
 ## Updating and rolling back
 

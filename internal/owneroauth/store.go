@@ -29,6 +29,7 @@ var (
 
 type Settings struct {
 	RemoteWrites       bool   // owner config permits terminal grants of mail.seen and mail.move
+	RemoteForward      bool   // with RemoteWrites, owner config names Bridge SMTP for mail.forward
 	BasePath           string // validated serve prefix, empty at the host root
 	BehindHTTPSProxy   bool   // owner configured an HTTPS origin for the loopback listener
 	PairingWindow      time.Duration
@@ -142,13 +143,17 @@ func digest(s string) []byte {
 }
 
 const (
-	ScopeRead = "mail.read"
-	ScopeSeen = "mail.seen"
-	ScopeMove = "mail.move"
+	ScopeRead    = "mail.read"
+	ScopeSeen    = "mail.seen"
+	ScopeMove    = "mail.move"
+	ScopeForward = "mail.forward"
 )
 
 func (a *Authority) supportedScopes() oauth2.Arguments {
-	if a.settings.RemoteWrites {
+	switch {
+	case a.settings.RemoteWrites && a.settings.RemoteForward:
+		return oauth2.Arguments{ScopeRead, ScopeSeen, ScopeMove, ScopeForward}
+	case a.settings.RemoteWrites:
 		return oauth2.Arguments{ScopeRead, ScopeSeen, ScopeMove}
 	}
 	return oauth2.Arguments{ScopeRead}
@@ -320,14 +325,14 @@ func (a *Authority) redeem(form url.Values) (tokenPair, error) {
 }
 
 // DispatchWrite holds off unpair and token rotation until send has issued one
-// STORE or MOVE under a write scope. The caller waits for the Bridge reply
-// after this returns.
+// STORE or MOVE, or reserved one forward, under a write scope. The caller
+// waits for the Bridge reply, or submits the forward, after this returns.
 func (a *Authority) DispatchWrite(scope, token string, send func()) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
 	access, ok := a.Access(token)
-	if !ok || access.Client == "" || (scope != ScopeSeen && scope != ScopeMove) || !access.Scopes.Has(scope) {
+	if !ok || access.Client == "" || !slices.Contains([]string{ScopeSeen, ScopeMove, ScopeForward}, scope) || !access.Scopes.Has(scope) {
 		return false
 	}
 
@@ -346,7 +351,7 @@ func (a *Authority) Access(token string) (BearerAccess, bool) {
 
 		bearer = record.BearerAccess
 		bearer.Scopes = a.effectiveScopes(record.Scopes)
-		if len(bearer.Scopes) == 0 || (bearer.Client == "" && bearer.Scopes.HasOneOf(ScopeSeen, ScopeMove)) {
+		if len(bearer.Scopes) == 0 || (bearer.Client == "" && bearer.Scopes.HasOneOf(ScopeSeen, ScopeMove, ScopeForward)) {
 			return errDenied
 		}
 		return nil

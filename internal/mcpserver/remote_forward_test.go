@@ -1,0 +1,291 @@
+package mcpserver
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"mime"
+	"mime/quotedprintable"
+	"net/http"
+	"net/http/httptest"
+	"net/mail"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/wevial/croton-mcp/bridge"
+	"github.com/wevial/croton-mcp/internal/forwardpolicy"
+	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"golang.org/x/oauth2"
+)
+
+var forwardTokens = map[string]owneroauth.BearerAccess{
+	"forward.test":    {Client: "f", Scopes: []string{owneroauth.ScopeForward}},
+	"everything.test": {Client: "e", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeSeen, owneroauth.ScopeMove, owneroauth.ScopeForward}},
+	"anonymous.test":  {Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeForward}},
+}
+
+func authorizeForwardToken(token string) (owneroauth.BearerAccess, bool) {
+	if grant, ok := forwardTokens[token]; ok {
+		return grant, true
+	}
+	return authorizeMoveToken(token)
+}
+
+// forwardEndpoint serves remote writes with the peer's SMTP settings but
+// with stdio submission off.
+func forwardEndpoint(t *testing.T, f *forwardFixture, cfg bridge.ForwardConfig, audit *Auditor, access func(string) (owneroauth.BearerAccess, bool)) *httptest.Server {
+	t.Helper()
+	cfg.Enabled = false
+	return timedEndpoint(t, f.store.adapter, true, &cfg, audit, access, 10*time.Second)
+}
+
+// forwardClient answers any form, so a prompt from Croton would be counted.
+func forwardClient(t *testing.T, server *httptest.Server, token, version string, forms *atomic.Int32) *mcp.ClientSession {
+	t.Helper()
+	transport := &oauth2.Transport{Base: server.Client().Transport, Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token})}
+	client := mcp.NewClient(&mcp.Implementation{Name: "client.test", Version: "1"}, &mcp.ClientOptions{
+		Capabilities: &mcp.ClientCapabilities{Elicitation: &mcp.ElicitationCapabilities{Form: &mcp.FormElicitationCapabilities{}}},
+		ElicitationHandler: func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+			forms.Add(1)
+			return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
+		},
+	})
+	session, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: server.URL + "/mcp", HTTPClient: &http.Client{Transport: transport}, DisableStandaloneSSE: true}, &mcp.ClientSessionOptions{ProtocolVersion: version})
+	requireForwardSetup(t, err)
+	t.Cleanup(func() { session.Close() })
+	return session
+}
+
+// requireRemoteOutcome requires a final result with no form, state or handle.
+func requireRemoteOutcome(t *testing.T, result *mcp.CallToolResult, want string) {
+	t.Helper()
+	if result.RequestState != "" || len(result.InputRequests) != 0 {
+		t.Fatal("remote forward asked a follow-up question")
+	}
+	if text := resultText(t, result); text != `{"outcome":"`+want+`"}` {
+		t.Fatalf("result = %s, want outcome %q", text, want)
+	}
+}
+
+func (f *forwardFixture) commandCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.commands)
+}
+
+func TestRemoteForward(t *testing.T) {
+	if len(os.Args) > 2 && os.Args[len(os.Args)-2] == "--check-remote-quota" {
+		if err := forwardpolicy.ReserveQuota(bridge.ForwardConfig{StateDir: os.Args[len(os.Args)-1]}, forwardLogin); err != forwardpolicy.ErrLimit {
+			t.Fatal("fresh process lost an uncertain reservation", err)
+		}
+		return
+	}
+
+	t.Run("Access", func(t *testing.T) {
+		f := plainForwardFixture(t)
+		p := newSMTPPeer(t, "", "")
+		endpoint := forwardEndpoint(t, f, p.config, nil, authorizeForwardToken)
+		args := f.arguments(false)
+		for _, tc := range []struct {
+			token string
+			want  []string
+		}{
+			{"legacy.test", readTools},
+			{"reader.test", readTools},
+			{"seen.test", seenTools},
+			{"move.test", []string{"move_mail"}},
+			{"all.test", slices.Concat(readTools, seenTools, []string{"move_mail"})},
+			{"anonymous.test", readTools},
+			{"forward.test", []string{sendForwardTool}},
+			{"everything.test", slices.Concat(readTools, seenTools, []string{"move_mail", sendForwardTool})},
+		} {
+			session := seenClient(t, endpoint, tc.token, "2026-07-28")
+			requireCatalog(t, session, tc.want...)
+			if !slices.Contains(tc.want, sendForwardTool) {
+				requireToolError(t, callTool(t, session, sendForwardTool, args), errAccessDenied)
+			}
+		}
+
+		// Writes off, or no SMTP settings, leave no remote forward at all.
+		disabled := timedEndpoint(t, f.store.adapter, false, &p.config, nil, authorizeForwardToken, 10*time.Second)
+		requireCatalog(t, seenClient(t, disabled, "forward.test", "2026-07-28"))
+		requireCatalog(t, seenClient(t, disabled, "everything.test", "2026-07-28"), readTools...)
+		requireToolError(t, callTool(t, seenClient(t, disabled, "forward.test", "2026-07-28"), sendForwardTool, args), errAccessDenied)
+		unconfigured := timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeForwardToken, 10*time.Second)
+		session := seenClient(t, unconfigured, "forward.test", "2026-07-28")
+		requireCatalog(t, session)
+		if _, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: sendForwardTool, Arguments: args}); err == nil || !strings.Contains(err.Error(), "unknown tool") {
+			t.Fatal("send_forward dispatched without SMTP settings", err)
+		}
+		if f.commandCount() != 0 || p.connections.Load() != 0 {
+			t.Fatal("an unauthorized forward reached Bridge")
+		}
+
+		list, err := seenClient(t, endpoint, "forward.test", "2025-11-25").ListTools(t.Context(), nil)
+		requireForwardSetup(t, err)
+		hints := list.Tools[0].Annotations
+		if hints.ReadOnlyHint || hints.DestructiveHint == nil || !*hints.DestructiveHint || hints.IdempotentHint || hints.OpenWorldHint == nil || !*hints.OpenWorldHint {
+			t.Fatalf("send_forward annotations = %+v, want a destructive, non-idempotent open-world write", hints)
+		}
+
+		// The client's approval is the only one, including Always allow.
+		var forms atomic.Int32
+		for _, version := range []string{"2026-07-28", "2025-11-25"} {
+			session := forwardClient(t, endpoint, "forward.test", version, &forms)
+			requireRemoteOutcome(t, callTool(t, session, sendForwardTool, args), "accepted")
+		}
+		if forms.Load() != 0 || p.connections.Load() != 2 || p.data.Load() != 2 {
+			t.Fatal("expected two unprompted submissions")
+		}
+
+		// A bearer revoked after admission is refused before the reservation.
+		f.set(plainStructure("Hello"), "1", "Hello")
+		access := func(token string) (owneroauth.BearerAccess, bool) {
+			f.mu.Lock()
+			read := slices.Contains(f.commands, "UID FETCH 1 (UID BODYSTRUCTURE)")
+			f.mu.Unlock()
+			if read {
+				return owneroauth.BearerAccess{}, false
+			}
+			return authorizeForwardToken(token)
+		}
+		revoked := newSMTPPeer(t, "", "")
+		requireForwardSetup(t, forwardpolicy.SetLimit(revoked.config, forwardLogin, 1))
+		session = seenClient(t, forwardEndpoint(t, f, revoked.config, nil, access), "forward.test", "2026-07-28")
+		requireToolError(t, callTool(t, session, sendForwardTool, args), errAccessDenied)
+		if revoked.connections.Load() != 0 {
+			t.Fatal("revoked bearer reached SMTP")
+		}
+		requireForwardSetup(t, forwardpolicy.ReserveQuota(revoked.config, forwardLogin))
+	})
+
+	t.Run("Wire", func(t *testing.T) {
+		f := newForwardFixture(t, bridge.BoundsPatch{})
+		f.setWrappedText(t, strings.Repeat("long é", 800)+"\r\n.\r\n..last")
+		preview := f.prepare(t, false).Preview
+		args := f.arguments(false)
+
+		var audit bytes.Buffer
+		p := newSMTPPeer(t, "", "")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeForwardToken), "forward.test", "2026-07-28")
+		requireRemoteOutcome(t, callTool(t, session, sendForwardTool, args), "accepted")
+		if p.connections.Load() != 1 || p.rcpt.Load() != 1 || p.data.Load() != 1 {
+			t.Fatal("expected one SMTP transaction with one recipient")
+		}
+		got := <-p.deliveries
+		if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != "RCPT TO:<"+forwardTo+">\r\n" {
+			t.Fatal("SMTP envelope differs from the login and explicit recipient")
+		}
+		msg, err := mail.ReadMessage(strings.NewReader(got.message))
+		requireForwardSetup(t, err)
+		subject, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject"))
+		requireForwardSetup(t, err)
+		if msg.Header.Get("From") != forwardLogin || msg.Header.Get("To") != forwardTo || subject != preview.Subject ||
+			msg.Header.Get("Cc") != "" || msg.Header.Get("Bcc") != "" || msg.Header.Get("Reply-To") != "" {
+			t.Fatal("MIME header differs from the explicit envelope")
+		}
+		body, err := io.ReadAll(quotedprintable.NewReader(msg.Body))
+		if err != nil || string(body) != preview.Body {
+			t.Fatal("SMTP payload differs from the complete inline rendering")
+		}
+		const event = `{"event":"tool_call","tool":"send_forward","outcome":"accepted"}` + "\n"
+		if audit.String() != event {
+			t.Fatalf("unexpected audit fields: %s", audit.String())
+		}
+
+		// Stale identity and missing omission consent stop before SMTP.
+		f.mu.Lock()
+		f.generation++
+		f.mu.Unlock()
+		requireToolError(t, callTool(t, session, sendForwardTool, args), errStaleID)
+		f.mu.Lock()
+		f.generation--
+		f.mu.Unlock()
+		const file = `("application" "pdf" NIL NIL NIL "base64" 7000 NIL ("attachment" ("filename" "file.pdf")) NIL NIL)`
+		f.set(fmt.Sprintf(`(%s %s "mixed" ("boundary" "mixed") NIL NIL NIL)`, plainStructure("ok"), file), "1", "ok")
+		f.setMIME(map[string]string{"HEADER": "Content-Type: multipart/mixed; boundary=mixed\r\n", "1.MIME": plainMIME,
+			"2.MIME": "Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=file.pdf\r\nContent-Transfer-Encoding: base64\r\n"})
+		requireToolError(t, callTool(t, session, sendForwardTool, args), errUnsupported)
+		if p.connections.Load() != 1 {
+			t.Fatal("refused source reached SMTP")
+		}
+		f.set(plainStructure("Hello"), "1", "Hello")
+
+		for _, tc := range []struct{ fault, want string }{
+			{"rcpt refused", "not_submitted"},
+			{"lost final reply", "unknown"},
+		} {
+			t.Run(tc.fault, func(t *testing.T) {
+				p := newSMTPPeer(t, "", tc.fault)
+				session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeForwardToken), "forward.test", "2026-07-28")
+				requireRemoteOutcome(t, callTool(t, session, sendForwardTool, args), tc.want)
+				data := int32(1)
+				if tc.fault == "rcpt refused" {
+					data = 0
+				}
+				if p.connections.Load() != 1 || p.rcpt.Load() != 1 || p.data.Load() != data {
+					t.Fatal("unexpected DATA or resend")
+				}
+			})
+		}
+	})
+
+	t.Run("Quota", func(t *testing.T) {
+		f := plainForwardFixture(t)
+		p := newSMTPPeer(t, "", "")
+		p.config.RememberedRecipients = []string{"seed@recipient.test"}
+		lost := newSMTPPeer(t, "", "lost final reply")
+		lost.config.StateDir = p.config.StateDir
+		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 3))
+		args := f.arguments(false)
+
+		remote := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeForwardToken), "forward.test", "2026-07-28")
+		requireRemoteOutcome(t, callTool(t, remote, sendForwardTool, args), "accepted")
+		policy, err := forwardpolicy.Inspect(p.config, forwardLogin)
+		requireForwardSetup(t, err)
+		if policy.Remembers(forwardTo) || !slices.Equal(policy.RememberedRecipients, p.config.RememberedRecipients) {
+			t.Fatal("remote forward changed the remembered recipients")
+		}
+
+		requireSendOutcome(t, f.store.send(t.Context(), p.config, confirmation(t, f, p.config, f.prepare(t, false)), nil), "accepted")
+		uncertain := seenClient(t, forwardEndpoint(t, f, lost.config, nil, authorizeForwardToken), "forward.test", "2026-07-28")
+		requireRemoteOutcome(t, callTool(t, uncertain, sendForwardTool, args), "unknown")
+
+		exe, err := os.Executable()
+		requireForwardSetup(t, err)
+		if output, err := exec.CommandContext(t.Context(), exe, "-test.run=^TestRemoteForward$", "--", "--check-remote-quota", p.config.StateDir).CombinedOutput(); err != nil {
+			t.Fatalf("quota restart check: %v\n%s", err, output)
+		}
+		requireToolError(t, callTool(t, remote, sendForwardTool, args), "quota_reached")
+		// Stdio learned the recipient it confirmed, so it asks no form now.
+		requireToolError(t, f.store.send(t.Context(), p.config, forwardRequest(t, f, f.prepare(t, false)), nil), "quota_reached")
+		if p.connections.Load() != 2 || lost.connections.Load() != 1 {
+			t.Fatal("quota refusal opened SMTP")
+		}
+
+		for _, damage := range []string{"damaged", "missing"} {
+			t.Run(damage, func(t *testing.T) {
+				p := newSMTPPeer(t, "", "")
+				path := filepath.Join(p.config.StateDir, "quota.db")
+				if damage == "damaged" {
+					requireForwardSetup(t, os.WriteFile(path, []byte("broken"), 0600))
+				} else {
+					requireForwardSetup(t, os.Remove(path))
+				}
+				session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeForwardToken), "forward.test", "2026-07-28")
+				requireToolError(t, callTool(t, session, sendForwardTool, args), errUnavailable)
+				if p.connections.Load() != 0 {
+					t.Fatal("invalid quota state opened SMTP")
+				}
+			})
+		}
+	})
+}

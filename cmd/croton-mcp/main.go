@@ -167,8 +167,9 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 		if err != nil {
 			return err
 		}
-		if !loaded.Forward.Enabled {
-			return errors.New("forward submission disabled")
+		// Remote forwards share this state without enabling stdio submission.
+		if !loaded.Forward.SMTPConfigured() {
+			return errors.New("forward SMTP settings missing")
 		}
 
 		if command == "init-forward-state" {
@@ -255,6 +256,7 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 	defer waitForCleanup(func() { _ = adapter.Close() })
 
 	settings.RemoteWrites = cfg.Writes.On()
+	settings.RemoteForward = cfg.Forward.SMTPConfigured()
 	authority, err := owneroauth.Open(dir, origin, settings)
 	if err != nil {
 		return err
@@ -268,10 +270,14 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 	})
 
 	var dispatchWrite func(string, string, func()) bool
+	var forward *bridge.ForwardConfig
 	if settings.RemoteWrites {
 		dispatchWrite = authority.DispatchWrite
+		if settings.RemoteForward {
+			forward = &cfg.Forward
+		}
 	}
-	handler, err := mcpserver.NewHTTP(origin, settings.BasePath, publicOrigin != "", adapter, dispatchWrite, auditor, time.Duration(validated.IMAP.CommandTimeoutMs)*time.Millisecond, authority.Access, authority)
+	handler, err := mcpserver.NewHTTP(origin, settings.BasePath, publicOrigin != "", adapter, dispatchWrite, forward, auditor, time.Duration(validated.IMAP.CommandTimeoutMs)*time.Millisecond, authority.Access, authority)
 	if err != nil {
 		return err
 	}

@@ -46,7 +46,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 			t.Fatalf("expected invalid_scope (HTTP %d)", w.Code)
 		}
 	}
-	for _, disabled := range []string{ScopeSeen, ScopeMove} {
+	for _, disabled := range []string{ScopeSeen, ScopeMove, ScopeForward} {
 		query.Set("scope", disabled)
 		requireInvalidScope(get("/authorize?" + query.Encode()))
 	}
@@ -61,7 +61,8 @@ func TestRemoteWriteGrant(t *testing.T) {
 	}
 	id = registerClient(t, a, registration{Redirects: []string{nativeRedirect}, Grants: []string{"authorization_code", "refresh_token"}})
 	query = authorizationQuery(id, nativeRedirect)
-	for _, invalid := range []string{"mail.trash", "mail.read mail.send", "mail.read\tmail.seen", ""} {
+	// Without Bridge SMTP settings, mail.forward stays unsupported.
+	for _, invalid := range []string{"mail.trash", "mail.forward", "mail.read mail.send", "mail.read\tmail.seen", ""} {
 		query.Set("scope", invalid)
 		requireInvalidScope(get("/authorize?" + query.Encode()))
 	}
@@ -101,7 +102,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 			t.Fatalf("issued scopes = %q, stored = %v, want %s", pair.Scope, access.Scopes, want)
 		}
 
-		for _, scope := range []string{ScopeRead, ScopeSeen, ScopeMove} {
+		for _, scope := range []string{ScopeRead, ScopeSeen, ScopeMove, ScopeForward} {
 			sent := false
 			admitted := a.DispatchWrite(scope, pair.Access, func() { sent = true })
 			if sent != (scope != ScopeRead && slices.Contains(strings.Fields(want), scope)) || admitted != sent {
@@ -167,6 +168,10 @@ func TestRemoteWriteGrant(t *testing.T) {
 		t.Fatal("legacy access did not remain read-only")
 	}
 	checkReadOnlyRefresh()
+
+	settings.RemoteForward = true
+	a = reopenTest(t, a, dir, settings)
+	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen, ScopeMove, ScopeForward)
 
 	t.Run("UnpairDuringDispatch", testUnpairDuringDispatch)
 }
