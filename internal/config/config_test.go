@@ -236,15 +236,16 @@ func TestMailWritesConfig(t *testing.T) {
 func TestLocalWriteScopesConfig(t *testing.T) {
 	t.Parallel()
 
+	every := []string{"mail.seen", "mail.move", "mail.archive", "mail.trash", "mail.forward"}
 	for _, testCase := range []struct {
 		name, writes string
 		omitted      bool
 		granted      []string
 	}{
-		{"omitted", `{}`, true, []string{"mail.seen", "mail.move", "mail.archive", "mail.trash", "mail.forward"}},
+		{"omitted", `{}`, true, every},
 		{"empty", `{"scopes":[]}`, false, nil},
 		{"one", `{"scopes":["mail.trash"]}`, false, []string{"mail.trash"}},
-		{"all", `{"enabled":true,"scopes":["mail.forward","mail.trash","mail.archive","mail.move","mail.seen"]}`, false, []string{"mail.seen", "mail.move", "mail.archive", "mail.trash", "mail.forward"}},
+		{"all", `{"enabled":true,"scopes":["mail.forward","mail.trash","mail.archive","mail.move","mail.seen"]}`, false, every},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
@@ -256,7 +257,7 @@ func TestLocalWriteScopesConfig(t *testing.T) {
 			if (loaded.Writes.Scopes == nil) != testCase.omitted {
 				t.Fatalf("scopes = %v, want omitted %v", loaded.Writes.Scopes, testCase.omitted)
 			}
-			for _, scope := range []string{"mail.seen", "mail.move", "mail.archive", "mail.trash", "mail.forward", "mail.read", "mail.*", "*", ""} {
+			for _, scope := range append(every, "mail.read", "mail.*", "*", "") {
 				if want := slices.Contains(testCase.granted, scope); loaded.Writes.Scopes.Grants(scope) != want {
 					t.Fatalf("grants %q = %v, want %v", scope, !want, want)
 				}
