@@ -101,10 +101,7 @@ func (a *Authority) routePrivate(w http.ResponseWriter, r *http.Request) error {
 		w.WriteHeader(http.StatusNotFound)
 		return nil
 	}
-	if r.TLS == nil || (r.Method == http.MethodPost && r.Header.Get("Origin") != a.settings.Tailnet.Origin) {
-		return errDenied
-	}
-	if !a.tailnetOwner(r.Context(), r.RemoteAddr) {
+	if r.TLS == nil || (r.Method == http.MethodPost && r.Header.Get("Origin") != a.settings.Tailnet.Origin) || !a.tailnetOwner(r.Context(), r.RemoteAddr) {
 		return errDenied
 	}
 

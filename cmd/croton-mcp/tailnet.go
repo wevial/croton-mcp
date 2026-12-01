@@ -28,16 +28,13 @@ type privateListener struct {
 func parsePrivateOrigin(raw string) (string, error) {
 	invalid := errors.New("invalid tailnet HTTPS origin")
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || (&url.URL{Scheme: "https", Host: u.Host}).String() != raw {
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || strings.ToLower(raw) != raw || (&url.URL{Scheme: "https", Host: u.Host}).String() != raw {
 		return "", invalid
 	}
 	if port := u.Port(); port != "" {
 		if _, ok := portNumber(port); !ok || port == "443" {
 			return "", invalid
 		}
-	}
-	if strings.ToLower(raw) != raw {
-		return "", invalid
 	}
 	return raw, nil
 }
