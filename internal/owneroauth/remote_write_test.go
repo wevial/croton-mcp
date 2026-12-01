@@ -5,8 +5,11 @@ package owneroauth
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -160,4 +163,64 @@ func TestRemoteWriteGrant(t *testing.T) {
 		t.Fatal("legacy access did not remain read-only")
 	}
 	checkReadOnlyRefresh()
+
+	t.Run("UnpairDuringDispatch", testUnpairDuringDispatch)
+}
+
+func testUnpairDuringDispatch(t *testing.T) {
+	settings := Defaults()
+	settings.RemoteWrites = true
+	dir := privateDir(t)
+	a := openTest(t, dir, settings)
+	client := secret()
+	const token = "seen.test"
+	err := a.db.Update(func(tx *bolt.Tx) error {
+		return put(tx, "access", token, access{
+			BearerAccess: BearerAccess{Client: client, Scopes: []string{ScopeSeen}},
+			Resource:     issuer + "/mcp", Expires: time.Now().Add(time.Hour),
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stop, err := a.ListenOwner(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+
+	var conn net.Conn
+	admitted := a.DispatchSeen(token, func() {
+		// The bearer has passed its final check. Hold submission here while
+		// the owner requests unpair on the live socket.
+		conn, err = sendOwnerRequest(t.Context(), dir, "unpair "+client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+
+		if err := conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		var first [1]byte
+		if n, err := conn.Read(first[:]); n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatal("unpair did not wait for Seen submission", err)
+		}
+	})
+	if !admitted {
+		t.Fatal("valid Seen dispatch refused")
+	}
+
+	if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var out reply
+	if err := json.NewDecoder(conn).Decode(&out); err != nil || !out.OK {
+		t.Fatal("unpair did not succeed after Seen submission", err)
+	}
+
+	if a.DispatchSeen(token, func() { t.Fatal("revoked bearer reached submission") }) {
+		t.Fatal("dispatch admitted after unpair")
+	}
 }
