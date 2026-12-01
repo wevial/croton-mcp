@@ -205,7 +205,7 @@ Add these flags to `serve`:
 | Flag | What to supply |
 | --- | --- |
 | `--tailnet-bind` | This node's Tailscale IP and a port other than 443, e.g. `100.64.0.1:8443` |
-| `--tailnet-url` | The lowercase HTTPS origin your browser uses for that listener, e.g. `https://croton.tail.test:8443` |
+| `--tailnet-url` | The lowercase HTTPS origin your browser uses for that listener, with the same port as `--tailnet-bind`, e.g. `https://croton.tail.test:8443` |
 | `--tailnet-tls-cert`, `--tailnet-tls-key` | A certificate and key that your browser trusts for that origin |
 | `--tailnet-id` | `CurrentTailnet.StableID` from `tailscale status --json` |
 | `--tailnet-owner` | Your numeric Tailscale user ID: `UserProfile.ID` from `tailscale whois --json` for one of your devices |

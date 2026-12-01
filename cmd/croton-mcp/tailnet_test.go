@@ -73,6 +73,7 @@ func TestTailnetServeStartup(t *testing.T) {
 		badBind   = "use --tailnet-bind with this node's Tailscale IP and a port other than 443"
 		badOrigin = "tailnet approval needs --tailnet-url and --tailnet-id"
 		badOwner  = "use --tailnet-owner with the owner's numeric Tailscale user ID"
+		badPort   = "--tailnet-url must use the port of --tailnet-bind"
 	)
 	serve := func(flags map[string]string) []string {
 		args := []string{"serve", "--config", config, "--authorizer", "owner", "--state-dir", dir, "--bind", bind}
@@ -108,6 +109,8 @@ func TestTailnetServeStartup(t *testing.T) {
 		{"missing url", valid(map[string]string{"tailnet-url": ""}), badOrigin},
 		{"missing id", valid(map[string]string{"tailnet-id": ""}), badOrigin},
 		{"bad id", valid(map[string]string{"tailnet-id": "T owner"}), badOrigin},
+		{"default port", valid(map[string]string{"tailnet-url": "https://node.tail.test"}), badPort},
+		{"other port", valid(map[string]string{"tailnet-url": "https://node.tail.test:9443"}), badPort},
 		{"missing owner", valid(map[string]string{"tailnet-owner": ""}), badOwner},
 		{"missing cert", valid(map[string]string{"tailnet-tls-cert": ""}), "tailnet TLS unavailable"},
 		{"missing key", valid(map[string]string{"tailnet-tls-key": ""}), "tailnet TLS unavailable"},

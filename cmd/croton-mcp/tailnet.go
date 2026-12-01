@@ -79,6 +79,11 @@ func tailnetApproval(bind, owner, cert, key string, tailnet *owneroauth.Tailnet)
 	if tailnet.Origin == "" || !tailnetIDPattern.MatchString(tailnet.TailnetID) {
 		return nil, errors.New("tailnet approval needs --tailnet-url and --tailnet-id")
 	}
+	// Approval links use the origin, so it must name the private listener's
+	// port. An origin without a port means 443, which no bind may use.
+	if origin, err := url.Parse(tailnet.Origin); err != nil || origin.Port() != strconv.Itoa(int(address.Port())) {
+		return nil, errors.New("--tailnet-url must use the port of --tailnet-bind")
+	}
 	tailnet.Owner, err = strconv.ParseInt(owner, 10, 64)
 	if err != nil || tailnet.Owner <= 0 || strconv.FormatInt(tailnet.Owner, 10) != owner {
 		return nil, errors.New("use --tailnet-owner with the owner's numeric Tailscale user ID")
