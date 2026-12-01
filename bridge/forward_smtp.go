@@ -18,7 +18,8 @@ const forwardNotSubmitted = "not_submitted"
 
 // SubmitForward spends the reservation while holding the preview's Bridge
 // session, then submits the stored envelope and MIME in one SMTP transaction.
-// A remote call reserves only through its write guard.
+// A remote call reserves, and later issues MAIL FROM through the final dot,
+// only through its write guard.
 func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, login, to, message string, closed <-chan struct{}, reserve func() error) (string, error) {
 	if closed == nil || reserve == nil || !ValidForwardMailbox(login) || !ValidForwardMailbox(to) ||
 		len(message) > MaxForwardMIMEBytes || !strings.HasSuffix(message, "\r\n") {
@@ -94,21 +95,36 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 	if !smtp.authenticate(ctx, policy, cfg.SMTPTLSMode, creds) {
 		return forwardNotSubmitted, nil
 	}
-	if smtp.command("MAIL FROM:<"+login+">", 250) == nil ||
-		smtp.command("RCPT TO:<"+to+">", 250, 251, 252) == nil ||
-		smtp.command("DATA", 354) == nil {
-		return forwardNotSubmitted, nil
+	// A remote call issues the envelope and message only while its bearer
+	// stays authorized; revocation completed before this point sends nothing.
+	var stopped string
+	if !dispatchWrite(ctx, func() { stopped = smtp.issue(login, to, message) }) {
+		return "", errorCode(CodeAccessDenied)
 	}
-
-	data := textproto.NewWriter(bufio.NewWriter(smtp.conn)).DotWriter()
-	if _, err := io.WriteString(data, message); err != nil {
-		return OutcomeUnknown, nil
+	if stopped != "" {
+		return stopped, nil
 	}
-	if err := data.Close(); err != nil || smtp.reply(250) == nil {
+	if smtp.reply(250) == nil {
 		return OutcomeUnknown, nil
 	}
 
 	return "accepted", nil
+}
+
+// issue sends the envelope and the dot-terminated message without waiting for
+// final acceptance. It reports the outcome of a stopped attempt, or "".
+func (smtp *smtpSession) issue(login, to, message string) string {
+	if smtp.command("MAIL FROM:<"+login+">", 250) == nil ||
+		smtp.command("RCPT TO:<"+to+">", 250, 251, 252) == nil ||
+		smtp.command("DATA", 354) == nil {
+		return forwardNotSubmitted
+	}
+
+	data := textproto.NewWriter(bufio.NewWriter(smtp.conn)).DotWriter()
+	if _, err := io.WriteString(data, message); err != nil || data.Close() != nil {
+		return OutcomeUnknown
+	}
+	return ""
 }
 
 // Replies share one line, count and byte budget from greeting to acceptance.

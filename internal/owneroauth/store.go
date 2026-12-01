@@ -325,8 +325,8 @@ func (a *Authority) redeem(form url.Values) (tokenPair, error) {
 }
 
 // DispatchWrite holds off unpair and token rotation until send has issued one
-// STORE or MOVE, or reserved one forward, under a write scope. The caller
-// waits for the Bridge reply, or submits the forward, after this returns.
+// STORE or MOVE, or reserved or issued one forward, under a write scope. The
+// caller waits for the Bridge reply after this returns.
 func (a *Authority) DispatchWrite(scope, token string, send func()) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()

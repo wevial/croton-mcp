@@ -34,13 +34,12 @@ func checkDirectory(path string, private bool) error {
 	return checkACL(path, info)
 }
 
-func lockDirectory(dir string) (*os.File, error) {
+func lockDirectory(dir string, deadline time.Time) (*os.File, error) {
 	f, err := os.OpenFile(dir, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, ErrUnavailable
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
 	for {
 		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 		if err == nil {

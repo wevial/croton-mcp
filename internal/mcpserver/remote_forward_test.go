@@ -24,6 +24,7 @@ import (
 	"github.com/wevial/croton-mcp/internal/forwardpolicy"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"golang.org/x/oauth2"
+	"golang.org/x/sys/unix"
 )
 
 var forwardTokens = map[string]owneroauth.BearerAccess{
@@ -77,7 +78,7 @@ func requireRemoteOutcome(t *testing.T, result *mcp.CallToolResult, want string)
 
 func TestRemoteForward(t *testing.T) {
 	if len(os.Args) > 2 && os.Args[len(os.Args)-2] == "--check-remote-quota" {
-		if err := forwardpolicy.ReserveQuota(bridge.ForwardConfig{StateDir: os.Args[len(os.Args)-1]}, forwardLogin); err != forwardpolicy.ErrLimit {
+		if err := forwardpolicy.ReserveQuota(t.Context(), bridge.ForwardConfig{StateDir: os.Args[len(os.Args)-1]}, forwardLogin); err != forwardpolicy.ErrLimit {
 			t.Fatal("fresh process lost an uncertain reservation", err)
 		}
 		return
@@ -161,7 +162,39 @@ func TestRemoteForward(t *testing.T) {
 		if revoked.connections.Load() != 0 {
 			t.Fatal("revoked bearer reached SMTP")
 		}
-		requireForwardSetup(t, forwardpolicy.ReserveQuota(revoked.config, forwardLogin))
+		requireForwardSetup(t, forwardpolicy.ReserveQuota(t.Context(), revoked.config, forwardLogin))
+
+		// An unpair that completes while Bridge holds its SMTP greeting stops
+		// the forward before MAIL FROM, after its slot was reserved.
+		held := newSMTPPeer(t, "", holdGreeting)
+		var unpaired atomic.Bool
+		access = func(token string) (owneroauth.BearerAccess, bool) {
+			if unpaired.Load() {
+				return owneroauth.BearerAccess{}, false
+			}
+			return authorizeForwardToken(token)
+		}
+		session = seenClient(t, forwardEndpoint(t, f, held.config, nil, access), "forward.test", "2026-07-28")
+		done := make(chan *mcp.CallToolResult, 1)
+		go func() {
+			result, _ := session.CallTool(t.Context(), &mcp.CallToolParams{Name: sendForwardTool, Arguments: args})
+			done <- result
+		}()
+		for deadline := time.Now().Add(2 * time.Second); held.connections.Load() == 0; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("forward did not reach SMTP")
+			}
+		}
+		unpaired.Store(true)
+		close(held.greeting)
+		result := waitFor(t, done, "forward after unpair")
+		if result == nil {
+			t.Fatal("missing tool result after unpair")
+		}
+		requireToolError(t, result, errAccessDenied)
+		if held.mail.Load() != 0 || held.rcpt.Load() != 0 || held.data.Load() != 0 {
+			t.Fatal("revoked bearer issued the SMTP envelope")
+		}
 	})
 
 	t.Run("Wire", func(t *testing.T) {
@@ -238,21 +271,24 @@ func TestRemoteForward(t *testing.T) {
 	t.Run("Quota", func(t *testing.T) {
 		f := plainForwardFixture(t)
 		p := newSMTPPeer(t, "", "")
+		p.config.DailyLimit = new(3)
+		// The listener's configuration seeds a recipient that stdio's does not.
+		local := p.config
 		p.config.RememberedRecipients = []string{"seed@recipient.test"}
 		lost := newSMTPPeer(t, "", "lost final reply")
 		lost.config.StateDir = p.config.StateDir
-		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 3))
 		args := f.arguments(false)
 
+		// First use of fresh state: the slot counts, but no policy is stored.
 		remote := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeForwardToken), "forward.test", "2026-07-28")
 		requireRemoteOutcome(t, callTool(t, remote, sendForwardTool, args), "accepted")
-		policy, err := forwardpolicy.Inspect(p.config, forwardLogin)
+		policy, err := forwardpolicy.Inspect(local, forwardLogin)
 		requireForwardSetup(t, err)
-		if policy.Remembers(forwardTo) || !slices.Equal(policy.RememberedRecipients, p.config.RememberedRecipients) {
-			t.Fatal("remote forward changed the remembered recipients")
+		if len(policy.RememberedRecipients) != 0 || policy.DailyLimit != 3 {
+			t.Fatal("remote forward seeded or learned remembered recipients")
 		}
 
-		requireSendOutcome(t, f.store.send(t.Context(), p.config, confirmation(t, f, p.config, f.prepare(t, false)), nil), "accepted")
+		requireSendOutcome(t, f.store.send(t.Context(), local, confirmation(t, f, local, f.prepare(t, false)), nil), "accepted")
 		uncertain := seenClient(t, forwardEndpoint(t, f, lost.config, nil, authorizeForwardToken), "forward.test", "2026-07-28")
 		requireRemoteOutcome(t, callTool(t, uncertain, sendForwardTool, args), "unknown")
 
@@ -263,10 +299,29 @@ func TestRemoteForward(t *testing.T) {
 		}
 		requireToolError(t, callTool(t, remote, sendForwardTool, args), "quota_reached")
 		// Stdio learned the recipient it confirmed, so it asks no form now.
-		requireToolError(t, f.store.send(t.Context(), p.config, forwardRequest(t, f, f.prepare(t, false)), nil), "quota_reached")
+		requireToolError(t, f.store.send(t.Context(), local, forwardRequest(t, f, f.prepare(t, false)), nil), "quota_reached")
 		if p.connections.Load() != 2 || lost.connections.Load() != 1 {
 			t.Fatal("quota refusal opened SMTP")
 		}
+
+		// The reservation waits for the state lock only until the request
+		// deadline, and the client still receives a structured refusal.
+		t.Run("lock held", func(t *testing.T) {
+			p := newSMTPPeer(t, "", "")
+			p.config.Enabled, p.config.DailyLimit = false, new(1)
+			dir, err := os.Open(p.config.StateDir)
+			requireForwardSetup(t, err)
+			defer dir.Close()
+			requireForwardSetup(t, unix.Flock(int(dir.Fd()), unix.LOCK_EX))
+
+			session := seenClient(t, timedEndpoint(t, f.store.adapter, true, &p.config, nil, authorizeForwardToken, time.Second), "forward.test", "2026-07-28")
+			requireToolError(t, callTool(t, session, sendForwardTool, args), errUnavailable)
+			requireForwardSetup(t, unix.Flock(int(dir.Fd()), unix.LOCK_UN))
+			if p.connections.Load() != 0 {
+				t.Fatal("expired reservation opened SMTP")
+			}
+			requireForwardSetup(t, forwardpolicy.ReserveQuota(t.Context(), p.config, forwardLogin))
+		})
 
 		for _, damage := range []string{"damaged", "missing"} {
 			t.Run(damage, func(t *testing.T) {

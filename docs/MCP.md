@@ -136,13 +136,23 @@ The client's approval prompt is the only one. If the owner chooses
 does not deduplicate independently initiated calls, so two identical calls
 send two forwards.
 
-The bearer is checked at tool dispatch and again immediately before the
-quota reservation. Unpairing before that recheck returns `access_denied` and
-spends no slot. Each call spends one slot of the rolling daily quota that
-stdio `send_forward` uses for the same Bridge login and `forward.stateDir`.
-It never consults, adds or forgets remembered recipients. A full quota returns
+The bearer is checked at tool dispatch, again immediately before the quota
+reservation, and again after SMTP authentication, immediately before
+`MAIL FROM`. Unpairing before the reservation returns `access_denied` and
+spends no slot. Unpairing completed before `MAIL FROM` also returns
+`access_denied` and sends nothing, but the slot stays spent. Once Croton is
+issuing the envelope and message, `unpair` waits until the final dot is sent,
+up to the IMAP command timeout.
+
+Each call spends one slot of the rolling daily quota that stdio
+`send_forward` uses for the same Bridge login and `forward.stateDir`. It
+never reads, seeds, adds or forgets remembered recipients. For a login
+without stored policy, it uses the listener's `forward.dailyLimit` (default
+10) and stores nothing but the reservation. A full quota returns
 `quota_reached` and missing or damaged quota state returns `unavailable`,
 both before SMTP. The whole call shares the request's IMAP command timeout.
+Waiting for the quota lock ends at that deadline with `unavailable`, and an
+expired call reserves no slot.
 The result's `outcome` is `accepted`, `not_submitted` or `unknown`, as for
 stdio. Croton never resends after `unknown`. For setup, see
 [Forward from a remote connector](INSTALL.md#forward-from-a-remote-connector).

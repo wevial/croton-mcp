@@ -3,6 +3,7 @@ package forwardpolicy
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -41,7 +42,7 @@ func Initialize(dir string) error {
 		return ErrUnavailable
 	}
 
-	err := update(dir, true, func(tx *bolt.Tx) error {
+	err := update(dir, true, lockDeadline(), func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucket([]byte(bucket))
 		if err != nil {
 			return err
@@ -74,7 +75,7 @@ func Reserve(cfg bridge.ForwardConfig, login, recipient string, confirmed bool) 
 		return ErrUnavailable
 	}
 
-	return withPolicy(cfg, login, func(policy *Policy, policies *bolt.Bucket) error {
+	return withPolicy(cfg, login, lockDeadline(), false, func(policy *Policy, policies *bolt.Bucket) error {
 		if !confirmed && !policy.Remembers(recipient) {
 			return ErrUnavailable
 		}
@@ -83,9 +84,19 @@ func Reserve(cfg bridge.ForwardConfig, login, recipient string, confirmed bool) 
 }
 
 // ReserveQuota spends one slot of the same rolling quota for a call the
-// client approved. It never consults or learns remembered recipients.
-func ReserveQuota(cfg bridge.ForwardConfig, login string) error {
-	return withPolicy(cfg, login, func(policy *Policy, policies *bolt.Bucket) error {
+// client approved. It never reads, seeds or learns remembered recipients, and
+// a login without a stored policy uses the configured or default limit. The
+// lock wait ends at ctx's deadline, and an expired call commits no slot.
+func ReserveQuota(ctx context.Context, cfg bridge.ForwardConfig, login string) error {
+	deadline := lockDeadline()
+	if call, ok := ctx.Deadline(); ok && call.Before(deadline) {
+		deadline = call
+	}
+
+	return withPolicy(cfg, login, deadline, true, func(policy *Policy, policies *bolt.Bucket) error {
+		if ctx.Err() != nil {
+			return ErrUnavailable
+		}
 		return reserveSlot(policy, policies, login)
 	})
 }
@@ -165,7 +176,12 @@ func stateChecksum(b *bolt.Bucket) ([]byte, error) {
 	return hash.Sum(nil), err
 }
 
-func update(dir string, create bool, write func(*bolt.Tx) error) error {
+// lockDeadline bounds the wait for another process's transaction.
+func lockDeadline() time.Time {
+	return time.Now().Add(5 * time.Second)
+}
+
+func update(dir string, create bool, deadline time.Time, write func(*bolt.Tx) error) error {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == "/" {
 		return ErrUnavailable
 	}
@@ -175,7 +191,7 @@ func update(dir string, create bool, write func(*bolt.Tx) error) error {
 
 	// Keep other reservers out between closing the checked snapshot and
 	// acquiring bbolt's writable lock, including across processes.
-	lock, err := lockDirectory(dir)
+	lock, err := lockDirectory(dir, deadline)
 	if err != nil {
 		return err
 	}

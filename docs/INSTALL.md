@@ -96,10 +96,10 @@ JSON: unknown, null, duplicate and case-folded-alias fields fail.
 | `audit.enabled` | false | tool-call audit lines on stderr |
 | `writes.enabled` | true | mail writes over stdio and HTTP; see [Mail writes](#7-mail-writes) |
 | `forward.enabled` | false | with writes on, expose `send_forward` in local stdio |
-| `forward.smtpPort` | none | Bridge SMTP port on `imap.host`; required for stdio forwarding, and naming it offers `mail.forward` over HTTP |
+| `forward.smtpPort` | none | Bridge SMTP port on `imap.host`; required for stdio forwarding, and with writes on, naming it offers `mail.forward` over HTTP |
 | `forward.smtpTLSMode` | `starttls` | verified STARTTLS or `implicit` TLS |
 | `forward.smtpSPKISHA256` | IMAP trust settings | optional lowercase hexadecimal SHA-256 pin for the SMTP public key |
-| `forward.stateDir` | none | absolute path to the owner's private forward policy and quota directory; required with `smtpPort` |
+| `forward.stateDir` | none | absolute path to the owner's private forward policy and quota directory; required to send forwards over either transport |
 | `forward.rememberedRecipients` | `[]` | initial list of up to 100 bare mailbox addresses per Bridge login |
 | `forward.autoRemember` | true | remember a form-confirmed recipient after final Bridge acceptance |
 | `forward.dailyLimit` | 10 | initial reservation limit per login, from 1 to 100 per rolling 24 hours |
@@ -444,8 +444,9 @@ A paired HTTP client can forward one message per call with `send_forward`
 (see [MCP.md](MCP.md#remote-send_forward)). It needs writes on, a terminal
 approval that includes `mail.forward`, and valid SMTP settings in the
 listener's configuration. Leave `forward.enabled` false there: it controls
-only stdio, and the listener refuses it. Naming `smtpPort` makes Croton
-validate every SMTP setting at startup, as it does for stdio.
+only stdio, and the listener refuses it. With writes on, naming `smtpPort`
+makes the listener validate every SMTP setting at startup. A preview-only
+stdio session ignores these settings.
 
 ```json
 "forward": {
@@ -458,12 +459,14 @@ validate every SMTP setting at startup, as it does for stdio.
 Initialize `stateDir` once with `init-forward-state` as above, using this
 configuration. To share one quota with stdio, point both configurations at
 the same `stateDir` and Bridge login. Every call from either transport counts,
-including uncertain ones, across restarts. Remote calls never read or change
-remembered recipients.
+including uncertain ones, across restarts. Remote calls never read, seed or
+change remembered recipients, so the listener's `rememberedRecipients` has no
+effect.
 
 Set an explicit limit; 50 per rolling 24 hours is recommended, within the
-1 to 100 range. `dailyLimit` only seeds a login's first policy lookup, and
-Croton never raises a stored limit by itself. If the login already has
+1 to 100 range. Until a stdio call or owner command stores a login's policy,
+remote calls use the listener's `dailyLimit`. After that, the stored limit
+applies, and Croton never raises it by itself. If the login already has
 stored state, run `croton-mcp limits 50 --config "$config"`.
 
 The client's tool approval is the only approval. Croton sends no form and

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/wevial/croton-mcp/bridge"
 	bolt "go.etcd.io/bbolt"
@@ -38,12 +39,13 @@ func (p *Policy) allow(address string) error {
 
 // The quota and policy share one checksum, transaction and interprocess lock.
 // The first policy operation on a login seeds only its owner-editable fields.
-func withPolicy(cfg bridge.ForwardConfig, login string, change func(*Policy, *bolt.Bucket) error) error {
+// A quotaOnly change neither seeds remembered recipients nor stores a policy.
+func withPolicy(cfg bridge.ForwardConfig, login string, deadline time.Time, quotaOnly bool, change func(*Policy, *bolt.Bucket) error) error {
 	if !bridge.ValidForwardMailbox(login) {
 		return ErrUnavailable
 	}
 
-	return update(cfg.StateDir, false, func(tx *bolt.Tx) error {
+	return update(cfg.StateDir, false, deadline, func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte(bucket))
 		if b == nil {
 			return ErrUnavailable
@@ -66,7 +68,7 @@ func withPolicy(cfg bridge.ForwardConfig, login string, change func(*Policy, *bo
 			}
 			for _, recipient := range cfg.RememberedRecipients {
 				address, ok := bridge.CanonicalForwardMailbox(recipient)
-				if !ok || policy.allow(address) != nil {
+				if !ok || (!quotaOnly && policy.allow(address) != nil) {
 					return ErrUnavailable
 				}
 			}
@@ -82,7 +84,7 @@ func withPolicy(cfg bridge.ForwardConfig, login string, change func(*Policy, *bo
 		}
 
 		encoded, err := json.Marshal(policy)
-		if err == nil && !bytes.Equal(encoded, record) {
+		if err == nil && !quotaOnly && !bytes.Equal(encoded, record) {
 			err = policies.Put(key[:], encoded)
 		}
 		if err != nil {
@@ -104,7 +106,7 @@ func forgetKey(login, address string) [sha256.Size]byte {
 
 func Inspect(cfg bridge.ForwardConfig, login string) (Policy, error) {
 	var policy Policy
-	err := withPolicy(cfg, login, func(p *Policy, _ *bolt.Bucket) error {
+	err := withPolicy(cfg, login, lockDeadline(), false, func(p *Policy, _ *bolt.Bucket) error {
 		policy = *p
 		return nil
 	})
@@ -116,7 +118,7 @@ func SetLimit(cfg bridge.ForwardConfig, login string, limit int) error {
 		return ErrUnavailable
 	}
 
-	return withPolicy(cfg, login, func(p *Policy, _ *bolt.Bucket) error {
+	return withPolicy(cfg, login, lockDeadline(), false, func(p *Policy, _ *bolt.Bucket) error {
 		p.DailyLimit = limit
 		return nil
 	})
@@ -128,7 +130,7 @@ func Allow(cfg bridge.ForwardConfig, login, recipient string) error {
 		return ErrUnavailable
 	}
 
-	return withPolicy(cfg, login, func(p *Policy, _ *bolt.Bucket) error {
+	return withPolicy(cfg, login, lockDeadline(), false, func(p *Policy, _ *bolt.Bucket) error {
 		return p.allow(address)
 	})
 }
@@ -139,7 +141,7 @@ func Forget(cfg bridge.ForwardConfig, login, recipient string) error {
 		return ErrUnavailable
 	}
 
-	return withPolicy(cfg, login, func(p *Policy, policies *bolt.Bucket) error {
+	return withPolicy(cfg, login, lockDeadline(), false, func(p *Policy, policies *bolt.Bucket) error {
 		if i := slices.Index(p.RememberedRecipients, address); i >= 0 {
 			p.RememberedRecipients = slices.Delete(p.RememberedRecipients, i, i+1)
 		}
@@ -158,7 +160,7 @@ func Learn(cfg bridge.ForwardConfig, login, recipient string, version uint64) er
 		return ErrUnavailable
 	}
 
-	return withPolicy(cfg, login, func(p *Policy, policies *bolt.Bucket) error {
+	return withPolicy(cfg, login, lockDeadline(), false, func(p *Policy, policies *bolt.Bucket) error {
 		key := forgetKey(login, address)
 		if value := policies.Get(key[:]); value != nil && binary.BigEndian.Uint64(value) > version {
 			return nil

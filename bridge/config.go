@@ -153,6 +153,22 @@ func (cfg ForwardConfig) SMTPConfigured() bool {
 	return cfg.SMTPPort != 0
 }
 
+// ValidateSMTP checks the submission settings on the validated IMAP host. It
+// runs only where those settings are used, so preview-only stdio ignores them.
+func (cfg ForwardConfig) ValidateSMTP(host string) error {
+	if _, err := ParseLoopbackEndpoint(host, cfg.SMTPPort); err != nil {
+		return err
+	}
+	if !cfg.validTLSMode() {
+		return errorCode(CodeInvalidConfig)
+	}
+	if !filepath.IsAbs(cfg.StateDir) || filepath.Clean(cfg.StateDir) != cfg.StateDir || cfg.StateDir == "/" {
+		return errorCode(CodeInvalidConfig)
+	}
+	_, err := (TLSConfig{SPKISHA256: cfg.SMTPSPKISHA256}).spkiPin()
+	return err
+}
+
 func (cfg ForwardConfig) AutoRememberEnabled() bool {
 	return cfg.AutoRemember == nil || *cfg.AutoRemember
 }
@@ -231,18 +247,8 @@ func ValidateConfig(input Config) (ValidatedConfig, error) {
 		return ValidatedConfig{}, errorCode(CodeInvalidConfig)
 	}
 
-	// Named SMTP settings must be valid even while stdio submission is off.
-	if forward := input.Forward; forward.Enabled || forward.SMTPConfigured() {
-		if _, err := ParseLoopbackEndpoint(imap.Host, forward.SMTPPort); err != nil {
-			return ValidatedConfig{}, err
-		}
-		if !forward.validTLSMode() {
-			return ValidatedConfig{}, errorCode(CodeInvalidConfig)
-		}
-		if !filepath.IsAbs(forward.StateDir) || filepath.Clean(forward.StateDir) != forward.StateDir || forward.StateDir == "/" {
-			return ValidatedConfig{}, errorCode(CodeInvalidConfig)
-		}
-		if _, err := (TLSConfig{SPKISHA256: forward.SMTPSPKISHA256}).spkiPin(); err != nil {
+	if input.Forward.Enabled {
+		if err := input.Forward.ValidateSMTP(imap.Host); err != nil {
 			return ValidatedConfig{}, err
 		}
 	}

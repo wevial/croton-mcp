@@ -364,7 +364,7 @@ func (options Options) sendRemoteForward(ctx context.Context, args json.RawMessa
 	}
 
 	outcome, err := mail.SubmitForward(ctx, cfg, preview.From, preview.To, message, connectionClosed, func() error {
-		return forwardpolicy.ReserveQuota(cfg, preview.From)
+		return forwardpolicy.ReserveQuota(ctx, cfg, preview.From)
 	})
 	return forwardSubmitted(outcome, err, options.Audit)
 }

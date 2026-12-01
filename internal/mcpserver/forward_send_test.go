@@ -31,23 +31,25 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/forwardpolicy"
-	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"github.com/wevial/croton-mcp/internal/stdioframe"
 	bolt "go.etcd.io/bbolt"
 )
 
 type smtpPeer struct {
-	config                                   bridge.ForwardConfig
-	connections, auth, clearAuth, rcpt, data atomic.Int32
-	deliveries                               chan smtpDelivery
-	finalReply                               chan struct{}
+	config                                         bridge.ForwardConfig
+	connections, auth, clearAuth, mail, rcpt, data atomic.Int32
+	deliveries                                     chan smtpDelivery
+	finalReply, greeting                           chan struct{}
 }
 
 type smtpDelivery struct {
 	from, to, message string
 }
 
-const holdFinalReply = "hold final reply"
+const (
+	holdFinalReply = "hold final reply"
+	holdGreeting   = "hold greeting"
+)
 
 func requireForwardSetup(t *testing.T, err error) {
 	t.Helper()
@@ -90,6 +92,9 @@ func newSMTPPeer(t *testing.T, mode, fault string) *smtpPeer {
 	if fault == holdFinalReply {
 		peer.finalReply = make(chan struct{})
 	}
+	if fault == holdGreeting {
+		peer.greeting = make(chan struct{})
+	}
 	if fault == "pin" {
 		peer.config.SMTPSPKISHA256 = strings.Repeat("0", 64)
 	}
@@ -119,6 +124,13 @@ func (p *smtpPeer) serve(conn net.Conn, policy *tls.Config, mode, fault string) 
 	secure := mode == bridge.TLSModeImplicit
 	if secure {
 		conn = tls.Server(conn, policy)
+	}
+	if p.greeting != nil {
+		select {
+		case <-p.greeting:
+		case <-time.After(3 * time.Second):
+			return
+		}
 	}
 	if _, err := io.WriteString(conn, "220 bridge.test ready\r\n"); err != nil {
 		return
@@ -167,6 +179,7 @@ func (p *smtpPeer) serve(conn net.Conn, policy *tls.Config, mode, fault string) 
 			io.WriteString(conn, "235 authenticated\r\n")
 		case authenticated && envelope.from == "" && strings.HasPrefix(line, "MAIL FROM:"):
 			envelope.from = line
+			p.mail.Add(1)
 			io.WriteString(conn, "250 sender ok\r\n")
 		case envelope.from != "" && envelope.to == "" && strings.HasPrefix(line, "RCPT TO:"):
 			envelope.to = line
@@ -344,22 +357,6 @@ func TestForwardSend(t *testing.T) {
 
 		if _, err := f.client.CallTool(t.Context(), &mcp.CallToolParams{Name: "send_forward", Arguments: r}); err == nil {
 			t.Fatal("default stdio exposed submission")
-		}
-		const origin = "http://127.0.0.1:8787"
-		handler, err := NewHTTP(origin, "", false, f.store.adapter, nil, nil, nil, time.Second, func(string) (owneroauth.BearerAccess, bool) {
-			return owneroauth.BearerAccess{Client: "synthetic", Scopes: []string{owneroauth.ScopeRead}}, true
-		}, http.NotFoundHandler())
-		requireForwardSetup(t, err)
-		httpReq := httptest.NewRequest(http.MethodPost, origin+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_forward","arguments":`+string(original)+`}}`))
-		httpReq.Header.Set("Authorization", "Bearer synthetic")
-		httpReq.Header.Set("Content-Type", "application/json")
-		httpReq.Header.Set("Accept", "application/json, text/event-stream")
-		httpReq.Header.Set("MCP-Protocol-Version", "2025-11-25")
-		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, httpReq)
-		var rpc struct{ Error *struct{ Message string } }
-		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &rpc) != nil || rpc.Error == nil || !strings.Contains(rpc.Error.Message, "send_forward") {
-			t.Fatal("expected HTTP tools/call to refuse the unknown tool", w.Code)
 		}
 	})
 
