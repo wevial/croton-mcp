@@ -138,8 +138,11 @@ Run Croton and its owner commands as that user.
 [Tailscale Linux operator permissions](https://tailscale.com/docs/reference/troubleshooting/linux/linux-operator-permission)
 
 In the owner terminal, check
-`tailscale serve status` and `tailscale funnel status`. Port 443 must be free
-and under your exclusive control until Croton stops. Use your synthetic paths.
+`tailscale serve status` and `tailscale funnel status`. Keep port 443 under
+your exclusive control until Croton stops. Start with the port free. After an
+interruption, rerun the same command and type `yes` to clear and republish
+only if you recognize the displayed background HTTPS 443 root route and its
+loopback target. Use your synthetic paths.
 
 ```sh
 ~/bin/croton-mcp serve --public=tailscale --authorizer owner \
