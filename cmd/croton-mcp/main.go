@@ -305,8 +305,8 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 	defer listener.Close()
 	if private != nil {
 		// A dedicated listener, never behind a proxy, so each peer is the accepted socket.
-		raw, err := net.Listen("tcp", private.address.String())
-		if err != nil {
+		raw, listenErr := net.Listen("tcp", private.address.String())
+		if listenErr != nil {
 			return errors.New("tailnet listener unavailable")
 		}
 		defer raw.Close()
