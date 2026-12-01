@@ -344,7 +344,7 @@ func registerRemoteForward(server *mcp.Server, options Options) {
 // spends a slot of the quota stdio shares and submits once on that session.
 func (options Options) sendRemoteForward(ctx context.Context, args json.RawMessage) *mcp.CallToolResult {
 	mail, ok := options.Mail.(forwardMail)
-	if !ok || options.smtp == nil {
+	if !ok {
 		options.Audit.ToolCall(sendForwardTool, "error", errUnavailable, false)
 		return errorResult(errUnavailable)
 	}
