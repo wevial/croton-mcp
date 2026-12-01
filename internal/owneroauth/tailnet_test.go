@@ -542,7 +542,9 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 
 		// Denial drops only that registration.
 		p = f.unattendedSignIn(t)
-		f.approve(t, p, "deny", http.StatusOK)
+		if page := f.approve(t, p, "deny", http.StatusOK); !strings.Contains(page, "Start sign-in again") || strings.Contains(page, "croton-mcp pair") {
+			t.Fatal("denial page sends the owner to the terminal")
+		}
 		f.approve(t, p, "approve", http.StatusForbidden)
 		f.finish(t, p, p.finishForm(), p.cookies, http.StatusForbidden)
 		if f.a.unattended[p.clientID] != nil || f.a.unattended[id] == nil || pairedCount(t, f.a) != 1 {
@@ -557,6 +559,15 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		f.finish(t, p, p.finishForm(), p.cookies, http.StatusForbidden)
 		if pairedCount(t, f.a) != 1 {
 			t.Fatal("completed a registration after its lifetime")
+		}
+
+		// A restart drops an approval that its browser has not collected.
+		p = f.unattendedSignIn(t)
+		f.approve(t, p, "approve", http.StatusOK)
+		f.a = reopenTest(t, f.a, filepath.Dir(f.a.db.Path()), f.a.settings)
+		f.finish(t, p, p.finishForm(), p.cookies, http.StatusForbidden)
+		if pairedCount(t, f.a) != 1 {
+			t.Fatal("completed a registration approved before a restart")
 		}
 	})
 
@@ -597,18 +608,38 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		}
 
 		// A terminal window keeps its own slots while the public lane is full,
-		// and the uncollected unattended receipt does not block it.
+		// and the uncollected unattended approval does not block it. Denying
+		// its request sends the owner back to the terminal.
 		stop, err := f.a.ListenOwner(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer stop()
 		p := f.signIn(t, "")
+		if page := f.approve(t, p, "deny", http.StatusOK); !strings.Contains(page, "croton-mcp pair") {
+			t.Fatal("terminal denial page does not send the owner to the terminal")
+		}
+		p = f.signIn(t, "")
 		if err := Terminal(t.Context(), filepath.Dir(f.a.db.Path()), "approve", bytes.NewBufferString(p.comparison+"\n")); err != nil {
 			t.Fatal(err)
 		}
 		f.exchange(t, p, f.finish(t, p, p.finishForm(), p.cookies, http.StatusSeeOther))
 		f.exchange(t, waiting, f.finish(t, waiting, waiting.finishForm(), waiting.cookies, http.StatusSeeOther))
+
+		// The handoff frees its slot at once.
+		late := f.unattendedSignIn(t)
+		if status, _ := publicRegister(f.a); status != http.StatusForbidden {
+			t.Fatal("handoff freed more than its slot")
+		}
+
+		// An uncollected approval frees its slot when its code lifetime ends,
+		// before the registration's own three minutes.
+		f.approve(t, late, "approve", http.StatusOK)
+		f.offset.Add(int64(settings.CodeLifetime))
+		f.finish(t, late, late.finishForm(), late.cookies, http.StatusForbidden)
+		if status, _ := publicRegister(f.a); status != http.StatusCreated {
+			t.Fatal("expired approval kept its slot")
+		}
 
 		// The refused and terminal registrations displaced no live entry.
 		for _, id := range live {
@@ -619,14 +650,12 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 
 		// Each entry lives three minutes whatever the pairing window, and
 		// expiry frees only its own slot.
-		f.offset.Add(int64(2*time.Minute + 30*time.Second))
+		f.offset.Add(int64(time.Minute + 30*time.Second))
 		if w := publicRequest(f.a, "GET", "/authorize?"+authorizationQuery(idle, nativeRedirect).Encode(), nil, nil, nil); w.Code != http.StatusForbidden {
 			t.Fatal("authorized an expired registration")
 		}
-		for range 2 {
-			if status, _ := publicRegister(f.a); status != http.StatusCreated {
-				t.Fatal("expiry did not free capacity")
-			}
+		if status, _ := publicRegister(f.a); status != http.StatusCreated {
+			t.Fatal("expiry did not free capacity")
 		}
 		if status, _ := publicRegister(f.a); status != http.StatusForbidden {
 			t.Fatal("expiry freed more than its slot")

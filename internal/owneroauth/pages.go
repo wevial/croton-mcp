@@ -156,7 +156,9 @@ var privateApprovedPage = page("Read access approved", `
 <p>Return to the browser that started sign-in and select <strong>Continue after approval</strong>.</p>`)
 
 var privateDeniedPage = page("Request denied", `
-<p>The request is closed. Start sign-in again from your MCP client to retry.</p>`)
+{{if .TailnetOnly}}<p>The request is closed. Start sign-in again from your MCP client to retry.</p>
+{{else}}<p>The pairing window is closed. Run <code>croton-mcp pair</code> in your terminal to start again.</p>
+{{end}}`)
 
 var refusedPage = page("Sign-in was refused", `
 <p>If an approval is pending, it blocks new pairing. Wait for its code to expire before retrying.</p>

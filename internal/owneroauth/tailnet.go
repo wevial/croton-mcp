@@ -131,10 +131,11 @@ func (a *Authority) routePrivate(w http.ResponseWriter, r *http.Request) error {
 		}
 		renderPage(w, http.StatusOK, privateApprovedPage, pageData{})
 	case "deny":
-		if err := a.deny(form.Get("request")); err != nil {
+		unattended, err := a.deny(form.Get("request"))
+		if err != nil {
 			return err
 		}
-		renderPage(w, http.StatusOK, privateDeniedPage, pageData{})
+		renderPage(w, http.StatusOK, privateDeniedPage, pageData{TailnetOnly: unattended})
 	default:
 		return errInvalid
 	}
@@ -160,19 +161,20 @@ func (a *Authority) tailnetReviews() []review {
 }
 
 // deny closes the window or drops the unattended registration, so the
-// waiting browser cannot collect a code.
-func (a *Authority) deny(id string) error {
+// waiting browser cannot collect a code. It reports whether the request was
+// unattended.
+func (a *Authority) deny(id string) (bool, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
 	if a.openWindow() && a.window.review != nil && matches(a.window.review.requestID, id) {
 		a.window = window{}
-		return nil
+		return false, nil
 	}
 	u := a.unattendedRequest(id)
 	if u == nil {
-		return errDenied
+		return false, errDenied
 	}
 	delete(a.unattended, u.request.Client)
-	return nil
+	return true, nil
 }

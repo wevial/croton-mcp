@@ -225,14 +225,17 @@ terminal window is open, Croton holds each automatic registration in memory
 for three minutes, with at most one sign-in for it, and refuses new ones while
 eight are waiting. `--pairing-window` and `--pending-limit` do not change these
 bounds. A full queue never takes the slots of a terminal window, so
-`croton-mcp pair` still works. When the public browser shows the comparison
-code, open the displayed private URL. Find the
+`croton-mcp pair` still works. Registrations that arrive while a terminal
+window is open use that window's slots, whoever sends them. When the public
+browser shows the comparison code, open the displayed private URL. Find the
 request with the client, redirect, resource and scopes you expect. Enter the
 code and select **Approve read access**, or **Deny** to drop the request (or
 close the terminal window). Then select **Continue after approval** in the
-public browser before the request's three minutes end. Croton records the
-client only when that browser continues, and the request keeps its place in
-the queue until then.
+public browser within `--code-lifetime` of approving (one minute by default)
+and before the request's three minutes end. Croton records the client only
+when that browser continues. Until then, or until either deadline passes,
+the request keeps its place in the queue. Restarting `serve` drops waiting
+requests and approvals that have not been continued.
 Opening the page approves nothing. A request for `mail.seen`
 needs a terminal window and terminal approval even when remote writes are
 enabled.

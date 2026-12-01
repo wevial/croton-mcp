@@ -61,7 +61,7 @@ type unattended struct {
 	registration
 	expires  time.Time
 	request  *authorization
-	approved bool // keeps its slot until the browser collects the receipt
+	approved bool // keeps its slot until its browser collects the code or it expires
 }
 
 type window struct {
@@ -77,12 +77,7 @@ type delivery struct {
 	grant
 	State                  string
 	OwnerHash, BrowserHash []byte
-	Name                   string `json:",omitempty"` // unattended client, recorded on collection
 }
-
-// An unattended receipt is keyed by its request's own proof, so it never
-// blocks or replaces the terminal receipt keyed by the issuer.
-const unattendedDelivery = "unattended "
 
 func matches(a, b string) bool {
 	return a != "" && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
@@ -362,59 +357,46 @@ func (a *Authority) approve(id, comparison string, tailnet bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	var r *authorization
-	var u *unattended
-	var owner string
-	if a.openWindow() && a.window.review != nil && matches(a.window.review.requestID, id) {
-		r, owner = a.window.review, a.window.owner
-	} else if tailnet {
-		if u = a.unattendedRequest(id); u != nil {
-			r, owner = u.request, u.request.owner
+	now := a.settings.Now()
+	if !a.openWindow() || a.window.review == nil || !matches(a.window.review.requestID, id) {
+		u := a.unattendedRequest(id)
+		if !tailnet || u == nil || !matches(u.request.comparison, comparison) {
+			return errDenied
 		}
-	}
-	if r == nil || !matches(r.comparison, comparison) {
-		return errDenied
-	}
-	if tailnet && !slices.Equal(r.Scopes, oauth2.Arguments{ScopeRead}) {
-		return errDenied
+		// The approval stays in memory, so a restart drops it with its slot,
+		// and it cannot outlive the registration it completes.
+		u.approved = true
+		if deadline := now.Add(a.settings.CodeLifetime); deadline.Before(u.expires) {
+			u.expires = deadline
+		}
+		return nil
 	}
 
-	now := a.settings.Now()
+	r := a.window.review
+	if !matches(r.comparison, comparison) || (tailnet && !slices.Equal(r.Scopes, oauth2.Arguments{ScopeRead})) {
+		return errDenied
+	}
 	d := delivery{
 		grant: r.grant, State: r.state,
-		OwnerHash: digest(owner), BrowserHash: digest(r.browser),
+		OwnerHash: digest(a.window.owner), BrowserHash: digest(r.browser),
 	}
 	d.Expires = now.Add(a.settings.CodeLifetime)
-	key := a.issuer
-	if u != nil {
-		// The receipt cannot outlive the registration it completes.
-		d.Name, key = u.Name, unattendedDelivery+owner
-		if u.expires.Before(d.Expires) {
-			d.Expires = u.expires
-		}
-	}
 
 	err := a.db.Update(func(tx *bolt.Tx) error {
 		if err := prune(tx, now); err != nil {
 			return err
 		}
-		if u == nil {
-			if err := recordClient(tx, r.Client, a.window.clients[r.Client].Name); err != nil {
-				return err
-			}
+		if err := recordClient(tx, r.Client, a.window.clients[r.Client].Name); err != nil {
+			return err
 		}
 
-		return put(tx, "deliveries", key, d)
+		return put(tx, "deliveries", a.issuer, d)
 	})
 	if err != nil {
 		return errState
 	}
 
-	if u != nil {
-		u.approved = true
-	} else {
-		a.window = window{}
-	}
+	a.window = window{}
 	return nil
 }
 
@@ -433,40 +415,51 @@ func (a *Authority) finish(owner, browser string) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	a.pruneUnattended()
+	var u *unattended
+	for _, entry := range a.unattended {
+		if entry.approved && matches(entry.request.owner, owner) {
+			u = entry
+		}
+	}
+
 	var d delivery
 	var code string
 	err := a.db.Update(func(tx *bolt.Tx) error {
 		pending := tx.Bucket([]byte("deliveries"))
-		key := digest(unattendedDelivery + owner)
-		data := pending.Get(key)
-		unattended := data != nil
-		if !unattended {
-			key = digest(a.issuer)
-			data = pending.Get(key)
-		}
-		if data == nil {
-			return errDenied
-		}
-		if json.Unmarshal(data, &d) != nil {
-			return errState
-		}
-		if !a.settings.Now().Before(d.Expires) ||
-			subtle.ConstantTimeCompare(d.OwnerHash, digest(owner)) != 1 ||
-			subtle.ConstantTimeCompare(d.BrowserHash, digest(browser)) != 1 {
-			return errDenied
-		}
-
-		// An unattended client becomes durable only once its browser collects the receipt.
-		if unattended {
-			if err := recordClient(tx, d.Client, d.Name); err != nil {
+		key := digest(a.issuer)
+		if u != nil {
+			if !matches(u.request.browser, browser) {
+				return errDenied
+			}
+			// An unattended client becomes durable only once its browser collects the code.
+			if err := recordClient(tx, u.request.Client, u.Name); err != nil {
 				return err
+			}
+			d = delivery{grant: u.request.grant, State: u.request.state}
+			d.Expires = u.expires
+		} else {
+			data := pending.Get(key)
+			if data == nil {
+				return errDenied
+			}
+			if json.Unmarshal(data, &d) != nil {
+				return errState
+			}
+			if !a.settings.Now().Before(d.Expires) ||
+				subtle.ConstantTimeCompare(d.OwnerHash, digest(owner)) != 1 ||
+				subtle.ConstantTimeCompare(d.BrowserHash, digest(browser)) != 1 {
+				return errDenied
 			}
 		}
 
-		// The issued code inherits the deadline set by terminal approval.
+		// The issued code inherits the deadline set by approval.
 		code = secret()
 		if err := put(tx, "codes", code, d.grant); err != nil {
 			return err
+		}
+		if u != nil {
+			return nil
 		}
 		return pending.Delete(key)
 	})
@@ -476,8 +469,10 @@ func (a *Authority) finish(owner, browser string) (string, error) {
 	if err != nil {
 		return "", errState
 	}
-	// Collection completes an unattended registration and frees its slot.
-	delete(a.unattended, d.Client)
+	if u != nil {
+		// Collection completes the registration and frees its slot.
+		delete(a.unattended, u.request.Client)
+	}
 
 	target, _ := url.Parse(d.Redirect)
 	query := url.Values{"code": {code}, "iss": {a.issuer}}
