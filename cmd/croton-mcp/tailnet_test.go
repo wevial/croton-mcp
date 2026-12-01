@@ -70,7 +70,7 @@ func TestTailnetServeStartup(t *testing.T) {
 	probe.Close()
 
 	const (
-		badBind   = "use --tailnet-bind with this node's Tailscale IP and a port"
+		badBind   = "use --tailnet-bind with this node's Tailscale IP and a port other than 443"
 		badOrigin = "tailnet approval needs --tailnet-url and --tailnet-id"
 		badOwner  = "use --tailnet-owner with the owner's numeric Tailscale user ID"
 	)
@@ -117,7 +117,7 @@ func TestTailnetServeStartup(t *testing.T) {
 		{"IPv6", valid(map[string]string{"tailnet-bind": "[fd7a:115c:a1e0::]:8443", "tailnet-url": "https://[fd7a:115c:a1e0::1]:8443"}), "tailnet listener unavailable"},
 	}
 	for _, bad := range []string{
-		"100.64.0.1", "100.64.0.1:0", "100.64.0.1:65536", ":8443", "0.0.0.0:8443", "[::]:8443", "127.0.0.1:8443",
+		"100.64.0.1", "100.64.0.1:0", "100.64.0.1:443", "[fd7a:115c:a1e0::1]:443", "100.64.0.1:65536", ":8443", "0.0.0.0:8443", "[::]:8443", "127.0.0.1:8443",
 		"192.0.2.1:8443", "100.63.255.255:8443", "100.128.0.1:8443", "[fd7a:115c:a1e1::1]:8443",
 		"[fd7a:115c:a1e0::1%eth0]:8443", "[::ffff:100.64.0.1]:8443", "node.tail.test:8443",
 	} {

@@ -72,9 +72,9 @@ func parsePrivateOrigin(raw string) (string, error) {
 // operator supplies the certificate; Croton changes no route or certificate.
 func tailnetApproval(bind, owner, cert, key string, tailnet *owneroauth.Tailnet) (*privateListener, error) {
 	address, err := netip.ParseAddrPort(bind)
-	if err != nil || address.Addr().Zone() != "" || address.Port() == 0 ||
+	if err != nil || address.Addr().Zone() != "" || address.Port() == 0 || address.Port() == 443 ||
 		!slices.ContainsFunc(tailscaleRanges, func(p netip.Prefix) bool { return p.Contains(address.Addr()) }) {
-		return nil, errors.New("use --tailnet-bind with this node's Tailscale IP and a port")
+		return nil, errors.New("use --tailnet-bind with this node's Tailscale IP and a port other than 443")
 	}
 	if tailnet.Origin == "" || !tailnetIDPattern.MatchString(tailnet.TailnetID) {
 		return nil, errors.New("tailnet approval needs --tailnet-url and --tailnet-id")
