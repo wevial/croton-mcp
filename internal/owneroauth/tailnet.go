@@ -152,7 +152,7 @@ func (a *Authority) tailnetReviews() []review {
 	}
 	a.pruneUnattended()
 	for _, u := range a.unattended {
-		if u.request != nil {
+		if u.request != nil && !u.approved {
 			reviews = append(reviews, u.request.details(u.Name))
 		}
 	}

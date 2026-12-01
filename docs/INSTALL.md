@@ -230,7 +230,9 @@ code, open the displayed private URL. Find the
 request with the client, redirect, resource and scopes you expect. Enter the
 code and select **Approve read access**, or **Deny** to drop the request (or
 close the terminal window). Then select **Continue after approval** in the
-public browser. Croton records the client only when that browser continues.
+public browser before the request's three minutes end. Croton records the
+client only when that browser continues, and the request keeps its place in
+the queue until then.
 Opening the page approves nothing. A request for `mail.seen`
 needs a terminal window and terminal approval even when remote writes are
 enabled.

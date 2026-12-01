@@ -60,8 +60,9 @@ const (
 // the private listener, and it never takes a terminal window slot.
 type unattended struct {
 	registration
-	expires time.Time
-	request *authorization
+	expires  time.Time
+	request  *authorization
+	approved bool // keeps its slot until the browser collects the receipt
 }
 
 type window struct {
@@ -326,7 +327,7 @@ func (a *Authority) signinUnattended(browser, id string) (review, string, error)
 func (a *Authority) unattendedRequest(id string) (string, *unattended) {
 	a.pruneUnattended()
 	for clientID, u := range a.unattended {
-		if u.request != nil && matches(u.request.requestID, id) {
+		if u.request != nil && !u.approved && matches(u.request.requestID, id) {
 			return clientID, u
 		}
 	}
@@ -363,12 +364,13 @@ func (a *Authority) approve(id, comparison string, tailnet bool) error {
 	defer a.mu.Unlock()
 
 	var r *authorization
-	var name, owner, unattendedID string
+	var u *unattended
+	var name, owner string
 	if a.openWindow() && a.window.review != nil && matches(a.window.review.requestID, id) {
 		r, name, owner = a.window.review, a.window.clients[a.window.review.Client].Name, a.window.owner
 	} else if tailnet {
-		if clientID, u := a.unattendedRequest(id); u != nil {
-			r, name, owner, unattendedID = u.request, u.Name, u.request.owner, clientID
+		if _, u = a.unattendedRequest(id); u != nil {
+			r, name, owner = u.request, u.Name, u.request.owner
 		}
 	}
 	if r == nil || !matches(r.comparison, comparison) {
@@ -385,15 +387,19 @@ func (a *Authority) approve(id, comparison string, tailnet bool) error {
 	}
 	d.Expires = now.Add(a.settings.CodeLifetime)
 	key := a.issuer
-	if unattendedID != "" {
+	if u != nil {
+		// The receipt cannot outlive the registration it completes.
 		d.Name, key = name, unattendedDelivery+owner
+		if u.expires.Before(d.Expires) {
+			d.Expires = u.expires
+		}
 	}
 
 	err := a.db.Update(func(tx *bolt.Tx) error {
 		if err := prune(tx, now); err != nil {
 			return err
 		}
-		if unattendedID == "" {
+		if u == nil {
 			if err := recordClient(tx, r.Client, name); err != nil {
 				return err
 			}
@@ -405,8 +411,8 @@ func (a *Authority) approve(id, comparison string, tailnet bool) error {
 		return errState
 	}
 
-	if unattendedID != "" {
-		delete(a.unattended, unattendedID)
+	if u != nil {
+		u.approved = true
 	} else {
 		a.window = window{}
 	}
@@ -425,6 +431,8 @@ func (a *Authority) finish(owner, browser string) (string, error) {
 	if owner == "" || browser == "" {
 		return "", errDenied
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
 
 	var d delivery
 	var code string
@@ -469,6 +477,8 @@ func (a *Authority) finish(owner, browser string) (string, error) {
 	if err != nil {
 		return "", errState
 	}
+	// Collection completes an unattended registration and frees its slot.
+	delete(a.unattended, d.Client)
 
 	target, _ := url.Parse(d.Redirect)
 	query := url.Values{"code": {code}, "iss": {a.issuer}}

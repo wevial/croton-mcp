@@ -519,6 +519,7 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		// The client becomes durable only when its browser completes the handoff.
 		f.approve(t, p, "approve", http.StatusOK)
 		f.finish(t, p, p.finishForm(), other, http.StatusForbidden)
+		f.finish(t, p, url.Values{"owner": {"other"}, "request": {p.request}}, p.cookies, http.StatusForbidden)
 		if pairedCount(t, f.a) != 0 {
 			t.Fatal("registration became durable before the browser handoff")
 		}
@@ -548,6 +549,16 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		if f.a.unattended[p.clientID] != nil || f.a.unattended[id] == nil || pairedCount(t, f.a) != 1 {
 			t.Fatal("denial changed other registrations")
 		}
+
+		// A receipt expires with its registration, not a code lifetime after approval.
+		p = f.unattendedSignIn(t)
+		f.offset.Add(int64(2*time.Minute + 45*time.Second))
+		f.approve(t, p, "approve", http.StatusOK)
+		f.offset.Add(int64(30 * time.Second))
+		f.finish(t, p, p.finishForm(), p.cookies, http.StatusForbidden)
+		if pairedCount(t, f.a) != 1 {
+			t.Fatal("completed a registration after its lifetime")
+		}
 	})
 
 	t.Run("Limits", func(t *testing.T) {
@@ -574,16 +585,26 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		if status, _ := publicRegister(f.a); status != http.StatusForbidden {
 			t.Fatal("ninth pending registration")
 		}
+		for _, id := range append([]string{waiting.clientID, idle}, live...) {
+			if f.a.unattended[id] == nil {
+				t.Fatal("the refused registration displaced a live entry")
+			}
+		}
+
+		// An approved registration keeps its slot until its browser collects the receipt.
+		f.approve(t, waiting, "approve", http.StatusOK)
+		if status, _ := publicRegister(f.a); status != http.StatusForbidden {
+			t.Fatal("approval freed a slot before the handoff")
+		}
 
 		// A terminal window keeps its own slots while the public lane is full,
-		// and an uncollected unattended receipt does not block it.
+		// and the uncollected unattended receipt does not block it.
 		stop, err := f.a.ListenOwner(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer stop()
 		p := f.signIn(t, "")
-		f.approve(t, waiting, "approve", http.StatusOK)
 		if err := Terminal(t.Context(), filepath.Dir(f.a.db.Path()), "approve", bytes.NewBufferString(p.comparison+"\n")); err != nil {
 			t.Fatal(err)
 		}
