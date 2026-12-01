@@ -66,8 +66,7 @@ func TestOwnerPages(t *testing.T) {
 
 	t.Run("Approve", func(t *testing.T) {
 		a := openTest(t, privateDir(t), Defaults())
-		link := startWindow(t, a)
-		owner, err := a.claim(link.Fragment)
+		owner, err := a.claim(startWindow(t, a).Fragment)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -111,9 +110,10 @@ func TestOwnerPages(t *testing.T) {
 	})
 
 	t.Run("Refused", func(t *testing.T) {
+		const base = "/croton"
 		now := time.Now()
 		settings := Defaults()
-		settings.BasePath = "/croton"
+		settings.BasePath = base
 		settings.Now = func() time.Time { return now }
 		a := openTest(t, privateDir(t), settings)
 
@@ -127,7 +127,6 @@ func TestOwnerPages(t *testing.T) {
 				}
 			}
 		}
-		base := settings.BasePath
 		checkRefused(request(a, "GET", base+"/owner/pair", nil))
 		checkRefused(request(a, "GET", base+"/authorize?client_id="+detail, nil))
 
@@ -147,8 +146,7 @@ func TestOwnerPages(t *testing.T) {
 		now = now.Add(settings.HandoffLifetime)
 		checkRefused(request(a, "POST", link.Path, url.Values{"handoff": {link.Fragment}}), link.Fragment)
 
-		link = startWindow(t, a)
-		owner, err := a.claim(link.Fragment)
+		owner, err := a.claim(startWindow(t, a).Fragment)
 		if err != nil {
 			t.Fatal(err)
 		}

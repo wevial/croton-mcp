@@ -58,8 +58,8 @@ IP. The Bridge connection uses the TLS pin or anchor in the Croton configuration
 2. Start authorization in the MCP client. Its public client registration and
    authorization request must arrive during the three-minute pairing window.
    The browser shows the self-reported client name, full redirect URI and
-   comparison code. Select **Copy code** to copy it. If clipboard access is
-   unavailable, the page selects the code so you can copy it manually.
+   comparison code. Select **Copy code**. If clipboard access is unavailable,
+   copy the selected code manually.
 3. Run `croton-mcp approve` in the terminal. Check the self-reported client
    name, client ID, full redirect URI, S256 challenge, resource and browser
    code. Enter the matching code to approve that request.
@@ -73,8 +73,7 @@ IP. The Bridge connection uses the TLS pin or anchor in the Croton configuration
    token, use the HTTPS listener and explicitly register for both
    `authorization_code` and `refresh_token`.
 
-If the browser says sign-in was refused, run `croton-mcp pair` again and open
-the new link.
+If sign-in was refused, run `croton-mcp pair` again and open the new link.
 
 After bearer expiry, the client can POST a URL-encoded form to the advertised HTTPS
 token endpoint with the pairing window closed. Send `grant_type=refresh_token`,
