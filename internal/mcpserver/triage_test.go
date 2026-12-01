@@ -40,7 +40,7 @@ func startTriage(t *testing.T, seeds *testkit.StatefulOptions) (*testkit.Server,
 	t.Helper()
 
 	server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
-	session := connectTestClient(t, Options{Mail: adapter, Triage: adapter})
+	session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
 
 	return server, session
 }

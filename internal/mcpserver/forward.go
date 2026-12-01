@@ -94,7 +94,7 @@ func registerForward(server *mcp.Server, options Options) {
 	})
 
 	cfg := options.Forward.Submission
-	if !cfg.Enabled {
+	if !cfg.Enabled || !options.Writes {
 		return
 	}
 
@@ -163,7 +163,7 @@ func runPrepareForward(ctx context.Context, options Options, args json.RawMessag
 		return nil, errUnavailable
 	}
 	arguments, err := json.Marshal(result)
-	if err != nil || !fitsForwardFrame(arguments, result.Handle, request, store.Submission.Enabled) {
+	if err != nil || !fitsForwardFrame(arguments, result.Handle, request, store.Submission.Enabled && options.Writes) {
 		return nil, errBoundsExceeded
 	}
 

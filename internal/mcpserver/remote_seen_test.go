@@ -81,67 +81,133 @@ func requireSeenStores(t *testing.T, server *testkit.Server, want ...string) {
 	}
 }
 
-func TestRemoteSeen(t *testing.T) {
-	tokens := map[string]owneroauth.BearerAccess{
-		"legacy.test": {Scopes: []string{owneroauth.ScopeRead}},
-		"reader.test": {Client: "r", Scopes: []string{owneroauth.ScopeRead}},
-		"seen.test":   {Client: "s", Scopes: []string{owneroauth.ScopeSeen}},
-		"both.test":   {Client: "b", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeSeen}},
+var seenTokens = map[string]owneroauth.BearerAccess{
+	"legacy.test": {Scopes: []string{owneroauth.ScopeRead}},
+	"reader.test": {Client: "r", Scopes: []string{owneroauth.ScopeRead}},
+	"seen.test":   {Client: "s", Scopes: []string{owneroauth.ScopeSeen}},
+	"both.test":   {Client: "b", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeSeen}},
+}
+
+func authorizeSeenToken(token string) (owneroauth.BearerAccess, bool) {
+	grant, ok := seenTokens[token]
+	return grant, ok
+}
+
+func requireCatalog(t *testing.T, session *mcp.ClientSession, want ...string) {
+	t.Helper()
+	list, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	authorize := func(token string) (owneroauth.BearerAccess, bool) {
-		grant, ok := tokens[token]
-		return grant, ok
+	var names []string
+	for _, tool := range list.Tools {
+		names = append(names, tool.Name)
+		if tool.Annotations == nil || tool.Annotations.ReadOnlyHint == slices.Contains(mailWriteTools, tool.Name) {
+			t.Fatalf("incorrect write hint for %s", tool.Name)
+		}
 	}
-	t.Run("Access", func(t *testing.T) {
-		bridge, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
-		on := seenEndpoint(t, adapter, true, nil, authorize)
-		off := seenEndpoint(t, adapter, false, nil, authorize)
-		reads := []string{"get_message", "get_thread", "list_attachments", "list_folders", "search_mail", "select_digest_candidates"}
-		writes := []string{"mark_read", "mark_unread"}
+	slices.Sort(names)
+	want = slices.Sorted(slices.Values(want))
+	if !slices.Equal(names, want) {
+		t.Fatalf("catalog = %v, want %v", names, want)
+	}
+}
+
+var (
+	readTools      = []string{"get_message", "get_thread", "list_attachments", "list_folders", "search_mail", "select_digest_candidates"}
+	seenTools      = []string{"mark_read", "mark_unread"}
+	triageTools    = []string{"archive_mail", "mark_read", "mark_unread", "move_mail", "trash_mail"}
+	mailWriteTools = append(slices.Clone(triageTools), sendForwardTool)
+)
+
+func TestMailWritesSwitch(t *testing.T) {
+	stdio := func(t *testing.T, writes bool) (*testkit.Server, *smtpPeer, *mcp.ClientSession) {
+		t.Helper()
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
+		peer := newSMTPPeer(t, "", "")
+		forward := NewForwardPreviews(adapter)
+		forward.Submission = peer.config
+		return server, peer, connectTestClient(t, Options{Mail: adapter, Triage: adapter, Forward: forward, Writes: writes})
+	}
+	stdioReads := append(slices.Clone(readTools), "prepare_forward")
+
+	t.Run("DefaultAndScopes", func(t *testing.T) {
+		server, _, session := stdio(t, true)
+		if session.InitializeResult().ServerInfo.Description != "Scoped MCP access to Proton Mail through Proton Mail Bridge" {
+			t.Fatal("stdio writers described as read-only")
+		}
+		requireCatalog(t, session, slices.Concat(stdioReads, triageTools, []string{sendForwardTool})...)
+		before := server.Snapshot()
+		uids := []uint32{101}
+		requireOutcomes(t, callTool(t, session, "mark_read", triageArgs(uids, "")), uids, "applied")
+		requireState(t, server, wantSeen(before, true, uids...))
+
+		remote, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
+		endpoint := seenEndpoint(t, adapter, true, nil, authorizeSeenToken)
 		for _, tc := range []struct {
-			server         *httptest.Server
 			token, version string
 			want           []string
 		}{
-			{off, "both.test", "2026-07-28", reads},
-			{on, "legacy.test", "2025-11-25", reads},
-			{on, "reader.test", "2026-07-28", reads},
-			{on, "seen.test", "2026-07-28", writes},
-			{on, "both.test", "2025-11-25", slices.Concat(reads, writes)},
+			{"legacy.test", "2025-11-25", readTools},
+			{"reader.test", "2026-07-28", readTools},
+			{"seen.test", "2026-07-28", seenTools},
+			{"both.test", "2025-11-25", slices.Concat(readTools, seenTools)},
 		} {
-			session := seenClient(t, tc.server, tc.token, tc.version)
-			list, err := session.ListTools(t.Context(), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var names []string
-			for _, tool := range list.Tools {
-				names = append(names, tool.Name)
-				if tool.Annotations == nil || tool.Annotations.ReadOnlyHint == slices.Contains(writes, tool.Name) {
-					t.Fatalf("incorrect write hint for %s", tool.Name)
-				}
-			}
-			slices.Sort(names)
-			slices.Sort(tc.want)
-			if !slices.Equal(names, tc.want) {
-				t.Fatalf("catalog = %v, want %v", names, tc.want)
-			}
-			for _, name := range writes {
+			session := seenClient(t, endpoint, tc.token, tc.version)
+			requireCatalog(t, session, tc.want...)
+			for _, name := range seenTools {
 				if !slices.Contains(tc.want, name) {
-					requireToolError(t, callTool(t, session, name, triageArgs([]uint32{101}, "")), "access_denied")
+					requireToolError(t, callTool(t, session, name, triageArgs([]uint32{101}, "")), errAccessDenied)
 				}
 			}
 			if !slices.Contains(tc.want, "list_folders") {
-				requireToolError(t, callTool(t, session, "list_folders", map[string]any{}), "access_denied")
+				requireToolError(t, callTool(t, session, "list_folders", map[string]any{}), errAccessDenied)
 			}
 		}
-		if len(bridge.Commands()) != 0 {
+		if len(remote.Commands()) != 0 {
 			t.Fatal("unauthorized call reached Bridge")
 		}
 	})
+	t.Run("Off", func(t *testing.T) {
+		server, peer, session := stdio(t, false)
+		requireCatalog(t, session, stdioReads...)
+		for _, name := range mailWriteTools {
+			args := triageArgs([]uint32{101}, "")
+			switch name {
+			case "move_mail":
+				args = triageArgs([]uint32{101}, "Archive")
+			case sendForwardTool:
+				args = map[string]any{"handle": "h", "preview": map[string]any{}}
+			}
+			if _, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args}); err == nil || !strings.Contains(err.Error(), "unknown tool") {
+				t.Fatalf("%s dispatched with writes off: %v", name, err)
+			}
+		}
+		if len(server.Commands()) != 0 || peer.connections.Load() != 0 {
+			t.Fatal("write call reached Bridge or SMTP")
+		}
+
+		remote, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
+		endpoint := seenEndpoint(t, adapter, false, nil, authorizeSeenToken)
+		requireCatalog(t, seenClient(t, endpoint, "seen.test", "2026-07-28"))
+		session = seenClient(t, endpoint, "both.test", "2026-07-28")
+		requireCatalog(t, session, readTools...)
+		for _, name := range seenTools {
+			requireToolError(t, callTool(t, session, name, triageArgs([]uint32{101}, "")), errAccessDenied)
+		}
+		if len(remote.Commands()) != 0 {
+			t.Fatal("write call reached Bridge")
+		}
+		if result := callTool(t, session, "list_folders", map[string]any{}); result.IsError || !strings.Contains(resultText(t, result), "INBOX") {
+			t.Fatal("write-scoped bearer lost reads")
+		}
+	})
+}
+
+func TestRemoteSeen(t *testing.T) {
 	t.Run("Wire", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
-		session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorize), "both.test", "2026-07-28")
+		session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeSeenToken), "both.test", "2026-07-28")
 		before := server.Snapshot()
 		stale := triageArgs([]uint32{101}, "")
 		stale["uidvalidity"] = 7002
@@ -187,7 +253,7 @@ func TestRemoteSeen(t *testing.T) {
 					return owneroauth.BearerAccess{}, false
 				}
 			}
-			return authorize(token)
+			return authorizeSeenToken(token)
 		}
 
 		pending, release := make(chan struct{}), make(chan struct{})
@@ -246,7 +312,7 @@ func TestRemoteSeen(t *testing.T) {
 				if searches.Load() >= 2 {
 					return owneroauth.BearerAccess{}, false
 				}
-				return authorize(token)
+				return authorizeSeenToken(token)
 			}
 
 			var audit bytes.Buffer

@@ -622,7 +622,7 @@ func TestForwardSend(t *testing.T) {
 		p := newSMTPPeer(t, "", "")
 		store := NewForwardPreviews(f.store.adapter)
 		store.Submission = p.config
-		server := New(Options{Mail: store.adapter, Forward: store})
+		server := New(Options{Mail: store.adapter, Forward: store, Writes: true})
 		local, remote := net.Pipe()
 		ss, err := server.sdk.Connect(t.Context(), stdioframe.NewTransport(local, local), nil)
 		requireForwardSetup(t, err)
@@ -695,6 +695,15 @@ func TestForwardSend(t *testing.T) {
 			t.Fatalf("UUID continuation is %d bytes, want exactly 64 KiB", len(continuation))
 		}
 		requireSendOutcome(t, call(continuation), "accepted")
+
+		// With writes off nothing can continue, so the preview keeps the reserved room.
+		readOnly := connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: false})
+		args["text"] = note + "x"
+		var fits forwardResult
+		callJSON(t, readOnly, forwardTool, args, &fits)
+		if fits.Handle == "" || p.connections.Load() != 1 {
+			t.Fatal("read-only preview reserved send confirmation room")
+		}
 	})
 
 	t.Run("Wire", func(t *testing.T) {
@@ -713,7 +722,7 @@ func TestForwardSend(t *testing.T) {
 				store := NewForwardPreviews(f.store.adapter)
 				store.Submission = p.config
 				var audit bytes.Buffer
-				server := New(Options{Mail: store.adapter, Forward: store, Audit: NewAuditor(&audit)})
+				server := New(Options{Mail: store.adapter, Forward: store, Audit: NewAuditor(&audit), Writes: true})
 				local, remote := net.Pipe()
 				ss, err := server.sdk.Connect(t.Context(), stdioframe.NewTransport(local, local), nil)
 				requireForwardSetup(t, err)
