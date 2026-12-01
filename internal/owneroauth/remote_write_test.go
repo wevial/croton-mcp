@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -20,10 +19,14 @@ func TestRemoteWriteGrant(t *testing.T) {
 	settings := Defaults()
 	dir := privateDir(t)
 	a := openTest(t, dir, settings)
-	checkMetadata := func(path string, scopes ...string) {
-		t.Helper()
+	get := func(path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		a.ServeHTTP(w, httptest.NewRequest(http.MethodGet, issuer+path, nil))
+		return w
+	}
+	checkMetadata := func(path string, scopes ...string) {
+		t.Helper()
+		w := get(path)
 		var meta struct {
 			Scopes []string `json:"scopes_supported"`
 		}
@@ -43,12 +46,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 			t.Fatalf("expected invalid_scope (HTTP %d)", w.Code)
 		}
 	}
-	authorize := func(q url.Values) *httptest.ResponseRecorder {
-		w := httptest.NewRecorder()
-		a.ServeHTTP(w, httptest.NewRequest(http.MethodGet, issuer+"/authorize?"+q.Encode(), nil))
-		return w
-	}
-	requireInvalidScope(authorize(query))
+	requireInvalidScope(get("/authorize?" + query.Encode()))
 
 	settings.RemoteWrites = true
 	a = reopenTest(t, a, dir, settings)
@@ -63,7 +61,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	query = authorizationQuery(id, nativeRedirect)
 	for _, invalid := range []string{"mail.move", "mail.read mail.send", "mail.read\tmail.seen", ""} {
 		query.Set("scope", invalid)
-		requireInvalidScope(authorize(query))
+		requireInvalidScope(get("/authorize?" + query.Encode()))
 	}
 	query.Set("scope", "mail.read mail.seen")
 	req, err := a.authorize(query)
@@ -117,13 +115,18 @@ func TestRemoteWriteGrant(t *testing.T) {
 		t.Fatal("old write bearer survived rotation")
 	}
 	checkAccess(ScopeRead)
+
+	checkReadOnlyRefresh := func() {
+		t.Helper()
+		form := refreshForm(id, pair.Refresh)
+		form.Set("scope", ScopeSeen)
+		requireInvalidScope(PostToken(a, form))
+		form.Del("scope")
+		pair = IssuedPair(t, PostToken(a, form))
+		checkAccess(ScopeRead)
+	}
 	a = reopenTest(t, a, dir, settings)
-	form = refreshForm(id, pair.Refresh)
-	form.Set("scope", ScopeSeen)
-	requireInvalidScope(PostToken(a, form))
-	form.Del("scope")
-	pair = IssuedPair(t, PostToken(a, form))
-	checkAccess(ScopeRead)
+	checkReadOnlyRefresh()
 
 	// A code from a default grant cannot be upgraded at exchange, even
 	// when the new scope is supported by the server.
@@ -152,10 +155,5 @@ func TestRemoteWriteGrant(t *testing.T) {
 	if bearer, ok := a.Access("legacy.test"); !ok || !bearer.Scopes.ExactOne(ScopeRead) {
 		t.Fatal("legacy access did not remain read-only")
 	}
-	form = refreshForm(id, pair.Refresh)
-	form.Set("scope", ScopeSeen)
-	requireInvalidScope(PostToken(a, form))
-	form.Del("scope")
-	pair = IssuedPair(t, PostToken(a, form))
-	checkAccess(ScopeRead)
+	checkReadOnlyRefresh()
 }

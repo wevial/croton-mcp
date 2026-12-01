@@ -57,26 +57,29 @@ type triageTool struct {
 	idempotent  bool
 }
 
+const (
+	markReadTool   = "mark_read"
+	markUnreadTool = "mark_unread"
+)
+
 func seenToolDefinitions() []triageTool {
+	seenTool := func(name, verb string, seen bool) triageTool {
+		return triageTool{
+			toolDefinition: toolDefinition{
+				name:        name,
+				description: verb + " the Seen flag on the given UIDs of one mailbox generation. Call only for an exact payload the user approved.",
+				schema:      triageSchema(false),
+				run: func(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
+					return runSetSeen(ctx, deps, arguments, seen)
+				},
+			},
+			idempotent: true,
+		}
+	}
+
 	return []triageTool{
-		{
-			toolDefinition: toolDefinition{
-				name:        "mark_read",
-				description: "Set the Seen flag on the given UIDs of one mailbox generation. Call only for an exact payload the user approved.",
-				schema:      triageSchema(false),
-				run:         runMarkRead,
-			},
-			idempotent: true,
-		},
-		{
-			toolDefinition: toolDefinition{
-				name:        "mark_unread",
-				description: "Clear the Seen flag on the given UIDs of one mailbox generation. Call only for an exact payload the user approved.",
-				schema:      triageSchema(false),
-				run:         runMarkUnread,
-			},
-			idempotent: true,
-		},
+		seenTool(markReadTool, "Set", true),
+		seenTool(markUnreadTool, "Clear", false),
 	}
 }
 
@@ -125,14 +128,6 @@ func triageSchema(destination bool) json.RawMessage {
 	}
 
 	return objectSchema(properties, required)
-}
-
-func runMarkRead(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
-	return runSetSeen(ctx, deps, arguments, true)
-}
-
-func runMarkUnread(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
-	return runSetSeen(ctx, deps, arguments, false)
 }
 
 func runSetSeen(ctx context.Context, deps Options, arguments json.RawMessage, seen bool) (any, string) {

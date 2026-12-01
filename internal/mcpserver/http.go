@@ -197,5 +197,5 @@ func scopedTools(seen SeenWriter, authorize func(string) (owneroauth.BearerAcces
 }
 
 func isSeenTool(name string) bool {
-	return name == "mark_read" || name == "mark_unread"
+	return name == markReadTool || name == markUnreadTool
 }
