@@ -18,8 +18,8 @@ const forwardNotSubmitted = "not_submitted"
 
 // SubmitForward spends the reservation while holding the preview's Bridge
 // session, then submits the stored envelope and MIME in one SMTP transaction.
-// A remote call reserves, starts the envelope and sends the final dot only
-// through its write guard.
+// A remote call passes its write guard before reserving and before MAIL FROM,
+// and sends the final dot only through it.
 func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, login, to, message string, closed <-chan struct{}, reserve func() error) (string, error) {
 	if closed == nil || reserve == nil || !ValidForwardMailbox(login) || !ValidForwardMailbox(to) ||
 		len(message) > MaxForwardMIMEBytes || !strings.HasSuffix(message, "\r\n") {
@@ -70,12 +70,14 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 		return "", errorCode(CodeOperationCanceled)
 	default:
 	}
-	var reserved error
-	if !dispatchWrite(ctx, func() { reserved = reserve() }) {
+	// A remote bearer is rechecked through its guard, but the reservation and
+	// its lock wait run outside it, so quota contention never holds the owner's
+	// authority. A revocation after this check is caught at the final dot.
+	if !dispatchWrite(ctx, func() {}) {
 		return "", errorCode(CodeAccessDenied)
 	}
-	if reserved != nil {
-		return "", reserved
+	if err := reserve(); err != nil {
+		return "", err
 	}
 
 	dial := net.Dialer{Timeout: time.Duration(imap.ConnectTimeoutMs) * time.Millisecond}

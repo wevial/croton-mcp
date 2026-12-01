@@ -76,6 +76,49 @@ func requireRemoteOutcome(t *testing.T, result *mcp.CallToolResult, want string)
 	}
 }
 
+// guardProbe observes the write guard that stands in for the owner's authority.
+type guardProbe struct {
+	held    atomic.Bool
+	longest atomic.Int64 // nanoseconds
+}
+
+// guardedEndpoint serves remote writes through an observed guard.
+func guardedEndpoint(t *testing.T, f *forwardFixture, cfg bridge.ForwardConfig, access func(string) (owneroauth.BearerAccess, bool)) (*httptest.Server, *guardProbe) {
+	t.Helper()
+	cfg.Enabled = false
+	probe := &guardProbe{}
+	server := httptest.NewUnstartedServer(nil)
+	handler, err := NewHTTP("http://"+server.Listener.Addr().String(), "", false, f.store.adapter, func(scope, token string, send func()) bool {
+		grant, ok := access(token)
+		if !ok || !grant.Scopes.Has(scope) {
+			return false
+		}
+		probe.held.Store(true)
+		start := time.Now()
+		defer func() {
+			probe.held.Store(false)
+			if held := int64(time.Since(start)); held > probe.longest.Load() {
+				probe.longest.Store(held)
+			}
+		}()
+		send()
+		return true
+	}, &cfg, nil, 10*time.Second, access, http.NotFoundHandler())
+	requireForwardSetup(t, err)
+	server.Config.Handler = handler
+	server.Start()
+	t.Cleanup(server.Close)
+	return server, probe
+}
+
+func (f *forwardFixture) fetchedBody() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.ContainsFunc(f.commands, func(command string) bool {
+		return strings.Contains(command, "BODY.PEEK[1]<")
+	})
+}
+
 func TestRemoteForward(t *testing.T) {
 	if len(os.Args) > 2 && os.Args[len(os.Args)-2] == "--check-remote-quota" {
 		if err := forwardpolicy.ReserveQuota(t.Context(), bridge.ForwardConfig{StateDir: os.Args[len(os.Args)-1]}, forwardLogin); err != forwardpolicy.ErrLimit {
@@ -199,25 +242,8 @@ func TestRemoteForward(t *testing.T) {
 		// A stalled SMTP reply never holds the owner's guard, and an unpair
 		// that completes during it stops the forward before its final dot.
 		stalled := newSMTPPeer(t, "", holdRcpt)
-		var guarded atomic.Bool
 		unpaired.Store(false)
-		cfg := stalled.config
-		cfg.Enabled = false
-		server := httptest.NewUnstartedServer(nil)
-		handler, err := NewHTTP("http://"+server.Listener.Addr().String(), "", false, f.store.adapter, func(scope, token string, send func()) bool {
-			grant, ok := access(token)
-			if !ok || !grant.Scopes.Has(scope) {
-				return false
-			}
-			guarded.Store(true)
-			defer guarded.Store(false)
-			send()
-			return true
-		}, &cfg, nil, 10*time.Second, access, http.NotFoundHandler())
-		requireForwardSetup(t, err)
-		server.Config.Handler = handler
-		server.Start()
-		t.Cleanup(server.Close)
+		server, guard := guardedEndpoint(t, f, stalled.config, access)
 		session = seenClient(t, server, "forward.test", "2026-07-28")
 		go func() {
 			result, _ := session.CallTool(t.Context(), &mcp.CallToolParams{Name: sendForwardTool, Arguments: args})
@@ -228,7 +254,7 @@ func TestRemoteForward(t *testing.T) {
 				t.Fatal("forward did not reach RCPT")
 			}
 		}
-		if guarded.Load() {
+		if guard.held.Load() {
 			t.Fatal("the write guard is held across an SMTP reply")
 		}
 		unpaired.Store(true)
@@ -240,6 +266,35 @@ func TestRemoteForward(t *testing.T) {
 		requireToolError(t, result, errAccessDenied)
 		if len(stalled.deliveries) != 0 {
 			t.Fatal("revoked bearer completed the message")
+		}
+
+		// Waiting for another process's quota lock never holds the guard.
+		contended := newSMTPPeer(t, "", "")
+		lock, err := os.Open(contended.config.StateDir)
+		requireForwardSetup(t, err)
+		defer lock.Close()
+		requireForwardSetup(t, unix.Flock(int(lock.Fd()), unix.LOCK_EX))
+		f.set(plainStructure("Hello"), "1", "Hello")
+		server, guard = guardedEndpoint(t, f, contended.config, authorizeForwardToken)
+		session = seenClient(t, server, "forward.test", "2026-07-28")
+		go func() {
+			result, _ := session.CallTool(t.Context(), &mcp.CallToolParams{Name: sendForwardTool, Arguments: args})
+			done <- result
+		}()
+		for deadline := time.Now().Add(2 * time.Second); !f.fetchedBody(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("forward did not read its source")
+			}
+		}
+		time.Sleep(300 * time.Millisecond)
+		requireForwardSetup(t, unix.Flock(int(lock.Fd()), unix.LOCK_UN))
+		result = waitFor(t, done, "forward after quota contention")
+		if result == nil {
+			t.Fatal("missing tool result after quota contention")
+		}
+		requireRemoteOutcome(t, result, "accepted")
+		if longest := time.Duration(guard.longest.Load()); longest >= 150*time.Millisecond {
+			t.Fatalf("the write guard was held for %v during quota contention", longest)
 		}
 	})
 

@@ -25,8 +25,8 @@ type writeDispatchKey struct{}
 
 // WithWriteDispatch binds a remote call to a guard that submits one STORE or
 // MOVE while its bearer is authorized. The guard runs after each UID's checks.
-// A forward passes it to reserve quota, before MAIL FROM and to send its
-// final dot, never while awaiting an SMTP reply.
+// A forward passes it before reserving quota, before MAIL FROM and to send
+// its final dot, never while waiting for a lock or an SMTP reply.
 func WithWriteDispatch(ctx context.Context, dispatch func(func()) bool) context.Context {
 	return context.WithValue(ctx, writeDispatchKey{}, dispatch)
 }
