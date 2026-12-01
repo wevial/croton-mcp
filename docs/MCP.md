@@ -95,8 +95,10 @@ destination.
 
 Remote `archive_mail` is the stdio tool: it takes no destination and moves
 only to the one selectable mailbox that the writing session's fresh `LIST`
-marks `\Archive`, whatever its name. A mailbox only named Archive, several
-`\Archive` holders or a nonselectable one leaves every UID `unsupported`.
+marks `\Archive`, whatever its name. If that `LIST` shows only a mailbox
+named Archive, several `\Archive` holders or a nonselectable one, the UID
+being checked and every later UID are `unsupported`. Earlier outcomes, such
+as `not_found` for a missing UID, are kept.
 A `mail.move` grant never reaches it, and there is no remote `trash_mail`.
 
 The client owns tool approval, including **Always allow**. Each write call
