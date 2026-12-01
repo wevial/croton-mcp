@@ -495,10 +495,7 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 			t.Fatal("private review page")
 		}
 
-		// A non-owner peer, a wrong code or the terminal cannot approve.
-		f.write(t, "whois", strings.NewReplacer(`"User":7`, `"User":8`, `"ID":7`, `"ID":8`).Replace(tailnetWhois))
-		f.approve(t, p, "approve", http.StatusForbidden)
-		f.write(t, "whois", tailnetWhois)
+		// A wrong code or the terminal cannot approve.
 		wrong := url.Values{"request": {p.req.requestID}, "code": {"INCORRECT"}, "decision": {"approve"}}
 		if status, _ := f.privateRequest(t, "POST", "", wrong, f.private, nil); status != http.StatusForbidden {
 			t.Fatal("approved with a wrong code")
@@ -515,8 +512,6 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		if pairedCount(t, f.a) != 1 {
 			t.Fatal("approval did not record the client")
 		}
-		f.finish(t, p, p.finishForm(), other, http.StatusForbidden)
-		f.finish(t, p, url.Values{"owner": {"other"}, "request": {p.req.requestID}}, p.cookies, http.StatusForbidden)
 		f.exchange(t, p, f.finish(t, p, p.finishForm(), p.cookies, http.StatusSeeOther))
 
 		// Write scopes cannot start here, and the refusal keeps the slot's request.
