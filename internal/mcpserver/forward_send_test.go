@@ -695,6 +695,15 @@ func TestForwardSend(t *testing.T) {
 			t.Fatalf("UUID continuation is %d bytes, want exactly 64 KiB", len(continuation))
 		}
 		requireSendOutcome(t, call(continuation), "accepted")
+
+		// With writes off nothing can continue, so the preview keeps the reserved room.
+		readOnly := connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: false})
+		args["text"] = note + "x"
+		var fits forwardResult
+		callJSON(t, readOnly, forwardTool, args, &fits)
+		if fits.Handle == "" || p.connections.Load() != 1 {
+			t.Fatal("read-only preview reserved send confirmation room")
+		}
 	})
 
 	t.Run("Wire", func(t *testing.T) {

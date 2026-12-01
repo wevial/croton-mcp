@@ -375,7 +375,7 @@ files from pre-release builds that lack this checksum also block sending.
 
 Use compact JSON for each `send_forward` request. Each JSON-RPC `id` may use
 up to 38 encoded bytes, including string quotes and escapes. A quoted UUID
-fits exactly. A longer ID closes the stdio input. With sending enabled,
+fits exactly. A longer ID closes the stdio input. With sending enabled and writes on,
 `prepare_forward` reserves space for the ID, client metadata and approval
 response. Before showing the form, `send_forward` checks again using the
 original byte lengths of `arguments` and `_meta` from that call.
