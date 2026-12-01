@@ -80,8 +80,9 @@ is on unless the private config sets it to false (see
 [INSTALL.md](INSTALL.md#7-mail-writes)). With writes on, the client can
 request `scope=mail.read mail.seen` during pairing for the six reads plus
 `mark_read` and `mark_unread`, and `mail.move` for `move_mail`. Remote
-Archive is off unless the config explicitly sets `"writes": {"enabled": true}`;
-only then can a client also request `mail.archive` for `archive_mail`. A
+Archive and Trash are off unless the config explicitly sets
+`"writes": {"enabled": true}`; only then can a client also request
+`mail.archive` for `archive_mail` and `mail.trash` for `trash_mail`. A
 request for only write scopes grants just those tools.
 Unknown or disabled authorization scopes return `invalid_scope`.
 
@@ -104,28 +105,37 @@ refused. If that `LIST` shows only a mailbox named Archive, several
 `\Archive` holders, a nonselectable one or a refused holder, the UID being
 checked and every later UID are `unsupported`. Earlier outcomes, such
 as `not_found` for a missing UID, are kept.
-A `mail.move` grant never reaches it, and there is no remote `trash_mail`.
+A `mail.move` grant never reaches it.
+
+Remote `trash_mail` is the stdio tool with its own `mail.trash` scope, kept
+apart from Move and Archive because mail in Trash may later be deleted by
+the account's retention. It takes no destination and moves only to the one
+selectable mailbox that the writing session's fresh `LIST` marks `\Trash`,
+under the same rules and refusals as remote `archive_mail`. It never deletes,
+expunges or empties anything. A `mail.move` or `mail.archive` grant never
+reaches it.
 
 The client owns tool approval, including **Always allow**. Each write call
 takes the exact mailbox, UIDVALIDITY and UIDs described under **Triage writes**.
 The server checks the bearer at tool dispatch and again after confirming each
-UID is present (and, for a move or archive, its destination), immediately
-before issuing its STORE or MOVE. Unpairing blocks new calls and any write
-still waiting for those checks. A write already being issued finishes first,
-so `unpair` can wait up to the IMAP command timeout before it revokes and
-replies. A Seen denial on the first UID, or a move or archive denial before
-any UID applied, returns `access_denied`. A later denial preserves earlier
-outcomes and marks the remaining UIDs `not_attempted`.
+UID is present (and, for a move, archive or trash, its destination),
+immediately before issuing its STORE or MOVE. Unpairing blocks new calls and
+any write still waiting for those checks. A write already being issued
+finishes first, so `unpair` can wait up to the IMAP command timeout before it
+revokes and replies. A Seen denial on the first UID, or a move, archive or
+trash denial before any UID applied, returns `access_denied`. A later denial
+preserves earlier outcomes and marks the remaining UIDs `not_attempted`.
 A competing write from any paired client receives `busy` while one write is
 in flight. An IMAP write already issued may have applied even if its
 reply was lost. Croton reports that UID as unknown and never replays it.
 
 The switch changes availability, not authorization: a bearer still needs the
-exact `mail.seen`, `mail.move` or `mail.archive` scope, and no existing grant
-gains it. Restarting the listener with `"writes": {"enabled": false}` removes
-all four HTTP writers, and restarting it with `writes.enabled` omitted removes
-`archive_mail`, including for previously issued tokens, which keep their
-other scopes. The same setting controls stdio writes.
+exact `mail.seen`, `mail.move`, `mail.archive` or `mail.trash` scope, and no
+existing grant gains it. Restarting the listener with
+`"writes": {"enabled": false}` removes all five HTTP writers, and restarting
+it with `writes.enabled` omitted removes `archive_mail` and `trash_mail`,
+including for previously issued tokens, which keep their other scopes. The
+same setting controls stdio writes.
 
 If sign-in was refused and an approval is pending, wait for its code to expire
 before pairing again. To retry, run `croton-mcp pair` and open the new link.
