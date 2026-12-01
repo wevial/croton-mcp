@@ -21,6 +21,17 @@ var refusedDestinationAttributes = []string{`\Noselect`, `\NonExistent`, `\All`,
 // existing destination. Self-moves are refused for every UID before any
 // connection is used; the shared batch rules are those of move.
 func (adapter *Adapter) Move(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string) ([]TriageResult, error) {
+	return adapter.moveToName(ctx, mailbox, uidValidity, uids, destination, resolveMoveDestination)
+}
+
+// MoveToFolder is Move limited to an ordinary destination: exactly INBOX or a
+// Folders/ folder, never one carrying a system role attribute. A remote call
+// can name only these, whatever the mail it read suggests.
+func (adapter *Adapter) MoveToFolder(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string) ([]TriageResult, error) {
+	return adapter.moveToName(ctx, mailbox, uidValidity, uids, destination, resolveOrdinaryDestination)
+}
+
+func (adapter *Adapter) moveToName(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string, resolve func([]listedMailbox, string) (string, bool)) ([]TriageResult, error) {
 	if err := validateTriageRequest(mailbox, uidValidity, uids); err != nil {
 		return nil, err
 	}
@@ -35,7 +46,7 @@ func (adapter *Adapter) Move(ctx context.Context, mailbox string, uidValidity ui
 	}
 
 	return adapter.move(ctx, mailbox, uidValidity, uids, func(listing []listedMailbox) (string, bool) {
-		return resolveMoveDestination(listing, destination)
+		return resolve(listing, destination)
 	})
 }
 
@@ -162,6 +173,10 @@ func (adapter *Adapter) moveUID(ctx context.Context, session bridgeSession, uid 
 		return TriageResult{UID: uid, Outcome: OutcomeApplied}, false
 	}
 
+	if CodeOf(err) == CodeAccessDenied {
+		return TriageResult{UID: uid, Outcome: OutcomeNotAttempted, Code: CodeAccessDenied}, true
+	}
+
 	err = mapIMAPError(operationContext, err)
 	switch CodeOf(err) {
 	case CodeUnsupported:
@@ -219,26 +234,54 @@ func (adapter *Adapter) abandonUID(ctx context.Context, session bridgeSession, u
 // mailbox that is INBOX, an exact Folders/ entry or a hierarchy root carrying
 // a system protocol attribute. Everything else, including Labels/, is refused.
 func resolveMoveDestination(listing []listedMailbox, destination string) (string, bool) {
+	match := selectableDestination(listing, destination)
+	if target, ok := ordinaryDestination(match); ok {
+		return target, true
+	}
+	if match != nil && isHierarchyRoot(*match) && hasAttribute(match.Attributes, rootSystemAttributes) {
+		return match.Name, true
+	}
+
+	return "", false
+}
+
+// resolveOrdinaryDestination accepts only INBOX or an exact Folders/ entry,
+// and refuses either when it carries a system role attribute.
+func resolveOrdinaryDestination(listing []listedMailbox, destination string) (string, bool) {
+	match := selectableDestination(listing, destination)
+	if match == nil || hasAttribute(match.Attributes, rootSystemAttributes) {
+		return "", false
+	}
+
+	return ordinaryDestination(match)
+}
+
+// selectableDestination returns the one listed, selectable, non-virtual match.
+func selectableDestination(listing []listedMailbox, destination string) *listedMailbox {
 	var match *listedMailbox
 	for index := range listing {
 		if !mailboxIdentityMatches(destination, listing[index].Name) {
 			continue
 		}
 		if match != nil {
-			return "", false
+			return nil
 		}
 		match = &listing[index]
 	}
 	if match == nil || hasAttribute(match.Attributes, refusedDestinationAttributes) {
-		return "", false
+		return nil
 	}
 
+	return match
+}
+
+func ordinaryDestination(match *listedMailbox) (string, bool) {
 	switch {
+	case match == nil:
+		return "", false
 	case strings.EqualFold(match.Name, "INBOX"):
 		return "INBOX", true
 	case match.Delimiter == '/' && strings.HasPrefix(match.Name, foldersPrefix) && len(match.Name) > len(foldersPrefix):
-		return match.Name, true
-	case isHierarchyRoot(*match) && hasAttribute(match.Attributes, rootSystemAttributes):
 		return match.Name, true
 	default:
 		return "", false

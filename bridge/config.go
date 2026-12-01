@@ -1,8 +1,10 @@
 package bridge
 
 import (
+	"encoding/json"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -63,12 +65,54 @@ type AuditConfig struct {
 // WritesConfig is the owner's switch for mail writes over stdio and HTTP.
 // Absent or true makes eligible writes available; false keeps both transports
 // read-only. It never approves an individual call or grants an HTTP scope.
+// Scopes narrows stdio writes only; HTTP grants stay independent of it.
 type WritesConfig struct {
-	Enabled *bool `json:"enabled,omitempty"`
+	Enabled *bool        `json:"enabled,omitempty"`
+	Scopes  *WriteScopes `json:"scopes,omitempty"`
 }
 
 func (cfg WritesConfig) On() bool {
 	return cfg.Enabled == nil || *cfg.Enabled
+}
+
+// Local write scopes use the HTTP scope identifiers for the same actions.
+const (
+	WriteScopeSeen    = "mail.seen"
+	WriteScopeMove    = "mail.move"
+	WriteScopeArchive = "mail.archive"
+	WriteScopeTrash   = "mail.trash"
+	WriteScopeForward = "mail.forward"
+)
+
+var writeScopes = []string{WriteScopeSeen, WriteScopeMove, WriteScopeArchive, WriteScopeTrash, WriteScopeForward}
+
+// WriteScopes is the owner's list of local write actions. Nil grants every
+// supported action; an empty list grants none.
+type WriteScopes []string
+
+// UnmarshalJSON accepts only an array of distinct, exactly spelled scopes.
+func (scopes *WriteScopes) UnmarshalJSON(data []byte) error {
+	var names []string
+	if err := json.Unmarshal(data, &names); err != nil || names == nil || !WriteScopes(names).valid() {
+		return errorCode(CodeInvalidConfig)
+	}
+
+	*scopes = names
+	return nil
+}
+
+func (scopes WriteScopes) valid() bool {
+	for index, scope := range scopes {
+		if !slices.Contains(writeScopes, scope) || slices.Contains(scopes[:index], scope) {
+			return false
+		}
+	}
+	return true
+}
+
+// Grants reports whether the list, or its absence, grants one known scope.
+func (scopes *WriteScopes) Grants(scope string) bool {
+	return slices.Contains(writeScopes, scope) && (scopes == nil || slices.Contains(*scopes, scope))
 }
 
 const (
@@ -171,6 +215,10 @@ func ValidateConfig(input Config) (ValidatedConfig, error) {
 	bounds, err := mergeBounds(input.Bounds)
 	if err != nil {
 		return ValidatedConfig{}, err
+	}
+
+	if input.Writes.Scopes != nil && !input.Writes.Scopes.valid() {
+		return ValidatedConfig{}, errorCode(CodeInvalidConfig)
 	}
 
 	if !input.Forward.validPolicy() {

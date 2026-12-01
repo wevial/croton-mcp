@@ -94,7 +94,7 @@ func registerForward(server *mcp.Server, options Options) {
 	})
 
 	cfg := options.Forward.Submission
-	if !cfg.Enabled || !options.Writes {
+	if !cfg.Enabled || !options.localWrite(sendForwardTool) {
 		return
 	}
 

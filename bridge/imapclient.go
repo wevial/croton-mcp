@@ -289,12 +289,8 @@ func (session *imapSession) StoreSeen(ctx context.Context, uid uint32, seen bool
 		send := func() {
 			cmd = session.client.Store(imap.UIDSetNum(imap.UID(uid)), store, nil)
 		}
-		if dispatch, remote := ctx.Value(seenDispatchKey{}).(func(func()) bool); remote {
-			if dispatch == nil || !dispatch(send) {
-				return errorCode(CodeAccessDenied)
-			}
-		} else {
-			send()
+		if !dispatchWrite(ctx, send) {
+			return errorCode(CodeAccessDenied)
 		}
 
 		return cmd.Close()
@@ -331,7 +327,15 @@ func (session *imapSession) dispatchMove(ctx context.Context, uid uint32, destin
 	session.guard.arm(uid)
 
 	err := session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
-		_, err := session.client.Move(imap.UIDSetNum(imap.UID(uid)), destination).Wait()
+		var cmd *imapclient.MoveCommand
+		send := func() {
+			cmd = session.client.Move(imap.UIDSetNum(imap.UID(uid)), destination)
+		}
+		if !dispatchWrite(ctx, send) {
+			return errorCode(CodeAccessDenied)
+		}
+
+		_, err := cmd.Wait()
 		return err
 	})
 

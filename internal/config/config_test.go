@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -227,6 +228,66 @@ func TestMailWritesConfig(t *testing.T) {
 
 			if _, err := Load(writeConfig(t, `{"imap":{},`+rejected+`}`)); err != ErrConfigInvalid {
 				t.Fatalf("Load error = %v, want %v", err, ErrConfigInvalid)
+			}
+		})
+	}
+}
+
+func TestLocalWriteScopesConfig(t *testing.T) {
+	t.Parallel()
+
+	every := []string{"mail.seen", "mail.move", "mail.archive", "mail.trash", "mail.forward"}
+	for _, testCase := range []struct {
+		name, writes string
+		omitted      bool
+		granted      []string
+	}{
+		{"omitted", `{}`, true, every},
+		{"empty", `{"scopes":[]}`, false, nil},
+		{"one", `{"scopes":["mail.trash"]}`, false, []string{"mail.trash"}},
+		{"all", `{"enabled":true,"scopes":["mail.forward","mail.trash","mail.archive","mail.move","mail.seen"]}`, false, every},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			loaded, err := Load(writeConfig(t, `{"imap":{},"writes":`+testCase.writes+`}`))
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if (loaded.Writes.Scopes == nil) != testCase.omitted {
+				t.Fatalf("scopes = %v, want omitted %v", loaded.Writes.Scopes, testCase.omitted)
+			}
+			for _, scope := range append(every, "mail.read", "mail.*", "*", "") {
+				if want := slices.Contains(testCase.granted, scope); loaded.Writes.Scopes.Grants(scope) != want {
+					t.Fatalf("grants %q = %v, want %v", scope, !want, want)
+				}
+			}
+		})
+	}
+
+	for _, rejected := range []string{
+		`null`,
+		`"mail.seen"`,
+		`[1]`,
+		`["mail.seen","mail.seen"]`,
+		`["mail.seen","mail.move","mail.seen"]`,
+		`["mail.read"]`,
+		`["mail.seen","mail.send"]`,
+		`[""]`,
+		`["Mail.Seen"]`,
+		`["mail.seen "]`,
+		`["*"]`,
+		`["mail.*"]`,
+	} {
+		t.Run(rejected, func(t *testing.T) {
+			t.Parallel()
+
+			loaded, err := Load(writeConfig(t, `{"imap":{},"writes":{"scopes":`+rejected+`}}`))
+			if err != ErrConfigInvalid {
+				t.Fatalf("Load error = %v, want %v", err, ErrConfigInvalid)
+			}
+			if loaded.Writes.Scopes != nil {
+				t.Fatalf("rejected config returned scopes %v", *loaded.Writes.Scopes)
 			}
 		})
 	}
