@@ -3,13 +3,10 @@ package owneroauth
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
-	"html/template"
 	"io"
 	"mime"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -29,13 +26,6 @@ func ResourceMetadataPath(basePath string) string {
 }
 
 var errInvalid = errors.New("invalid request")
-
-var signinPage = template.Must(template.New("signin").Funcs(template.FuncMap{"quote": strconv.QuoteToASCII}).Parse(`<!doctype html>
-<title>Approve Croton client</title>
-<p>Self-reported client name <code>{{quote .Name}}</code></p>
-<p>Redirect URI <code>{{quote .Redirect}}</code></p>
-<p>Run <code>croton-mcp approve</code> in your terminal. Check the client and redirect, then enter <strong>{{.Code}}</strong>.</p>
-<form method="post" action="finish"><input type="hidden" name="request" value="{{.RequestID}}"><input type="hidden" name="owner" value="{{.Owner}}"><button>Continue after approval</button></form>`))
 
 func writeJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -68,14 +58,6 @@ func (a *Authority) setRequestCookie(w http.ResponseWriter, req *authorization) 
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		MaxAge: int(seconds),
 	})
-}
-
-// The nonce allows only the script that transfers the browser proof at this origin.
-func browserPage(w http.ResponseWriter) string {
-	nonce := secret()
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	return nonce
 }
 
 func parseValues(raw string) (url.Values, error) {
@@ -166,6 +148,14 @@ func (a *Authority) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errDenied) && r.URL.EscapedPath() == a.settings.BasePath+"/token":
 		writeJSON(w, 400, map[string]string{"error": "invalid_grant"})
 	case errors.Is(err, errDenied):
+		path := r.URL.EscapedPath()
+		base := a.settings.BasePath
+		if (r.Method == http.MethodGet && path == base+"/authorize") ||
+			((r.Method == http.MethodGet || r.Method == http.MethodPost) && strings.HasPrefix(path, base+"/owner/")) {
+			renderPage(w, http.StatusForbidden, refusedPage, pageData{})
+			return
+		}
+
 		writeJSON(w, 403, map[string]string{"error": "access_denied"})
 	case errors.As(err, &limit):
 		w.WriteHeader(413)
@@ -227,10 +217,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 		}
 
 		a.setRequestCookie(w, req)
-		nonce := browserPage(w)
-		fmt.Fprintf(w, `<!doctype html><title>Sign in to Croton</title>
-<form method="post" action="owner/signin"><input type="hidden" name="request" value="%s"><input type="hidden" name="owner"></form>
-<script nonce="%s">const form=document.forms[0];form.elements.owner.value=localStorage.getItem("croton-owner") || "";form.submit()</script>`, req.requestID, nonce)
+		renderPage(w, http.StatusOK, signinPage, pageData{review: review{RequestID: req.requestID}})
 	case "GET " + pairPath:
 		a.mu.Lock()
 		open := a.openWindow() && a.window.handoff != "" && a.settings.Now().Before(a.window.handoffExpires)
@@ -239,8 +226,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 			return errDenied
 		}
 
-		nonce := browserPage(w)
-		fmt.Fprintf(w, `<!doctype html><title>Pair Croton</title><form method="post"><input name="handoff" type="hidden"><button>Pair this browser</button></form><script nonce="%s">document.forms[0].handoff.value=location.hash.slice(1);history.replaceState(null,"",location.pathname)</script>`, nonce)
+		renderPage(w, http.StatusOK, pairPage, pageData{})
 	case "POST " + pairPath, "POST " + signinPath, "POST " + finishPath:
 		if r.Header.Get("Origin") != a.origin {
 			return errDenied
@@ -256,10 +242,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 				return err
 			}
 
-			nonce := browserPage(w)
-			fmt.Fprintf(w, `<!doctype html><title>Browser paired</title><body data-owner="%s">
-<p>Start authorization in your MCP client using this browser.</p>
-<script nonce="%s">localStorage.setItem("croton-owner", document.body.dataset.owner)</script>`, owner, nonce)
+			renderPage(w, http.StatusOK, pairedPage, pageData{PairedOwner: owner})
 		case signinPath:
 			owner := form.Get("owner")
 			id := form.Get("request")
@@ -268,11 +251,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 				return err
 			}
 
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_ = signinPage.Execute(w, struct {
-				review
-				Owner string
-			}{details, owner})
+			renderPage(w, http.StatusOK, approvePage, pageData{review: details, FormOwner: owner})
 		case finishPath:
 			location, err := a.finish(form.Get("owner"), cookie(r, requestCookiePrefix+form.Get("request")))
 			if err != nil {
