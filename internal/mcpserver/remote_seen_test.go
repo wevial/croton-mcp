@@ -55,29 +55,33 @@ func seenClient(t *testing.T, server *httptest.Server, token, version string) *m
 	return session
 }
 
-// Check every command, including attempts that Bridge refused without changing state.
-func requireSeenStores(t *testing.T, server *testkit.Server, want ...string) {
+// Check every command, including attempts that Bridge refused without changing
+// state. Only a move may also list mailboxes.
+func requireWrites(t *testing.T, server *testkit.Server, write string, want ...string) {
 	t.Helper()
 
-	var stores []string
+	reads := []string{"CAPABILITY", "LOGIN", "SELECT", "UID SEARCH", "NOOP"}
+	if write == "UID MOVE" {
+		reads = append(reads, "LIST")
+	}
+	var writes []string
 	for _, recorded := range server.Commands() {
 		command := testkit.ParseTranscriptCommand(recorded)
 		if !command.TLS {
 			t.Fatalf("plaintext command at sequence %d", command.Sequence)
 		}
 
-		switch command.Verb {
-		case "CAPABILITY", "LOGIN", "SELECT", "UID SEARCH", "NOOP":
-		case "UID STORE":
-			_, store, _ := strings.Cut(command.Raw, " ")
-			stores = append(stores, store)
-		default:
+		switch {
+		case command.Verb == write:
+			_, sent, _ := strings.Cut(command.Raw, " ")
+			writes = append(writes, sent)
+		case !slices.Contains(reads, command.Verb):
 			t.Fatalf("unexpected %s at sequence %d", command.Verb, command.Sequence)
 		}
 	}
 
-	if !slices.Equal(stores, want) {
-		t.Fatalf("Seen STORE sequence = %v, want %v", stores, want)
+	if !slices.Equal(writes, want) {
+		t.Fatalf("%s sequence = %v, want %v", write, writes, want)
 	}
 }
 
@@ -214,7 +218,7 @@ func TestRemoteSeen(t *testing.T) {
 		requireToolError(t, callTool(t, session, "mark_read", stale), errStaleID)
 		absent := []uint32{999}
 		requireOutcomes(t, callTool(t, session, "mark_unread", triageArgs(absent, "")), absent, "refused:not_found")
-		requireSeenStores(t, server)
+		requireWrites(t, server, "UID STORE")
 		requireState(t, server, before)
 
 		uids := []uint32{103, 101}
@@ -233,7 +237,7 @@ func TestRemoteSeen(t *testing.T) {
 		uids = []uint32{105, 107}
 		requireOutcomes(t, callTool(t, session, "mark_read", triageArgs(uids, "")), uids, "unknown:unavailable", "not_attempted")
 		waitFor(t, fault.Finished(), "lost STORE reply")
-		requireSeenStores(t, server,
+		requireWrites(t, server, "UID STORE",
 			`UID STORE 103 +FLAGS.SILENT (\Seen)`,
 			`UID STORE 101 +FLAGS.SILENT (\Seen)`,
 			`UID STORE 102 -FLAGS.SILENT (\Seen)`,
@@ -287,7 +291,7 @@ func TestRemoteSeen(t *testing.T) {
 			t.Fatal("missing tool result after revocation")
 		}
 		requireToolError(t, result, "access_denied")
-		requireSeenStores(t, server)
+		requireWrites(t, server, "UID STORE")
 		requireState(t, server, before)
 
 		count := len(server.Commands())
@@ -322,7 +326,7 @@ func TestRemoteSeen(t *testing.T) {
 			uids := []uint32{101, 103, 105}
 			requireOutcomes(t, callTool(t, session, "mark_read", triageArgs(uids, "")), uids,
 				"applied", "not_attempted:access_denied", "not_attempted")
-			requireSeenStores(t, server, `UID STORE 101 +FLAGS.SILENT (\Seen)`)
+			requireWrites(t, server, "UID STORE", `UID STORE 101 +FLAGS.SILENT (\Seen)`)
 			requireState(t, server, wantSeen(before, true, 101))
 			if audit.String() != `{"event":"tool_call","tool":"mark_read","outcome":"ok"}`+"\n" {
 				t.Fatal("unexpected batch audit event")

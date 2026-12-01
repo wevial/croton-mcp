@@ -26,33 +26,6 @@ func authorizeMoveToken(token string) (owneroauth.BearerAccess, bool) {
 	return authorizeSeenToken(token)
 }
 
-// requireMoves checks that every write on the wire is a native UID MOVE and
-// that the MOVEs are exactly want, in order.
-func requireMoves(t *testing.T, server *testkit.Server, want ...string) {
-	t.Helper()
-
-	var moves []string
-	for _, recorded := range server.Commands() {
-		command := testkit.ParseTranscriptCommand(recorded)
-		if !command.TLS {
-			t.Fatalf("plaintext command at sequence %d", command.Sequence)
-		}
-
-		switch command.Verb {
-		case "CAPABILITY", "LOGIN", "SELECT", "UID SEARCH", "LIST", "NOOP":
-		case "UID MOVE":
-			_, move, _ := strings.Cut(command.Raw, " ")
-			moves = append(moves, move)
-		default:
-			t.Fatalf("unexpected %s at sequence %d", command.Verb, command.Sequence)
-		}
-	}
-
-	if !slices.Equal(moves, want) {
-		t.Fatalf("MOVE sequence = %v, want %v", moves, want)
-	}
-}
-
 func TestRemoteMove(t *testing.T) {
 	t.Run("Access", func(t *testing.T) {
 		remote, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
@@ -114,7 +87,7 @@ func TestRemoteMove(t *testing.T) {
 		before := server.Snapshot()
 		session = seenClient(t, seenEndpoint(t, adapter, true, nil, access), "move.test", "2026-07-28")
 		requireToolError(t, callTool(t, session, "move_mail", triageArgs([]uint32{101, 103}, "Folders/Existing")), errAccessDenied)
-		requireMoves(t, server)
+		requireWrites(t, server, "UID MOVE")
 		requireState(t, server, before)
 	})
 
@@ -133,7 +106,7 @@ func TestRemoteMove(t *testing.T) {
 		for _, destination := range []string{"inbox", "Folders/Missing", "Folders", "Archivage", "Corbeille"} {
 			requireOutcomes(t, callTool(t, session, "move_mail", triageArgs(uids, destination)), uids, "refused:unsupported", "refused:unsupported")
 		}
-		requireMoves(t, server)
+		requireWrites(t, server, "UID MOVE")
 		requireState(t, server, before)
 
 		uids = []uint32{103, 999, 101}
@@ -143,7 +116,7 @@ func TestRemoteMove(t *testing.T) {
 
 		back := map[string]any{"mailbox": "Folders/Existing", "uidvalidity": 7002, "uids": []uint32{501}, "destination": "INBOX"}
 		requireOutcomes(t, callTool(t, session, "move_mail", back), []uint32{501}, "applied")
-		requireMoves(t, server, `UID MOVE 103 "Folders/Existing"`, `UID MOVE 101 "Folders/Existing"`, `UID MOVE 501 INBOX`)
+		requireWrites(t, server, "UID MOVE", `UID MOVE 103 "Folders/Existing"`, `UID MOVE 101 "Folders/Existing"`, `UID MOVE 501 INBOX`)
 
 		t.Run("ChangedDestination", func(t *testing.T) {
 			for _, tc := range []struct {
@@ -171,7 +144,7 @@ func TestRemoteMove(t *testing.T) {
 					if err := waitFor(t, changed, "destination change"); err != nil {
 						t.Fatal(err)
 					}
-					requireMoves(t, server)
+					requireWrites(t, server, "UID MOVE")
 				})
 			}
 		})
@@ -215,7 +188,7 @@ func TestRemoteMove(t *testing.T) {
 		}
 		requireOutcomes(t, result, uids, "applied", "unknown:unavailable", "not_attempted")
 		waitFor(t, fault.Finished(), "lost MOVE reply")
-		requireMoves(t, server, `UID MOVE 101 "Folders/Existing"`, `UID MOVE 103 "Folders/Existing"`)
+		requireWrites(t, server, "UID MOVE", `UID MOVE 101 "Folders/Existing"`, `UID MOVE 103 "Folders/Existing"`)
 		requireState(t, server, wantMoved(before, "Folders/Existing", 101, 103))
 
 		const events = `{"event":"tool_call","tool":"move_mail","outcome":"error","code":"busy"}
