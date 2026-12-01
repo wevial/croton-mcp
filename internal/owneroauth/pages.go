@@ -8,9 +8,8 @@ import (
 
 type pageData struct {
 	review
-	Title, Nonce string
-	PairedOwner  string // Stored in local storage on the paired page.
-	FormOwner    string // Submitted by the Continue form.
+	Title, Nonce           string
+	PairedOwner, FormOwner string // Keep the approval form's proof out of data-owner.
 }
 
 const pageHeader = `<!doctype html>
