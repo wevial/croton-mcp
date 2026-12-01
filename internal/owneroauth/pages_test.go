@@ -127,7 +127,8 @@ func TestOwnerPages(t *testing.T) {
 		const detail = "private-client.test"
 		checkRefused := func(w *httptest.ResponseRecorder, sensitive ...string) {
 			t.Helper()
-			body := checkPage(t, w, http.StatusForbidden, false, "Sign-in was refused", "croton-mcp pair", "again")
+			body := checkPage(t, w, http.StatusForbidden, false, "Sign-in was refused",
+				"approval is pending", "blocks new pairing", "Wait for its code to expire before retrying", "Run <code>croton-mcp pair</code> again")
 			for _, value := range append(sensitive, detail) {
 				if strings.Contains(body, value) {
 					t.Fatal("refusal disclosed request details")

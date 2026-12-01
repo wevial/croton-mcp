@@ -128,6 +128,7 @@ document.getElementById("copy-code").addEventListener("click", async () => {
 </script>`)
 
 var refusedPage = page("Sign-in was refused", `
+<p>If an approval is pending, it blocks new pairing. Wait for its code to expire before retrying.</p>
 <p>Run <code>croton-mcp pair</code> again in your terminal and open the new link.</p>`)
 
 func renderPage(w http.ResponseWriter, status int, tmpl *template.Template, data pageData) {

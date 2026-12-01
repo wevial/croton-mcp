@@ -73,7 +73,8 @@ IP. The Bridge connection uses the TLS pin or anchor in the Croton configuration
    token, use the HTTPS listener and explicitly register for both
    `authorization_code` and `refresh_token`.
 
-If sign-in was refused, run `croton-mcp pair` again and open the new link.
+If sign-in was refused and an approval is pending, wait for its code to expire
+before pairing again. To retry, run `croton-mcp pair` and open the new link.
 
 After bearer expiry, the client can POST a URL-encoded form to the advertised HTTPS
 token endpoint with the pairing window closed. Send `grant_type=refresh_token`,
