@@ -424,7 +424,6 @@ func (p *httpProcess) pair(t *testing.T) string {
 	if proof == nil {
 		t.Fatal("missing origin-scoped pairing proof")
 	}
-	owner := url.Values{"owner": {string(proof[1])}}
 
 	_, b = p.request(t, "POST", p.basePath+"/register", "application/json", `{"client_name":"Client\u001b\n.test","redirect_uris":["https://client.test/callback?tag=fixture"],"token_endpoint_auth_method":"none"}`, 201)
 	var dcr struct {
@@ -440,15 +439,14 @@ func (p *httpProcess) pair(t *testing.T) string {
 	if len(cookies) != 1 || !cookies[0].Secure || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteLaxMode || cookies[0].Path != p.basePath+"/owner/" {
 		t.Fatal("insecure request cookie")
 	}
-	request := regexp.MustCompile(`name="request" value="([A-Za-z0-9_-]+)"`).FindSubmatch(b)
-	if request == nil {
+	signinURL, signin := setupPostForm(t, issuer+"/authorize", setupDocument(t, b), "")
+	if !regexp.MustCompile(`^[A-Za-z0-9_-]+$`).MatchString(signin.Get("request")) {
 		t.Fatal("missing sign-in form")
 	}
-	signin := url.Values{"owner": {owner.Get("owner")}, "request": {string(request[1])}}
-	signinURL, _ := setupPostForm(t, issuer+"/authorize", setupDocument(t, b), "")
 	if signinURL != issuer+"/owner/signin" {
 		t.Fatal("incorrect owner sign-in form action")
 	}
+	signin.Set("owner", string(proof[1]))
 	_, b = p.request(t, "POST", p.basePath+"/owner/signin", form, signin.Encode(), 200)
 	match := regexp.MustCompile(`<strong>([A-Z0-9_-]+)</strong>`).FindSubmatch(b)
 	if match == nil {
@@ -463,11 +461,11 @@ func (p *httpProcess) pair(t *testing.T) string {
 			t.Fatal("incomplete terminal review")
 		}
 	}
-	finishURL, _ := setupPostForm(t, signinURL, setupDocument(t, b), "Continue after approval")
+	finishURL, finish := setupPostForm(t, signinURL, setupDocument(t, b), "Continue after approval")
 	if finishURL != issuer+"/owner/finish" {
 		t.Fatal("incorrect owner approval form action")
 	}
-	h, _ = p.request(t, "POST", p.basePath+"/owner/finish", form, signin.Encode(), 303)
+	h, _ = p.request(t, "POST", p.basePath+"/owner/finish", form, finish.Encode(), 303)
 	redirect, err := url.Parse(h.Get("Location"))
 	if err != nil || redirect.Host != "client.test" || redirect.Query().Get("iss") != issuer {
 		t.Fatal("wrong callback")
