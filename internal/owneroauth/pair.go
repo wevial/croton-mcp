@@ -316,7 +316,7 @@ func (a *Authority) signinUnattended(browser, id string) (review, string, error)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	_, u := a.unattendedRequest(id)
+	u := a.unattendedRequest(id)
 	if u == nil || !matches(u.request.browser, browser) {
 		return review{}, "", errDenied
 	}
@@ -324,14 +324,14 @@ func (a *Authority) signinUnattended(browser, id string) (review, string, error)
 }
 
 // Caller holds mu.
-func (a *Authority) unattendedRequest(id string) (string, *unattended) {
+func (a *Authority) unattendedRequest(id string) *unattended {
 	a.pruneUnattended()
-	for clientID, u := range a.unattended {
+	for _, u := range a.unattended {
 		if u.request != nil && !u.approved && matches(u.request.requestID, id) {
-			return clientID, u
+			return u
 		}
 	}
-	return "", nil
+	return nil
 }
 
 type review struct {
@@ -369,7 +369,7 @@ func (a *Authority) approve(id, comparison string, tailnet bool) error {
 	if a.openWindow() && a.window.review != nil && matches(a.window.review.requestID, id) {
 		r, name, owner = a.window.review, a.window.clients[a.window.review.Client].Name, a.window.owner
 	} else if tailnet {
-		if _, u = a.unattendedRequest(id); u != nil {
+		if u = a.unattendedRequest(id); u != nil {
 			r, name, owner = u.request, u.Name, u.request.owner
 		}
 	}

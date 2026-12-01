@@ -169,10 +169,10 @@ func (a *Authority) deny(id string) error {
 		a.window = window{}
 		return nil
 	}
-	clientID, u := a.unattendedRequest(id)
+	u := a.unattendedRequest(id)
 	if u == nil {
 		return errDenied
 	}
-	delete(a.unattended, clientID)
+	delete(a.unattended, u.request.Client)
 	return nil
 }
