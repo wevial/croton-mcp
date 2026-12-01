@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"github.com/wevial/croton-mcp/internal/testkit"
 	"golang.org/x/oauth2"
@@ -118,21 +119,44 @@ var (
 	seenTools      = []string{"mark_read", "mark_unread"}
 	triageTools    = []string{"archive_mail", "mark_read", "mark_unread", "move_mail", "trash_mail"}
 	mailWriteTools = append(slices.Clone(triageTools), sendForwardTool)
+	stdioReads     = append(slices.Clone(readTools), "prepare_forward")
 )
 
-func TestMailWritesSwitch(t *testing.T) {
-	stdio := func(t *testing.T, writes bool) (*testkit.Server, *smtpPeer, *mcp.ClientSession) {
-		t.Helper()
-		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
-		peer := newSMTPPeer(t, "", "")
-		forward := NewForwardPreviews(adapter)
-		forward.Submission = peer.config
-		return server, peer, connectTestClient(t, Options{Mail: adapter, Triage: adapter, Forward: forward, Writes: writes})
-	}
-	stdioReads := append(slices.Clone(readTools), "prepare_forward")
+// startStdioWrites serves every stdio writer under the owner's switch and
+// scopes, over fake Bridge IMAP and SMTP peers that count any I/O.
+func startStdioWrites(t *testing.T, writes bool, scopes *bridge.WriteScopes) (*testkit.Server, *smtpPeer, *mcp.ClientSession) {
+	t.Helper()
+	server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
+	peer := newSMTPPeer(t, "", "")
+	forward := NewForwardPreviews(adapter)
+	forward.Submission = peer.config
+	return server, peer, connectTestClient(t, Options{Mail: adapter, Triage: adapter, Forward: forward, Writes: writes, WriteScopes: scopes})
+}
 
+func writerArgs(name string) map[string]any {
+	switch name {
+	case "move_mail":
+		return triageArgs([]uint32{101}, "Folders/Existing")
+	case sendForwardTool:
+		return map[string]any{"handle": "h", "preview": map[string]any{}}
+	}
+	return triageArgs([]uint32{101}, "")
+}
+
+// requireUnknownWriters calls each writer by name, as a client with a cached
+// or guessed catalog would, and requires the SDK to refuse it.
+func requireUnknownWriters(t *testing.T, session *mcp.ClientSession, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		if _, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: writerArgs(name)}); err == nil || !strings.Contains(err.Error(), "unknown tool") {
+			t.Fatalf("%s dispatched: %v", name, err)
+		}
+	}
+}
+
+func TestMailWritesSwitch(t *testing.T) {
 	t.Run("DefaultAndScopes", func(t *testing.T) {
-		server, _, session := stdio(t, true)
+		server, _, session := startStdioWrites(t, true, nil)
 		if session.InitializeResult().ServerInfo.Description != "Scoped MCP access to Proton Mail through Proton Mail Bridge" {
 			t.Fatal("stdio writers described as read-only")
 		}
@@ -169,20 +193,9 @@ func TestMailWritesSwitch(t *testing.T) {
 		}
 	})
 	t.Run("Off", func(t *testing.T) {
-		server, peer, session := stdio(t, false)
+		server, peer, session := startStdioWrites(t, false, nil)
 		requireCatalog(t, session, stdioReads...)
-		for _, name := range mailWriteTools {
-			args := triageArgs([]uint32{101}, "")
-			switch name {
-			case "move_mail":
-				args = triageArgs([]uint32{101}, "Archive")
-			case sendForwardTool:
-				args = map[string]any{"handle": "h", "preview": map[string]any{}}
-			}
-			if _, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args}); err == nil || !strings.Contains(err.Error(), "unknown tool") {
-				t.Fatalf("%s dispatched with writes off: %v", name, err)
-			}
-		}
+		requireUnknownWriters(t, session, mailWriteTools...)
 		if len(server.Commands()) != 0 || peer.connections.Load() != 0 {
 			t.Fatal("write call reached Bridge or SMTP")
 		}
@@ -328,5 +341,72 @@ func TestRemoteSeen(t *testing.T) {
 				t.Fatal("unexpected batch audit event")
 			}
 		})
+	})
+}
+
+func TestLocalWriteScopes(t *testing.T) {
+	scopes := func(names ...string) *bridge.WriteScopes {
+		list := bridge.WriteScopes(names)
+		return &list
+	}
+	hidden := func(granted []string) []string {
+		return slices.DeleteFunc(slices.Clone(mailWriteTools), func(name string) bool { return slices.Contains(granted, name) })
+	}
+
+	t.Run("Defaults", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			writes bool
+			scopes *bridge.WriteScopes
+			want   []string
+		}{
+			{"omitted", true, nil, mailWriteTools},
+			{"empty", true, scopes(), nil},
+			{"off with every scope", false, scopes("mail.seen", "mail.move", "mail.archive", "mail.trash", "mail.forward"), nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				server, peer, session := startStdioWrites(t, tc.writes, tc.scopes)
+				requireCatalog(t, session, slices.Concat(stdioReads, tc.want)...)
+				requireUnknownWriters(t, session, hidden(tc.want)...)
+				if len(server.Commands()) != 0 || peer.connections.Load() != 0 {
+					t.Fatal("hidden writer reached Bridge or SMTP")
+				}
+				if result := callTool(t, session, "list_folders", map[string]any{}); result.IsError || !strings.Contains(resultText(t, result), "INBOX") {
+					t.Fatal("scopes changed reads")
+				}
+			})
+		}
+	})
+
+	t.Run("Singleton", func(t *testing.T) {
+		for _, tc := range []struct {
+			scope string
+			want  []string
+		}{
+			{"mail.seen", seenTools},
+			{"mail.move", []string{"move_mail"}},
+			{"mail.archive", []string{"archive_mail"}},
+			{"mail.trash", []string{"trash_mail"}},
+			{"mail.forward", []string{sendForwardTool}},
+		} {
+			t.Run(tc.scope, func(t *testing.T) {
+				server, peer, session := startStdioWrites(t, true, scopes(tc.scope))
+				requireCatalog(t, session, slices.Concat(stdioReads, tc.want)...)
+				requireUnknownWriters(t, session, hidden(tc.want)...)
+				if len(server.Commands()) != 0 || peer.connections.Load() != 0 {
+					t.Fatal("ungranted writer reached Bridge or SMTP")
+				}
+
+				for _, name := range tc.want {
+					result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: writerArgs(name)})
+					if err != nil {
+						t.Fatalf("granted %s refused: %v", name, err)
+					}
+					if name != sendForwardTool {
+						requireOutcomes(t, result, []uint32{101}, "applied")
+					}
+				}
+			})
+		}
 	})
 }
