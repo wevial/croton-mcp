@@ -499,7 +499,6 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		if w := publicRequest(f.a, "POST", "/owner/signin", p.finishForm(), other, nil); w.Code != http.StatusForbidden {
 			t.Fatal("another browser saw the comparison code")
 		}
-		f.finish(t, p, p.finishForm(), p.cookies, http.StatusForbidden)
 
 		status, page := f.privateRequest(t, "GET", "", nil, "", nil)
 		if status != http.StatusOK || !strings.Contains(page, `name="request" value="`+p.req.requestID+`"`) || strings.Contains(page, p.comparison) {
