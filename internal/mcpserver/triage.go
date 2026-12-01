@@ -64,9 +64,11 @@ type triageTool struct {
 }
 
 const (
-	markReadTool   = "mark_read"
-	markUnreadTool = "mark_unread"
-	moveMailTool   = "move_mail"
+	markReadTool    = "mark_read"
+	markUnreadTool  = "mark_unread"
+	moveMailTool    = "move_mail"
+	archiveMailTool = "archive_mail"
+	trashMailTool   = "trash_mail"
 )
 
 func seenToolDefinitions() []triageTool {
@@ -103,7 +105,7 @@ func moveToolDefinitions() []triageTool {
 		},
 		{
 			toolDefinition: toolDefinition{
-				name:        "archive_mail",
+				name:        archiveMailTool,
 				description: "Natively move the given UIDs of one mailbox generation to the one selectable mailbox the server marks with the \\Archive attribute. Call only for an exact payload the user approved.",
 				schema:      triageSchema(false),
 				run:         runArchiveMail,
@@ -112,7 +114,7 @@ func moveToolDefinitions() []triageTool {
 		},
 		{
 			toolDefinition: toolDefinition{
-				name:        "trash_mail",
+				name:        trashMailTool,
 				description: "Natively move the given UIDs of one mailbox generation to the one selectable mailbox the server marks with the \\Trash attribute. Never deletes permanently. Call only for an exact payload the user approved.",
 				schema:      triageSchema(false),
 				run:         runTrashMail,

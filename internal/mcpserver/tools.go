@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -131,18 +132,27 @@ func registerTools(server *mcp.Server, options Options) {
 		}, makeHandler(definition, options))
 	}
 
+	// Stdio lists only the writers the owner's scopes grant. HTTP registers the
+	// Seen writers and the folder-only move_mail and checks each bearer's grant
+	// at dispatch.
+	var definitions []triageTool
+	if options.Triage != nil {
+		for _, definition := range slices.Concat(seenToolDefinitions(), moveToolDefinitions()) {
+			if options.localWrite(definition.name) {
+				definitions = append(definitions, definition)
+			}
+		}
+	} else {
+		if options.seen != nil {
+			definitions = seenToolDefinitions()
+		}
+		if options.folders != nil {
+			definitions = append(definitions, folderMoveToolDefinition())
+		}
+	}
+
 	// Annotations describe the tools to clients; they neither prompt for nor
 	// prove human approval.
-	var definitions []triageTool
-	if options.seen != nil {
-		definitions = seenToolDefinitions()
-	}
-	if options.Triage != nil {
-		definitions = append(definitions, moveToolDefinitions()...)
-	}
-	if options.folders != nil {
-		definitions = append(definitions, folderMoveToolDefinition())
-	}
 	for _, definition := range definitions {
 		destructive := definition.destructive
 		server.AddTool(&mcp.Tool{
