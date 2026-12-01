@@ -1,0 +1,153 @@
+package owneroauth
+
+import (
+	"bytes"
+	"context"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"net/http"
+	"net/netip"
+	"os/exec"
+	"time"
+)
+
+// Tailnet lets the owner approve a read-only request from a browser on their
+// tailnet. Only the dedicated private listener serves its handler.
+type Tailnet struct {
+	Origin    string // HTTPS origin of the private listener
+	CLI       string // Tailscale CLI on the serving node
+	TailnetID string // stable tailnet ID the local daemon must report
+	Owner     int64  // Tailscale user ID of the owner
+}
+
+const tailnetLookupTimeout = 2 * time.Second
+const maxTailnetReplyBytes = 1 << 20
+
+var errTailnetReply = errors.New("tailscale reply too large")
+
+// Embedding bytes.Buffer would let io.Copy bypass the limit through ReadFrom.
+type limitedBuffer struct{ data bytes.Buffer }
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.data.Len()+len(p) > maxTailnetReplyBytes {
+		return 0, errTailnetReply
+	}
+	return b.data.Write(p)
+}
+
+func (a *Authority) tailscale(ctx context.Context, target any, args ...string) bool {
+	var out limitedBuffer
+	cmd := exec.CommandContext(ctx, a.settings.Tailnet.CLI, args...)
+	cmd.WaitDelay = 100 * time.Millisecond
+	cmd.Stdout = &out
+	// Names are case-sensitive, and duplicates are rejected.
+	return cmd.Run() == nil && jsonv2.Unmarshal(out.data.Bytes(), target) == nil
+}
+
+// tailnetOwner identifies the peer of the accepted connection, never a header.
+// The peer must be another untagged, unshared node of the configured owner,
+// and the local daemon must still be running in the configured tailnet.
+func (a *Authority) tailnetOwner(ctx context.Context, remote string) bool {
+	peer, err := netip.ParseAddrPort(remote)
+	if err != nil || peer.Addr().Zone() != "" {
+		return false
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, tailnetLookupTimeout)
+	defer cancel()
+	select {
+	case a.lookups <- struct{}{}:
+		defer func() { <-a.lookups }()
+	case <-ctx.Done():
+		return false
+	}
+
+	var status struct {
+		BackendState   string
+		Self           *struct{ ID string }
+		CurrentTailnet *struct{ StableID string }
+	}
+	var whois struct {
+		Node *struct {
+			StableID     string
+			User, Sharer int64
+			Tags         []string
+		}
+		UserProfile *struct{ ID int64 }
+	}
+	if !a.tailscale(ctx, &status, "status", "--json") || !a.tailscale(ctx, &whois, "whois", "--json", peer.String()) {
+		return false
+	}
+
+	t := a.settings.Tailnet
+	node := whois.Node
+	return status.BackendState == "Running" && status.Self != nil && status.CurrentTailnet != nil &&
+		matches(t.TailnetID, status.CurrentTailnet.StableID) &&
+		node != nil && whois.UserProfile != nil && node.StableID != "" && node.StableID != status.Self.ID &&
+		len(node.Tags) == 0 && node.Sharer == 0 && t.Owner > 0 && node.User == t.Owner && whois.UserProfile.ID == t.Owner
+}
+
+// PrivateHandler serves approval on the dedicated tailnet listener. Each
+// request checks its peer, and only POST can approve.
+func (a *Authority) PrivateHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a.serve(w, r, a.routePrivate)
+	})
+}
+
+func (a *Authority) routePrivate(w http.ResponseWriter, r *http.Request) error {
+	approvePath := a.settings.BasePath + "/owner/approve"
+	if r.URL.EscapedPath() != approvePath || (r.Method != http.MethodGet && r.Method != http.MethodPost) {
+		w.WriteHeader(http.StatusNotFound)
+		return nil
+	}
+	if r.TLS == nil || (r.Method == http.MethodPost && r.Header.Get("Origin") != a.settings.Tailnet.Origin) {
+		return errDenied
+	}
+	if !a.tailnetOwner(r.Context(), r.RemoteAddr) {
+		return errDenied
+	}
+
+	if r.Method == http.MethodGet {
+		details, err := a.inspect()
+		if err != nil || details.Scopes != ScopeRead {
+			return errDenied
+		}
+
+		renderPage(w, http.StatusOK, privateApprovePage, pageData{review: details})
+		return nil
+	}
+
+	form, err := readForm(w, r)
+	if err != nil {
+		return err
+	}
+	switch form.Get("decision") {
+	case "approve":
+		if err := a.approve(form.Get("request"), form.Get("code"), true); err != nil {
+			return err
+		}
+		renderPage(w, http.StatusOK, privateApprovedPage, pageData{})
+	case "deny":
+		if err := a.deny(form.Get("request")); err != nil {
+			return err
+		}
+		renderPage(w, http.StatusOK, privateDeniedPage, pageData{})
+	default:
+		return errInvalid
+	}
+	return nil
+}
+
+// deny closes the window, so the waiting browser cannot collect a code.
+func (a *Authority) deny(id string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if !a.openWindow() || a.window.review == nil || !matches(a.window.review.requestID, id) {
+		return errDenied
+	}
+
+	a.window = window{}
+	return nil
+}

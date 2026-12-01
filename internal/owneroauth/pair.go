@@ -278,11 +278,15 @@ func (w *window) details() review {
 	}
 }
 
-func (a *Authority) approve(id, comparison string) error {
+// A tailnet approval is limited to read-only requests.
+func (a *Authority) approve(id, comparison string, tailnet bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
 	if !a.openWindow() || a.window.review == nil || !matches(a.window.review.requestID, id) || !matches(a.window.review.comparison, comparison) {
+		return errDenied
+	}
+	if tailnet && !slices.Equal(a.window.review.Scopes, oauth2.Arguments{ScopeRead}) {
 		return errDenied
 	}
 

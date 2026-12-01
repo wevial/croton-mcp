@@ -65,6 +65,7 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 	flags := flag.NewFlagSet("croton-mcp", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var configPath, bind, authorizer, cert, key, dir, publicOrigin, publicMode string
+	var tailnetBind, tailnetOwner, tailnetCert, tailnetKey string
 	flags.StringVar(&configPath, "config", "", "absolute path to the Croton configuration file")
 	if command == "serve" {
 		flags.Func("base-path", "absolute URL path prefix for MCP and owner OAuth", func(raw string) error {
@@ -93,6 +94,16 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 		flags.StringVar(&authorizer, "authorizer", "", "owner")
 		flags.StringVar(&cert, "tls-cert", "", "HTTPS certificate")
 		flags.StringVar(&key, "tls-key", "", "HTTPS private key")
+		flags.StringVar(&tailnetBind, "tailnet-bind", "", "Tailscale IP and port for private owner approval")
+		flags.Func("tailnet-url", "HTTPS origin of the private approval listener", func(raw string) error {
+			var err error
+			settings.Tailnet.Origin, err = parsePrivateOrigin(raw)
+			return err
+		})
+		flags.StringVar(&settings.Tailnet.TailnetID, "tailnet-id", "", "stable ID of the owner's tailnet")
+		flags.StringVar(&tailnetOwner, "tailnet-owner", "", "owner's Tailscale user ID")
+		flags.StringVar(&tailnetCert, "tailnet-tls-cert", "", "private approval HTTPS certificate")
+		flags.StringVar(&tailnetKey, "tailnet-tls-key", "", "private approval HTTPS private key")
 		flags.DurationVar(&settings.PairingWindow, "pairing-window", settings.PairingWindow, "registration and approval window")
 		flags.DurationVar(&settings.HandoffLifetime, "handoff-lifetime", settings.HandoffLifetime, "owner handoff lifetime")
 		flags.IntVar(&settings.PendingLimit, "pending-limit", settings.PendingLimit, "maximum pending registrations")
@@ -146,6 +157,14 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 			return errors.New("invalid loopback bind")
 		}
 
+		var private *privateListener
+		if tailnetBind != "" || tailnetOwner != "" || tailnetCert != "" || tailnetKey != "" || settings.Tailnet != (owneroauth.Tailnet{}) {
+			private, err = tailnetApproval(tailnetBind, tailnetOwner, tailnetCert, tailnetKey, &settings.Tailnet)
+			if err != nil {
+				return err
+			}
+		}
+
 		var funnel *tailscaleFunnel
 		if publicMode != "" {
 			if publicMode != "tailscale" || publicOrigin != "" || cert != "" || key != "" {
@@ -159,7 +178,7 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 			publicOrigin = "https://" + funnel.node.host
 		}
 
-		return serveHTTP(ctx, loaded, address, dir, cert, key, publicOrigin, settings, auditor, funnel)
+		return serveHTTP(ctx, loaded, address, dir, cert, key, publicOrigin, settings, auditor, funnel, private)
 	}
 
 	if command == "init-forward-state" || forwardOwner {
@@ -229,7 +248,7 @@ func runOwnerCommand(ctx context.Context, command string, args []string, tty io.
 	return owneroauth.Terminal(ctx, *dir, command, tty)
 }
 
-func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, dir, cert, key, publicOrigin string, settings owneroauth.Settings, auditor *mcpserver.Auditor, funnel *tailscaleFunnel) error {
+func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, dir, cert, key, publicOrigin string, settings owneroauth.Settings, auditor *mcpserver.Auditor, funnel *tailscaleFunnel, private *privateListener) (err error) {
 	hostPort := net.JoinHostPort(httpHostname(address.Addr()), strconv.Itoa(int(address.Port())))
 	origin := "http://" + strings.TrimSuffix(hostPort, ":80")
 	var tlsConfig *tls.Config
@@ -284,6 +303,26 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 		return errors.New("HTTP listener unavailable")
 	}
 	defer listener.Close()
+	if private != nil {
+		// A dedicated listener, never behind a proxy, so each peer is the accepted socket.
+		raw, err := net.Listen("tcp", private.address.String())
+		if err != nil {
+			return errors.New("tailnet listener unavailable")
+		}
+		defer raw.Close()
+
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		done := make(chan error, 1)
+		go func() {
+			done <- runHTTP(ctx, tls.NewListener(raw, private.tls), authority.PrivateHandler())
+			cancel()
+		}()
+		defer func() {
+			cancel()
+			err = errors.Join(err, <-done)
+		}()
+	}
 	stopOwner, err = authority.ListenOwner(ctx)
 	if err != nil {
 		return err
