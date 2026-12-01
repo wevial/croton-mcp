@@ -189,3 +189,45 @@ func symlinkedTemporaryRoot(t *testing.T) string {
 
 	return linkedRoot
 }
+
+func TestMailWritesConfig(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		name, writes string
+		want         bool
+	}{
+		{"omitted", ``, true},
+		{"true", `,"writes":{"enabled":true}`, true},
+		{"explicit false", `,"writes":{"enabled":false}`, false},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			loaded, err := Load(writeConfig(t, `{"imap":{}`+testCase.writes+`}`))
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if loaded.Writes.On() != testCase.want {
+				t.Fatalf("writes on = %v, want %v", loaded.Writes.On(), testCase.want)
+			}
+		})
+	}
+
+	for _, rejected := range []string{
+		`"mutations":{"enabled":true}`,
+		`"remoteWrites":{"enabled":true}`,
+		`"writes":{"enabled":false},"mutations":{"enabled":false}`,
+		`"writes":{"enabled":true},"remoteWrites":{"enabled":true}`,
+		`"writes":{"enabled":null}`,
+		`"writes":{"enabled":"false"}`,
+	} {
+		t.Run(rejected, func(t *testing.T) {
+			t.Parallel()
+
+			if _, err := Load(writeConfig(t, `{"imap":{},`+rejected+`}`)); err != ErrConfigInvalid {
+				t.Fatalf("Load error = %v, want %v", err, ErrConfigInvalid)
+			}
+		})
+	}
+}

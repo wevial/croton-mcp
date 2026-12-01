@@ -28,7 +28,7 @@ registration steps are in [INSTALL.md](INSTALL.md).
 
 ## Terminal-paired loopback HTTP
 
-Start the listener with `mutations.enabled` and `forward.enabled` disabled.
+Start the listener with `forward.enabled` disabled.
 
 ```sh
 croton-mcp serve --authorizer owner --config /absolute/path/to/croton.json
@@ -75,8 +75,9 @@ IP. The Bridge connection uses the TLS pin or anchor in the Croton configuration
 
 The protected resource advertises `mail.read` for basic use. An omitted
 authorization scope or a grant from before scope support allows the six read
-tools. To enable remote Seen writes, set `"remoteWrites": {"enabled": true}`
-in the owner’s private config and restart the listener. The client can then
+tools. Remote Seen writes follow the owner’s `writes.enabled` setting, which
+is on unless the private config sets it to false (see
+[INSTALL.md](INSTALL.md#7-mail-writes)). With writes on, the client can
 request `scope=mail.read mail.seen` during pairing for the six reads plus
 `mark_read` and `mark_unread`. A request for `mail.seen` alone grants just
 those two tools. Unknown or disabled authorization scopes return `invalid_scope`.
@@ -94,9 +95,11 @@ A competing write from any paired client receives `busy` while one write is
 in flight. An IMAP write already issued may have applied even if its
 reply was lost. Croton reports that UID as unknown and never replays it.
 
-Remote writes default to off. Restarting with the switch disabled removes both
-HTTP writers, including for previously issued tokens. Stdio triage uses its
-own `mutations.enabled` setting.
+The switch changes availability, not authorization: a bearer still needs the
+exact `mail.seen` scope, and no existing grant gains it. Restarting the
+listener with `"writes": {"enabled": false}` removes both HTTP writers,
+including for previously issued tokens, which keep their reads. The same
+setting controls stdio writes.
 
 If sign-in was refused and an approval is pending, wait for its code to expire
 before pairing again. To retry, run `croton-mcp pair` and open the new link.
@@ -312,14 +315,15 @@ Each successful preview replaces the previous handle in that stdio session.
 The handle binds the envelope, preview and serialized message for two minutes
 on the same authenticated Bridge connection. Reconnecting or restarting
 invalidates it. Authored and quoted text share the same size limit. In the
-default preview-only configuration, the catalog omits `send_forward`.
+default preview-only configuration, or with writes off, the catalog omits
+`send_forward`.
 Croton sizes the preview using a compact JSON-RPC 2.0 `tools/call` with
 numeric ID 1, name `send_forward`, the returned object as `arguments` and
 a final newline. Oversize previews fail with `bounds_exceeded`.
 
 ### `send_forward` (opt-in, local stdio)
 
-With `forward.enabled` set to true, pass the handle and complete, unchanged
+With `forward.enabled` set to true and writes on, pass the handle and complete, unchanged
 preview to `send_forward`. A trusted client must show the full preview and
 obtain explicit approval for that call in the same turn. Keep auto-approval
 off. The form requires `accept` with one boolean `confirm` set to `true`.
@@ -373,11 +377,12 @@ body fetch. Returns `mailbox`, `candidates` (same shape and order as
 `search_mail` results), `totalMessages`, `unseenCount` and `truncated`. The
 two counters are mailbox STATUS values, not the number of matches examined.
 
-## Triage writes (opt-in)
+## Triage writes
 
-On stdio, with `"mutations": {"enabled": true}` in the configuration, five more tools
-are registered, with `readOnlyHint: false` and `openWorldHint: false`. Absent
-or false, the default, they do not exist and Croton sends no write. Croton
+On stdio, unless the configuration sets `"writes": {"enabled": false}`, five
+more tools are registered, with `readOnlyHint: false` and
+`openWorldHint: false`. With writes off, they do not exist and Croton sends no
+write. Croton
 never sends, deletes, expunges, copies or changes labels.
 
 | Tool | Write | Hints |

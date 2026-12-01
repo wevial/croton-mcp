@@ -149,8 +149,8 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 		if authorizer != "owner" {
 			return errors.New("HTTP authorizer unavailable")
 		}
-		if loaded.Mutations.Enabled || loaded.Forward.Enabled {
-			return errors.New("HTTP requires mutations.enabled and forward.enabled to be false")
+		if loaded.Forward.Enabled {
+			return errors.New("HTTP requires forward.enabled to be false")
 		}
 		address, err := netip.ParseAddrPort(bind)
 		if err != nil || !address.Addr().IsLoopback() || address.Addr().Zone() != "" || address.Port() == 0 {
@@ -203,11 +203,8 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 	}
 	defer func() { _ = adapter.Close() }()
 
-	options := mcpserver.Options{Mail: adapter, Forward: mcpserver.NewForwardPreviews(adapter), Audit: auditor}
+	options := mcpserver.Options{Mail: adapter, Triage: adapter, Forward: mcpserver.NewForwardPreviews(adapter), Audit: auditor, Writes: loaded.Writes.On()}
 	options.Forward.Submission = loaded.Forward
-	if loaded.Mutations.Enabled {
-		options.Triage = adapter
-	}
 
 	server := mcpserver.New(options)
 
@@ -276,7 +273,7 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 	}
 	defer waitForCleanup(func() { _ = adapter.Close() })
 
-	settings.RemoteWrites = cfg.RemoteWrites.Enabled
+	settings.RemoteWrites = cfg.Writes.On()
 	authority, err := owneroauth.Open(dir, origin, settings)
 	if err != nil {
 		return err

@@ -30,13 +30,16 @@ type Mail interface {
 // Options configures Croton's MCP server.
 type Options struct {
 	Mail Mail
-	// Triage registers the opt-in mark_read, mark_unread, move_mail,
-	// archive_mail and trash_mail tools when non-nil.
+	// Triage registers the mark_read, mark_unread, move_mail, archive_mail
+	// and trash_mail tools when non-nil and Writes is set.
 	Triage Triage
 	seen   SeenWriter
 	// Forward enables inline preview only in the local stdio session.
 	Forward *ForwardPreviews
 	Audit   *Auditor
+	// Writes is the owner's writes.enabled switch. Without it, neither Triage
+	// nor a configured send_forward is listed or callable.
+	Writes bool
 }
 
 // Server is Croton's configured SDK server.
@@ -46,6 +49,12 @@ type Server struct {
 
 // New registers the shared read tools and the optional stdio capabilities.
 func New(options Options) *Server {
+	if !options.Writes {
+		options.Triage = nil
+	}
+	if options.Triage != nil {
+		options.seen = options.Triage
+	}
 	description := "Read-only MCP access to Proton Mail through Proton Mail Bridge"
 	if options.seen != nil {
 		description = "Scoped MCP access to Proton Mail through Proton Mail Bridge"
@@ -62,9 +71,6 @@ func New(options Options) *Server {
 		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
 	})
 
-	if options.Triage != nil {
-		options.seen = options.Triage
-	}
 	registerTools(sdkServer, options)
 	if options.Forward != nil {
 		registerForward(sdkServer, options)

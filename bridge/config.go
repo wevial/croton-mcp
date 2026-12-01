@@ -24,12 +24,11 @@ const MaxOperationTimeout = time.Minute
 // CredentialCommand is an exception: it is an operator-controlled privileged
 // capability that executes the configured absolute argv verbatim.
 type Config struct {
-	IMAP         IMAPConfig      `json:"imap"`
-	Bounds       BoundsPatch     `json:"bounds"`
-	Audit        AuditConfig     `json:"audit"`
-	Mutations    MutationsConfig `json:"mutations"`
-	RemoteWrites MutationsConfig `json:"remoteWrites"`
-	Forward      ForwardConfig   `json:"forward"`
+	IMAP    IMAPConfig    `json:"imap"`
+	Bounds  BoundsPatch   `json:"bounds"`
+	Audit   AuditConfig   `json:"audit"`
+	Writes  WritesConfig  `json:"writes"`
+	Forward ForwardConfig `json:"forward"`
 }
 
 // IMAPConfig configures the local Proton Mail Bridge endpoint.
@@ -61,11 +60,15 @@ type AuditConfig struct {
 	Enabled bool `json:"enabled"`
 }
 
-// MutationsConfig is the local operator opt-in for Mail triage tools. Absent
-// or false keeps the read-only catalog; strict decoding rejects any other type.
-// Enabling it registers tools; it never approves an individual call.
-type MutationsConfig struct {
-	Enabled bool `json:"enabled"`
+// WritesConfig is the owner's switch for mail writes over stdio and HTTP.
+// Absent or true makes eligible writes available; false keeps both transports
+// read-only. It never approves an individual call or grants an HTTP scope.
+type WritesConfig struct {
+	Enabled *bool `json:"enabled,omitempty"`
+}
+
+func (cfg WritesConfig) On() bool {
+	return cfg.Enabled == nil || *cfg.Enabled
 }
 
 const (

@@ -56,7 +56,8 @@ func TestIndependentStdioCatalog(t *testing.T) {
 					"credentialCommand": []string{executable, "-test.run=^TestIndependentCatalogCredentialHelper$", "--", "--catalog-marker", marker},
 					"tls":               map[string]any{"spkiSha256": strings.Repeat("0", 64)},
 				},
-				"audit": map[string]any{"enabled": true},
+				"audit":  map[string]any{"enabled": true},
+				"writes": map[string]any{"enabled": false},
 			})
 			if err != nil {
 				t.Fatal(err)

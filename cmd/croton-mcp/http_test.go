@@ -763,7 +763,7 @@ func TestHTTPTransportBackpressuredTLSShutdown(t *testing.T) {
 	}
 }
 
-func TestRemoteWritesConfig(t *testing.T) {
+func TestWritesConfig(t *testing.T) {
 	bridge := fixtureBridge(t)
 	path := writeServerConfig(t, bridge)
 	checkCatalog := func(session *mcp.ClientSession, count int, want ...string) {
@@ -783,23 +783,38 @@ func TestRemoteWritesConfig(t *testing.T) {
 			t.Fatalf("catalog has %d tools and writers %v", len(result.Tools), writers)
 		}
 	}
+
+	editConfig(t, path, func(cfg map[string]any) { cfg["forward"] = map[string]bool{"enabled": true} })
+	if err := run(t.Context(), []string{"serve", "--config", path, "--authorizer", "owner", "--state-dir", httpStateDir(t)}, io.Discard, owneroauth.Defaults()); err == nil || err.Error() != "HTTP requires forward.enabled to be false" {
+		t.Fatal("forward configuration")
+	}
+	editConfig(t, path, func(cfg map[string]any) { delete(cfg, "forward") })
+
 	p := startHTTP(t, path, nil)
 	checkCatalog(p.session(t, p.pair(t), "2026-07-28"), 6)
+	paired := approveClient(t, p, "mail.read", "mail.seen")
+	paired.tokens(t, p, paired.exchangeForm(t, p))
+	checkCatalog(p.session(t, paired.Access, "2026-07-28"), 8, "mark_read", "mark_unread")
+
+	revoked := approveClient(t, p, "mail.seen")
+	revoked.tokens(t, p, revoked.exchangeForm(t, p))
+	cached := p.session(t, revoked.Access, "2026-07-28")
+	checkCatalog(cached, 2, "mark_read", "mark_unread")
+	if _, err := adminCommand(t, p.dir, "unpair", revoked.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, err := cached.CallTool(t.Context(), &mcp.CallToolParams{Name: "mark_read", Arguments: map[string]any{"mailbox": "INBOX", "uidvalidity": 1, "uids": []int{1}}})
+	if err == nil {
+		t.Fatal("unpaired bearer admitted for cached write")
+	}
 	p.stop(t)
 
-	editConfig(t, path, func(cfg map[string]any) { cfg["mutations"] = map[string]bool{"enabled": true} })
-	if err := run(t.Context(), []string{"serve", "--config", path, "--authorizer", "owner", "--state-dir", p.dir}, io.Discard, owneroauth.Defaults()); err == nil || err.Error() != "HTTP requires mutations.enabled and forward.enabled to be false" {
-		t.Fatal("mutation configuration")
-	}
-	editConfig(t, path, func(cfg map[string]any) {
-		delete(cfg, "mutations")
-		cfg["remoteWrites"] = map[string]bool{"enabled": true}
-	})
+	editConfig(t, path, func(cfg map[string]any) { cfg["writes"] = map[string]bool{"enabled": false} })
 	if err := os.Chmod(path, 0644); err != nil {
 		t.Fatal(err)
 	}
 	if err := run(t.Context(), p.cmd.Args[1:], io.Discard, owneroauth.Defaults()); err == nil || err.Error() != "configuration file is unreadable" {
-		t.Fatal("accepted remote opt-in from non-private config", err)
+		t.Fatal("accepted writes switch from non-private config", err)
 	}
 	if err := os.Chmod(path, 0600); err != nil {
 		t.Fatal(err)
@@ -813,26 +828,6 @@ func TestRemoteWritesConfig(t *testing.T) {
 	}
 	defer stdio.Close()
 	checkCatalog(stdio, 7)
-
-	p = startHTTP(t, path, nil)
-	paired := approveClient(t, p, "mail.read", "mail.seen")
-	paired.tokens(t, p, paired.exchangeForm(t, p))
-	checkCatalog(p.session(t, paired.Access, "2026-07-28"), 8, "mark_read", "mark_unread")
-
-	revoked := approveClient(t, p, "mail.seen")
-	revoked.tokens(t, p, revoked.exchangeForm(t, p))
-	cached := p.session(t, revoked.Access, "2026-07-28")
-	checkCatalog(cached, 2, "mark_read", "mark_unread")
-	if _, err := adminCommand(t, p.dir, "unpair", revoked.ID); err != nil {
-		t.Fatal(err)
-	}
-	_, err = cached.CallTool(t.Context(), &mcp.CallToolParams{Name: "mark_read", Arguments: map[string]any{"mailbox": "INBOX", "uidvalidity": 1, "uids": []int{1}}})
-	if err == nil {
-		t.Fatal("unpaired bearer admitted for cached write")
-	}
-	p.stop(t)
-
-	editConfig(t, path, func(cfg map[string]any) { cfg["remoteWrites"] = map[string]bool{"enabled": false} })
 	restartClientsServer(t, p)
 	checkCatalog(p.session(t, paired.Access, "2026-07-28"), 6)
 	paired.tokens(t, p, paired.refreshForm())
