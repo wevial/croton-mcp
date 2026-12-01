@@ -39,7 +39,7 @@ type approvedClient struct {
 	finish  url.Values
 }
 
-func approveClient(t *testing.T, p *httpProcess) approvedClient {
+func approveClient(t *testing.T, p *httpProcess, scopes ...string) approvedClient {
 	t.Helper()
 
 	field := func(body []byte, pattern string) string {
@@ -73,6 +73,9 @@ func approveClient(t *testing.T, p *httpProcess) approvedClient {
 		"client_id": {client.ID}, "redirect_uri": {clientRedirect}, "response_type": {"code"},
 		"code_challenge_method": {"S256"}, "code_challenge": {oauth2.S256ChallengeFromVerifier(clientVerifier)},
 		"resource": {p.origin + "/mcp"},
+	}
+	if len(scopes) != 0 {
+		query.Set("scope", strings.Join(scopes, " "))
 	}
 	_, body = p.request(t, "GET", "/authorize?"+query.Encode(), "", "", 200)
 	client.finish = url.Values{"owner": {owner}, "request": {field(body, `name="request" value="([^"]+)"`)}}

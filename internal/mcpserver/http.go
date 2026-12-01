@@ -7,10 +7,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"github.com/wevial/croton-mcp/internal/stdioframe"
 	"github.com/wevial/croton-mcp/internal/strictjson"
@@ -18,9 +20,14 @@ import (
 
 type httpContextKey struct{}
 
-// NewHTTP mounts a read-only SDK server and the owner's OAuth endpoints on
-// the exact configured origin. All security checks precede SDK dispatch.
-func NewHTTP(origin, basePath string, public bool, mail Mail, audit *Auditor, timeout time.Duration, authorize func(string) (string, bool), oauth http.Handler) (http.Handler, error) {
+type httpDispatch struct {
+	parent context.Context
+	token  string
+}
+
+// NewHTTP mounts a scoped SDK server and the owner's OAuth endpoints on
+// the exact configured origin. Only Seen writers can be registered over HTTP.
+func NewHTTP(origin, basePath string, public bool, mail Mail, dispatchSeen func(string, func()) bool, audit *Auditor, timeout time.Duration, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" || authorize == nil || oauth == nil || timeout <= 0 {
 		return nil, errors.New("HTTP authorizer unavailable")
@@ -31,15 +38,26 @@ func NewHTTP(origin, basePath string, public bool, mail Mail, audit *Auditor, ti
 		limits = &publicAdmission{recent: make(map[string][]time.Time), inFlight: make(chan struct{}, 2)}
 	}
 
-	server := New(Options{Mail: mail, Audit: audit})
+	var seen SeenWriter
+	if dispatchSeen != nil {
+		var ok bool
+		seen, ok = mail.(SeenWriter)
+		if !ok {
+			return nil, errors.New("HTTP Seen writer unavailable")
+		}
+	}
+
+	server := New(Options{Mail: mail, seen: seen, Audit: audit})
+	server.sdk.AddReceivingMiddleware(scopedTools(dispatchSeen, authorize, audit))
 	// The SDK deliberately detaches legacy sessions from the POST context.
 	// Restore its deadline and shutdown signal for Bridge operations on every version.
 	server.sdk.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			parent, ok := ctx.Value(httpContextKey{}).(context.Context)
+			dispatch, ok := ctx.Value(httpContextKey{}).(httpDispatch)
 			if !ok {
 				return nil, errServerUnavailable
 			}
+			parent := dispatch.parent
 			deadline, _ := parent.Deadline()
 			call, cancel := context.WithDeadline(ctx, deadline)
 			defer cancel()
@@ -71,17 +89,18 @@ func NewHTTP(origin, basePath string, public bool, mail Mail, audit *Auditor, ti
 		}
 
 		mcpRequest := r.URL.EscapedPath() == mcpPath
-		var client string
+		var client, token string
 		var valid bool
 		if mcpRequest || public {
-			scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+			var scheme string
+			scheme, token, _ = strings.Cut(r.Header.Get("Authorization"), " ")
 			if len(r.Header.Values("Authorization")) == 1 && strings.EqualFold(scheme, "Bearer") && token != "" {
-				client, valid = authorize(token)
+				var access owneroauth.BearerAccess
+				access, valid = authorize(token)
+				if valid {
+					client = access.Client
+				}
 			}
-		}
-
-		if !valid {
-			client = ""
 		}
 
 		w.Header().Set("Cache-Control", "no-store")
@@ -125,6 +144,70 @@ func NewHTTP(origin, basePath string, public bool, mail Mail, audit *Auditor, ti
 			r.Body = io.NopCloser(bytes.NewReader(body))
 		}
 
-		sdk.ServeHTTP(w, r.WithContext(context.WithValue(ctx, httpContextKey{}, ctx)))
+		sdk.ServeHTTP(w, r.WithContext(context.WithValue(ctx, httpContextKey{}, httpDispatch{parent: ctx, token: token})))
 	}), nil
+}
+
+// All paired clients of this account share one write slot.
+func scopedTools(dispatchSeen func(string, func()) bool, authorize func(string) (owneroauth.BearerAccess, bool), audit *Auditor) mcp.Middleware {
+	writeSlot := make(chan struct{}, 1)
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method != "tools/list" && method != "tools/call" {
+				return next(ctx, method, req)
+			}
+
+			// The bearer can expire, rotate or be revoked while HTTP reads the body.
+			dispatch, ok := ctx.Value(httpContextKey{}).(httpDispatch)
+			if !ok {
+				return nil, errServerUnavailable
+			}
+			access, valid := authorize(dispatch.token)
+			canRead := valid && access.Scopes.Has(owneroauth.ScopeRead)
+			canSetSeen := valid && access.Client != "" && dispatchSeen != nil && access.Scopes.Has(owneroauth.ScopeSeen)
+			if method == "tools/list" {
+				result, err := next(ctx, method, req)
+				if err != nil {
+					return result, err
+				}
+
+				list := result.(*mcp.ListToolsResult)
+				list.CacheScope = "private"
+				list.Tools = slices.DeleteFunc(list.Tools, func(tool *mcp.Tool) bool {
+					if isSeenTool(tool.Name) {
+						return !canSetSeen
+					}
+					return !canRead
+				})
+				return list, nil
+			}
+
+			name := req.(*mcp.CallToolRequest).Params.Name
+			if isSeenTool(name) {
+				if !canSetSeen {
+					audit.ToolCall(name, "error", errAccessDenied, false)
+					return errorResult(errAccessDenied), nil
+				}
+				select {
+				case writeSlot <- struct{}{}:
+					defer func() { <-writeSlot }()
+				default:
+					audit.ToolCall(name, "error", errBusy, false)
+					return errorResult(errBusy), nil
+				}
+
+				ctx = bridge.WithSeenDispatch(ctx, func(send func()) bool {
+					return dispatchSeen(dispatch.token, send)
+				})
+			} else if !canRead {
+				return errorResult(errAccessDenied), nil
+			}
+
+			return next(ctx, method, req)
+		}
+	}
+}
+
+func isSeenTool(name string) bool {
+	return name == markReadTool || name == markUnreadTool
 }

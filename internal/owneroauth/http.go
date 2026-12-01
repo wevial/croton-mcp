@@ -174,13 +174,18 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 
 	switch r.Method + " " + path {
 	case "GET " + ResourceMetadataPath(base), "GET " + ResourceMetadataPath(escapedBase):
-		writeJSON(w, 200, map[string]any{"resource": a.issuer + "/mcp", "authorization_servers": []string{a.issuer}, "bearer_methods_supported": []string{"header"}})
+		// Clients use this list to request basic access automatically.
+		writeJSON(w, http.StatusOK, map[string]any{
+			"resource": a.issuer + "/mcp", "authorization_servers": []string{a.issuer},
+			"bearer_methods_supported": []string{"header"}, "scopes_supported": []string{ScopeRead},
+		})
 	case "GET " + AuthorizationMetadataPath(base), "GET " + AuthorizationMetadataPath(escapedBase):
 		writeJSON(w, http.StatusOK, oauth2.OAuth2AuthorizationServerMetadata{
 			Issuer:                            a.issuer,
 			AuthorizationEndpoint:             a.issuer + "/authorize",
 			RegistrationEndpoint:              a.issuer + "/register",
 			TokenEndpoint:                     a.issuer + "/token",
+			ScopesSupported:                   a.supportedScopes(),
 			ResponseTypesSupported:            []string{"code"},
 			GrantTypesSupported:               a.supportedGrantTypes(),
 			TokenEndpointAuthMethodsSupported: []string{"none"},
@@ -276,7 +281,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 		var pair tokenPair
 		switch form.Get("grant_type") {
 		case "authorization_code":
-			pair, err = a.redeem(form.Get("code"), form.Get("client_id"), form.Get("redirect_uri"), form.Get("resource"), form.Get("code_verifier"))
+			pair, err = a.redeem(form)
 		case "refresh_token":
 			pair, err = a.refresh(r.Context(), form)
 		default:

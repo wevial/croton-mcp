@@ -7,11 +7,14 @@ import (
 	"github.com/wevial/croton-mcp/bridge"
 )
 
-// Triage is the opt-in Seen and native-move mutation surface. *bridge.Adapter
-// satisfies it. The tools that use it are registered only when Options.Triage
-// is non-nil.
-type Triage interface {
+// SeenWriter changes only the Seen flag on an exact mailbox generation.
+type SeenWriter interface {
 	SetSeen(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, seen bool) ([]bridge.TriageResult, error)
+}
+
+// Triage is the opt-in Seen and native-move surface for stdio.
+type Triage interface {
+	SeenWriter
 	Move(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string) ([]bridge.TriageResult, error)
 	Archive(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) ([]bridge.TriageResult, error)
 	Trash(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) ([]bridge.TriageResult, error)
@@ -54,26 +57,34 @@ type triageTool struct {
 	idempotent  bool
 }
 
-func triageToolDefinitions() []triageTool {
+const (
+	markReadTool   = "mark_read"
+	markUnreadTool = "mark_unread"
+)
+
+func seenToolDefinitions() []triageTool {
+	seenTool := func(name, verb string, seen bool) triageTool {
+		return triageTool{
+			toolDefinition: toolDefinition{
+				name:        name,
+				description: verb + " the Seen flag on the given UIDs of one mailbox generation. Call only for an exact payload the user approved.",
+				schema:      triageSchema(false),
+				run: func(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
+					return runSetSeen(ctx, deps, arguments, seen)
+				},
+			},
+			idempotent: true,
+		}
+	}
+
 	return []triageTool{
-		{
-			toolDefinition: toolDefinition{
-				name:        "mark_read",
-				description: "Set the Seen flag on the given UIDs of one mailbox generation. Call only for an exact payload the user approved.",
-				schema:      triageSchema(false),
-				run:         runMarkRead,
-			},
-			idempotent: true,
-		},
-		{
-			toolDefinition: toolDefinition{
-				name:        "mark_unread",
-				description: "Clear the Seen flag on the given UIDs of one mailbox generation. Call only for an exact payload the user approved.",
-				schema:      triageSchema(false),
-				run:         runMarkUnread,
-			},
-			idempotent: true,
-		},
+		seenTool(markReadTool, "Set", true),
+		seenTool(markUnreadTool, "Clear", false),
+	}
+}
+
+func moveToolDefinitions() []triageTool {
+	return []triageTool{
 		{
 			toolDefinition: toolDefinition{
 				name:        "move_mail",
@@ -119,24 +130,16 @@ func triageSchema(destination bool) json.RawMessage {
 	return objectSchema(properties, required)
 }
 
-func runMarkRead(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
-	return runSetSeen(ctx, deps, arguments, true)
-}
-
-func runMarkUnread(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
-	return runSetSeen(ctx, deps, arguments, false)
-}
-
 func runSetSeen(ctx context.Context, deps Options, arguments json.RawMessage, seen bool) (any, string) {
 	var input triageInput
 	if !decodeArguments(arguments, &input) || !validTriageInput(input) {
 		return nil, errInvalidArgument
 	}
-	if deps.Triage == nil {
+	if deps.seen == nil {
 		return nil, errUnavailable
 	}
 
-	outcomes, err := deps.Triage.SetSeen(ctx, input.Mailbox, input.UIDValidity, input.UIDs, seen)
+	outcomes, err := deps.seen.SetSeen(ctx, input.Mailbox, input.UIDValidity, input.UIDs, seen)
 	if err != nil {
 		return nil, mapAdapterError(err)
 	}

@@ -1,4 +1,4 @@
-// Command croton-mcp serves mail tools over stdio or read-only loopback HTTP.
+// Command croton-mcp serves mail tools over stdio or terminal-paired loopback HTTP.
 package main
 
 import (
@@ -139,7 +139,7 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 			return errors.New("HTTP authorizer unavailable")
 		}
 		if loaded.Mutations.Enabled || loaded.Forward.Enabled {
-			return errors.New("HTTP requires read-only configuration")
+			return errors.New("HTTP requires mutations.enabled and forward.enabled to be false")
 		}
 		address, err := netip.ParseAddrPort(bind)
 		if err != nil || !address.Addr().IsLoopback() || address.Addr().Zone() != "" || address.Port() == 0 {
@@ -257,6 +257,7 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 	}
 	defer waitForCleanup(func() { _ = adapter.Close() })
 
+	settings.RemoteWrites = cfg.RemoteWrites.Enabled
 	authority, err := owneroauth.Open(dir, origin, settings)
 	if err != nil {
 		return err
@@ -269,7 +270,11 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 		_ = authority.Close()
 	})
 
-	handler, err := mcpserver.NewHTTP(origin, settings.BasePath, publicOrigin != "", adapter, auditor, time.Duration(validated.IMAP.CommandTimeoutMs)*time.Millisecond, authority.BearerClient, authority)
+	var dispatchSeen func(string, func()) bool
+	if settings.RemoteWrites {
+		dispatchSeen = authority.DispatchSeen
+	}
+	handler, err := mcpserver.NewHTTP(origin, settings.BasePath, publicOrigin != "", adapter, dispatchSeen, auditor, time.Duration(validated.IMAP.CommandTimeoutMs)*time.Millisecond, authority.Access, authority)
 	if err != nil {
 		return err
 	}

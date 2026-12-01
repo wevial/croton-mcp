@@ -21,6 +21,14 @@ type TriageResult struct {
 	Code    string
 }
 
+type seenDispatchKey struct{}
+
+// WithSeenDispatch binds a remote call to a guard that submits one STORE
+// while its bearer is authorized. The guard runs after each presence check.
+func WithSeenDispatch(ctx context.Context, dispatch func(func()) bool) context.Context {
+	return context.WithValue(ctx, seenDispatchKey{}, dispatch)
+}
+
 // SetSeen adds or removes only the \Seen flag on each UID of one source
 // mailbox generation. It refreshes UIDVALIDITY on the session that will write
 // and fails the whole request before any write when it differs. UIDs are then
@@ -46,6 +54,10 @@ func (adapter *Adapter) SetSeen(ctx context.Context, mailbox string, uidValidity
 
 	for index, uid := range uids {
 		result, stop := adapter.storeSeen(ctx, session, uid, seen)
+		if index == 0 && result.Code == CodeAccessDenied {
+			return nil, errorCode(CodeAccessDenied)
+		}
+
 		results[index] = result
 		if stop {
 			break
@@ -135,6 +147,10 @@ func (adapter *Adapter) storeSeen(ctx context.Context, session bridgeSession, ui
 	err := session.StoreSeen(operationContext, uid, seen)
 	if err == nil {
 		return TriageResult{UID: uid, Outcome: OutcomeApplied}, false
+	}
+
+	if CodeOf(err) == CodeAccessDenied {
+		return TriageResult{UID: uid, Outcome: OutcomeNotAttempted, Code: CodeAccessDenied}, true
 	}
 
 	err = mapIMAPError(operationContext, err)

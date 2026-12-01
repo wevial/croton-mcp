@@ -38,6 +38,8 @@ const (
 	errUnavailable     = "unavailable"
 	errUnsupported     = "unsupported"
 	errInternal        = "internal"
+	errAccessDenied    = "access_denied"
+	errBusy            = "busy"
 )
 
 // toolFunc validates raw arguments authoritatively and returns either a
@@ -129,13 +131,17 @@ func registerTools(server *mcp.Server, options Options) {
 		}, makeHandler(definition, options))
 	}
 
-	if options.Triage == nil {
+	if options.seen == nil {
 		return
 	}
 
 	// Annotations describe the tools to clients; they neither prompt for nor
 	// prove human approval.
-	for _, definition := range triageToolDefinitions() {
+	definitions := seenToolDefinitions()
+	if options.Triage != nil {
+		definitions = append(definitions, moveToolDefinitions()...)
+	}
+	for _, definition := range definitions {
 		destructive := definition.destructive
 		server.AddTool(&mcp.Tool{
 			Name:        definition.name,

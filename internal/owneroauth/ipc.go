@@ -106,9 +106,16 @@ func (a *Authority) handleOwner(conn *net.UnixConn) {
 			return encoder.Encode(reply{OK: true, Client: &client})
 		}) == nil
 	case command == "unpair" && validClientID(arg):
+		a.mu.Lock()
 		err := unpair(a.db, arg)
+		a.mu.Unlock()
 		out.OK = err == nil
 		out.UnknownClient = errors.Is(err, errUnknownClient)
+
+		// The lock can wait for a Seen submission, so the reply gets its own deadline.
+		if conn.SetDeadline(time.Now().Add(time.Second)) != nil {
+			return
+		}
 	case command == "approve":
 		id, code, _ := strings.Cut(arg, " ")
 		out.OK = a.approve(id, code) == nil
@@ -188,7 +195,7 @@ func Terminal(ctx context.Context, dir, command string, tty io.ReadWriter) error
 		return errDenied
 	}
 	r := out.Review
-	_, err = fmt.Fprintf(tty, "Self-reported client name: %+q\nClient ID: %+q\nFull redirect: %+q\nResource: %+q\nS256 challenge: %+q\nComparison code: %s\nEnter the matching browser code to approve: ", r.Name, r.Client, r.Redirect, r.Resource, r.Challenge, r.Code)
+	_, err = fmt.Fprintf(tty, "Self-reported client name: %+q\nClient ID: %+q\nFull redirect: %+q\nResource: %+q\nRequested scopes: %s\nS256 challenge: %+q\nComparison code: %s\nEnter the matching browser code to approve: ", r.Name, r.Client, r.Redirect, r.Resource, r.Scopes, r.Challenge, r.Code)
 	if err != nil {
 		return errDenied
 	}

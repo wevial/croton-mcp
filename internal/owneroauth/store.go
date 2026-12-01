@@ -7,10 +7,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,6 +28,7 @@ var (
 )
 
 type Settings struct {
+	RemoteWrites       bool   // owner config permits terminal grants of mail.seen
 	BasePath           string // validated serve prefix, empty at the host root
 	BehindHTTPSProxy   bool   // owner configured an HTTPS origin for the loopback listener
 	PairingWindow      time.Duration
@@ -137,15 +141,61 @@ func digest(s string) []byte {
 	return sum[:]
 }
 
+const (
+	ScopeRead = "mail.read"
+	ScopeSeen = "mail.seen"
+)
+
+func (a *Authority) supportedScopes() oauth2.Arguments {
+	if a.settings.RemoteWrites {
+		return oauth2.Arguments{ScopeRead, ScopeSeen}
+	}
+	return oauth2.Arguments{ScopeRead}
+}
+
+// A missing field in an older grant confers only read access. Apply the
+// current config even to a code or token issued before the last restart.
+func (a *Authority) effectiveScopes(stored oauth2.Arguments) oauth2.Arguments {
+	if stored == nil {
+		return oauth2.Arguments{ScopeRead}
+	}
+
+	return slices.DeleteFunc(a.supportedScopes(), func(scope string) bool {
+		return !stored.Has(scope)
+	})
+}
+
+// OAuth scope tokens are case-sensitive and separated by ASCII spaces.
+func requestedScopes(raw string, allowed oauth2.Arguments) (oauth2.Arguments, error) {
+	scopes := oauth2.Arguments{}
+	for scope := range strings.SplitSeq(raw, " ") {
+		if !allowed.Has(scope) {
+			return nil, oauth2.ErrInvalidScope
+		}
+		if !scopes.Has(scope) {
+			scopes = append(scopes, scope)
+		}
+	}
+	return scopes, nil
+}
+
 type grant struct {
+	Scopes                                oauth2.Arguments
 	Client, Redirect, Challenge, Resource string
 	Expires                               time.Time
 	Refresh                               bool
 }
 
+// BearerAccess identifies the client and its effective permissions at this resource.
+type BearerAccess struct {
+	Client string
+	Scopes oauth2.Arguments
+}
+
 type access struct {
-	Client, Resource string
-	Expires          time.Time
+	BearerAccess
+	Resource string
+	Expires  time.Time
 }
 
 func put(tx *bolt.Tx, bucket, token string, value any) error {
@@ -188,7 +238,10 @@ func prune(tx *bolt.Tx, now time.Time) error {
 	return pruneFamilies(tx, now)
 }
 
-func (a *Authority) redeem(code, client, redirect, resource, verifier string) (tokenPair, error) {
+func (a *Authority) redeem(form url.Values) (tokenPair, error) {
+	code, client := form.Get("code"), form.Get("client_id")
+	redirect, resource, verifier := form.Get("redirect_uri"), form.Get("resource"), form.Get("code_verifier")
+
 	if !validVerifier.MatchString(verifier) || resource != a.issuer+"/mcp" {
 		return tokenPair{}, errDenied
 	}
@@ -214,6 +267,19 @@ func (a *Authority) redeem(code, client, redirect, resource, verifier string) (t
 			return errDenied
 		}
 
+		scopes := a.effectiveScopes(g.Scopes)
+		if len(scopes) == 0 {
+			return errDenied
+		}
+		if form.Has("scope") {
+			var err error
+			scopes, err = requestedScopes(form.Get("scope"), scopes)
+			if err != nil {
+				return err
+			}
+		}
+		pair.Scope = strings.Join(scopes, " ")
+
 		if err := codes.Delete(key); err != nil {
 			return err
 		}
@@ -228,6 +294,7 @@ func (a *Authority) redeem(code, client, redirect, resource, verifier string) (t
 			}
 			pair.Refresh = secret()
 			state := refreshFamily{
+				Scopes:   scopes,
 				Resource: resource, Access: digest(pair.Access), Refresh: digest(pair.Refresh),
 				Expires: now.Add(a.settings.RefreshIdleTimeout),
 			}
@@ -236,10 +303,13 @@ func (a *Authority) redeem(code, client, redirect, resource, verifier string) (t
 			}
 		}
 
-		return put(tx, "access", pair.Access, access{Client: client, Resource: resource, Expires: now.Add(a.settings.AccessLifetime)})
+		return put(tx, "access", pair.Access, access{
+			BearerAccess: BearerAccess{Client: client, Scopes: scopes},
+			Resource:     resource, Expires: now.Add(a.settings.AccessLifetime),
+		})
 	})
-	if errors.Is(err, errDenied) {
-		return tokenPair{}, errDenied
+	if errors.Is(err, errDenied) || errors.Is(err, oauth2.ErrInvalidScope) {
+		return tokenPair{}, err
 	}
 	if err != nil {
 		return tokenPair{}, errState
@@ -248,18 +318,37 @@ func (a *Authority) redeem(code, client, redirect, resource, verifier string) (t
 	return pair, nil
 }
 
-// BearerClient returns an empty client for valid access records predating client tracking.
-func (a *Authority) BearerClient(token string) (string, bool) {
-	var client string
+// DispatchSeen holds off unpair and token rotation until send has issued one
+// STORE. The caller waits for the Bridge reply after this returns.
+func (a *Authority) DispatchSeen(token string, send func()) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	access, ok := a.Access(token)
+	if !ok || access.Client == "" || !access.Scopes.Has(ScopeSeen) {
+		return false
+	}
+
+	send()
+	return true
+}
+
+// Access validates the exact resource and deadline on each lookup.
+func (a *Authority) Access(token string) (BearerAccess, bool) {
+	var bearer BearerAccess
 	err := a.db.View(func(tx *bolt.Tx) error {
 		var record access
 		if json.Unmarshal(tx.Bucket([]byte("access")).Get(digest(token)), &record) != nil || record.Resource != a.issuer+"/mcp" || !a.settings.Now().Before(record.Expires) {
 			return errDenied
 		}
 
-		client = record.Client
+		bearer = record.BearerAccess
+		bearer.Scopes = a.effectiveScopes(record.Scopes)
+		if len(bearer.Scopes) == 0 || (bearer.Client == "" && bearer.Scopes.Has(ScopeSeen)) {
+			return errDenied
+		}
 		return nil
 	})
 
-	return client, err == nil
+	return bearer, err == nil
 }

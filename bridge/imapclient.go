@@ -285,7 +285,19 @@ func (session *imapSession) StoreSeen(ctx context.Context, uid uint32, seen bool
 	store := &imap.StoreFlags{Op: operation, Silent: true, Flags: []imap.Flag{imap.FlagSeen}}
 
 	return session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
-		return session.client.Store(imap.UIDSetNum(imap.UID(uid)), store, nil).Close()
+		var cmd *imapclient.FetchCommand
+		send := func() {
+			cmd = session.client.Store(imap.UIDSetNum(imap.UID(uid)), store, nil)
+		}
+		if dispatch, remote := ctx.Value(seenDispatchKey{}).(func(func()) bool); remote {
+			if dispatch == nil || !dispatch(send) {
+				return errorCode(CodeAccessDenied)
+			}
+		} else {
+			send()
+		}
+
+		return cmd.Close()
 	})
 }
 

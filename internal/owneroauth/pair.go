@@ -218,10 +218,18 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 		return nil, errInvalid
 	}
 
+	scopes := oauth2.Arguments{ScopeRead}
+	if q.Has("scope") {
+		scopes, err = requestedScopes(q.Get("scope"), a.supportedScopes())
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	request := &authorization{
 		grant: grant{
 			Client: clientID, Redirect: raw, Challenge: challenge, Resource: q.Get("resource"),
-			Refresh: client.grantTypes().Has("refresh_token"),
+			Scopes: scopes, Refresh: client.grantTypes().Has("refresh_token"),
 		},
 		state:      q.Get("state"),
 		requestID:  secret(),
@@ -249,7 +257,7 @@ func (a *Authority) signin(owner, browser, id string) (review, error) {
 }
 
 type review struct {
-	RequestID, Name, Client, Redirect, Resource, Challenge, Code string
+	RequestID, Name, Client, Redirect, Resource, Challenge, Code, Scopes string
 }
 
 func (a *Authority) inspect() (review, error) {
@@ -266,7 +274,7 @@ func (w *window) details() review {
 	r := w.review
 	return review{
 		RequestID: r.requestID, Name: w.clients[r.Client].Name, Client: r.Client,
-		Redirect: r.Redirect, Resource: r.Resource, Challenge: r.Challenge, Code: r.comparison,
+		Redirect: r.Redirect, Resource: r.Resource, Challenge: r.Challenge, Code: r.comparison, Scopes: strings.Join(r.Scopes, " "),
 	}
 }
 

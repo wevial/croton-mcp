@@ -375,7 +375,7 @@ func TestOwnerOAuthCodeRedemption(t *testing.T) {
 	now = now.Add(59 * time.Second)
 	code := collectGrant(t, a, owner, req)
 	now = now.Add(time.Second)
-	if _, err := a.redeem(code, req.Client, req.Redirect, req.Resource, verifier); err == nil {
+	if _, err := a.redeem(codeForm(code, req)); err == nil {
 		t.Fatal("expired code")
 	}
 
@@ -390,16 +390,19 @@ func TestOwnerOAuthCodeRedemption(t *testing.T) {
 		t.Fatal(err)
 	}
 	a = openTest(t, dir, settings)
-	for _, bad := range [][]string{{"other", req.Redirect, req.Resource, verifier}, {req.Client, nativeRedirect, req.Resource, verifier}, {req.Client, req.Redirect, issuer, verifier}, {req.Client, req.Redirect, req.Resource, strings.Repeat("x", 43)}} {
-		if _, err := a.redeem(code, bad[0], bad[1], bad[2], bad[3]); err == nil {
-			t.Fatal("redeemed unbound request")
+	for key, value := range map[string]string{"client_id": "other", "redirect_uri": nativeRedirect, "resource": issuer, "code_verifier": strings.Repeat("x", 43)} {
+		form := codeForm(code, req)
+		form.Set(key, value)
+		if _, err := a.redeem(form); err == nil {
+			t.Fatalf("redeemed unbound %s", key)
 		}
 	}
+
 	var wg sync.WaitGroup
 	results := make(chan string, 12)
 	for range cap(results) {
 		wg.Go(func() {
-			if token, err := a.redeem(code, req.Client, req.Redirect, req.Resource, verifier); err == nil {
+			if token, err := a.redeem(codeForm(code, req)); err == nil {
 				results <- token.Access
 			}
 		})
@@ -411,15 +414,15 @@ func TestOwnerOAuthCodeRedemption(t *testing.T) {
 	token := <-results
 	a.Close()
 	a = openTest(t, dir, settings)
-	if _, err := a.redeem(code, req.Client, req.Redirect, req.Resource, verifier); err != errDenied {
+	if _, err := a.redeem(codeForm(code, req)); err != errDenied {
 		t.Fatal("replayed after restart")
 	}
 	now = now.Add(10*time.Minute - time.Second)
-	if client, ok := a.BearerClient(token); !ok || client != req.Client {
+	if bearer, ok := a.Access(token); !ok || bearer.Client != req.Client {
 		t.Fatal("lost client grant after restart")
 	}
 	now = now.Add(time.Second)
-	if _, ok := a.BearerClient(token); ok {
+	if _, ok := a.Access(token); ok {
 		t.Fatal("expired access")
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "oauth.db"))
@@ -517,7 +520,7 @@ func TestOwnerOAuthCodeBrowserBinding(t *testing.T) {
 	if err != nil || callback.Host != "127.0.0.1" || callback.Path != "/callback" {
 		t.Fatal("wrong client callback")
 	}
-	if _, err := a.redeem(callback.Query().Get("code"), id, redirect, issuer+"/mcp", verifier); err != nil {
+	if _, err := a.redeem(url.Values{"code": {callback.Query().Get("code")}, "client_id": {id}, "redirect_uri": {redirect}, "resource": {issuer + "/mcp"}, "code_verifier": {verifier}}); err != nil {
 		t.Fatal("first client could not redeem its code")
 	}
 }
@@ -643,16 +646,16 @@ func TestOwnerOAuthCodeConfiguredLifetimes(t *testing.T) {
 
 	code, req := approvedGrant(t, a)
 	now = now.Add(3 * time.Second)
-	if _, err := a.redeem(code, req.Client, req.Redirect, req.Resource, verifier); err == nil {
+	if _, err := a.redeem(codeForm(code, req)); err == nil {
 		t.Fatal("configured code expiry")
 	}
 	code, req = approvedGrant(t, a)
-	token, err := a.redeem(code, req.Client, req.Redirect, req.Resource, verifier)
+	token, err := a.redeem(codeForm(code, req))
 	if err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(4 * time.Second)
-	if _, ok := a.BearerClient(token.Access); ok {
+	if _, ok := a.Access(token.Access); ok {
 		t.Fatal("configured access expiry")
 	}
 }
