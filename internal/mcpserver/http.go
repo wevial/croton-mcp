@@ -69,7 +69,13 @@ func NewHTTP(origin, basePath string, public bool, mail Mail, dispatchWrite func
 			deadline, _ := parent.Deadline()
 			call, cancel := context.WithDeadline(ctx, deadline)
 			defer cancel()
-			stop := context.AfterFunc(parent, cancel)
+			// The call's own timer reports the shared deadline as timed out;
+			// forward only a real cancellation, such as shutdown or disconnect.
+			stop := context.AfterFunc(parent, func() {
+				if !errors.Is(parent.Err(), context.DeadlineExceeded) {
+					cancel()
+				}
+			})
 			defer stop()
 			if parent.Err() != nil {
 				cancel()
