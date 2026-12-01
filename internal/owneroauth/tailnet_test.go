@@ -551,7 +551,7 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 			t.Fatal("denial changed other registrations")
 		}
 
-		// A receipt expires with its registration, not a code lifetime after approval.
+		// An approval expires with its registration, not a code lifetime after it.
 		p = f.unattendedSignIn(t)
 		f.offset.Add(int64(2*time.Minute + 45*time.Second))
 		f.approve(t, p, "approve", http.StatusOK)
@@ -601,7 +601,7 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 			}
 		}
 
-		// An approved registration keeps its slot until its browser collects the receipt.
+		// An approved registration keeps its slot until its browser collects the code.
 		f.approve(t, waiting, "approve", http.StatusOK)
 		if status, _ := publicRegister(f.a); status != http.StatusForbidden {
 			t.Fatal("approval freed a slot before the handoff")
