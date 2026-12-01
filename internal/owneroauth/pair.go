@@ -278,7 +278,6 @@ func (w *window) details() review {
 	}
 }
 
-// A tailnet approval is limited to read-only requests.
 func (a *Authority) approve(id, comparison string, tailnet bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
