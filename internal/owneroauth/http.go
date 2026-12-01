@@ -18,10 +18,15 @@ import (
 	"github.com/wevial/croton-mcp/internal/strictjson"
 )
 
-const (
-	ResourceMetadataPath = "/.well-known/oauth-protected-resource/mcp"
-	requestCookiePrefix  = "croton-request-"
-)
+const requestCookiePrefix = "croton-request-"
+
+func AuthorizationMetadataPath(basePath string) string {
+	return "/.well-known/oauth-authorization-server" + basePath
+}
+
+func ResourceMetadataPath(basePath string) string {
+	return "/.well-known/oauth-protected-resource" + basePath + "/mcp"
+}
 
 var errInvalid = errors.New("invalid request")
 
@@ -30,7 +35,7 @@ var signinPage = template.Must(template.New("signin").Funcs(template.FuncMap{"qu
 <p>Self-reported client name <code>{{quote .Name}}</code></p>
 <p>Redirect URI <code>{{quote .Redirect}}</code></p>
 <p>Run <code>croton-mcp approve</code> in your terminal. Check the client and redirect, then enter <strong>{{.Code}}</strong>.</p>
-<form method="post" action="/owner/finish"><input type="hidden" name="request" value="{{.RequestID}}"><input type="hidden" name="owner" value="{{.Owner}}"><button>Continue after approval</button></form>`))
+<form method="post" action="finish"><input type="hidden" name="request" value="{{.RequestID}}"><input type="hidden" name="owner" value="{{.Owner}}"><button>Continue after approval</button></form>`))
 
 func writeJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -52,8 +57,15 @@ func (a *Authority) setRequestCookie(w http.ResponseWriter, req *authorization) 
 	lifetime := uint64(a.settings.PairingWindow) + uint64(a.settings.CodeLifetime)
 	seconds := 1 + (lifetime-1)/uint64(time.Second)
 
+	path := a.settings.BasePath + "/owner/"
+	if strings.Contains(path, ";") {
+		// A cookie Path cannot contain a semicolon. The browser's default
+		// at the authorization endpoint scopes the cookie to the base path.
+		path = ""
+	}
+
 	http.SetCookie(w, &http.Cookie{
-		Name: requestCookiePrefix + req.requestID, Value: req.browser, Path: "/owner/",
+		Name: requestCookiePrefix + req.requestID, Value: req.browser, Path: path,
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		MaxAge: int(seconds),
 	})
@@ -152,7 +164,7 @@ func (a *Authority) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
 	case errors.Is(err, oauth2.ErrInvalidScope):
 		writeJSON(w, 400, map[string]string{"error": "invalid_scope"})
-	case errors.Is(err, errDenied) && r.URL.Path == "/token":
+	case errors.Is(err, errDenied) && r.URL.EscapedPath() == a.settings.BasePath+"/token":
 		writeJSON(w, 400, map[string]string{"error": "invalid_grant"})
 	case errors.Is(err, errDenied):
 		writeJSON(w, 403, map[string]string{"error": "access_denied"})
@@ -164,10 +176,13 @@ func (a *Authority) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
-	switch r.Method + " " + r.URL.EscapedPath() {
-	case "GET " + ResourceMetadataPath:
+	base := a.settings.BasePath
+	path := r.URL.EscapedPath()
+	switch r.Method + " " + path {
+	case "GET " + ResourceMetadataPath(base):
 		writeJSON(w, 200, map[string]any{"resource": a.issuer + "/mcp", "authorization_servers": []string{a.issuer}, "bearer_methods_supported": []string{"header"}})
-	case "GET /.well-known/oauth-authorization-server":
+		return nil
+	case "GET " + AuthorizationMetadataPath(base):
 		writeJSON(w, http.StatusOK, oauth2.OAuth2AuthorizationServerMetadata{
 			Issuer:                            a.issuer,
 			AuthorizationEndpoint:             a.issuer + "/authorize",
@@ -181,6 +196,16 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 				AuthorizationResponseISSParameterSupported: true,
 			},
 		})
+		return nil
+	}
+
+	route, ok := strings.CutPrefix(path, base)
+	if !ok {
+		w.WriteHeader(http.StatusNotFound)
+		return nil
+	}
+
+	switch r.Method + " " + route {
 	case "POST /register":
 		c, err := readRegistration(w, r)
 		if err != nil {
@@ -210,7 +235,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 		a.setRequestCookie(w, req)
 		nonce := browserPage(w)
 		fmt.Fprintf(w, `<!doctype html><title>Sign in to Croton</title>
-<form method="post" action="/owner/signin"><input type="hidden" name="request" value="%s"><input type="hidden" name="owner"></form>
+<form method="post" action="owner/signin"><input type="hidden" name="request" value="%s"><input type="hidden" name="owner"></form>
 <script nonce="%s">const form=document.forms[0];form.elements.owner.value=localStorage.getItem("croton-owner") || "";form.submit()</script>`, req.requestID, nonce)
 	case "GET /owner/pair":
 		a.mu.Lock()
@@ -223,14 +248,14 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 		nonce := browserPage(w)
 		fmt.Fprintf(w, `<!doctype html><title>Pair Croton</title><form method="post"><input name="handoff" type="hidden"><button>Pair this browser</button></form><script nonce="%s">document.forms[0].handoff.value=location.hash.slice(1);history.replaceState(null,"",location.pathname)</script>`, nonce)
 	case "POST /owner/pair", "POST /owner/signin", "POST /owner/finish":
-		if r.Header.Get("Origin") != a.issuer {
+		if r.Header.Get("Origin") != a.origin {
 			return errDenied
 		}
 		form, err := readForm(w, r)
 		if err != nil {
 			return err
 		}
-		switch r.URL.Path {
+		switch route {
 		case "/owner/pair":
 			owner, err := a.claim(form.Get("handoff"))
 			if err != nil {

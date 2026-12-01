@@ -20,7 +20,7 @@ type httpContextKey struct{}
 
 // NewHTTP mounts a read-only SDK server and the owner's OAuth endpoints on
 // the exact configured origin. All security checks precede SDK dispatch.
-func NewHTTP(origin string, public bool, mail Mail, audit *Auditor, timeout time.Duration, authorize func(string) (string, bool), oauth http.Handler) (http.Handler, error) {
+func NewHTTP(origin, basePath string, public bool, mail Mail, audit *Auditor, timeout time.Duration, authorize func(string) (string, bool), oauth http.Handler) (http.Handler, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" || authorize == nil || oauth == nil || timeout <= 0 {
 		return nil, errors.New("HTTP authorizer unavailable")
@@ -60,6 +60,9 @@ func NewHTTP(origin string, public bool, mail Mail, audit *Auditor, timeout time
 		PropagateRequestCancellation: true,
 	})
 
+	mcpPath := basePath + "/mcp"
+	challenge := `Bearer resource_metadata="` + origin + owneroauth.ResourceMetadataPath(basePath) + `"`
+
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origins := r.Header.Values("Origin")
 		if r.Host != u.Host || len(origins) > 1 || (len(origins) == 1 && origins[0] != origin) {
@@ -67,7 +70,7 @@ func NewHTTP(origin string, public bool, mail Mail, audit *Auditor, timeout time
 			return
 		}
 
-		mcpRequest := r.URL.EscapedPath() == "/mcp"
+		mcpRequest := r.URL.EscapedPath() == mcpPath
 		var client string
 		var valid bool
 		if mcpRequest || public {
@@ -91,7 +94,7 @@ func NewHTTP(origin string, public bool, mail Mail, audit *Auditor, timeout time
 			return
 		}
 		if !valid || (public && client == "") {
-			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+origin+owneroauth.ResourceMetadataPath+`"`)
+			w.Header().Set("WWW-Authenticate", challenge)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}

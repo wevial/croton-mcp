@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -39,7 +40,7 @@ func run(ctx context.Context, arguments []string, stderr io.Writer, settings own
 	return runCLI(ctx, arguments, stderr, settings, confirmFunnel)
 }
 
-func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings owneroauth.Settings, confirm func(context.Context, string, string) error) error {
+func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings owneroauth.Settings, confirm func(context.Context, tailscaleFunnel) error) error {
 	command := ""
 	forwardOwner := false
 	if len(arguments) > 0 && !strings.HasPrefix(arguments[0], "-") {
@@ -66,6 +67,21 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 	var configPath, bind, authorizer, cert, key, dir, publicOrigin, publicMode string
 	flags.StringVar(&configPath, "config", "", "absolute path to the Croton configuration file")
 	if command == "serve" {
+		flags.Func("base-path", "absolute URL path prefix for MCP and owner OAuth", func(raw string) error {
+			path, err := url.ParseRequestURI(raw)
+			if err != nil || !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") || strings.HasSuffix(raw, "/") ||
+				strings.ContainsAny(raw, "%?#") || path.EscapedPath() != raw {
+				return errors.New("invalid base path")
+			}
+			for segment := range strings.SplitSeq(path.Path, "/") {
+				if segment == "." || segment == ".." {
+					return errors.New("invalid base path")
+				}
+			}
+
+			settings.BasePath = path.Path
+			return nil
+		})
 		flags.StringVar(&publicMode, "public", "", "publish with tailscale")
 		flags.Func("public-url", "external HTTPS origin of the owner-managed proxy", func(raw string) error {
 			var err error
@@ -136,7 +152,7 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 				return errors.New("use --public=tailscale with a plain loopback backend and no --public-url")
 			}
 
-			funnel, err = approveFunnel(ctx, address, confirm)
+			funnel, err = approveFunnel(ctx, address, settings.BasePath, confirm)
 			if err != nil {
 				return err
 			}
@@ -253,7 +269,7 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 		_ = authority.Close()
 	})
 
-	handler, err := mcpserver.NewHTTP(origin, publicOrigin != "", adapter, auditor, time.Duration(validated.IMAP.CommandTimeoutMs)*time.Millisecond, authority.BearerClient, authority)
+	handler, err := mcpserver.NewHTTP(origin, settings.BasePath, publicOrigin != "", adapter, auditor, time.Duration(validated.IMAP.CommandTimeoutMs)*time.Millisecond, authority.BearerClient, authority)
 	if err != nil {
 		return err
 	}

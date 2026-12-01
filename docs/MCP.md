@@ -34,7 +34,11 @@ Start the listener with a configuration that has mutations disabled.
 croton-mcp serve --authorizer owner --config /absolute/path/to/croton.json
 ```
 
-Set the client’s Streamable HTTP endpoint to `http://127.0.0.1:8787/mcp`.
+The default Streamable HTTP endpoint is `http://127.0.0.1:8787/mcp`.
+To use `http://127.0.0.1:8787/croton/mcp`, add `--base-path /croton` to
+`serve`. The prefix must be an absolute URL path with no trailing slash,
+`.` or `..` segments, query, fragment or percent-encoding.
+
 `--bind` accepts a loopback IP literal and port. Omit port 80 for HTTP or
 port 443 for HTTPS in the endpoint URL, Host and Origin. Include any other
 port. For an IPv4-mapped IPv6 bind such as `[::ffff:127.0.0.1]:8787`, use
@@ -67,10 +71,10 @@ IP. The Bridge connection uses the TLS pin or anchor in the Croton configuration
    token, use the HTTPS listener and explicitly register for both
    `authorization_code` and `refresh_token`.
 
-After bearer expiry, the client can POST a URL-encoded form to the same HTTPS
-`/token` endpoint with the pairing window closed. Send `grant_type=refresh_token`,
+After bearer expiry, the client can POST a URL-encoded form to the advertised HTTPS
+token endpoint with the pairing window closed. Send `grant_type=refresh_token`,
 the original `client_id` and the latest `refresh_token`. Omit `resource` or send
-the exact approved `/mcp` URL. Read permissions stay the same. Send one request
+the exact approved MCP resource URL. Read permissions stay the same. Send one request
 at a time and replace both tokens on success. Reusing a consumed refresh token
 revokes the family, including its current bearer and refresh token. Pair again
 after revocation or idle expiry. Clients previously issued a refresh token over
@@ -106,7 +110,7 @@ absolute and falls back to `~/.local/state/croton-mcp` otherwise. macOS uses
 `0700` and the bbolt database is mode `0600`. With the server running, terminal
 commands communicate over a Unix socket that checks the peer UID at both ends.
 Unapproved requests expire on restart. After approval, the same browser can select **Continue**
-even if the listener restarts at the same origin. Collection succeeds once,
+even if the listener restarts with the same issuer URL. Collection succeeds once,
 within the original expiry. Codes, access tokens and refresh tokens are stored by
 hash and survive restart at the same resource URL. The database retains one
 hash per consumed refresh token, so history grows with each rotation.
@@ -114,10 +118,17 @@ Revocation clears it immediately. After idle expiry, the family's next refresh
 attempt or the next approval clears it.
 
 A request without a valid bearer receives a `401` with the resource metadata
-URL at `/.well-known/oauth-protected-resource/mcp`. The issuer is the listener
-origin and the resource is the full `/mcp` URL. The issuer advertises dynamic
-registration and S256. `POST /register` ignores unsupported client metadata,
-including extensions that contain `null`. Supported fields require values of
+URL. The default metadata path is `/.well-known/oauth-protected-resource/mcp`.
+The default issuer is the listener origin, and the resource is the full MCP endpoint URL.
+With `--base-path /croton`, the issuer is the origin plus `/croton` and the
+resource is the origin plus `/croton/mcp`. Both discovery documents stay at
+the host root, at `/.well-known/oauth-protected-resource/croton/mcp` and
+`/.well-known/oauth-authorization-server/croton`. Registration, authorization,
+token exchange and owner pairing use routes under `/croton/`.
+
+The issuer advertises dynamic registration and S256. The registration endpoint
+ignores unsupported client metadata, including extensions that contain `null`.
+Supported fields require values of
 the declared type. The 64 KiB limit and duplicate-key checks apply
 to the entire registration request. Each redirect URI can be up to 2,048 bytes.
 Clients may register HTTPS redirects or HTTP redirects to loopback IP literals.
@@ -418,7 +429,8 @@ explicit external origin. For example, run
 Configure the proxy to terminate HTTPS on port 443 and forward all paths to
 the loopback listener with `Host: mail.example.test`. Preserve the browser's
 Origin header. The issuer and pairing links use the external origin, and the
-client endpoint is `https://mail.example.test/mcp`. Croton omits an explicit
+default client endpoint is `https://mail.example.test/mcp`. Use `--base-path`
+to set the path separately from `--public-url`. Croton omits an explicit
 port 443 from these URLs and the expected Host. Croton decodes percent-encoded
 unreserved characters in the hostname, so `https://%6Dail.test` sets the issuer
 to `https://mail.test`. After IDNA mapping, Croton preserves a DNS root dot
@@ -451,8 +463,9 @@ Checking the configuration and changing it are separate Tailscale CLI calls.
 
 Croton shows the node's HTTPS origin, loopback target and routes on the owner
 terminal. Typing `yes` approves public access to **all paths on port 443**.
-Croton checks the configuration again and waits for the backend's bearer
-challenge before starting Funnel. It then verifies the background route.
+Funnel proxies the host root for every base path. Croton checks the configuration
+again and probes the configured MCP path for its bearer challenge before starting
+Funnel. It then verifies the background route.
 On a handled exit it checks that the node ID, hostname and published
 configuration still match before removing the route and verifying removal.
 A Tailscale client/daemon version warning permits publication and cleanup to

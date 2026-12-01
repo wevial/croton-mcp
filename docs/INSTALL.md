@@ -150,7 +150,9 @@ and under your exclusive control until Croton stops. Use your synthetic paths.
 Check the displayed node hostname and loopback target (default
 `http://127.0.0.1:8787`). Type `yes` only if you approve publishing **every
 path on that host's port 443**. Leave Croton running. Append `/mcp` to the
-displayed HTTPS origin, e.g. `https://croton.tail.test/mcp`.
+displayed HTTPS origin, e.g. `https://croton.tail.test/mcp`. For a named
+connector URL, add `--base-path /croton` to the serve command and use
+`https://croton.tail.test/croton/mcp`. Funnel still proxies the host root.
 
 For an owner-managed HTTPS proxy, start Croton with the synthetic
 configuration and the state directory used by the owner commands below.
@@ -162,7 +164,9 @@ configuration and the state directory used by the owner commands below.
 ```
 
 Replace `https://mail.example.test` with your approved origin and configure
-the proxy to forward all paths to Croton before pairing.
+the proxy to forward all paths to Croton before pairing. For
+`https://mail.example.test/croton/mcp`, add `--base-path /croton` to the
+same command. Forward paths intact, including discovery under `/.well-known/`.
 [Owner-managed HTTPS proxy configuration](MCP.md#owner-managed-https-proxy)
 
 **Pair the browser and sign in.**
@@ -173,15 +177,15 @@ the proxy to forward all paths to Croton before pairing.
    select **Pair this browser**. Keep this link private. The browser needs
    JavaScript and local storage.
 2. In Claude's Connectors settings, add a custom web connector with the
-   HTTPS `/mcp` URL. Choose **Sign in now** and **Register automatically**
-   (dynamic client registration). Leave client credentials and request headers
-   empty. Start sign-in in the paired browser while the window is open.
+   full HTTPS MCP URL, including any configured base path. Choose **Sign in now**
+   and **Register automatically** (dynamic client registration). Leave client
+   credentials and request headers empty. Start sign-in in the paired browser while the window is open.
    [Claude custom connector instructions](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
 3. When the browser shows a comparison code, run
    `~/bin/croton-mcp approve --state-dir "$HOME/.local/state/croton-synthetic"`.
    Review the client ID and self-reported name. Check the full redirect URI
    (`https://claude.ai/api/mcp/auth_callback` for Claude), your exact HTTPS
-   `/mcp` resource, the S256 challenge and the comparison code. Enter the
+   MCP resource URL, the S256 challenge and the comparison code. Enter the
    matching browser code, then select **Continue after approval** in that
    tab to return to Claude.
 4. Enable the connector in a chat and request `list_folders`. Check for the
@@ -223,8 +227,9 @@ Disconnect the connector in Claude, then follow the steps for your HTTPS setup.
   the route for its dedicated origin and apply the proxy configuration. Check
   the proxy's active routes to confirm that no path on that host forwards to
   Croton's loopback target. Request `/.well-known/oauth-authorization-server`
-  at the public origin without credentials and confirm it no longer serves
-  Croton's metadata. Then stop Croton with Ctrl-C.
+  (append the configured base path, if any) at the public origin without
+  credentials and confirm it no longer serves Croton's metadata. Then stop
+  Croton with Ctrl-C.
 - **Tailscale Funnel.** Stop Croton with Ctrl-C. Check `tailscale funnel status`
   and `tailscale serve status` again. Confirm the background HTTPS 443 root
   route to Croton is gone. After a crash or a cleanup warning, inspect the

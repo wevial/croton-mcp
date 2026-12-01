@@ -145,7 +145,7 @@ func TestOwnerOAuthCodeWindow(t *testing.T) {
 		t.Fatal("retained expired registrations")
 	}
 
-	for _, p := range []string{"/.well-known/oauth-authorization-server", ResourceMetadataPath} {
+	for _, p := range []string{"/.well-known/oauth-authorization-server", ResourceMetadataPath("")} {
 		w := httptest.NewRecorder()
 		a.ServeHTTP(w, httptest.NewRequest("GET", issuer+p, nil))
 		var discovery struct {
@@ -159,7 +159,7 @@ func TestOwnerOAuthCodeWindow(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &discovery); err != nil {
 			t.Fatal(err)
 		}
-		if p == ResourceMetadataPath {
+		if p == ResourceMetadataPath("") {
 			if discovery.Resource != issuer+"/mcp" || len(discovery.Servers) != 1 || discovery.Servers[0] != issuer {
 				t.Fatal("resource metadata")
 			}
