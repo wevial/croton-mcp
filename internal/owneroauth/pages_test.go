@@ -3,16 +3,20 @@
 package owneroauth
 
 import (
-	"html"
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os/exec"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/net/html"
 )
 
 func TestOwnerPages(t *testing.T) {
@@ -92,9 +96,8 @@ func TestOwnerPages(t *testing.T) {
 			t.Error("unescaped client name")
 		}
 		contains(t, body, `id="comparison-code"><strong>`+req.comparison+"</strong></code>", `type="button" id="copy-code">Copy code</button>`,
-			`getElementById("copy-code").addEventListener("click"`, `getElementById("comparison-code")`,
-			"await navigator.clipboard.writeText(code.textContent)", "selectNodeContents(code)", "selection.addRange(range)",
 			`action="finish"`, `name="request" value="`+req.requestID+`"`, `name="owner" value="`+owner+`"`, "Continue after approval</button>")
+		testCopyCode(t, body, req.comparison)
 	})
 
 	t.Run("Layout", func(t *testing.T) {
@@ -158,4 +161,93 @@ func TestOwnerPages(t *testing.T) {
 		checkRefused(request(a, "POST", base+"/owner/signin", form), owner)
 		checkRefused(request(a, "POST", base+"/owner/finish", form), owner)
 	})
+}
+
+func testCopyCode(t *testing.T, body, comparison string) {
+	t.Helper()
+
+	doc, err := html.Parse(strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	page := struct {
+		Elements map[string]string
+		Scripts  []string
+	}{Elements: make(map[string]string)}
+	for element := range doc.Descendants() {
+		if element.Type != html.ElementNode {
+			continue
+		}
+		if element.Data == "script" && element.FirstChild != nil {
+			page.Scripts = append(page.Scripts, element.FirstChild.Data)
+		}
+		for _, attr := range element.Attr {
+			if attr.Key != "id" {
+				continue
+			}
+			var content strings.Builder
+			for child := range element.Descendants() {
+				if child.Type == html.TextNode {
+					content.WriteString(child.Data)
+				}
+			}
+			page.Elements[attr.Val] = content.String()
+		}
+	}
+
+	input, err := json.Marshal(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const driver = `
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {setImmediate} from "node:timers/promises";
+import {createContext, runInContext} from "node:vm";
+
+const [scenario, comparison] = process.argv.slice(1);
+const page = JSON.parse(readFileSync(0, "utf8"));
+const elements = new Map(Object.entries(page.Elements).map(([id, textContent]) =>
+    [id, Object.assign(new EventTarget(), {textContent})]));
+const document = {
+    getElementById: id => elements.get(id) ?? null,
+    createRange: () => ({selectNodeContents(node) { this.node = node; }}),
+};
+const ranges = [{node: {textContent: "previous selection"}}];
+const selection = {
+    removeAllRanges() { ranges.length = 0; },
+    addRange(range) { ranges.push(range); },
+};
+const writes = [];
+const navigator = {};
+if (scenario !== "Unavailable") {
+    navigator.clipboard = {
+        async writeText(text) {
+            writes.push(text);
+            if (scenario === "Rejected") throw new Error("clipboard permission denied");
+        }
+    };
+}
+
+const context = createContext({document, window: {getSelection: () => selection}, navigator});
+for (const script of page.Scripts) runInContext(script, context);
+elements.get("copy-code").dispatchEvent(new Event("click"));
+await setImmediate(); // Let the async click listener finish after writeText settles.
+
+assert.deepEqual(writes, scenario === "Unavailable" ? [] : [comparison]);
+const copied = scenario === "Success";
+assert.deepEqual(ranges.map(range => range.node.textContent), [copied ? "previous selection" : comparison]);
+assert.equal(elements.get("copy-status").textContent, copied ? "Code copied." : "Code selected. Copy it using your browser.");
+`
+	for _, scenario := range []string{"Success", "Rejected", "Unavailable"} {
+		t.Run(scenario, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), "node", "--input-type=module", "-e", driver, "--", scenario, comparison)
+			cmd.Stdin = bytes.NewReader(input)
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("copy button click failed: %v\n%s", err, output)
+			}
+		})
+	}
 }
