@@ -19,6 +19,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	bolt "go.etcd.io/bbolt"
 )
 
 // The fake CLI records every call and answers from fixture files.
@@ -561,12 +563,28 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 			t.Fatal("completed a registration after its lifetime")
 		}
 
+		// A handoff sweeps codes that expired without an exchange.
+		for range 2 {
+			p = f.unattendedSignIn(t)
+			f.approve(t, p, "approve", http.StatusOK)
+			f.finish(t, p, p.finishForm(), p.cookies, http.StatusSeeOther)
+			f.offset.Add(int64(settings.CodeLifetime))
+		}
+		codes := 0
+		if err := f.a.db.View(func(tx *bolt.Tx) error {
+			codes = tx.Bucket([]byte("codes")).Stats().KeyN
+			return nil
+		}); err != nil || codes != 1 {
+			t.Fatal("handoff kept an expired code")
+		}
+
 		// A restart drops an approval that its browser has not collected.
+		paired := pairedCount(t, f.a)
 		p = f.unattendedSignIn(t)
 		f.approve(t, p, "approve", http.StatusOK)
 		f.a = reopenTest(t, f.a, filepath.Dir(f.a.db.Path()), f.a.settings)
 		f.finish(t, p, p.finishForm(), p.cookies, http.StatusForbidden)
-		if pairedCount(t, f.a) != 1 {
+		if pairedCount(t, f.a) != paired {
 			t.Fatal("completed a registration approved before a restart")
 		}
 	})
