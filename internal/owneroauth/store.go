@@ -28,7 +28,7 @@ var (
 )
 
 type Settings struct {
-	RemoteWrites       bool   // owner config permits terminal grants of mail.seen and mail.move
+	RemoteWrites       bool   // owner config permits terminal grants of mail.seen, mail.move and mail.archive
 	BasePath           string // validated serve prefix, empty at the host root
 	BehindHTTPSProxy   bool   // owner configured an HTTPS origin for the loopback listener
 	PairingWindow      time.Duration
@@ -142,14 +142,18 @@ func digest(s string) []byte {
 }
 
 const (
-	ScopeRead = "mail.read"
-	ScopeSeen = "mail.seen"
-	ScopeMove = "mail.move"
+	ScopeRead    = "mail.read"
+	ScopeSeen    = "mail.seen"
+	ScopeMove    = "mail.move"
+	ScopeArchive = "mail.archive"
 )
+
+// writeScopes each admit exactly the HTTP writers mapped to them.
+var writeScopes = []string{ScopeSeen, ScopeMove, ScopeArchive}
 
 func (a *Authority) supportedScopes() oauth2.Arguments {
 	if a.settings.RemoteWrites {
-		return oauth2.Arguments{ScopeRead, ScopeSeen, ScopeMove}
+		return append(oauth2.Arguments{ScopeRead}, writeScopes...)
 	}
 	return oauth2.Arguments{ScopeRead}
 }
@@ -327,7 +331,7 @@ func (a *Authority) DispatchWrite(scope, token string, send func()) bool {
 	defer a.mu.Unlock()
 
 	access, ok := a.Access(token)
-	if !ok || access.Client == "" || (scope != ScopeSeen && scope != ScopeMove) || !access.Scopes.Has(scope) {
+	if !ok || access.Client == "" || !slices.Contains(writeScopes, scope) || !access.Scopes.Has(scope) {
 		return false
 	}
 
@@ -346,7 +350,7 @@ func (a *Authority) Access(token string) (BearerAccess, bool) {
 
 		bearer = record.BearerAccess
 		bearer.Scopes = a.effectiveScopes(record.Scopes)
-		if len(bearer.Scopes) == 0 || (bearer.Client == "" && bearer.Scopes.HasOneOf(ScopeSeen, ScopeMove)) {
+		if len(bearer.Scopes) == 0 || (bearer.Client == "" && bearer.Scopes.HasOneOf(writeScopes...)) {
 			return errDenied
 		}
 		return nil

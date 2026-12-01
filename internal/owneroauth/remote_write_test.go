@@ -46,14 +46,14 @@ func TestRemoteWriteGrant(t *testing.T) {
 			t.Fatalf("expected invalid_scope (HTTP %d)", w.Code)
 		}
 	}
-	for _, disabled := range []string{ScopeSeen, ScopeMove} {
+	for _, disabled := range []string{ScopeSeen, ScopeMove, ScopeArchive} {
 		query.Set("scope", disabled)
 		requireInvalidScope(get("/authorize?" + query.Encode()))
 	}
 
 	settings.RemoteWrites = true
 	a = reopenTest(t, a, dir, settings)
-	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen, ScopeMove)
+	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen, ScopeMove, ScopeArchive)
 	checkMetadata(ResourceMetadataPath(""), ScopeRead)
 	owner, err := a.claim(startWindow(t, a).Fragment)
 	if err != nil {
@@ -65,7 +65,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 		query.Set("scope", invalid)
 		requireInvalidScope(get("/authorize?" + query.Encode()))
 	}
-	query.Set("scope", "mail.read mail.seen mail.move")
+	query.Set("scope", "mail.read mail.seen mail.move mail.archive")
 	req, err := a.authorize(query)
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +81,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	display := bytes.NewBufferString(details.Code + "\n")
 	err = Terminal(t.Context(), dir, "approve", display)
 	stop()
-	if err != nil || !strings.Contains(display.String(), "Requested scopes: mail.read mail.seen mail.move\n") {
+	if err != nil || !strings.Contains(display.String(), "Requested scopes: mail.read mail.seen mail.move mail.archive\n") {
 		t.Fatal("terminal approval did not show the requested scopes", err)
 	}
 
@@ -101,7 +101,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 			t.Fatalf("issued scopes = %q, stored = %v, want %s", pair.Scope, access.Scopes, want)
 		}
 
-		for _, scope := range []string{ScopeRead, ScopeSeen, ScopeMove} {
+		for _, scope := range []string{ScopeRead, ScopeSeen, ScopeMove, ScopeArchive} {
 			sent := false
 			admitted := a.DispatchWrite(scope, pair.Access, func() { sent = true })
 			if sent != (scope != ScopeRead && slices.Contains(strings.Fields(want), scope)) || admitted != sent {
@@ -109,13 +109,13 @@ func TestRemoteWriteGrant(t *testing.T) {
 			}
 		}
 	}
-	checkAccess("mail.read mail.seen mail.move")
+	checkAccess("mail.read mail.seen mail.move mail.archive")
 	form = refreshForm(id, pair.Refresh)
 	form.Set("resource", req.Resource+"/")
 	requireGrantDenial(t, PostToken(a, form))
 	form.Del("resource")
 	pair = IssuedPair(t, PostToken(a, form))
-	checkAccess("mail.read mail.seen mail.move")
+	checkAccess("mail.read mail.seen mail.move mail.archive")
 
 	form = refreshForm(id, pair.Refresh)
 	form.Set("scope", ScopeRead)
@@ -141,7 +141,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	// Even with writes enabled, exchanging a default grant cannot add one.
 	readCode, readReq := approvedGrant(t, a, "authorization_code", "refresh_token")
 	readForm := codeForm(readCode, readReq)
-	for _, write := range []string{ScopeSeen, ScopeMove} {
+	for _, write := range []string{ScopeSeen, ScopeMove, ScopeArchive} {
 		readForm.Set("scope", write)
 		requireInvalidScope(PostToken(a, readForm))
 	}
