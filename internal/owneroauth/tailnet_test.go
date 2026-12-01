@@ -41,12 +41,12 @@ const (
 )
 
 type tailnetFixture struct {
-	a              *Authority
-	cli, private   string
-	client         *http.Client
-	offset         *atomic.Int64
-	mu             sync.Mutex
-	localAddresses []string
+	a            *Authority
+	cli, private string
+	client       *http.Client
+	offset       *atomic.Int64
+	mu           sync.Mutex
+	local        string
 }
 
 func newTailnetFixture(t *testing.T, settings Settings) *tailnetFixture {
@@ -71,7 +71,7 @@ func newTailnetFixture(t *testing.T, settings Settings) *tailnetFixture {
 		conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
 		if err == nil {
 			f.mu.Lock()
-			f.localAddresses = append(f.localAddresses, conn.LocalAddr().String())
+			f.local = conn.LocalAddr().String()
 			f.mu.Unlock()
 		}
 		return conn, err
@@ -102,7 +102,7 @@ func (f *tailnetFixture) calls(t *testing.T) []string {
 func (f *tailnetFixture) lastLocalAddress() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.localAddresses[len(f.localAddresses)-1]
+	return f.local
 }
 
 // privateRequest reaches the dedicated listener over TLS.
@@ -358,8 +358,8 @@ func TestTailnetOwnerPairing(t *testing.T) {
 		p := f.signIn(t, "")
 
 		// GET only renders the review, whatever its query.
-		query := url.Values{"request": {p.req.requestID}, "code": {p.comparison}, "decision": {"approve"}}.Encode()
-		if status, _ := f.privateRequest(t, "GET", query, nil, "", nil); status != http.StatusOK {
+		form := url.Values{"request": {p.req.requestID}, "code": {p.comparison}, "decision": {"approve"}}
+		if status, _ := f.privateRequest(t, "GET", form.Encode(), nil, "", nil); status != http.StatusOK {
 			t.Fatalf("private review returned %d", status)
 		}
 		if w := publicRequest(f.a, "GET", "/owner/finish?"+p.finishForm().Encode(), nil, p.cookies, nil); w.Code != http.StatusNotFound {
@@ -367,7 +367,6 @@ func TestTailnetOwnerPairing(t *testing.T) {
 		}
 		f.finish(t, p, p.finishForm(), p.cookies, http.StatusForbidden)
 
-		form := url.Values{"request": {p.req.requestID}, "code": {p.comparison}, "decision": {"approve"}}
 		for _, origin := range []string{"", issuer, "https://other.test", f.private + "/"} {
 			if status, _ := f.privateRequest(t, "POST", "", form, origin, nil); status != http.StatusForbidden {
 				t.Fatalf("approved from Origin %q", origin)
