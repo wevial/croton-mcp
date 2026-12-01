@@ -56,8 +56,7 @@ const (
 )
 
 // unattended is a registration made without a terminal window while tailnet
-// approval is configured. It stays in memory until the owner approves it on
-// the private listener, and it never takes a terminal window slot.
+// approval is configured. It never takes a terminal window slot.
 type unattended struct {
 	registration
 	expires  time.Time
