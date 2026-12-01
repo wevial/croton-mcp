@@ -180,6 +180,18 @@ func TestFunnelServePreflight(t *testing.T) {
 	}
 }
 
+func TestFunnelServeStaleRoute(t *testing.T) {
+	f := newFunnelFixture(t, writeServerConfig(t, fixtureBridge(t)))
+	f.write(t, "config", f.owned)
+
+	err := runCLI(t.Context(), f.args, io.Discard, owneroauth.Defaults(), func(context.Context, tailscaleFunnel) error {
+		return errDeclined
+	})
+	if err != errDeclined {
+		t.Fatalf("expected restart to offer recovery for the previously published route, got %v", err)
+	}
+}
+
 func TestFunnelServeApproval(t *testing.T) {
 	config := writeServerConfig(t, fixtureBridge(t))
 	for _, tc := range []struct{ name, answer string }{
