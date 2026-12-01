@@ -207,10 +207,9 @@ func TestMailWritesSwitch(t *testing.T) {
 }
 
 func TestRemoteSeen(t *testing.T) {
-	authorize := authorizeSeenToken
 	t.Run("Wire", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
-		session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorize), "both.test", "2026-07-28")
+		session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeSeenToken), "both.test", "2026-07-28")
 		before := server.Snapshot()
 		stale := triageArgs([]uint32{101}, "")
 		stale["uidvalidity"] = 7002
@@ -256,7 +255,7 @@ func TestRemoteSeen(t *testing.T) {
 					return owneroauth.BearerAccess{}, false
 				}
 			}
-			return authorize(token)
+			return authorizeSeenToken(token)
 		}
 
 		pending, release := make(chan struct{}), make(chan struct{})
@@ -315,7 +314,7 @@ func TestRemoteSeen(t *testing.T) {
 				if searches.Load() >= 2 {
 					return owneroauth.BearerAccess{}, false
 				}
-				return authorize(token)
+				return authorizeSeenToken(token)
 			}
 
 			var audit bytes.Buffer
