@@ -272,16 +272,9 @@ func TestBasePath(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer listener.Close()
 
-		dir := httpStateDir(t)
 		for _, bad := range []string{"", "/", "/croton/", "/a/../b", "/a/.", "/croton?", "/croton?q=1", "/croton#", "/cr%6fton", "croton", "//host.test/path"} {
-			cmd := exec.CommandContext(t.Context(), executable, "serve", "--config", config, "--authorizer", "owner",
-				"--bind", listener.Addr().String(), "--state-dir", dir, "--base-path", bad)
+			cmd := exec.CommandContext(t.Context(), executable, "serve", "--base-path", bad)
 			cmd.Env = append(os.Environ(), runMainEnv+"=1")
 			output, err := cmd.CombinedOutput()
 			var exit *exec.ExitError
