@@ -25,7 +25,8 @@ type privateListener struct {
 }
 
 // Browsers send a lowercase Origin without the default port and with IP
-// literals in their shortest form, so store that spelling.
+// literals in their shortest form, so store that spelling and reject DNS
+// names a browser would rewrite.
 func parsePrivateOrigin(raw string) (string, error) {
 	invalid := errors.New("invalid tailnet HTTPS origin")
 	u, err := url.Parse(raw)
@@ -48,8 +49,17 @@ func parsePrivateOrigin(raw string) (string, error) {
 		if ip.Is6() {
 			host = "[" + host + "]"
 		}
-	} else if strings.ToLower(host) != host || ipv4Suffix.MatchString(host) {
-		return "", invalid
+	} else {
+		// Accept only names already in Origin spelling: lowercase ASCII
+		// (Punycode for IDNs), no trailing dot and no numeric final label.
+		if len(host) > 253 || ipv4Suffix.MatchString(host) {
+			return "", invalid
+		}
+		for label := range strings.SplitSeq(host, ".") {
+			if !nodeDNSLabel.MatchString(label) {
+				return "", invalid
+			}
+		}
 	}
 
 	if port != "" {
