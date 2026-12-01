@@ -29,7 +29,16 @@ func TestOwnerPages(t *testing.T) {
 		return w
 	}
 
-	checkPage := func(t *testing.T, w *httptest.ResponseRecorder, status int, scripted bool) string {
+	contains := func(t *testing.T, body string, parts ...string) {
+		t.Helper()
+		for _, part := range parts {
+			if !strings.Contains(body, part) {
+				t.Errorf("missing %q", part)
+			}
+		}
+	}
+
+	checkPage := func(t *testing.T, w *httptest.ResponseRecorder, status int, scripted bool, parts ...string) string {
 		t.Helper()
 
 		if w.Code != status || w.Header().Get("Content-Type") != "text/html; charset=utf-8" {
@@ -51,16 +60,8 @@ func TestOwnerPages(t *testing.T) {
 			t.Fatal("missing script with the response nonce")
 		}
 
+		contains(t, body, parts...)
 		return body
-	}
-
-	contains := func(t *testing.T, body string, parts ...string) {
-		t.Helper()
-		for _, part := range parts {
-			if !strings.Contains(body, part) {
-				t.Errorf("missing %q", part)
-			}
-		}
 	}
 
 	t.Run("Approve", func(t *testing.T) {
@@ -96,12 +97,11 @@ func TestOwnerPages(t *testing.T) {
 	t.Run("Layout", func(t *testing.T) {
 		a := openTest(t, privateDir(t), Defaults())
 		link := startWindow(t, a)
-		pair := checkPage(t, request(a, "GET", link.Path, nil), http.StatusOK, true)
-		contains(t, pair, `method="post"`, `name="handoff"`, "Pair this browser</button>", "location.hash.slice(1)", "history.replaceState(")
+		checkPage(t, request(a, "GET", link.Path, nil), http.StatusOK, true,
+			`method="post"`, `name="handoff"`, "Pair this browser</button>", "location.hash.slice(1)", "history.replaceState(")
 
 		w := request(a, "POST", link.Path, url.Values{"handoff": {link.Fragment}})
-		paired := checkPage(t, w, http.StatusOK, true)
-		contains(t, paired, `data-owner="`+a.window.owner+`"`, `localStorage.setItem("croton-owner", document.body.dataset.owner)`)
+		checkPage(t, w, http.StatusOK, true, `data-owner="`+a.window.owner+`"`, `localStorage.setItem("croton-owner", document.body.dataset.owner)`)
 
 		id := registerClient(t, a, registration{Redirects: []string{nativeRedirect}})
 		w = request(a, "GET", "/authorize?"+authorizationQuery(id, nativeRedirect).Encode(), nil)
@@ -120,8 +120,7 @@ func TestOwnerPages(t *testing.T) {
 		const detail = "private-client.test"
 		checkRefused := func(w *httptest.ResponseRecorder, sensitive ...string) {
 			t.Helper()
-			body := checkPage(t, w, http.StatusForbidden, false)
-			contains(t, body, "Sign-in was refused", "croton-mcp pair", "again")
+			body := checkPage(t, w, http.StatusForbidden, false, "Sign-in was refused", "croton-mcp pair", "again")
 			for _, value := range append(sensitive, detail) {
 				if strings.Contains(body, value) {
 					t.Fatal("refusal disclosed request details")
