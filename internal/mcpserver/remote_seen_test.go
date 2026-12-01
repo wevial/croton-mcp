@@ -121,17 +121,21 @@ var (
 )
 
 func TestMailWritesSwitch(t *testing.T) {
-	stdio := func(t *testing.T, writes bool) (*testkit.Server, *mcp.ClientSession) {
+	stdio := func(t *testing.T, writes bool) (*testkit.Server, *smtpPeer, *mcp.ClientSession) {
 		t.Helper()
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
+		peer := newSMTPPeer(t, "", "")
 		forward := NewForwardPreviews(adapter)
-		forward.Submission = newSMTPPeer(t, "", "").config
-		return server, connectTestClient(t, Options{Mail: adapter, Triage: adapter, Forward: forward, Writes: writes})
+		forward.Submission = peer.config
+		return server, peer, connectTestClient(t, Options{Mail: adapter, Triage: adapter, Forward: forward, Writes: writes})
 	}
 	stdioReads := append(slices.Clone(readTools), "prepare_forward")
 
 	t.Run("DefaultAndScopes", func(t *testing.T) {
-		server, session := stdio(t, true)
+		server, _, session := stdio(t, true)
+		if session.InitializeResult().ServerInfo.Description != "Scoped MCP access to Proton Mail through Proton Mail Bridge" {
+			t.Fatal("stdio writers described as read-only")
+		}
 		requireCatalog(t, session, slices.Concat(stdioReads, triageTools, []string{sendForwardTool})...)
 		before := server.Snapshot()
 		uids := []uint32{101}
@@ -165,8 +169,23 @@ func TestMailWritesSwitch(t *testing.T) {
 		}
 	})
 	t.Run("Off", func(t *testing.T) {
-		_, session := stdio(t, false)
+		server, peer, session := stdio(t, false)
 		requireCatalog(t, session, stdioReads...)
+		for _, name := range mailWriteTools {
+			args := triageArgs([]uint32{101}, "")
+			switch name {
+			case "move_mail":
+				args = triageArgs([]uint32{101}, "Archive")
+			case sendForwardTool:
+				args = map[string]any{"handle": "h", "preview": map[string]any{}}
+			}
+			if _, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args}); err == nil || !strings.Contains(err.Error(), "unknown tool") {
+				t.Fatalf("%s dispatched with writes off: %v", name, err)
+			}
+		}
+		if len(server.Commands()) != 0 || peer.connections.Load() != 0 {
+			t.Fatal("write call reached Bridge or SMTP")
+		}
 
 		remote, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
 		endpoint := seenEndpoint(t, adapter, false, nil, authorizeSeenToken)

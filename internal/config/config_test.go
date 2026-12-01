@@ -217,6 +217,8 @@ func TestMailWritesConfig(t *testing.T) {
 	for _, rejected := range []string{
 		`"mutations":{"enabled":true}`,
 		`"remoteWrites":{"enabled":true}`,
+		`"writes":{"enabled":false},"mutations":{"enabled":false}`,
+		`"writes":{"enabled":true},"remoteWrites":{"enabled":true}`,
 		`"writes":{"enabled":null}`,
 		`"writes":{"enabled":"false"}`,
 	} {
