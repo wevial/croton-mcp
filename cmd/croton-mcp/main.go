@@ -288,6 +288,16 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 	}
 
 	if funnel != nil {
+		if funnel.stale {
+			// Hold the bind without accepting requests from the existing route.
+			if err := funnel.recheck(ctx, funnel.published, true); err != nil {
+				return err
+			}
+			if err := funnel.clear(ctx); err != nil {
+				return err
+			}
+		}
+
 		return funnel.serve(ctx, listener, handler)
 	}
 	return runHTTP(ctx, listener, handler)

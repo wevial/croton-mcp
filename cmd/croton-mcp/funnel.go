@@ -49,6 +49,7 @@ type tailscaleFunnel struct {
 	node                  funnelNode
 	cli, target, basePath string
 	before, published     string // canonical ServeConfig, including other ports
+	stale                 bool
 }
 
 // Tailscale returns the same ServeConfig from both status commands. Services
@@ -413,13 +414,28 @@ func (f *tailscaleFunnel) preflight(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := sc.checkFree(); err != nil {
-		return err
+	f.node = node
+	occupied := sc.checkFree()
+	f.stale = occupied != nil
+	var existing string
+	if f.stale {
+		// Remove only our three keys in memory. Nothing else may use node
+		// port 443, and putting our route back must reproduce the original.
+		existing = sc.snapshot()
+		delete(sc.TCP, "443")
+		delete(sc.Web, node.host+":443")
+		delete(sc.AllowFunnel, node.host+":443")
+		if sc.checkFree() != nil {
+			return occupied
+		}
 	}
 
-	f.node = node
 	f.before = sc.snapshot()
 	f.published = sc.withRoute(node.host, f.target)
+	if f.stale && f.published != existing {
+		return occupied
+	}
+
 	return nil
 }
 
@@ -439,10 +455,18 @@ func readFunnelApproval(ctx context.Context, r io.Reader, w io.Writer, f tailsca
 		routes = append(routes, f.basePath+path)
 	}
 
+	action := "publish"
+	if f.stale {
+		if _, err := fmt.Fprintf(w, "An existing background Funnel route matches https://%s:443/ -> %s. Its creator is unknown.\n", f.node.host, f.target); err != nil {
+			return errDeclined
+		}
+		action = "clear the existing route and republish"
+	}
+
 	_, err := fmt.Fprintf(w, "Publish https://%s to the internet? All routes on port 443 will be public.\n"+
 		"Root proxy / -> %s\nCroton routes: %s\n"+
-		"Confirm you have exclusive operator control of port 443 until Croton stops. Type yes to publish: ",
-		f.node.host, f.target, strings.Join(routes, ", "))
+		"Confirm you have exclusive operator control of port 443 until Croton stops. Type yes to %s: ",
+		f.node.host, f.target, strings.Join(routes, ", "), action)
 	if err != nil {
 		return errDeclined
 	}
@@ -479,6 +503,10 @@ func approveFunnel(ctx context.Context, address netip.AddrPort, basePath string,
 	if err := confirm(ctx, approved); err != nil {
 		return nil, err
 	}
+	if approved.stale {
+		// Recovery rechecks the approved snapshot once the backend bind is reserved.
+		return &approved, nil
+	}
 
 	current := approved
 	if err := current.preflight(ctx); err != nil {
@@ -490,25 +518,44 @@ func approveFunnel(ctx context.Context, address netip.AddrPort, basePath string,
 	return &current, nil
 }
 
-func (f *tailscaleFunnel) remove() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-
-	node, err := f.currentNode(ctx, false)
-	if err != nil || node != f.node {
-		return errOwnership
+func (f *tailscaleFunnel) recheck(ctx context.Context, expected string, requireEligibility bool) error {
+	node, err := f.currentNode(ctx, requireEligibility)
+	if err != nil {
+		return err
 	}
+	if node != f.node {
+		return errChanged
+	}
+
 	sc, err := f.config(ctx)
-	if err != nil || sc.snapshot() != f.published {
-		return errOwnership
+	if err != nil {
+		return err
+	}
+	if sc.snapshot() != expected {
+		return errChanged
 	}
 
+	return nil
+}
+
+func (f *tailscaleFunnel) clear(ctx context.Context) error {
 	_, offErr := f.command(ctx, []byte{}, "funnel", funnelPortFlag, "off")
-	sc, err = f.config(ctx)
+	sc, err := f.config(ctx)
 	if offErr != nil || err != nil || sc.snapshot() != f.before {
 		return errors.New("warning: could not verify Funnel removal. Inspect port 443 manually")
 	}
 	return nil
+}
+
+func (f *tailscaleFunnel) remove() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	if err := f.recheck(ctx, f.published, false); err != nil {
+		return errOwnership
+	}
+
+	return f.clear(ctx)
 }
 
 var funnelProbeTransport http.RoundTripper = &http.Transport{DisableKeepAlives: true}
@@ -546,6 +593,12 @@ func (f *tailscaleFunnel) serve(ctx context.Context, listener net.Listener, hand
 	if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get("WWW-Authenticate") !=
 		`Bearer resource_metadata="https://`+f.node.host+owneroauth.ResourceMetadataPath(f.basePath)+`"` {
 		return errors.New("protected loopback backend did not return the expected bearer challenge")
+	}
+
+	if f.stale {
+		if err := f.recheck(active, f.before, true); err != nil {
+			return err
+		}
 	}
 
 	// A CLI error can arrive after tailscaled persisted the background route.

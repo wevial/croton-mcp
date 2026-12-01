@@ -5,14 +5,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -45,8 +48,14 @@ esac
 case "$*" in
   version) exec cat version ;;
   'status --json') exec cat node ;;
-  'serve status --json') exec cat config ;;
+  'serve status --json')
+    if [ -f drift-after-probe ] && [ -f probe-response ]; then cp drift-after-probe config; fi
+    exec cat config ;;
   'funnel status --json')
+    if [ -f hold-readback ]; then
+      touch reading-removal
+      while [ -f hold-readback ]; do sleep 0.01; done
+    fi
     if [ -f inconsistent ]; then exec cat inconsistent; fi
     if [ -f published ] && [ -f fail-readback ]; then
       rm fail-readback
@@ -67,7 +76,9 @@ case "$*" in
     ;;
   'funnel --https=443 off')
     if [ -f version-warning ]; then sleep 0.05; fi
-    if [ ! -f keep-route ]; then cp before config; fi ;;
+    if [ ! -f keep-route ]; then cp before config; fi
+    if [ -f hold-after-off ]; then mv hold-after-off hold-readback; fi
+    if [ -f fail-off ]; then exit 1; fi ;;
   *) exit 2 ;;
 esac
 `
@@ -115,12 +126,13 @@ func newFunnelFixture(t *testing.T, config string) funnelFixture {
 	const otherWeb = `"croton.tail.test:8443":{"Handlers":{
 		"/api":{"Proxy":"http://127.0.0.1:3000","AcceptAppCaps":["example.test/cap/read"]},
 		"/API":{"Text":"upper"},"/files":{"Path":"/srv/files"},"/old":{"Redirect":"/api"}}}`
-	const before = `{"TCP":{"8443":{"HTTPS":true}},"AllowFunnel":null,"Web":{` + otherWeb + `}}`
+	const service = `"Services":{"svc:example":{"TCP":{"443":{"HTTPS":true}}}},`
+	const before = `{` + service + `"TCP":{"8443":{"HTTPS":true}},"AllowFunnel":null,"Web":{` + otherWeb + `}}`
 	f.write(t, "config", before)
 	f.write(t, "before", before)
 	f.write(t, "target", f.target)
 	f.write(t, "base-path", "")
-	f.owned = fmt.Sprintf(`{"TCP":{"8443":{"HTTPS":true},"443":{"HTTPS":true}},
+	f.owned = fmt.Sprintf(`{`+service+`"TCP":{"8443":{"HTTPS":true},"443":{"HTTPS":true}},
 		"AllowFunnel":{"croton.tail.test:443":true},"Web":{"croton.tail.test:443":{"Handlers":{"/":{"Proxy":%q}}},%s}}`, f.target, otherWeb)
 	f.write(t, "owned", f.owned)
 	t.Setenv("PATH", f.dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -192,13 +204,63 @@ func TestFunnelServeStaleRoute(t *testing.T) {
 	}
 }
 
-func TestFunnelServeApproval(t *testing.T) {
+func TestFunnelServeRefuse(t *testing.T) {
 	config := writeServerConfig(t, fixtureBridge(t))
-	for _, tc := range []struct{ name, answer string }{
-		{"no", "no\n"}, {"EOF", ""}, {"partial", "yes"}, {"cancel", ""}, {"occupied after yes", "yes\n"}, {"new origin after yes", "yes\n"},
+	for _, tc := range []struct{ name, from, to string }{
+		{"foreign host", "croton.tail.test:443", "other.tail.test:443"},
+		{"foreign target", `"/":{"Proxy":"http://`, `"/":{"Proxy":"https://`},
+		{"extra mount", `"Handlers":{"/":`, `"Handlers":{"/extra":{"Text":"extra"},"/":`},
+		{"extra handler option", `"/":{"Proxy"`, `"/":{"AcceptAppCaps":[],"Proxy"`},
+		{"extra TCP option", `,"443":{"HTTPS":true}`, `,"443":{"HTTPS":true,"HTTP":false}`},
+		{"foreground 443", `"Web":`, `"Foreground":{"session.test":{"TCP":{"443":{"HTTPS":true}}}},"Web":`},
+		{"non-Funnel 443", `"croton.tail.test:443":true`, `"croton.tail.test:443":false`},
+		{"additional 443 host", `"AllowFunnel":{`, `"AllowFunnel":{"other.tail.test:443":true,`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFunnelFixture(t, config)
+			f.write(t, "config", strings.ReplaceAll(f.owned, tc.from, tc.to))
+
+			err := runCLI(t.Context(), f.args, io.Discard, owneroauth.Defaults(), func(context.Context, tailscaleFunnel) error {
+				t.Fatal("offered recovery for a different configuration")
+				return errDeclined
+			})
+			if err == nil || !slices.Equal(f.calls(t), preflightCalls) {
+				t.Fatalf("expected refusal at preflight, got %v, calls %q", err, f.calls(t))
+			}
+		})
+	}
+
+	t.Run("no terminal", func(t *testing.T) {
+		f := newFunnelFixture(t, config)
+		f.write(t, "config", f.owned)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+
+		cmd := exec.CommandContext(ctx, os.Args[0], f.args...)
+		cmd.Env = append(os.Environ(), runMainEnv+"=1")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		cmd.Stdin = strings.NewReader("yes\n")
+		output, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(output), "owner terminal") || !slices.Equal(f.calls(t), preflightCalls) {
+			t.Fatalf("expected refusal without a terminal, got %v, %q", err, output)
+		}
+	})
+}
+
+func TestFunnelServeApproval(t *testing.T) {
+	config := writeServerConfig(t, fixtureBridge(t))
+	for _, tc := range []struct {
+		name, answer string
+		stale        bool
+	}{
+		{"no", "no\n", true}, {"EOF", "", true}, {"partial", "yes", true}, {"cancel", "", true},
+		{"occupied after yes", "yes\n", false}, {"new origin after yes", "yes\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFunnelFixture(t, config)
+			if tc.stale {
+				f.write(t, "config", f.owned)
+			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			confirm := func(ctx context.Context, funnel tailscaleFunnel) error {
@@ -215,6 +277,10 @@ func TestFunnelServeApproval(t *testing.T) {
 				review, prompt, _ := strings.Cut(display.String(), "Type yes")
 				if prompt == "" {
 					t.Fatal("missing confirmation")
+				}
+				if tc.stale && (!strings.Contains(review, "https://croton.tail.test:443/ -> "+f.target) ||
+					!strings.Contains(prompt, "clear the existing route and republish")) {
+					t.Fatalf("missing route or recovery action in prompt: %s", &display)
 				}
 				for _, want := range []string{"https://croton.tail.test", f.target, "All routes on port 443", "exclusive operator control",
 					"/mcp,", "/.well-known/oauth-protected-resource/mcp,", "/.well-known/oauth-authorization-server,", "/register,",
@@ -269,6 +335,73 @@ func (r recordingFunnelTransport) RoundTrip(req *http.Request) (*http.Response, 
 	return resp, nil
 }
 
+func (f funnelFixture) recordProbe(t *testing.T) string {
+	path := filepath.Join(f.dir, "probe-response")
+	transport := funnelProbeTransport
+	funnelProbeTransport = recordingFunnelTransport{transport, path}
+	t.Cleanup(func() { funnelProbeTransport = transport })
+	return path
+}
+
+func TestFunnelServeRecover(t *testing.T) {
+	f := newFunnelFixture(t, writeServerConfig(t, fixtureBridge(t)))
+	f.write(t, "config", f.owned)
+	f.write(t, "hold-after-off", "")
+	f.write(t, "base-path", "/croton")
+	f.recordProbe(t)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	done := make(chan error, 1)
+	go func() {
+		defer close(done)
+		done <- runCLI(ctx, append(f.args, "--base-path", "/croton"), io.Discard, owneroauth.Defaults(), acceptFunnel)
+	}()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+
+	// The bind is reserved, but HTTP must wait for the second removal readback.
+	waitForMarker(t, filepath.Join(f.dir, "reading-removal"))
+	conn, err := net.DialTimeout("tcp", strings.TrimPrefix(f.target, "http://"), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	if _, err := io.WriteString(conn, "GET /croton/mcp HTTP/1.1\r\nHost: croton.tail.test\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	var first [1]byte
+	if _, err := conn.Read(first[:]); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("backend handled connection before removal readback: %v", err)
+	}
+	if err := os.Remove(filepath.Join(f.dir, "hold-readback")); err != nil {
+		t.Fatal(err)
+	}
+
+	waitForMarker(t, filepath.Join(f.dir, "readback"))
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	checkNodeAndConfig := preflightCalls[1:]
+	checkConfig := preflightCalls[2:]
+	off := []string{"funnel --https=443 off"}
+	publish := []string{"funnel --bg --https=443 " + f.target}
+	want := slices.Concat(preflightCalls, checkNodeAndConfig, off, checkConfig,
+		checkNodeAndConfig, publish, checkConfig, checkNodeAndConfig, off, checkConfig)
+	if calls := f.calls(t); !slices.Equal(calls, want) {
+		t.Fatalf("commands %q, want %q", calls, want)
+	}
+}
+
 func TestFunnelServeLifecycle(t *testing.T) {
 	config := writeServerConfig(t, fixtureBridge(t))
 	for _, tc := range []struct {
@@ -297,8 +430,7 @@ func TestFunnelServeLifecycle(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 
-			transport := funnelProbeTransport
-			funnelProbeTransport = recordingFunnelTransport{transport, filepath.Join(f.dir, "probe-response")}
+			f.recordProbe(t)
 
 			done := make(chan error, 1)
 			go func() {
@@ -308,7 +440,6 @@ func TestFunnelServeLifecycle(t *testing.T) {
 			defer func() {
 				cancel()
 				<-done
-				funnelProbeTransport = transport
 			}()
 
 			if tc.serves {
@@ -361,6 +492,73 @@ func TestFunnelServeLifecycle(t *testing.T) {
 			if err == nil {
 				conn.Close()
 				t.Fatal("backend still accepts connections after exit")
+			}
+		})
+	}
+}
+
+func TestFunnelServeRecheck(t *testing.T) {
+	config := writeServerConfig(t, fixtureBridge(t))
+	for _, tc := range []struct {
+		name, diagnostic string
+		off, probed      bool
+	}{
+		{"node ID", "changed", false, false},
+		{"DNS", "changed", false, false},
+		{"other port", "changed", false, false},
+		{"only Funnel status changed", "changed", false, false},
+		{"busy bind", "listener unavailable", false, false},
+		{"failed off", "removal", true, false},
+		{"lost other port", "removal", true, false},
+		{"drift after probe", "changed", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFunnelFixture(t, config)
+			f.write(t, "config", f.owned)
+			probe := f.recordProbe(t)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			err := runCLI(ctx, f.args, io.Discard, owneroauth.Defaults(), func(ctx context.Context, funnel tailscaleFunnel) error {
+				if err := acceptFunnel(ctx, funnel); err != nil {
+					return err
+				}
+
+				switch tc.name {
+				case "node ID":
+					f.write(t, "node", strings.Replace(funnelNodeJSON, "node.test", "other.test", 1))
+				case "DNS":
+					f.write(t, "node", strings.ReplaceAll(funnelNodeJSON, "croton.tail", "other.tail"))
+				case "other port":
+					f.write(t, "config", strings.ReplaceAll(f.owned, "8443", "9443"))
+				case "only Funnel status changed":
+					f.write(t, "inconsistent", "{}")
+				case "busy bind":
+					listener, err := net.Listen("tcp", strings.TrimPrefix(f.target, "http://"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { listener.Close() })
+				case "failed off":
+					f.write(t, "fail-off", "")
+				case "lost other port":
+					f.write(t, "before", "{}")
+				case "drift after probe":
+					f.write(t, "drift-after-probe", "{}")
+				}
+				return nil
+			})
+
+			if err == nil || !strings.Contains(err.Error(), tc.diagnostic) {
+				t.Fatalf("unexpected recovery result: %v", err)
+			}
+			calls := f.calls(t)
+			if slices.Contains(calls, "funnel --bg --https=443 "+f.target) ||
+				slices.Contains(calls, "funnel --https=443 off") != tc.off {
+				t.Fatalf("unexpected mutation in %q", calls)
+			}
+			if _, err := os.Stat(probe); tc.probed && err != nil || !tc.probed && !os.IsNotExist(err) {
+				t.Fatalf("expected probe=%t, stat returned %v", tc.probed, err)
 			}
 		})
 	}
