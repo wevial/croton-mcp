@@ -611,9 +611,11 @@ with whitespace before the colon. A routing field that is present may not be
 blank. When `From` supplies To it must hold one mailbox; when `Reply-To`
 does, `From` must still be a valid list but may name several authors. Every
 header line must start a field, with a printable ASCII name and a colon, or
-continue one, so no line is skipped. Folded fields are unfolded, comments
-and other CFWS count as whitespace, including inside angle brackets and
-before `@`, and group members count as mailboxes, so an empty group such as
+continue one, so no line is skipped. Folded fields are unfolded and
+comments count as whitespace. Whitespace may sit between tokens, including
+after `<`, before `>` and around `@`, but whitespace, a comment or a fold
+inside a local part or domain refuses the address rather than joining it.
+Group members count as mailboxes, so an empty group such as
 `undisclosed-recipients:;` names no one. Display names are ignored. Every mailbox must be a bare address that `send_mail` would
 accept. Addresses compare as in `send_mail`: domains without case, IPv6
 literals by value, and local parts exactly. Only the exact login is

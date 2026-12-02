@@ -180,16 +180,21 @@ func replyAllMailboxes(value string) ([]string, bool) {
 	return mailboxes, true
 }
 
-// stripAddressCFWS removes the CFWS that net/mail refuses in an address
-// list (RFC 5322 sections 3.2.2 and 3.4.1): every comment outside quoted
-// strings and domain literals, whitespace inside angle brackets and
-// whitespace before '@'. A comment elsewhere becomes one space. It fails on
-// an unterminated comment, quoted string or literal, or a control byte in a
-// comment.
+// stripAddressCFWS reads every comment outside quoted strings and domain
+// literals as one space, then drops CFWS only where net/mail refuses it at a
+// legal boundary: after '<', before '>' and around '@' (RFC 5322 sections
+// 3.2.2 and 3.4.1). CFWS inside an atom stays a space, so net/mail refuses
+// the split address. It fails on an unterminated comment, quoted string or
+// literal, or a control byte in a comment.
 func stripAddressCFWS(value string) (string, bool) {
 	var out []byte
 	depth := 0
-	angle := false
+	trim := false // after '<' or '@', until the next token
+	space := func() {
+		if !trim {
+			out = append(out, ' ')
+		}
+	}
 	var quote byte // '"' or ']' while inside a quoted string or literal
 	for i := 0; i < len(value); i++ {
 		c := value[i]
@@ -203,8 +208,8 @@ func stripAddressCFWS(value string) (string, bool) {
 			depth++
 		case depth > 0 && c == ')':
 			depth--
-			if depth == 0 && !angle {
-				out = append(out, ' ')
+			if depth == 0 {
+				space()
 			}
 		case depth > 0 && (c < ' ' && c != '\t' || c == 0x7f):
 			return "", false
@@ -219,21 +224,20 @@ func stripAddressCFWS(value string) (string, bool) {
 			}
 		case c == '(':
 			depth++
-		case angle && (c == ' ' || c == '\t'):
-		case c == '@':
-			out = append(bytes.TrimRight(out, " \t"), c)
+		case c == ' ' || c == '\t':
+			space()
+		case c == '@' || c == '>':
+			out = append(bytes.TrimRight(out, " "), c)
+			trim = c == '@'
 		default:
 			switch c {
 			case '"':
 				quote = '"'
 			case '[':
 				quote = ']'
-			case '<':
-				angle = true
-			case '>':
-				angle = false
 			}
 			out = append(out, c)
+			trim = c == '<'
 		}
 	}
 	return string(out), depth == 0 && quote == 0

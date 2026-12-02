@@ -377,7 +377,21 @@ func TestReplyAllMail(t *testing.T) {
 			f.setHeader(header)
 			requireToolError(t, callTool(t, session, replyAllMailTool, simple), errUnsupported)
 		}
-		f.requireHeaderPeek(t, len(headers)+len(blank)+len(lines))
+		// CFWS may sit only between tokens. A space, comment or fold that
+		// splits an atom of the address refuses it rather than joining it.
+		split := []string{
+			from + "Reply-To: <re plies@sender.test>\r\nTo: owner@bridge.test\r\n" + rest,
+			from + "Reply-To: <re(x)plies@sender.test>\r\nTo: owner@bridge.test\r\n" + rest,
+			from + "Reply-To: <re\r\n plies@sender.test>\r\nTo: owner@bridge.test\r\n" + rest,
+			from + "Reply-To: re plies@sender.test\r\nTo: owner@bridge.test\r\n" + rest,
+			from + "Reply-To: <replies@sen der.test>\r\nTo: owner@bridge.test\r\n" + rest,
+			from + "Reply-To: <replies@sender(x).test>\r\nTo: owner@bridge.test\r\n" + rest,
+		}
+		for _, header := range split {
+			f.setHeader(header)
+			requireToolError(t, callTool(t, session, replyAllMailTool, replies), errUnsupported)
+		}
+		f.requireHeaderPeek(t, len(headers)+len(blank)+len(lines)+len(split))
 		if p.connections.Load() != 0 {
 			t.Fatal("a refused envelope reached SMTP")
 		}
