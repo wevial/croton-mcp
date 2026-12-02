@@ -14,9 +14,9 @@ registration steps are in [INSTALL.md](INSTALL.md).
 - No resources, prompts, Roots, Sampling or MCP Logging.
 - Each inbound frame must be one strictly decoded JSON object of at most
   64 KiB before the SDK sees it.
-- Tool arguments are capped at 24 KiB except for `prepare_forward` and the
-  opt-in `send_forward`, which may use the space available in the 64 KiB
-  stdio request frame.
+- Tool arguments are capped at 24 KiB except for `prepare_forward` and
+  `send_forward`, which may use the space available in the 64 KiB stdio
+  request frame or HTTP request body.
   Every tool requires one strictly decoded arguments object with no unknown,
   null, duplicate or case-folded-alias fields and no trailing values.
   Schemas are closed (`additionalProperties: false`) and publish `maxLength`
@@ -82,9 +82,11 @@ request `scope=mail.read mail.seen` during pairing for the six reads plus
 `mark_read` and `mark_unread`, and `mail.move` for `move_mail`. Remote
 Archive and Trash are off unless the config explicitly sets
 `"writes": {"enabled": true}`; only then can a client also request
-`mail.archive` for `archive_mail` and `mail.trash` for `trash_mail`. A
-request for only write scopes grants just those tools.
-Unknown or disabled authorization scopes return `invalid_scope`.
+`mail.archive` for `archive_mail` and `mail.trash` for `trash_mail`. When the
+configuration also names `forward.smtpPort`, `mail.forward` grants
+`send_forward` (see [Remote `send_forward`](#remote-send_forward)). A request for
+only write scopes grants just those tools. Unknown or disabled authorization
+scopes return `invalid_scope`.
 
 Remote `move_mail` is narrower than on stdio. Its destination must be exactly
 INBOX or a `Folders/` folder that passes the `move_mail` rules under
@@ -115,9 +117,11 @@ under the same rules and refusals as remote `archive_mail`. It never deletes,
 expunges or empties anything. A `mail.move` or `mail.archive` grant never
 reaches it.
 
-The client owns tool approval, including **Always allow**. Each write call
-takes the exact mailbox, UIDVALIDITY and UIDs described under **Triage writes**.
-The server checks the bearer at tool dispatch and again after confirming each
+The client owns tool approval, including **Always allow**. Each triage write
+call takes the exact mailbox, UIDVALIDITY and UIDs described under **Triage
+writes**. `send_forward` takes the arguments under
+[Remote `send_forward`](#remote-send_forward) instead. For a triage write, the
+server checks the bearer at tool dispatch and again after confirming each
 UID is present (and, for a move, archive or trash, its destination),
 immediately before issuing its STORE or MOVE. Unpairing blocks new calls and
 any write still waiting for those checks. A write already being issued
@@ -130,12 +134,69 @@ in flight. An IMAP write already issued may have applied even if its
 reply was lost. Croton reports that UID as unknown and never replays it.
 
 The switch changes availability, not authorization: a bearer still needs the
-exact `mail.seen`, `mail.move`, `mail.archive` or `mail.trash` scope, and no
-existing grant gains it. Restarting the listener with
-`"writes": {"enabled": false}` removes all five HTTP writers, and restarting
-it with `writes.enabled` omitted removes `archive_mail` and `trash_mail`,
-including for previously issued tokens, which keep their other scopes. The
-same setting controls stdio writes.
+exact `mail.seen`, `mail.move`, `mail.archive`, `mail.trash` or `mail.forward`
+scope, and no existing grant gains it. Restarting the listener with
+`"writes": {"enabled": false}` removes every HTTP writer, and restarting it with
+`writes.enabled` omitted removes `archive_mail` and `trash_mail`, including for
+previously issued tokens, which keep their other scopes. Removing
+`forward.smtpPort` removes `send_forward` the same way. The same setting
+controls stdio writes.
+
+### Remote `send_forward`
+
+Remote `send_forward` forwards one message in a single call. It takes the
+`prepare_forward` arguments: the opaque `messageId`, one plain mailbox address
+in `to`, optional `text` and optional `text_only`. Croton reads and renders
+the forward exactly as `prepare_forward` does, with the same source checks,
+bounds, omission consent and From taken from the Bridge login. Within the same
+call, it fixes the envelope and MIME and submits them on the same
+authenticated Bridge session. Only the caller supplies the recipient. Croton
+never takes one from message content. A stale `messageId` returns `stale_id`
+and a file or attached message without `text_only: true` returns
+`unsupported`, both before any SMTP connection.
+
+The tool is annotated as a destructive, non-idempotent, open-world write.
+There is no preview handle, form or other follow-up question from Croton.
+The client's approval prompt is the only one. If the owner chooses
+**Always allow**, later forwards send without the owner seeing them. Croton
+does not deduplicate independently initiated calls, so two identical calls
+send two forwards.
+
+The bearer is checked at tool dispatch, again immediately before the quota
+reservation, again immediately before `MAIL FROM` and again immediately
+before the message's final dot. Unpairing before the reservation check
+returns `access_denied` and spends no slot. Unpairing completed before `MAIL FROM`
+or the final dot also returns `access_denied` when that check sees it. If
+Bridge refuses the envelope first, the call returns `not_submitted` instead.
+Either way Bridge never receives a complete message, but the slot stays
+spent. No check waits for the quota lock or an SMTP reply. The final dot
+write runs under the owner guard, so a Bridge that stops reading can delay
+`unpair` until that write completes or fails. A terminal approval that has
+not started writing to the owner store one second after the code is entered
+is refused and records nothing. Once it has started, it can still commit
+later. Only when the terminal reports a refusal, run `croton-mcp approve`
+again. If the terminal gets no reply, or the store cannot confirm the write,
+it reports the outcome as unknown because the approval may have been
+recorded. Run `croton-mcp clients`, and `croton-mcp unpair` any client you
+did not mean to approve.
+
+Each call spends one slot of the rolling daily quota that stdio
+`send_forward` uses for the same Bridge login and `forward.stateDir`. It
+reads only the effective daily limit and never reads, seeds, adds or forgets
+remembered recipients. For a login without stored policy, it uses the
+listener's `forward.dailyLimit` (default 10) and stores nothing but the
+reservation. A full quota returns
+`quota_reached` and missing or damaged quota state returns `unavailable`,
+both before SMTP. The whole call shares the request's IMAP command timeout.
+Waiting for the quota directory and database locks ends with `unavailable`
+at whichever comes first: five seconds, that deadline or cancellation of
+the call. That call reserves no slot. Once the slot is reserved, expiry or
+cancellation does not release it, even if Croton never connects to SMTP.
+A Bridge session that closes while the call waits for the quota returns
+`unavailable` before SMTP, and its slot stays spent.
+The result's `outcome` is `accepted`, `not_submitted` or `unknown`, as for
+stdio. Croton never resends after `unknown`. For setup, see
+[Forward from a remote connector](INSTALL.md#forward-from-a-remote-connector).
 
 If sign-in was refused and an approval is pending, wait for its code to expire
 before pairing again. To retry, run `croton-mcp pair` and open the new link.

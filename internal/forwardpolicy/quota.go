@@ -3,6 +3,7 @@ package forwardpolicy
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -41,7 +42,7 @@ func Initialize(dir string) error {
 		return ErrUnavailable
 	}
 
-	err := update(dir, true, func(tx *bolt.Tx) error {
+	err := update(context.Background(), dir, true, func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucket([]byte(bucket))
 		if err != nil {
 			return err
@@ -74,34 +75,51 @@ func Reserve(cfg bridge.ForwardConfig, login, recipient string, confirmed bool) 
 		return ErrUnavailable
 	}
 
-	return withPolicy(cfg, login, func(policy *Policy, policies *bolt.Bucket) error {
+	return withPolicy(context.Background(), cfg, login, false, func(policy *Policy, policies *bolt.Bucket) error {
 		if !confirmed && !policy.Remembers(recipient) {
 			return ErrUnavailable
 		}
-
-		b := policies.Tx().Bucket([]byte(bucket))
-		key := accountKey(login)
-		record := b.Get(key[:])
-
-		now := time.Now()
-		cutoff := now.Add(-24 * time.Hour).UnixNano()
-		times := make([]byte, 0, len(record)+8)
-		for len(record) != 0 {
-			stamp := int64(binary.BigEndian.Uint64(record))
-			if stamp <= 0 {
-				return ErrUnavailable
-			}
-			if stamp > cutoff {
-				times = append(times, record[:8]...)
-			}
-			record = record[8:]
-		}
-		if len(times)/8 >= policy.DailyLimit {
-			return ErrLimit
-		}
-
-		return b.Put(key[:], binary.BigEndian.AppendUint64(times, uint64(now.UnixNano())))
+		return reserveSlot(policy, policies, login)
 	})
+}
+
+// ReserveQuota spends one slot of the same rolling quota for a call the
+// client approved. It never reads, seeds or learns remembered recipients, and
+// a login without a stored policy uses the configured or default limit. Both
+// lock waits end when ctx ends, and a call that ends while waiting commits no
+// slot. A reserved slot stays spent if ctx ends later.
+func ReserveQuota(ctx context.Context, cfg bridge.ForwardConfig, login string) error {
+	return withPolicy(ctx, cfg, login, true, func(policy *Policy, policies *bolt.Bucket) error {
+		if ctx.Err() != nil {
+			return ErrUnavailable
+		}
+		return reserveSlot(policy, policies, login)
+	})
+}
+
+func reserveSlot(policy *Policy, policies *bolt.Bucket, login string) error {
+	b := policies.Tx().Bucket([]byte(bucket))
+	key := accountKey(login)
+	record := b.Get(key[:])
+
+	now := time.Now()
+	cutoff := now.Add(-24 * time.Hour).UnixNano()
+	times := make([]byte, 0, len(record)+8)
+	for len(record) != 0 {
+		stamp := int64(binary.BigEndian.Uint64(record))
+		if stamp <= 0 {
+			return ErrUnavailable
+		}
+		if stamp > cutoff {
+			times = append(times, record[:8]...)
+		}
+		record = record[8:]
+	}
+	if len(times)/8 >= policy.DailyLimit {
+		return ErrLimit
+	}
+
+	return b.Put(key[:], binary.BigEndian.AppendUint64(times, uint64(now.UnixNano())))
 }
 
 func accountKey(login string) [sha256.Size]byte {
@@ -154,17 +172,21 @@ func stateChecksum(b *bolt.Bucket) ([]byte, error) {
 	return hash.Sum(nil), err
 }
 
-func update(dir string, create bool, write func(*bolt.Tx) error) error {
+// update waits for another process's transaction for at most five seconds,
+// or until ctx ends.
+func update(ctx context.Context, dir string, create bool, write func(*bolt.Tx) error) error {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == "/" {
 		return ErrUnavailable
 	}
 	if err := checkDirectory(dir, true); err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 
 	// Keep other reservers out between closing the checked snapshot and
 	// acquiring bbolt's writable lock, including across processes.
-	lock, err := lockDirectory(dir)
+	lock, err := lockDirectory(ctx, dir)
 	if err != nil {
 		return err
 	}
@@ -174,11 +196,11 @@ func update(dir string, create bool, write func(*bolt.Tx) error) error {
 	flags := os.O_RDWR
 	if create {
 		flags |= os.O_CREATE | os.O_EXCL
-	} else if err := quotaTransaction(path, os.O_RDONLY, checkStructure); err != nil {
+	} else if err := quotaTransaction(ctx, path, os.O_RDONLY, checkStructure); err != nil {
 		return err
 	}
 
-	return quotaTransaction(path, flags, write)
+	return quotaTransaction(ctx, path, flags, write)
 }
 
 func checkStructure(tx *bolt.Tx) error {
@@ -191,7 +213,16 @@ func checkStructure(tx *bolt.Tx) error {
 	return err
 }
 
-func quotaTransaction(path string, flags int, run func(*bolt.Tx) error) (err error) {
+// openFile takes the database file lock while ctx lasts, because bbolt's own
+// wait ignores cancellation. bbolt then relocks that descriptor at once.
+// bbolt treats a zero timeout as unbounded, so an ended ctx refuses first.
+func quotaTransaction(ctx context.Context, path string, flags int, run func(*bolt.Tx) error) (err error) {
+	deadline, _ := ctx.Deadline()
+	wait := time.Until(deadline)
+	if ctx.Err() != nil || wait <= 0 {
+		return ErrUnavailable
+	}
+
 	var file *os.File
 	var db *bolt.DB
 	defer func() {
@@ -210,10 +241,10 @@ func quotaTransaction(path string, flags int, run func(*bolt.Tx) error) (err err
 
 	readOnly := flags == os.O_RDONLY
 	db, err = bolt.Open(path, 0600, &bolt.Options{
-		Timeout:  5 * time.Second,
+		Timeout:  wait,
 		ReadOnly: readOnly,
 		OpenFile: func(path string, _ int, _ os.FileMode) (*os.File, error) {
-			file, err = openFile(path, flags)
+			file, err = openFile(ctx, path, flags)
 			return file, err
 		},
 	})

@@ -137,3 +137,27 @@ func TestValidateConfigDoesNotReadTrustAnchorFiles(t *testing.T) {
 		t.Fatalf("trust-anchor path = %q, want %q", got, want)
 	}
 }
+
+func TestValidateConfigChecksSMTPOnlyWhereUsed(t *testing.T) {
+	t.Parallel()
+
+	config := bridge.Config{
+		IMAP: bridge.IMAPConfig{
+			CredentialCommand: credentialHelper(t, "valid"),
+			TLS:               bridge.TLSConfig{SPKISHA256: strings.Repeat("a", 64)},
+		},
+		Forward: bridge.ForwardConfig{SMTPPort: 1025},
+	}
+	validated, err := bridge.ValidateConfig(config)
+	if err != nil {
+		t.Fatal("preview-only stdio rejected unused SMTP settings", err)
+	}
+	if bridge.CodeOf(config.Forward.ValidateSMTP(validated.IMAP.Host)) != bridge.CodeInvalidConfig {
+		t.Fatal("SMTP use accepted settings without a state directory")
+	}
+
+	config.Forward.Enabled = true
+	if _, err := bridge.ValidateConfig(config); bridge.CodeOf(err) != bridge.CodeInvalidConfig {
+		t.Fatal("stdio submission accepted settings without a state directory", err)
+	}
+}

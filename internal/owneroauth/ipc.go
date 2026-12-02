@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -17,7 +18,10 @@ import (
 
 const socketName = "owner.sock"
 
-var errOffline = errors.New("owner socket unavailable")
+var (
+	errOffline         = errors.New("owner socket unavailable")
+	errApprovalUnknown = errors.New("approval outcome unknown; check croton-mcp clients")
+)
 
 // JSON can use six bytes per byte of the 2048-byte redirect and 256-byte
 // client name. The remaining space covers the loopback resource, IDs and framing.
@@ -38,6 +42,7 @@ type reply struct {
 	Review        *review       `json:",omitempty"`
 	Client        *pairedClient `json:",omitempty"`
 	UnknownClient bool          `json:",omitempty"`
+	Unknown       bool          `json:",omitempty"` // the store could not confirm whether an approval committed
 }
 
 // ListenOwner runs only while the caller holds the exclusive database lock.
@@ -117,8 +122,26 @@ func (a *Authority) handleOwner(conn *net.UnixConn) {
 			return
 		}
 	case command == "approve":
-		id, code, _ := strings.Cut(arg, " ")
-		out.OK = a.approve(id, code, false) == nil
+		fields := strings.Fields(arg)
+		if len(fields) != 3 {
+			break
+		}
+		cutoff, err := strconv.ParseInt(fields[2], 10, 64)
+		if err != nil {
+			break
+		}
+		// The terminal stops waiting a second after its cutoff, so an approval
+		// still waiting on a write submission at the cutoff commits nothing.
+		ctx, cancel := context.WithDeadline(context.Background(), time.UnixMilli(cutoff))
+		err = a.approve(ctx, fields[0], fields[1], false)
+		cancel()
+		out.OK = err == nil
+		out.Unknown = errors.Is(err, errState)
+
+		// A commit just before the cutoff still gets its reply out.
+		if conn.SetDeadline(time.Now().Add(time.Second)) != nil {
+			return
+		}
 	}
 	_ = encoder.Encode(out)
 }
@@ -204,6 +227,22 @@ func Terminal(ctx context.Context, dir, command string, tty io.ReadWriter) error
 		return errDenied
 	}
 
-	_, err = ownerRequest(ctx, dir, "approve "+r.RequestID+" "+r.Code)
-	return err
+	// The owner socket waits two seconds from after this point.
+	cutoff := time.Now().Add(time.Second).UnixMilli()
+	conn, err := sendOwnerRequest(ctx, dir, "approve "+r.RequestID+" "+r.Code+" "+strconv.FormatInt(cutoff, 10))
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	// Only a reply that arrives can report a refusal. A lost reply or a store
+	// failure may follow a commit.
+	var result reply
+	if json.NewDecoder(io.LimitReader(conn, maxOwnerReplyBytes)).Decode(&result) != nil || result.Unknown {
+		return errApprovalUnknown
+	}
+	if !result.OK {
+		return errDenied
+	}
+	return nil
 }

@@ -126,7 +126,7 @@ func (a *Authority) routePrivate(w http.ResponseWriter, r *http.Request) error {
 	}
 	switch form.Get("decision") {
 	case "approve":
-		if err := a.approve(form.Get("request"), form.Get("code"), true); err != nil {
+		if err := a.approve(r.Context(), form.Get("request"), form.Get("code"), true); err != nil {
 			return err
 		}
 		renderPage(w, http.StatusOK, privateApprovedPage, pageData{})

@@ -1,6 +1,7 @@
 package owneroauth
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
@@ -357,7 +358,10 @@ func (r *authorization) details(name string) review {
 	}
 }
 
-func (a *Authority) approve(id, comparison string, tailnet bool) error {
+// approve commits nothing once ctx ends, because a caller that stopped waiting
+// while a write submission or another store write held a lock reports the
+// approval as refused.
+func (a *Authority) approve(ctx context.Context, id, comparison string, tailnet bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.lane.Lock()
@@ -389,6 +393,10 @@ func (a *Authority) approve(id, comparison string, tailnet bool) error {
 	d.Expires = now.Add(a.settings.CodeLifetime)
 
 	err := a.db.Update(func(tx *bolt.Tx) error {
+		// Checked after the store's write lock, the last wait before commit.
+		if ctx.Err() != nil {
+			return errDenied
+		}
 		if err := prune(tx, now); err != nil {
 			return err
 		}
@@ -398,6 +406,9 @@ func (a *Authority) approve(id, comparison string, tailnet bool) error {
 
 		return put(tx, "deliveries", a.issuer, d)
 	})
+	if errors.Is(err, errDenied) {
+		return errDenied
+	}
 	if err != nil {
 		return errState
 	}

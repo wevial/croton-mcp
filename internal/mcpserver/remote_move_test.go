@@ -232,7 +232,7 @@ func TestRemoteMove(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			session := seenClient(t, timedEndpoint(t, adapter, true, nil, authorizeMoveToken, 3*time.Second), "move.test", "2026-07-28")
+			session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeMoveToken, 3*time.Second), "move.test", "2026-07-28")
 
 			uids := []uint32{101, 103, 105}
 			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "move_mail", Arguments: triageArgs(uids, "Folders/Existing")})

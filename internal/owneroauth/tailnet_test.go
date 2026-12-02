@@ -552,7 +552,7 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		if status, _ := f.privateRequest(t, "POST", "", wrong, f.private, nil); status != http.StatusForbidden {
 			t.Fatal("approved with a wrong code")
 		}
-		if f.a.approve(p.request, p.comparison, false) == nil {
+		if f.a.approve(t.Context(), p.request, p.comparison, false) == nil {
 			t.Fatal("terminal approved without a window")
 		}
 		f.finish(t, p, p.finishForm(), p.cookies, http.StatusForbidden)

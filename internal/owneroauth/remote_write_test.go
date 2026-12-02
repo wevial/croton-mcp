@@ -4,7 +4,9 @@ package owneroauth
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -47,15 +49,17 @@ func TestRemoteWriteGrant(t *testing.T) {
 			t.Fatalf("expected invalid_scope (HTTP %d)", w.Code)
 		}
 	}
-	for _, disabled := range []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash} {
+	for _, disabled := range []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward} {
 		query.Set("scope", disabled)
 		requireInvalidScope(get("/authorize?" + query.Encode()))
 	}
 
-	// Omitted writes.enabled permits Seen and Move, but Archive and Trash stay off.
+	// Omitted writes.enabled permits Seen, Move and, with SMTP, Forward, but
+	// Archive and Trash stay off.
 	settings.SetWrites(bridge.WritesConfig{})
+	settings.RemoteForward = true
 	a = reopenTest(t, a, dir, settings)
-	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen, ScopeMove)
+	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen, ScopeMove, ScopeForward)
 	startWindow(t, a)
 	query = authorizationQuery(registerClient(t, a, registration{Redirects: []string{nativeRedirect}}), nativeRedirect)
 	for _, off := range []string{"mail.read mail.archive", "mail.read mail.trash"} {
@@ -66,7 +70,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	on := true
 	settings.SetWrites(bridge.WritesConfig{Enabled: &on})
 	a = reopenTest(t, a, dir, settings)
-	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash)
+	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward)
 	checkMetadata(ResourceMetadataPath(""), ScopeRead)
 	owner, err := a.claim(startWindow(t, a).Fragment)
 	if err != nil {
@@ -78,7 +82,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 		query.Set("scope", invalid)
 		requireInvalidScope(get("/authorize?" + query.Encode()))
 	}
-	query.Set("scope", "mail.read mail.seen mail.move mail.archive mail.trash")
+	query.Set("scope", "mail.read mail.seen mail.move mail.archive mail.trash mail.forward")
 	req, err := a.authorize(query)
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +98,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	display := bytes.NewBufferString(details.Code + "\n")
 	err = Terminal(t.Context(), dir, "approve", display)
 	stop()
-	if err != nil || !strings.Contains(display.String(), "Requested scopes: mail.read mail.seen mail.move mail.archive mail.trash\n") {
+	if err != nil || !strings.Contains(display.String(), "Requested scopes: mail.read mail.seen mail.move mail.archive mail.trash mail.forward\n") {
 		t.Fatal("terminal approval did not show the requested scopes", err)
 	}
 
@@ -114,7 +118,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 			t.Fatalf("issued scopes = %q, stored = %v, want %s", pair.Scope, access.Scopes, want)
 		}
 
-		for _, scope := range []string{ScopeRead, ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash} {
+		for _, scope := range []string{ScopeRead, ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward} {
 			sent := false
 			admitted := a.DispatchWrite(scope, pair.Access, func() { sent = true })
 			if sent != (scope != ScopeRead && slices.Contains(strings.Fields(want), scope)) || admitted != sent {
@@ -122,19 +126,19 @@ func TestRemoteWriteGrant(t *testing.T) {
 			}
 		}
 	}
-	checkAccess("mail.read mail.seen mail.move mail.archive mail.trash")
+	checkAccess("mail.read mail.seen mail.move mail.archive mail.trash mail.forward")
 	form = refreshForm(id, pair.Refresh)
 	form.Set("resource", req.Resource+"/")
 	requireGrantDenial(t, PostToken(a, form))
 	form.Del("resource")
 	pair = IssuedPair(t, PostToken(a, form))
-	checkAccess("mail.read mail.seen mail.move mail.archive mail.trash")
+	checkAccess("mail.read mail.seen mail.move mail.archive mail.trash mail.forward")
 
 	// Restarting with writes.enabled omitted withdraws Archive and Trash from
 	// the grant.
 	settings.SetWrites(bridge.WritesConfig{})
 	a = reopenTest(t, a, dir, settings)
-	if access, ok := a.Access(pair.Access); !ok || strings.Join(access.Scopes, " ") != "mail.read mail.seen mail.move" ||
+	if access, ok := a.Access(pair.Access); !ok || strings.Join(access.Scopes, " ") != "mail.read mail.seen mail.move mail.forward" ||
 		a.DispatchWrite(ScopeArchive, pair.Access, func() { t.Fatal("archive dispatched without the explicit switch") }) ||
 		a.DispatchWrite(ScopeTrash, pair.Access, func() { t.Fatal("trash dispatched without the explicit switch") }) {
 		t.Fatal("omitted writes.enabled kept the Archive or Trash grant")
@@ -166,7 +170,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	// Even with writes enabled, exchanging a default grant cannot add one.
 	readCode, readReq := approvedGrant(t, a, "authorization_code", "refresh_token")
 	readForm := codeForm(readCode, readReq)
-	for _, write := range []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash} {
+	for _, write := range []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward} {
 		readForm.Set("scope", write)
 		requireInvalidScope(PostToken(a, readForm))
 	}
@@ -193,7 +197,15 @@ func TestRemoteWriteGrant(t *testing.T) {
 	}
 	checkReadOnlyRefresh()
 
-	t.Run("UnpairDuringDispatch", testUnpairDuringDispatch)
+	// Without Bridge SMTP settings, mail.forward stays unsupported.
+	settings.RemoteForward = false
+	a = reopenTest(t, a, dir, settings)
+	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash)
+
+	t.Run("UnpairDuringDispatch/"+ScopeSeen, testUnpairDuringDispatch)
+	t.Run("ApproveDuringDispatch/"+ScopeSeen, testApproveDuringDispatch)
+	t.Run("ApproveDuringStoreWrite", testApproveDuringStoreWrite)
+	t.Run("ApproveWithoutStore", testApproveWithoutStore)
 }
 
 func testUnpairDuringDispatch(t *testing.T) {
@@ -226,19 +238,154 @@ func testUnpairDuringDispatch(t *testing.T) {
 		go func() { unpaired <- Admin(t.Context(), dir, "unpair", client, io.Discard) }()
 		select {
 		case err := <-unpaired:
-			t.Fatal("unpair did not wait for Seen submission", err)
+			t.Fatal("unpair did not wait for the write submission", err)
 		case <-time.After(2500 * time.Millisecond):
 		}
 	})
 	if !admitted {
-		t.Fatal("valid Seen dispatch refused")
+		t.Fatal("valid write dispatch refused")
 	}
 
 	if err := <-unpaired; err != nil {
-		t.Fatal("unpair did not succeed after Seen submission", err)
+		t.Fatal("unpair did not succeed after the write submission", err)
 	}
 
+	// Listing and calling both start from Access.
+	if _, ok := a.Access(token); ok {
+		t.Fatal("revoked bearer still authorized")
+	}
 	if a.DispatchWrite(ScopeSeen, token, func() { t.Fatal("revoked bearer reached submission") }) {
 		t.Fatal("dispatch admitted after unpair")
 	}
+}
+
+func testApproveDuringDispatch(t *testing.T) {
+	settings := Defaults()
+	settings.RemoteWrites = true
+	dir := privateDir(t)
+	a := openTest(t, dir, settings)
+	const token = "seen.test"
+	err := a.db.Update(func(tx *bolt.Tx) error {
+		return put(tx, "access", token, access{
+			BearerAccess: BearerAccess{Client: secret(), Scopes: []string{ScopeSeen}},
+			Resource:     issuer + "/mcp", Expires: time.Now().Add(time.Hour),
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	details := reviewedRequest(t, a)
+
+	stop, err := a.ListenOwner(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+
+	// The code arrives without its newline once the terminal has inspected
+	// the request, so the approval is sent only while the submission runs.
+	typed, typing := io.Pipe()
+	approved := make(chan error, 1)
+	go func() {
+		approved <- Terminal(t.Context(), dir, "approve", struct {
+			io.Reader
+			io.Writer
+		}{typed, io.Discard})
+	}()
+	if _, err := io.WriteString(typing, details.Code); err != nil {
+		t.Fatal(err)
+	}
+
+	admitted := a.DispatchWrite(ScopeSeen, token, func() {
+		if _, err := io.WriteString(typing, "\n"); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-approved:
+			if err == nil {
+				t.Fatal("terminal approval completed during the write submission")
+			}
+			if !errors.Is(err, errApprovalUnknown) {
+				t.Fatalf("terminal reported a lost approval reply as %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("terminal kept waiting on the write submission")
+		}
+	})
+	if !admitted {
+		t.Fatal("valid write dispatch refused")
+	}
+
+	// The listener is serial, so this inspection follows the late approval.
+	if _, err := ownerRequest(t.Context(), dir, "inspect"); err != nil {
+		t.Fatal("approval committed after the terminal reported it refused")
+	}
+}
+
+func testApproveDuringStoreWrite(t *testing.T) {
+	a := openTest(t, privateDir(t), Defaults())
+	details := reviewedRequest(t, a)
+
+	// A store write holds bbolt's lock past the approval's cutoff.
+	held := make(chan struct{})
+	release := make(chan struct{})
+	go func() {
+		_ = a.db.Update(func(*bolt.Tx) error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	time.AfterFunc(300*time.Millisecond, func() { close(release) })
+
+	if err := a.approve(ctx, details.RequestID, details.Code, false); !errors.Is(err, errDenied) {
+		t.Fatalf("approval waiting on the store past its cutoff returned %v", err)
+	}
+	if _, err := a.inspect(); err != nil {
+		t.Fatal("approval committed after its cutoff")
+	}
+}
+
+func testApproveWithoutStore(t *testing.T) {
+	dir := privateDir(t)
+	a := openTest(t, dir, Defaults())
+	details := reviewedRequest(t, a)
+	stop, err := a.ListenOwner(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+
+	// A store that cannot confirm the write leaves the outcome unknown.
+	if err := a.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	err = Terminal(t.Context(), dir, "approve", struct {
+		io.Reader
+		io.Writer
+	}{strings.NewReader(details.Code + "\n"), io.Discard})
+	if !errors.Is(err, errApprovalUnknown) {
+		t.Fatalf("terminal reported an unconfirmed approval as %v", err)
+	}
+}
+
+func reviewedRequest(t *testing.T, a *Authority) review {
+	t.Helper()
+	owner, err := a.claim(startWindow(t, a).Fragment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := a.authorize(authorizationQuery(registerClient(t, a, registration{Redirects: []string{nativeRedirect}}), nativeRedirect))
+	if err != nil {
+		t.Fatal(err)
+	}
+	details, err := a.signin(owner, req.browser, req.requestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return details
 }

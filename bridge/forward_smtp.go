@@ -19,7 +19,7 @@ const forwardNotSubmitted = "not_submitted"
 // SubmitForward spends the reservation while holding the preview's Bridge
 // session, then submits the stored envelope and MIME in one SMTP transaction.
 func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, login, to, message string, closed <-chan struct{}, reserve func() error) (string, error) {
-	if !cfg.Enabled || closed == nil || reserve == nil || !ValidForwardMailbox(login) || !ValidForwardMailbox(to) ||
+	if closed == nil || reserve == nil || !ValidForwardMailbox(login) || !ValidForwardMailbox(to) ||
 		len(message) > MaxForwardMIMEBytes || !strings.HasSuffix(message, "\r\n") {
 		return "", errorCode(CodeInvalidRequest)
 	}
@@ -68,8 +68,20 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 		return "", errorCode(CodeOperationCanceled)
 	default:
 	}
+	// A remote bearer is rechecked through its guard, but the reservation and
+	// its lock wait run outside it, so quota contention never holds the owner's
+	// authority. A revocation after this check is caught at the final dot.
+	if !dispatchWrite(ctx, func() {}) {
+		return "", errorCode(CodeAccessDenied)
+	}
 	if err := reserve(); err != nil {
 		return "", err
+	}
+	// The source session can close while the reservation waits for its lock.
+	select {
+	case <-closed:
+		return "", errorCode(CodeAuthentication)
+	default:
 	}
 
 	dial := net.Dialer{Timeout: time.Duration(imap.ConnectTimeoutMs) * time.Millisecond}
@@ -89,17 +101,30 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 	if !smtp.authenticate(ctx, policy, cfg.SMTPTLSMode, creds) {
 		return forwardNotSubmitted, nil
 	}
+	// A remote call starts the envelope only while its bearer is authorized and
+	// submits the final dot through its guard. Neither check waits for a reply,
+	// but a Bridge that stops reading holds the guard until the dot write
+	// completes or fails. Without the dot, Bridge discards the message when the
+	// connection closes.
+	if !dispatchWrite(ctx, func() {}) {
+		return "", errorCode(CodeAccessDenied)
+	}
 	if smtp.command("MAIL FROM:<"+login+">", 250) == nil ||
 		smtp.command("RCPT TO:<"+to+">", 250, 251, 252) == nil ||
 		smtp.command("DATA", 354) == nil {
 		return forwardNotSubmitted, nil
 	}
 
-	data := textproto.NewWriter(bufio.NewWriter(smtp.conn)).DotWriter()
-	if _, err := io.WriteString(data, message); err != nil {
+	buffered := bufio.NewWriter(smtp.conn)
+	data := textproto.NewWriter(buffered).DotWriter()
+	if _, err := io.WriteString(data, message); err != nil || buffered.Flush() != nil {
 		return OutcomeUnknown, nil
 	}
-	if err := data.Close(); err != nil || smtp.reply(250) == nil {
+	var dotErr error
+	if !dispatchWrite(ctx, func() { dotErr = data.Close() }) {
+		return "", errorCode(CodeAccessDenied)
+	}
+	if dotErr != nil || smtp.reply(250) == nil {
 		return OutcomeUnknown, nil
 	}
 
