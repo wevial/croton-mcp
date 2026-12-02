@@ -146,6 +146,8 @@ func (a *Authority) routePrivate(w http.ResponseWriter, r *http.Request) error {
 func (a *Authority) tailnetReviews() []review {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.lane.Lock()
+	defer a.lane.Unlock()
 
 	var reviews []review
 	if a.openWindow() && a.window.review != nil && slices.Equal(a.window.review.Scopes, oauth2.Arguments{ScopeRead}) {
@@ -166,6 +168,8 @@ func (a *Authority) tailnetReviews() []review {
 func (a *Authority) deny(id string) (bool, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.lane.Lock()
+	defer a.lane.Unlock()
 
 	if a.openWindow() && a.window.review != nil && matches(a.window.review.requestID, id) {
 		a.window = window{}

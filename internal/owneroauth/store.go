@@ -61,6 +61,7 @@ type Authority struct {
 	settings       Settings
 	db             *bolt.DB
 	window         window
+	lane           sync.Mutex             // guards unattended; taken after mu, never mu after it
 	unattended     map[string]*unattended // tailnet lane, keyed by client ID
 	lookups        chan struct{}          // serializes tailnet peer checks
 }

@@ -119,7 +119,7 @@ func (a *Authority) start() (string, error) {
 	return a.issuer + "/owner/pair#" + a.window.handoff, nil
 }
 
-// Caller holds mu. Expired entries free their slots without displacing live ones.
+// Caller holds lane. Expired entries free their slots without displacing live ones.
 func (a *Authority) pruneUnattended() {
 	now := a.settings.Now()
 	for id, u := range a.unattended {
@@ -172,6 +172,8 @@ func validRedirect(raw string) bool {
 func (a *Authority) register(c registration) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.lane.Lock()
+	defer a.lane.Unlock()
 
 	terminal := a.openWindow()
 	a.pruneUnattended()
@@ -234,6 +236,8 @@ func (client registration) matchesRedirect(raw string) bool {
 func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.lane.Lock()
+	defer a.lane.Unlock()
 
 	a.openWindow()
 	a.pruneUnattended()
@@ -307,8 +311,8 @@ func (a *Authority) signin(owner, browser, id string) (review, error) {
 // signinUnattended shows the comparison code only to the browser that started
 // the request, and returns the proof its finish form carries.
 func (a *Authority) signinUnattended(browser, id string) (review, string, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	a.lane.Lock()
+	defer a.lane.Unlock()
 
 	u := a.unattendedRequest(id)
 	if u == nil || !matches(u.request.browser, browser) {
@@ -317,7 +321,7 @@ func (a *Authority) signinUnattended(browser, id string) (review, string, error)
 	return u.request.details(u.Name), u.request.owner, nil
 }
 
-// Caller holds mu.
+// Caller holds lane.
 func (a *Authority) unattendedRequest(id string) *unattended {
 	a.pruneUnattended()
 	for _, u := range a.unattended {
@@ -356,6 +360,8 @@ func (r *authorization) details(name string) review {
 func (a *Authority) approve(id, comparison string, tailnet bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.lane.Lock()
+	defer a.lane.Unlock()
 
 	now := a.settings.Now()
 	if !a.openWindow() || a.window.review == nil || !matches(a.window.review.requestID, id) {
@@ -413,11 +419,11 @@ func (a *Authority) finish(owner, browser string) (string, error) {
 		return "", errDenied
 	}
 
-	// The terminal handoff takes no authority lock, so a mail write in flight
+	// Neither handoff takes the authority lock, so a mail write in flight
 	// cannot hold it past its deadline.
-	d, code, err := a.finishTerminal(owner, browser)
+	d, code, err := a.finishUnattended(owner, browser)
 	if errors.Is(err, errDenied) {
-		d, code, err = a.finishUnattended(owner, browser)
+		d, code, err = a.finishTerminal(owner, browser)
 	}
 	if errors.Is(err, errDenied) {
 		return "", errDenied
@@ -468,8 +474,8 @@ func (a *Authority) finishTerminal(owner, browser string) (delivery, string, err
 }
 
 func (a *Authority) finishUnattended(owner, browser string) (delivery, string, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	a.lane.Lock()
+	defer a.lane.Unlock()
 
 	a.pruneUnattended()
 	var u *unattended
