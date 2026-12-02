@@ -85,10 +85,12 @@ type forwardFixture struct {
 	// Each UID MOVE is answered by moveReply as appendReply answers an
 	// APPEND. afterAppend runs, under mu, once each literal is complete.
 	// gone answers every UID SEARCH with no UID, and trashCopy a Message-ID
-	// search with UID 1.
-	move, gone, trashCopy bool
-	moveReply             string
-	afterAppend           func()
+	// search with UID 1. emptyTrash examines Papierkorb with no message and,
+	// as Bridge's Gluon does, fails a UID search there. afterTrashSearch
+	// runs, under mu, once each Message-ID search is answered.
+	move, gone, trashCopy, emptyTrash bool
+	moveReply                         string
+	afterAppend, afterTrashSearch     func()
 }
 
 type sessionCommand struct {
@@ -341,11 +343,22 @@ func (f *forwardFixture) reply(command string) string {
 		return ""
 	case command == `LIST "" "*"`:
 		return f.listing
+	case command == `EXAMINE "Papierkorb"` && f.emptyTrash:
+		return fmt.Sprintf("* 0 EXISTS\r\n* OK [UIDVALIDITY %d] generation\r\n* OK [UIDNEXT 1] next\r\n", f.generation)
 	case strings.HasPrefix(command, "EXAMINE "), strings.HasPrefix(command, "SELECT "):
 		return fmt.Sprintf("* 1 EXISTS\r\n* OK [UIDVALIDITY %d] generation\r\n* OK [UIDNEXT 2] next\r\n", f.generation)
-	case strings.HasPrefix(command, "UID SEARCH ") && strings.Contains(command, ` HEADER "Message-ID" `) && f.trashCopy:
-		return "* SEARCH 1\r\n"
-	case strings.HasPrefix(command, "UID SEARCH ") && (f.gone || strings.Contains(command, ` HEADER "Message-ID" `)):
+	case strings.HasPrefix(command, "UID SEARCH ") && strings.Contains(command, ` HEADER "Message-ID" `):
+		if f.emptyTrash {
+			return "BAD"
+		}
+		if f.afterTrashSearch != nil {
+			defer f.afterTrashSearch()
+		}
+		if f.trashCopy {
+			return "* SEARCH 1\r\n"
+		}
+		return "* SEARCH\r\n"
+	case strings.HasPrefix(command, "UID SEARCH ") && f.gone:
 		return "* SEARCH\r\n"
 	case strings.HasPrefix(command, "UID SEARCH "):
 		return "* SEARCH 1\r\n"

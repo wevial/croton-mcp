@@ -36,16 +36,22 @@ func (f *forwardFixture) editReads() []string {
 }
 
 // trashCheck returns the commands that look in Trash for the served draft's
-// Message-ID and select Drafts again.
+// Message-ID, unless Trash is empty, then select Drafts again and confirm the
+// draft's UID.
 func (f *forwardFixture) trashCheck() []string {
 	f.mu.Lock()
 	msg, err := mail.ReadMessage(strings.NewReader(f.header))
+	empty := f.emptyTrash
 	f.mu.Unlock()
 	id := ""
 	if err == nil {
 		id = strings.TrimSpace(msg.Header.Get("Message-ID"))
 	}
-	return []string{`EXAMINE "Papierkorb"`, `UID SEARCH UID 1:4294967295 HEADER "Message-ID" "` + id + `"`, `SELECT "Entw&APw-rfe"`}
+	reselect := []string{`SELECT "Entw&APw-rfe"`, "UID SEARCH UID 1"}
+	if empty {
+		return append([]string{`EXAMINE "Papierkorb"`}, reselect...)
+	}
+	return append([]string{`EXAMINE "Papierkorb"`, `UID SEARCH UID 1 HEADER "Message-ID" "` + id + `"`}, reselect...)
 }
 
 // editRechecks returns the commands that follow the tagged OK when no MOVE
@@ -296,6 +302,14 @@ func TestEditDraft(t *testing.T) {
 		if audit.String() != strings.Repeat(event, 2) {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}
+
+		// An empty Trash is not searched, since Bridge's Gluon fails a UID
+		// search there, and the edit proceeds.
+		f.mu.Lock()
+		f.emptyTrash = true
+		f.mu.Unlock()
+		requireEdit(t, callTool(t, session, editDraftTool, addressed), "accepted", bridge.OutcomeApplied, "")
+		f.requireEditWire(t, 1, f.editMoved()...)
 	})
 
 	t.Run("Refuse", func(t *testing.T) {
@@ -449,6 +463,18 @@ func TestEditDraft(t *testing.T) {
 		}
 		set(false)
 
+		// A draft removed while Trash is searched is never replaced.
+		f.mu.Lock()
+		f.afterTrashSearch = func() { f.gone = true }
+		f.mu.Unlock()
+		requireToolError(t, callTool(t, session, editDraftTool, args), errStaleID)
+		if lines := f.requireNoEditWrite(t); !slices.Equal(lines, f.editReads()) {
+			t.Fatalf("a draft removed during the Trash search reached %q", lines)
+		}
+		f.mu.Lock()
+		f.gone, f.afterTrashSearch = false, nil
+		f.mu.Unlock()
+
 		// Without native MOVE, nothing reaches Bridge.
 		bare, bareID := editDraftFixture(t, false)
 		requireToolError(t, callTool(t, seenClient(t, timedEndpoint(t, bare.store.adapter, true, nil, nil, authorizeDraftEditToken, 10*time.Second), "draftedit.test", "2026-07-28"),
@@ -552,8 +578,8 @@ func TestEditDraft(t *testing.T) {
 		requireEdit(t, callTool(t, session, editDraftTool, args), "accepted", bridge.OutcomeRefused, errUnsupported)
 		f.requireEditWire(t, 1, f.editRechecks()...)
 		set(func() { f.listing, f.afterAppend = editDraftListing, func() { f.gone = true } })
-		requireEdit(t, callTool(t, session, editDraftTool, args), "accepted", bridge.OutcomeRefused, errNotFound)
-		f.requireEditWire(t, 1, f.editRechecks()[:4]...)
+		requireEdit(t, callTool(t, session, editDraftTool, args), "accepted", bridge.OutcomeRefused, errStaleID)
+		f.requireEditWire(t, 1, f.trashCheck()...)
 		set(func() { f.gone, f.afterAppend = false, func() { f.trashCopy = true } })
 		requireEdit(t, callTool(t, session, editDraftTool, args), "accepted", bridge.OutcomeRefused, errUnsupported)
 		f.requireEditWire(t, 1, f.trashCheck()[:2]...)

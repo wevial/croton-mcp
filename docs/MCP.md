@@ -841,11 +841,17 @@ Gluon, Bridge's IMAP layer, drops a message's existing Trash membership
 before it moves that message to Trash, and Bridge can then delete the
 message permanently. So the original must hold exactly one well-formed
 `Message-ID`; otherwise the call returns `unsupported`. Croton then
-examines Trash and searches it for that `Message-ID`. Any match, even
-another message with the same `Message-ID`, returns `unsupported`; it then
-selects Drafts again, and a changed UIDVALIDITY returns `stale_id`. This
-check sees only the memberships Bridge's local IMAP view shows. Each of
-these refusals writes nothing.
+examines Trash and, unless it is empty, searches it for that `Message-ID`.
+Any match, even another message with the same `Message-ID`, returns
+`unsupported`. It then selects Drafts again; a changed UIDVALIDITY or a
+missing UID returns `stale_id`. Each of these refusals writes nothing.
+
+This check sees only the memberships Bridge's local IMAP view shows when it
+runs. If another mail client copies the original to Trash after Croton's
+last check and before its `MOVE`, Bridge can still delete the original
+permanently. It has not been shown on a supported Bridge that the `MOVE`
+keeps the original in Trash, so do not edit a draft that another client may
+be moving at the same time.
 
 Croton then issues one `APPEND` of the replacement to Drafts, with only the
 `\Draft` flag, exactly as `create_draft` does. Only after Bridge's tagged
@@ -875,9 +881,9 @@ The result reports the two writes separately:
   replacement is `accepted`. After `accepted`, the code says why: a bearer
   denial (`access_denied`), a session that closed (`unavailable`) or a
   recheck that failed, for example `unavailable` or `timed_out`.
-- `refused`: no `MOVE` was sent because the original is gone (`not_found`),
-  Drafts changed generation (`stale_id`), or a copy is now in Trash, a role
-  changed or `MOVE` is no longer advertised (`unsupported`). The original
+- `refused`: no `MOVE` was sent because the original is gone (`stale_id` or
+  `not_found`), Drafts changed generation (`stale_id`), or a copy is now in
+  Trash, a role changed or `MOVE` is no longer advertised (`unsupported`). The original
   stays where it was.
 - `unknown`: the `MOVE` was sent but Bridge refused it (`unavailable`) or
   its reply was lost or late. Bridge can label the original Trash and still

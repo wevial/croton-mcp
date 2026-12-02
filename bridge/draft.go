@@ -3,7 +3,6 @@ package bridge
 import (
 	"bytes"
 	"context"
-	"math"
 	"net/mail"
 	"strings"
 )
@@ -415,30 +414,40 @@ func (adapter *Adapter) selectEditedDraft(ctx context.Context, session bridgeSes
 
 // checkTrashCopy refuses with CodeUnsupported when the Trash mailbox shows a
 // message whose Message-ID contains the original's, then selects Drafts again
-// and confirms its generation. Gluon removes a message's existing Trash
-// membership before it moves the message to Trash, and Bridge can then delete
-// the message permanently, so the original must not already be in Trash.
-// Another message with the same Message-ID refuses too.
+// and confirms its generation and the original's UID. Gluon removes a
+// message's existing Trash membership before it moves the message to Trash,
+// and Bridge can then delete the message permanently, so the original must
+// not already be in Trash. Another message with the same Message-ID refuses
+// too. An empty Trash is not searched: Bridge's Gluon fails a UID search
+// there.
 func checkTrashCopy(ctx context.Context, session bridgeSession, id messageIDPayload, drafts, trash, messageID string) error {
-	if _, err := session.Examine(ctx, trash); err != nil {
-		return err
-	}
-	// Any match, or more matches than the limit, refuses.
-	uids, err := session.UIDSearchWindow(ctx, SearchQuery{messageID: messageID}, uidWindow{Start: 1, End: math.MaxUint32}, 16)
+	snapshot, err := session.Examine(ctx, trash)
 	if err != nil {
 		return err
 	}
-	if len(uids) != 0 {
-		return errorCode(CodeUnsupported)
+	if snapshot.Messages > 0 {
+		if snapshot.UIDNext < 2 {
+			return errorCode(CodeIMAPProtocol)
+		}
+		// Every UID in Trash is below UIDNEXT. Any match, or more matches
+		// than the limit, refuses.
+		window := uidWindow{Start: 1, End: snapshot.UIDNext - 1}
+		uids, err := session.UIDSearchWindow(ctx, SearchQuery{messageID: messageID}, window, min(16, window.width()))
+		if err != nil {
+			return err
+		}
+		if len(uids) != 0 {
+			return errorCode(CodeUnsupported)
+		}
 	}
-	snapshot, err := session.SelectSource(ctx, drafts)
+	selected, err := session.SelectSource(ctx, drafts)
 	if err != nil {
 		return err
 	}
-	if snapshot.UIDValidity != id.UIDValidity {
+	if selected.UIDValidity != id.UIDValidity {
 		return errorCode(CodeStaleMessageID)
 	}
-	return nil
+	return requireMessageUID(ctx, session, id.UID)
 }
 
 // draftEditRoles returns the Trash mailbox when listing shows that mailbox is

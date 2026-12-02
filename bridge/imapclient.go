@@ -75,6 +75,7 @@ type listedMailbox struct {
 type mailboxSnapshot struct {
 	UIDNext     uint32
 	UIDValidity uint32
+	Messages    uint32
 }
 
 type uidWindow struct {
@@ -267,6 +268,7 @@ func (session *imapSession) selectMailbox(ctx context.Context, mailbox string, o
 		}
 		snapshot.UIDNext = uint32(data.UIDNext)
 		snapshot.UIDValidity = data.UIDValidity
+		snapshot.Messages = data.NumMessages
 		if snapshot.UIDNext == 0 || snapshot.UIDValidity == 0 {
 			return errorCode(CodeIMAPProtocol)
 		}
