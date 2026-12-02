@@ -101,7 +101,6 @@ func wantLabeled(before []testkit.MailboxState, from, label string, uids ...uint
 	for _, uid := range uids {
 		index := slices.IndexFunc(want[source].Messages, func(message testkit.MessageState) bool { return message.UID == uid })
 		message := want[source].Messages[index]
-		message.Flags = slices.Clone(message.Flags)
 		message.UID = want[target].UIDNext
 		want[target].UIDNext++
 		want[target].Messages = append(want[target].Messages, message)
