@@ -36,13 +36,7 @@ func (adapter *Adapter) MoveToFolder(ctx context.Context, mailbox string, uidVal
 // name alone never identifies Trash, and the original folder is never
 // inferred: the caller names the ordinary destination.
 func (adapter *Adapter) RestoreFromTrash(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string) ([]TriageResult, error) {
-	return adapter.moveToName(ctx, mailbox, uidValidity, uids, destination, func(listing []listedMailbox, destination string) (string, bool) {
-		if !isRoleSource(listing, mailbox, `\Trash`) {
-			return "", false
-		}
-
-		return resolveOrdinaryDestination(listing, destination)
-	})
+	return adapter.moveFromRole(ctx, mailbox, uidValidity, uids, `\Trash`, destination)
 }
 
 // MarkSpam natively moves each UID from INBOX or an ordinary Folders/ source to
@@ -75,8 +69,12 @@ func (adapter *Adapter) MarkSpam(ctx context.Context, mailbox string, uidValidit
 // \Junk. The caller never names the destination, and no earlier folder is
 // inferred.
 func (adapter *Adapter) UnmarkSpam(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) ([]TriageResult, error) {
-	return adapter.moveToName(ctx, mailbox, uidValidity, uids, "INBOX", func(listing []listedMailbox, destination string) (string, bool) {
-		if !isRoleSource(listing, mailbox, `\Junk`) {
+	return adapter.moveFromRole(ctx, mailbox, uidValidity, uids, `\Junk`, "INBOX")
+}
+
+func (adapter *Adapter) moveFromRole(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, role, destination string) ([]TriageResult, error) {
+	return adapter.moveToName(ctx, mailbox, uidValidity, uids, destination, func(listing []listedMailbox, destination string) (string, bool) {
+		if !isRoleSource(listing, mailbox, role) {
 			return "", false
 		}
 

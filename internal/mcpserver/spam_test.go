@@ -62,6 +62,7 @@ func authorizeSpamToken(token string) (owneroauth.BearerAccess, bool) {
 }
 
 var spamTools = []string{"mark_spam", "unmark_spam"}
+var nonSpamTriage = []string{"archive_mail", "mark_read", "mark_unread", "move_mail", "restore_from_trash", "star_mail", "trash_mail", "unstar_mail"}
 
 // requireSpamHints checks that mark_spam and unmark_spam, when listed, are
 // marked as destructive, non-idempotent, closed-world writes.
@@ -98,7 +99,7 @@ func TestMailSpam(t *testing.T) {
 		}{
 			{"writes off with mail.spam", `{"enabled":false,"scopes":["mail.spam"]}`, nil},
 			{"read-only", `{"scopes":[]}`, nil},
-			{"every other scope", `{"scopes":["mail.seen","mail.star","mail.move","mail.archive","mail.trash","mail.restore"]}`, []string{"archive_mail", "mark_read", "mark_unread", "move_mail", "restore_from_trash", "star_mail", "trash_mail", "unstar_mail"}},
+			{"every other scope", `{"scopes":["mail.seen","mail.star","mail.move","mail.archive","mail.trash","mail.restore"]}`, nonSpamTriage},
 			{"mail.spam", `{"scopes":["mail.spam"]}`, spamTools},
 			{"every scope", `{}`, triageTools},
 		} {
@@ -139,7 +140,7 @@ func TestMailSpam(t *testing.T) {
 			{false, "spamread.test", "2025-11-25", readTools},
 			{true, "clientless.test", "2026-07-28", readTools},
 			{true, "reader.test", "2026-07-28", readTools},
-			{true, "others.test", "2025-11-25", slices.Concat(readTools, []string{"archive_mail", "mark_read", "mark_unread", "move_mail", "restore_from_trash", "star_mail", "trash_mail", "unstar_mail"})},
+			{true, "others.test", "2025-11-25", slices.Concat(readTools, nonSpamTriage)},
 			{true, "spam.test", "2025-11-25", spamTools},
 			{true, "spamread.test", "2026-07-28", slices.Concat(readTools, spamTools)},
 		} {
