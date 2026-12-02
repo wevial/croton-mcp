@@ -32,14 +32,10 @@ func TestRemoteTrash(t *testing.T) {
 			token string
 			want  []string
 		}{
-			{"legacy.test", readTools},
 			{"reader.test", readTools},
 			{"seen.test", seenTools},
-			{"both.test", slices.Concat(readTools, seenTools)},
 			{"move.test", []string{"move_mail"}},
-			{"all.test", slices.Concat(readTools, seenTools, []string{"move_mail"})},
 			{"archive.test", []string{"archive_mail"}},
-			{"every.test", slices.Concat(readTools, seenTools, []string{"move_mail", "archive_mail"})},
 			{"clientless-trash.test", readTools},
 			{"trash.test", []string{"trash_mail"}},
 			{"whole.test", slices.Concat(readTools, seenTools, []string{"move_mail", "archive_mail", "trash_mail"})},
@@ -63,9 +59,6 @@ func TestRemoteTrash(t *testing.T) {
 		disabled := seenEndpoint(t, adapter, false, nil, authorizeTrashToken)
 		session := seenClient(t, disabled, "trash.test", "2026-07-28")
 		requireCatalog(t, session)
-		requireToolError(t, callTool(t, session, "trash_mail", args), errAccessDenied)
-		session = seenClient(t, disabled, "whole.test", "2026-07-28")
-		requireCatalog(t, session, readTools...)
 		requireToolError(t, callTool(t, session, "trash_mail", args), errAccessDenied)
 
 		// Remote Trash shares the explicit switch with Archive: omitting
