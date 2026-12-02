@@ -230,6 +230,13 @@ func TestCreateDraft(t *testing.T) {
 		// SMTP settings never route a draft to SMTP.
 		var forms atomic.Int32
 		withSMTP := forwardEndpoint(t, f, p.config, nil, authorizeDraftToken)
+		// SMTP settings never let mail.send or mail.reply reach create_draft.
+		for _, tc := range []struct{ token, tool string }{{"send.test", sendMailTool}, {"reply.test", replyMailTool}} {
+			session := seenClient(t, withSMTP, tc.token, "2026-07-28")
+			requireCatalog(t, session, tc.tool)
+			requireToolError(t, callTool(t, session, createDraftTool, args), errAccessDenied)
+		}
+		f.requireNoBridge(t, "a mail.send or mail.reply create_draft")
 		for _, server := range []*httptest.Server{endpoint, withSMTP} {
 			for _, version := range []string{"2026-07-28", "2025-11-25"} {
 				requireRemoteOutcome(t, callTool(t, forwardClient(t, server, "draft.test", version, &forms), createDraftTool, args), "accepted")
@@ -247,15 +254,17 @@ func TestCreateDraft(t *testing.T) {
 		var audit bytes.Buffer
 		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeDraftToken), "draft.test", "2026-07-28")
 
+		// The ticket fixes these ceilings in bytes, independent of the code.
+		const subjectBytes, textBytes = 512, 16384
 		subject := strings.Repeat("Résumé ✓ ", 80)
-		subject = subject[:maxSendSubjectBytes]
+		subject = subject[:subjectBytes]
 		for !strings.HasSuffix(subject, " ") {
 			subject = subject[:len(subject)-1]
 		}
-		subject += strings.Repeat("s", maxSendSubjectBytes-len(subject))
+		subject += strings.Repeat("s", subjectBytes-len(subject))
 		text := "Draft line é\r\n.\n..dots\n\tTabbed\nFrom: trap@sender.test\nTo: trap@sender.test\n"
-		text += strings.Repeat("long ✓ ", (maxSendTextBytes-len(text))/len("long ✓ "))
-		text += strings.Repeat("t", maxSendTextBytes-len(text))
+		text += strings.Repeat("long ✓ ", (textBytes-len(text))/len("long ✓ "))
+		text += strings.Repeat("t", textBytes-len(text))
 		wantBody := strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\n", "\r\n")
 
 		addressed := draftArgs(subject, text)
@@ -305,8 +314,15 @@ func TestCreateDraft(t *testing.T) {
 				t.Fatal("draft body differs from the authored text")
 			}
 		}
-		// Explicit empty subject or text keys are a draft, not a refusal.
-		for _, tc := range []struct{ subject, text string }{{"Reminder", ""}, {"", "Body only\n"}, {"", ""}} {
+		// Explicit empty subject or text keys are a draft, not a refusal, and
+		// a CR alone ends a line like CRLF and LF.
+		for _, tc := range []struct{ subject, text, body string }{
+			{"Reminder", "", ""},
+			{"", "Body only\n", "Body only\r\n"},
+			{"", "", ""},
+			{"Lines", "First\rSecond\r\rThird\r\nFourth\n\r", "First\r\nSecond\r\n\r\nThird\r\nFourth\r\n\r\n"},
+			{"Ceiling", strings.Repeat("✓\r", textBytes/len("✓\r")-1) + "éé", strings.Repeat("✓\r\n", textBytes/len("✓\r")-1) + "éé"},
+		} {
 			requireRemoteOutcome(t, callTool(t, session, createDraftTool, draftArgs(tc.subject, tc.text)), "accepted")
 			literal, _ := f.requireOneAppend(t)
 			msg, err := mail.ReadMessage(strings.NewReader(literal))
@@ -314,12 +330,12 @@ func TestCreateDraft(t *testing.T) {
 			decoded, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject"))
 			requireForwardSetup(t, err)
 			body, err := io.ReadAll(quotedprintable.NewReader(msg.Body))
-			if err != nil || decoded != tc.subject || string(body) != strings.ReplaceAll(tc.text, "\n", "\r\n") {
+			if err != nil || decoded != tc.subject || string(body) != tc.body {
 				t.Fatalf("draft subject %q and body %q differ from the authored ones", decoded, body)
 			}
 		}
 		const event = `{"event":"tool_call","tool":"create_draft","outcome":"accepted"}` + "\n"
-		if audit.String() != strings.Repeat(event, 5) {
+		if audit.String() != strings.Repeat(event, 7) {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}
 		audit.Reset()
@@ -337,7 +353,6 @@ func TestCreateDraft(t *testing.T) {
 			{map[string]any{"text": "Text"}, errInvalidArgument},
 			{map[string]any{"subject": "Hello"}, errInvalidArgument},
 			{draftArgs("Hello\r\nBcc: trap@sender.test", "Text"), errInvalidArgument},
-			{draftArgs("Hello", "Bare\rreturn"), errInvalidArgument},
 			{withField("to", ""), errInvalidArgument},
 			{withField("to", nil), errInvalidArgument},
 			{withField("to", "Reviewer <"+forwardTo+">"), errInvalidArgument},
@@ -345,8 +360,13 @@ func TestCreateDraft(t *testing.T) {
 			{withField("to", []string{forwardTo}), errInvalidArgument},
 			{withField("cc", "trap@sender.test"), errInvalidArgument},
 			{withField("mailbox", "Drafts"), errInvalidArgument},
-			{draftArgs(strings.Repeat("s", maxSendSubjectBytes+1), "Text"), errBoundsExceeded},
-			{draftArgs("Hello", strings.Repeat("t", maxSendTextBytes+1)), errBoundsExceeded},
+			// One byte over each ceiling, in ASCII and in far fewer characters.
+			{draftArgs(strings.Repeat("s", subjectBytes+1), "Text"), errBoundsExceeded},
+			{draftArgs(strings.Repeat("✓", (subjectBytes+1)/len("✓")), "Text"), errBoundsExceeded},
+			{draftArgs("Hello", strings.Repeat("t", textBytes+1)), errBoundsExceeded},
+			{draftArgs("Hello", strings.Repeat("✓", (textBytes-1)/len("✓"))+"é"), errBoundsExceeded},
+			// CRLF counts as received, even though the draft stores less.
+			{draftArgs("Hello", strings.Repeat("\r\n", textBytes/2)+"t"), errBoundsExceeded},
 		} {
 			requireToolError(t, callTool(t, session, createDraftTool, tc.args), tc.want)
 		}

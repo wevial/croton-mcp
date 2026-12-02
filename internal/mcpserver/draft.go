@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -50,7 +51,13 @@ func createDraft(ctx context.Context, mail *bridge.Adapter, args json.RawMessage
 	code := errInvalidArgument
 	if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && in.Subject != nil && in.Text != nil &&
 		(in.To == nil || bridge.ValidForwardMailbox(*in.To)) {
-		message, code = authoredMessage(args, *in.Subject, *in.Text)
+		// A draft keeps every line break: CR, CRLF and LF each end one line.
+		// Normalizing only shortens the text, so bound the text as received.
+		code = errBoundsExceeded
+		if len(*in.Text) <= maxSendTextBytes {
+			text := strings.ReplaceAll(strings.ReplaceAll(*in.Text, "\r\n", "\n"), "\r", "\n")
+			message, code = authoredMessage(args, *in.Subject, text)
+		}
 		if in.To != nil {
 			message.To = *in.To
 		}

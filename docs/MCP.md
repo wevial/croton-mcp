@@ -560,7 +560,7 @@ unknown tool error and HTTP returns `access_denied`.
 | Argument | Rule |
 | --- | --- |
 | `subject` (required) | 0 to 512 bytes of UTF-8 with no CR or LF |
-| `text` (required) | 0 to 16 384 bytes of UTF-8, under the `send_mail` line-end rules |
+| `text` (required) | 0 to 16 384 bytes of UTF-8, counted as received; CR, CRLF and LF each end one line |
 | `to` (optional) | one bare mailbox address, as for `send_mail`; omit it to leave the draft unaddressed |
 
 `subject` and `text` must be present, but either may be the empty string.
