@@ -57,7 +57,6 @@ func multiStructure(kind string, children ...string) string {
 type forwardFixture struct {
 	mu                      sync.Mutex
 	conn                    net.Conn
-	served                  chan struct{} // closed when conn's client side has closed
 	generation              int
 	header, body, structure string
 	sections                []string
@@ -100,14 +99,10 @@ func newForwardFixture(t *testing.T, bounds bridge.BoundsPatch) *forwardFixture 
 			if err != nil {
 				return
 			}
-			served := make(chan struct{})
 			f.mu.Lock()
-			f.conn, f.served = conn, served
+			f.conn = conn
 			f.mu.Unlock()
-			go func() {
-				defer close(served)
-				f.serve(conn)
-			}()
+			go f.serve(conn)
 		}
 	}()
 

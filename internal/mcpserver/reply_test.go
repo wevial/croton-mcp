@@ -362,6 +362,10 @@ func TestReplyMail(t *testing.T) {
 		requireForwardSetup(t, err)
 		defer lock.Close()
 		requireForwardSetup(t, unix.Flock(int(lock.Fd()), unix.LOCK_EX))
+		// The reply reads its parent on this session, whose closed signal
+		// is the one its submission checks.
+		_, closed, err := f.store.adapter.Sender(t.Context())
+		requireForwardSetup(t, err)
 		done := make(chan *mcp.CallToolResult, 1)
 		go func() {
 			result, _ := guarded.CallTool(t.Context(), &mcp.CallToolParams{Name: replyMailTool, Arguments: args})
@@ -370,10 +374,10 @@ func TestReplyMail(t *testing.T) {
 		waitFor(t, reached, "reply_mail reaching its reservation")
 		// Bridge ends the session; the client closes its side in response.
 		f.mu.Lock()
-		source, served := f.conn, f.served
+		source := f.conn
 		f.mu.Unlock()
 		requireForwardSetup(t, source.(*tls.Conn).CloseWrite())
-		waitFor(t, served, "the Bridge client closing its session")
+		waitFor(t, closed, "the Bridge client closing its session")
 		requireForwardSetup(t, unix.Flock(int(lock.Fd()), unix.LOCK_UN))
 		result := waitFor(t, done, "reply_mail after the session closed")
 		if result == nil {
