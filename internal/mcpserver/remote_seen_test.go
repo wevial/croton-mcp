@@ -133,7 +133,7 @@ func requireCatalog(t *testing.T, session *mcp.ClientSession, want ...string) {
 var (
 	readTools      = []string{"get_message", "get_thread", "list_attachments", "list_folders", "search_mail", "select_digest_candidates"}
 	seenTools      = []string{"mark_read", "mark_unread"}
-	starTools      = []string{starMailTool, unstarMailTool}
+	starTools      = []string{"star_mail", "unstar_mail"}
 	triageTools    = slices.Concat([]string{"archive_mail", "mark_read", "mark_unread", "move_mail", "trash_mail"}, starTools)
 	mailWriteTools = append(slices.Clone(triageTools), sendForwardTool, sendMailTool, replyMailTool, createDraftTool)
 	stdioReads     = append(slices.Clone(readTools), "prepare_forward")
