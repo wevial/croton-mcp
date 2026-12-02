@@ -732,10 +732,18 @@ endpoint or mailbox data reaches the client.
 ## Audit
 
 With `"audit": {"enabled": true}`, each tool call writes one stderr line with
-only `event` (`tool_call`), `tool`, `outcome` (`ok` or `error`), `code` and
-`truncated`. Arguments, mailbox names, IDs, subjects, addresses and error text
-never appear. A triage call that returns per-UID rows logs `ok`; its UIDs and
-row outcomes are not logged.
+only `event` (`tool_call`), `tool`, `outcome`, `code` and `truncated`.
+Arguments, mailbox names, IDs, subjects, addresses and error text never
+appear. `outcome` is `ok` or `error`, except for sends and drafts. A triage
+call that returns per-UID rows logs `ok`; its UIDs and row outcomes are not
+logged.
+
+A send or `create_draft` call rejected before Bridge, for an argument, bound
+or admission failure, logs `error` with its code. One that Bridge or the
+approval check stops before the message is complete logs `refused`, with a
+code where one applies. Otherwise the line logs the result's `outcome`:
+`accepted`, `not_submitted` or `unknown` for a send, and `accepted`,
+`not_saved` or `unknown` for `create_draft`.
 
 ### Owner-managed HTTPS proxy
 
