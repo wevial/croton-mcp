@@ -505,8 +505,8 @@ approval that includes `mail.forward`, and valid SMTP settings in the
 listener's configuration. Leave `forward.enabled` false there: it controls
 only stdio, and the listener refuses it. With writes on, naming `smtpPort`
 makes the listener validate every SMTP setting at startup. A preview-only
-stdio session ignores these settings unless writes are on and `mail.send` is
-allowed, which offers [`send_mail`](MCP.md#send_mail).
+stdio session ignores these settings, and lists [`send_mail`](MCP.md#send_mail)
+only when they are valid.
 
 ```json
 "forward": {

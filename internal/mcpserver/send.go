@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -84,10 +83,10 @@ func composeMail(args json.RawMessage) (forwardPreview, string) {
 		return forwardPreview{}, errInvalidArgument
 	}
 
+	// Encoded words and quoted-printable carry every other character intact.
+	// Only a line break could start a header, and a bare CR would not survive.
 	text := strings.ReplaceAll(in.Text, "\r\n", "\n")
-	if strings.ContainsFunc(in.Subject, unicode.IsControl) || strings.ContainsFunc(text, func(r rune) bool {
-		return unicode.IsControl(r) && r != '\t' && r != '\n'
-	}) {
+	if strings.ContainsAny(in.Subject, "\r\n") || strings.ContainsRune(text, '\r') {
 		return forwardPreview{}, errInvalidArgument
 	}
 

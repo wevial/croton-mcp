@@ -442,32 +442,35 @@ outcomes, see [Send one approved forward through local Bridge](INSTALL.md#send-o
 HTTP. It needs writes on, `mail.send` granted by the stdio `writes.scopes`
 list or the HTTP grant, and Bridge SMTP settings: `forward.smtpPort`,
 `forward.stateDir` and the optional SMTP TLS fields, as for remote
-`send_forward`. `forward.enabled` does not affect it. With writes on and
-`mail.send` granted, stdio validates these settings at startup whenever
-`smtpPort` is named. Otherwise the catalog omits `send_mail` and a call by
-name is refused before Bridge: stdio returns an unknown tool error and HTTP
+`send_forward`. `forward.enabled` does not affect it. Stdio lists
+`send_mail` only when these settings are valid; invalid ones never stop
+startup. Otherwise the catalog omits `send_mail` and a call by name is
+refused before Bridge: stdio returns an unknown tool error and HTTP
 returns `access_denied`, or an unknown tool error without SMTP settings.
 
 | Argument | Rule |
 | --- | --- |
 | `to` (required) | one bare mailbox address, as for `prepare_forward` |
-| `subject` (required) | 1 to 512 bytes of UTF-8 with no control characters |
-| `text` (required) | 1 to 16 384 bytes of UTF-8; tabs and newlines are the only control characters, and CRLF is read as a newline |
+| `subject` (required) | 1 to 512 bytes of UTF-8 with no CR or LF |
+| `text` (required) | 1 to 16 384 bytes of UTF-8; CRLF is read as a newline, and a bare CR is refused |
 
 A malformed or display-name address, a list, a line break in `to` or
-`subject`, or any other refused character returns `invalid_argument`. An
+`subject`, or a bare CR in `text` returns `invalid_argument`. Tabs, form
+feeds and other characters are kept exactly. An
 oversize `subject` or `text` returns `bounds_exceeded`. Each refusal happens
 before any Bridge connection. There is no CC, BCC, HTML, attachment, reply
 or draft input. Only the caller supplies the recipient. Croton never takes
 one from mail.
 
 From and the SMTP envelope sender are the login authenticated on the
-current Bridge session. Within the call, Croton fixes the envelope and the
+current Bridge session. A session that Bridge already closed is reopened
+first. Within the call, Croton fixes the envelope and the
 MIME: From, To, Date, a fresh `Message-ID`, the subject as UTF-8 encoded
 words and the text as quoted-printable `text/plain; charset=UTF-8`. It then
 submits them once, for that one recipient, on the same Bridge session. If
-the session closes or the credential helper reports another login before
-submission, the call returns `unavailable` and nothing reaches SMTP.
+the credential helper reports another login, or the session closes before
+the message's final dot, the call returns `unavailable` and Bridge receives
+no complete message. A reserved slot stays spent.
 
 The tool is annotated as a destructive, non-idempotent, open-world write.
 Croton sends no form and keeps no handle, so the client's approval prompt is

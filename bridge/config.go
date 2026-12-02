@@ -157,8 +157,8 @@ func (cfg ForwardConfig) SMTPConfigured() bool {
 }
 
 // ValidateSMTP checks the submission settings on the validated IMAP host. It
-// runs only where those settings are used, so preview-only stdio without
-// send_mail ignores them.
+// runs only where those settings are used, so preview-only stdio ignores them
+// and omits send_mail unless they pass.
 func (cfg ForwardConfig) ValidateSMTP(host string) error {
 	if _, err := ParseLoopbackEndpoint(host, cfg.SMTPPort); err != nil {
 		return err
@@ -251,9 +251,7 @@ func ValidateConfig(input Config) (ValidatedConfig, error) {
 		return ValidatedConfig{}, errorCode(CodeInvalidConfig)
 	}
 
-	// Stdio send_forward and send_mail submit with these settings.
-	sendMail := input.Writes.On() && input.Writes.Scopes.Grants(WriteScopeSend) && input.Forward.SMTPConfigured()
-	if input.Forward.Enabled || sendMail {
+	if input.Forward.Enabled {
 		if err := input.Forward.ValidateSMTP(imap.Host); err != nil {
 			return ValidatedConfig{}, err
 		}

@@ -67,6 +67,8 @@ func TestSendMail(t *testing.T) {
 		}
 		unconfigured := p.config
 		unconfigured.SMTPPort = 0
+		invalid := p.config
+		invalid.StateDir = ""
 		for _, tc := range []struct {
 			name   string
 			writes bool
@@ -77,6 +79,7 @@ func TestSendMail(t *testing.T) {
 			{"writes off", false, nil, p.config, nil},
 			{"missing scope", true, &bridge.WriteScopes{bridge.WriteScopeForward}, p.config, []string{sendForwardTool}},
 			{"no SMTP", true, &bridge.WriteScopes{bridge.WriteScopeSend}, unconfigured, nil},
+			{"invalid SMTP", true, &bridge.WriteScopes{bridge.WriteScopeSend}, invalid, nil},
 		} {
 			session := stdio(tc.writes, tc.scopes, tc.cfg)
 			requireCatalog(t, session, slices.Concat(stdioReads, tc.want)...)
@@ -139,9 +142,9 @@ func TestSendMail(t *testing.T) {
 		var audit bytes.Buffer
 		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeSendToken), "send.test", "2026-07-28")
 
-		subject := strings.Repeat("Résumé ✓ ", maxSendSubjectBytes/len("Résumé ✓ "))
+		subject := "Status\tReady " + strings.Repeat("Résumé ✓ ", (maxSendSubjectBytes-13)/len("Résumé ✓ "))
 		subject += strings.Repeat("s", maxSendSubjectBytes-len(subject))
-		text := "First line é\r\n.\n..dots\n\tTabbed\nFrom: trap@sender.test\n"
+		text := "First line é\r\n.\n..dots\n\tTabbed\fpage\vtab\nFrom: trap@sender.test\n"
 		text += strings.Repeat("long ✓ ", (maxSendTextBytes-len(text))/len("long ✓ "))
 		text += strings.Repeat("t", maxSendTextBytes-len(text))
 		full := sendArgs(forwardTo, subject, text)
@@ -189,6 +192,7 @@ func TestSendMail(t *testing.T) {
 			{sendArgs("reviewer", "Hello", "Text"), errInvalidArgument},
 			{sendArgs(forwardTo, "Hello\r\nBcc: trap@sender.test", "Text"), errInvalidArgument},
 			{sendArgs(forwardTo, "Hello\nBcc: trap@sender.test", "Text"), errInvalidArgument},
+			{sendArgs(forwardTo, "Hello\rBcc: trap@sender.test", "Text"), errInvalidArgument},
 			{sendArgs(forwardTo, "Hello", "Bare\rreturn"), errInvalidArgument},
 			{sendArgs(forwardTo, "", "Text"), errInvalidArgument},
 			{sendArgs(forwardTo, "Hello", ""), errInvalidArgument},
@@ -209,6 +213,45 @@ func TestSendMail(t *testing.T) {
 			t.Fatal("a changed Bridge login reached SMTP")
 		}
 
+		// A session Bridge closed while idle is reopened for the next call.
+		closeIMAP := func() {
+			f.mu.Lock()
+			source := f.conn
+			f.mu.Unlock()
+			_ = source.Close()
+			time.Sleep(100 * time.Millisecond)
+		}
+		closeIMAP()
+		requireRemoteOutcome(t, callTool(t, session, sendMailTool, args), "accepted")
+		if got := <-p.deliveries; got.from != "MAIL FROM:<"+forwardLogin+">\r\n" {
+			t.Fatal("reopened session changed the sender")
+		}
+
+		// A session that closes while Bridge holds the RCPT reply stops the
+		// message before DATA.
+		held := newSMTPPeer(t, "", holdRcpt)
+		heldSession := seenClient(t, forwardEndpoint(t, f, held.config, nil, authorizeSendToken), "send.test", "2026-07-28")
+		heldDone := make(chan *mcp.CallToolResult, 1)
+		go func() {
+			result, _ := heldSession.CallTool(t.Context(), &mcp.CallToolParams{Name: sendMailTool, Arguments: args})
+			heldDone <- result
+		}()
+		for deadline := time.Now().Add(2 * time.Second); held.rcpt.Load() == 0; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("send_mail did not reach RCPT")
+			}
+		}
+		closeIMAP()
+		close(held.hold)
+		if result := waitFor(t, heldDone, "send_mail after the session closed during RCPT"); result == nil {
+			t.Fatal("missing tool result after the session closed during RCPT")
+		} else {
+			requireToolError(t, result, errUnavailable)
+		}
+		if held.data.Load() != 0 || len(held.deliveries) != 0 {
+			t.Fatal("a closed Bridge session reached DATA")
+		}
+
 		// A Bridge session that closes while the reservation waits for its
 		// lock stops the message before SMTP.
 		lock, err := os.Open(p.config.StateDir)
@@ -221,18 +264,14 @@ func TestSendMail(t *testing.T) {
 			done <- result
 		}()
 		time.Sleep(300 * time.Millisecond)
-		f.mu.Lock()
-		source := f.conn
-		f.mu.Unlock()
-		_ = source.Close()
-		time.Sleep(100 * time.Millisecond)
+		closeIMAP()
 		requireForwardSetup(t, unix.Flock(int(lock.Fd()), unix.LOCK_UN))
 		result := waitFor(t, done, "send_mail after the session closed")
 		if result == nil {
 			t.Fatal("missing tool result after the session closed")
 		}
 		requireToolError(t, result, errUnavailable)
-		if p.connections.Load() != 2 {
+		if p.connections.Load() != 3 {
 			t.Fatal("a closed Bridge session reached SMTP")
 		}
 	})

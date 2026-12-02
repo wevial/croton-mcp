@@ -102,7 +102,10 @@ func New(options Options) *Server {
 	registerTools(sdkServer, options)
 	if options.Forward != nil {
 		registerForward(sdkServer, options)
-		if cfg := options.Forward.Submission; cfg.SMTPConfigured() && options.localWrite(sendMailTool) {
+		// Unlike stdio send_forward, send_mail never stops startup over its SMTP
+		// settings: preview-only configurations need not complete them.
+		if cfg := options.Forward.Submission; cfg.SMTPConfigured() && options.localWrite(sendMailTool) &&
+			options.Forward.adapter.ValidateSubmission(cfg) == nil {
 			registerSendMail(sdkServer, options, options.Forward.adapter, cfg)
 		}
 	}
