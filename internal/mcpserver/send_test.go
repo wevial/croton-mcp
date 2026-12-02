@@ -38,19 +38,19 @@ func sendArgs(to, subject, text string) map[string]any {
 	return map[string]any{"to": to, "subject": subject, "text": text}
 }
 
-// requireSendMailHints requires send_mail to be listed as a destructive,
+// requireSendHints requires a sending tool to be listed as a destructive,
 // non-idempotent, open-world write.
-func requireSendMailHints(t *testing.T, session *mcp.ClientSession) {
+func requireSendHints(t *testing.T, session *mcp.ClientSession, name string) {
 	t.Helper()
 	list, err := session.ListTools(t.Context(), nil)
 	requireForwardSetup(t, err)
-	i := slices.IndexFunc(list.Tools, func(tool *mcp.Tool) bool { return tool.Name == sendMailTool })
+	i := slices.IndexFunc(list.Tools, func(tool *mcp.Tool) bool { return tool.Name == name })
 	if i < 0 {
-		t.Fatal("send_mail not listed")
+		t.Fatalf("%s not listed", name)
 	}
 	hints := list.Tools[i].Annotations
 	if hints.ReadOnlyHint || hints.DestructiveHint == nil || !*hints.DestructiveHint || hints.IdempotentHint || hints.OpenWorldHint == nil || !*hints.OpenWorldHint {
-		t.Fatalf("send_mail annotations = %+v, want a destructive, non-idempotent open-world write", hints)
+		t.Fatalf("%s annotations = %+v, want a destructive, non-idempotent open-world write", name, hints)
 	}
 }
 
@@ -89,7 +89,7 @@ func TestSendMail(t *testing.T) {
 		}
 		local := stdio(true, &bridge.WriteScopes{bridge.WriteScopeSend}, p.config)
 		requireCatalog(t, local, slices.Concat(stdioReads, []string{sendMailTool})...)
-		requireSendMailHints(t, local)
+		requireSendHints(t, local, sendMailTool)
 		if f.commandCount() != 0 || p.connections.Load() != 0 {
 			t.Fatal("an unavailable send_mail reached Bridge")
 		}
@@ -114,7 +114,7 @@ func TestSendMail(t *testing.T) {
 			}
 		}
 		requireToolError(t, callTool(t, seenClient(t, endpoint, "send.test", "2026-07-28"), sendForwardTool, f.arguments(false)), errAccessDenied)
-		requireSendMailHints(t, seenClient(t, endpoint, "send.test", "2025-11-25"))
+		requireSendHints(t, seenClient(t, endpoint, "send.test", "2025-11-25"), sendMailTool)
 
 		// Writes off, or no SMTP settings, leave no remote send_mail at all.
 		disabled := timedEndpoint(t, f.store.adapter, false, &p.config, nil, authorizeSendToken, 10*time.Second)

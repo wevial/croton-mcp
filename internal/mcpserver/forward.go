@@ -41,6 +41,8 @@ type forwardPreview struct {
 	Subject   string                  `json:"subject"`
 	Body      string                  `json:"body"`
 	Omissions bridge.ForwardOmissions `json:"omissions"`
+	// Parent is the replied-to Message-ID, which only reply_mail sets.
+	Parent string `json:"-"`
 }
 
 type forwardResult struct {
@@ -465,8 +467,12 @@ func (store *ForwardPreviews) reserve(ctx context.Context, cfg bridge.ForwardCon
 
 func serializeForward(preview forwardPreview, now time.Time) string {
 	var wire strings.Builder
-	fmt.Fprintf(&wire, "From: %s\r\nTo: %s\r\nDate: %s\r\nMessage-ID: <%s@croton.invalid>\r\nSubject: ",
+	fmt.Fprintf(&wire, "From: %s\r\nTo: %s\r\nDate: %s\r\nMessage-ID: <%s@croton.invalid>\r\n",
 		preview.From, preview.To, now.Format(time.RFC1123Z), rand.Text())
+	if preview.Parent != "" {
+		fmt.Fprintf(&wire, "In-Reply-To: %s\r\nReferences: %s\r\n", preview.Parent, preview.Parent)
+	}
+	wire.WriteString("Subject: ")
 	// RFC 2047 words let even an unbroken ASCII subject fold. Each 39-byte
 	// word is 64 characters, so even the first line stays within 76.
 	subject := preview.Subject

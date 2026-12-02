@@ -15,8 +15,8 @@ registration steps are in [INSTALL.md](INSTALL.md).
 - Each inbound frame must be one strictly decoded JSON object of at most
   64 KiB before the SDK sees it.
 - Tool arguments are capped at 24 KiB except for `prepare_forward`,
-  `send_forward` and `send_mail`, which may use the space available in the
-  64 KiB stdio request frame or HTTP request body.
+  `send_forward`, `send_mail` and `reply_mail`, which may use the space
+  available in the 64 KiB stdio request frame or HTTP request body.
   Every tool requires one strictly decoded arguments object with no unknown,
   null, duplicate or case-folded-alias fields and no trailing values.
   Schemas are closed (`additionalProperties: false`) and publish `maxLength`
@@ -84,8 +84,9 @@ Archive and Trash are off unless the config explicitly sets
 `"writes": {"enabled": true}`; only then can a client also request
 `mail.archive` for `archive_mail` and `mail.trash` for `trash_mail`. When the
 configuration also names `forward.smtpPort`, `mail.forward` grants
-`send_forward` (see [Remote `send_forward`](#remote-send_forward)) and
-`mail.send` grants `send_mail` (see [`send_mail`](#send_mail)). A request for
+`send_forward` (see [Remote `send_forward`](#remote-send_forward)),
+`mail.send` grants `send_mail` (see [`send_mail`](#send_mail)) and
+`mail.reply` grants `reply_mail` (see [`reply_mail`](#reply_mail)). A request for
 only write scopes grants just those tools. Unknown or disabled authorization
 scopes return `invalid_scope`.
 
@@ -120,9 +121,9 @@ reaches it.
 
 The client owns tool approval, including **Always allow**. Each triage write
 call takes the exact mailbox, UIDVALIDITY and UIDs described under **Triage
-writes**. `send_forward` and `send_mail` take the arguments under
-[Remote `send_forward`](#remote-send_forward) and [`send_mail`](#send_mail)
-instead. For a triage write, the
+writes**. `send_forward`, `send_mail` and `reply_mail` take the arguments
+under [Remote `send_forward`](#remote-send_forward), [`send_mail`](#send_mail)
+and [`reply_mail`](#reply_mail) instead. For a triage write, the
 server checks the bearer at tool dispatch and again after confirming each
 UID is present (and, for a move, archive or trash, its destination),
 immediately before issuing its STORE or MOVE. Unpairing blocks new calls and
@@ -136,12 +137,12 @@ in flight. An IMAP write already issued may have applied even if its
 reply was lost. Croton reports that UID as unknown and never replays it.
 
 The switch changes availability, not authorization: a bearer still needs the
-exact `mail.seen`, `mail.move`, `mail.archive`, `mail.trash`, `mail.forward`
-or `mail.send` scope, and no existing grant gains it. Restarting the listener with
+exact `mail.seen`, `mail.move`, `mail.archive`, `mail.trash`, `mail.forward`,
+`mail.send` or `mail.reply` scope, and no existing grant gains it. Restarting the listener with
 `"writes": {"enabled": false}` removes every HTTP writer, and restarting it with
 `writes.enabled` omitted removes `archive_mail` and `trash_mail`, including for
 previously issued tokens, which keep their other scopes. Removing
-`forward.smtpPort` removes `send_forward` and `send_mail` the same way. The same setting
+`forward.smtpPort` removes `send_forward`, `send_mail` and `reply_mail` the same way. The same setting
 controls stdio writes.
 
 ### Remote `send_forward`
@@ -491,6 +492,53 @@ full quota returns `quota_reached` before SMTP. The result's `outcome` is
 `accepted`, `not_submitted` or `unknown`. Bridge acceptance is not delivery.
 After `unknown`, the slot stays spent and Croton never resends; check Sent
 yourself.
+
+### `reply_mail`
+
+`reply_mail` sends one plain-text reply to one selected message in a single
+call over stdio or HTTP. It needs writes on, `mail.reply` granted by the
+stdio `writes.scopes` list or the HTTP grant, and the Bridge SMTP settings
+that [`send_mail`](#send_mail) needs. It is listed, omitted and refused by
+name under the same rules as `send_mail`; neither `mail.send` nor
+`mail.forward` grants it.
+
+| Argument | Rule |
+| --- | --- |
+| `messageId` (required) | the opaque ID of the message being replied to |
+| `to` (required) | one bare mailbox address, as for `send_mail` |
+| `text` (required) | the reply, under the `send_mail` `text` rules |
+
+Malformed arguments, including any other field such as `subject`, `cc`,
+`inReplyTo` or `references`, return `invalid_argument` or `bounds_exceeded`
+before any Bridge connection. The caller always names the recipient. Croton
+never takes it from the selected message's From, Reply-To or content. There
+is no reply-all, quoting, CC, BCC, HTML or attachment input.
+
+The selected message supplies only threading context. Croton confirms its
+UIDVALIDITY and UID with `EXAMINE`, then reads only its root header with one
+bounded `BODY.PEEK[HEADER]`. It reads no body and changes no flags, so the
+message's Seen state is unchanged. A stale ID returns `stale_id`. The
+header must be complete and within `bounds.maxHeaderBytes` and the header
+count limit, or the call returns `bounds_exceeded` or `unavailable`. The
+whole header must contain exactly one `Message-ID` field holding a single
+`<left@right>` identifier with no comment, encoded word or second
+identifier, and at most 985 bytes. Otherwise, the call returns `unsupported`.
+Each refusal happens before SMTP.
+
+The reply's subject is the selected subject with whitespace runs collapsed,
+leading `Re:` prefixes removed and one `Re: ` added. It is cut at a UTF-8
+boundary to at most 512 bytes. `In-Reply-To` and `References` each carry
+only the selected `Message-ID`. Croton writes no other thread headers.
+Other clients may use these headers to group the reply, but they do not
+prove that a thread exists. From, the envelope sender, the fresh
+`Message-ID` and the MIME are those of `send_mail`. The login and session
+are the ones that read the selected message. If the login changes, or the
+session closes before the final dot, the call returns `unavailable` and
+Bridge receives no complete message.
+
+Annotations, approval, the HTTP bearer checks, the shared quota, outcomes
+and the no-resend rule are those of [`send_mail`](#send_mail). Replies,
+composed messages and forwards count together.
 
 ### `list_attachments`
 
