@@ -146,10 +146,10 @@ Each rotation restarts the 30-day idle timeout. To change it, set
 `CROTON_REFRESH_IDLE_TIMEOUT` to a positive Go duration when starting the
 listener. An actively refreshed grant has no absolute lifetime.
 
-Opening a pairing window replaces any pending window. Each window holds
-eight registrations. When it is full, a new registration replaces the oldest
-one that the paired browser has not signed in to. The window closes on its
-first approval. After approval, `pair`
+Opening a pairing window replaces any pending window. Each window admits
+eight registrations and closes on its first approval. With tailnet approval
+configured, a full window instead lets a new registration replace the oldest
+one that the paired browser has not signed in to. After approval, `pair`
 refuses a new window until the browser collects the redirect or the code expires.
 The optional `serve` flags `--pairing-window`, `--handoff-lifetime`,
 `--code-lifetime` and `--access-lifetime` take Go durations. `--pending-limit`

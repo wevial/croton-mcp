@@ -176,6 +176,10 @@ func (a *Authority) register(c registration) (string, error) {
 
 	terminal := a.openWindow()
 	a.pruneUnattended()
+	// Without tailnet approval, a full window refuses as before.
+	if terminal && a.settings.Tailnet.Origin == "" && len(a.window.clients) >= a.settings.PendingLimit {
+		return "", errDenied
+	}
 	if !terminal && (a.settings.Tailnet.Origin == "" || len(a.unattended) >= unattendedLimit) {
 		return "", errDenied
 	}
@@ -209,8 +213,8 @@ func (a *Authority) register(c registration) (string, error) {
 }
 
 // evict frees the slot of the oldest registration the paired browser has not
-// signed in to. Only owner sign-in holds a window slot, so anonymous
-// registrations cannot keep the owner's out. Caller holds mu.
+// signed in to, so registrations sent before the owner's cannot keep it out.
+// Caller holds mu.
 func (w *window) evict() bool {
 	for i, id := range w.order {
 		if w.review == nil || w.review.Client != id {

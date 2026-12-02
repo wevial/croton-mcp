@@ -228,7 +228,10 @@ bounds. A full queue never takes the slots of a terminal window, so
 `croton-mcp pair` still works. While a terminal window is open, registrations
 use its `--pending-limit` slots. When they are full, a new registration
 replaces the oldest one that the paired browser has not signed in to, so
-registrations from others cannot keep yours out. When the public
+registrations sent before yours cannot keep it out. Registrations sent
+between yours and the browser's sign-in can still replace it. If the browser
+shows **Sign-in was refused**, start sign-in again from Claude while the
+window is open. When the public
 browser shows the comparison code, open the displayed private URL. Find the
 request with the client, redirect, resource and scopes you expect. Enter the
 code and select **Approve read access**, or **Deny** to drop the request (or
