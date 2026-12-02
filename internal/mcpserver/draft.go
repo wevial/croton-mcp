@@ -53,9 +53,6 @@ func createDraft(ctx context.Context, mail *bridge.Adapter, args json.RawMessage
 			message.To = *in.To
 		}
 	}
-	if code == "" && mail == nil {
-		code = errUnavailable
-	}
 
 	var closed <-chan struct{}
 	if code == "" {
