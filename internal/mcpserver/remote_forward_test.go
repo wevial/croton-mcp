@@ -90,7 +90,7 @@ func guardedEndpoint(t *testing.T, f *forwardFixture, cfg bridge.ForwardConfig, 
 	cfg.Enabled = false
 	probe := &guardProbe{}
 	server := httptest.NewUnstartedServer(nil)
-	handler, err := NewHTTP("http://"+server.Listener.Addr().String(), "", false, f.store.adapter, func(scope, token string, send func()) bool {
+	handler, err := NewHTTP("http://"+server.Listener.Addr().String(), "", nil, false, f.store.adapter, func(scope, token string, send func()) bool {
 		grant, ok := access(token)
 		if !ok || !grant.Scopes.Has(scope) {
 			return false

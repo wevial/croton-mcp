@@ -94,7 +94,7 @@ func (a *Authority) refresh(ctx context.Context, form url.Values) (tokenPair, er
 		s := refreshTx{
 			bucket: bucket, now: a.settings.Now(),
 			client: &oauth2.DefaultClient{
-				ID: client, Scopes: a.settings.supportedScopes(), Public: true, GrantTypes: []string{"refresh_token"}, Resource: []string{resource},
+				ID: client, Scopes: a.settings.Scopes(), Public: true, GrantTypes: []string{"refresh_token"}, Resource: []string{resource},
 			},
 		}
 		if err := json.Unmarshal(bucket.Get([]byte("current")), &s.family); err != nil {

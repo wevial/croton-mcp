@@ -264,7 +264,7 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 
 	scopes := oauth2.Arguments{ScopeRead}
 	if q.Has("scope") {
-		scopes, err = requestedScopes(q.Get("scope"), a.settings.supportedScopes())
+		scopes, err = requestedScopes(q.Get("scope"), a.settings.Scopes())
 		if err != nil {
 			return nil, err
 		}
