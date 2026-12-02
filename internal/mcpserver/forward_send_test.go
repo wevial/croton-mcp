@@ -42,6 +42,7 @@ type smtpPeer struct {
 	finalReply, hold                               chan struct{}
 }
 
+// to holds every RCPT line of the envelope in order.
 type smtpDelivery struct {
 	from, to, message string
 }
@@ -50,6 +51,7 @@ const (
 	holdFinalReply = "hold final reply"
 	holdGreeting   = "hold greeting"
 	holdRcpt       = "hold rcpt"
+	refuseRcpt2    = "second rcpt refused"
 )
 
 func requireForwardSetup(t *testing.T, err error) {
@@ -186,13 +188,14 @@ func (p *smtpPeer) serve(conn net.Conn, policy *tls.Config, mode, fault string) 
 			envelope.from = line
 			p.mail.Add(1)
 			io.WriteString(conn, "250 sender ok\r\n")
-		case envelope.from != "" && envelope.to == "" && strings.HasPrefix(line, "RCPT TO:"):
-			envelope.to = line
+		case envelope.from != "" && strings.HasPrefix(line, "RCPT TO:"):
+			second := envelope.to != ""
+			envelope.to += line
 			p.rcpt.Add(1)
 			if fault == holdRcpt && !held() {
 				return
 			}
-			if fault == "rcpt refused" {
+			if fault == "rcpt refused" || fault == refuseRcpt2 && second {
 				io.WriteString(conn, "550 recipient refused\r\n")
 			} else {
 				io.WriteString(conn, "250 recipient ok\r\n")

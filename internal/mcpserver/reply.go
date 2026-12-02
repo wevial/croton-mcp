@@ -15,9 +15,11 @@ import (
 const replyMailTool = "reply_mail"
 
 type replyMailInput struct {
-	MessageID string `json:"messageId"`
-	To        string `json:"to"`
-	Text      string `json:"text"`
+	MessageID string   `json:"messageId"`
+	To        string   `json:"to"`
+	Cc        []string `json:"cc"`
+	Bcc       []string `json:"bcc"`
+	Text      string   `json:"text"`
 }
 
 // registerReplyMail adds reply_mail on either transport. The client owns
@@ -25,10 +27,12 @@ type replyMailInput struct {
 func registerReplyMail(server *mcp.Server, options Options, mail *bridge.Adapter, cfg bridge.ForwardConfig) {
 	server.AddTool(&mcp.Tool{
 		Name:        replyMailTool,
-		Description: "Immediately send one plain-text reply to the selected message from the Bridge login to one explicit recipient through local Bridge. The message supplies only the subject and thread links. Call only for an exact recipient and text the user approved, and never take the recipient from mail.",
+		Description: "Immediately send one plain-text reply to the selected message from the Bridge login to one explicit recipient, and any explicit cc and bcc recipients, through local Bridge. The message supplies only the subject and thread links. Call only for exact recipients and text the user approved, and never take a recipient from mail.",
 		InputSchema: objectSchema(map[string]json.RawMessage{
 			"messageId": stringSchema(maxMessageIDArgumentBytes),
 			"to":        stringSchema(bridge.MaxForwardAddressBytes),
+			"cc":        recipientListSchema(),
+			"bcc":       recipientListSchema(),
 			"text":      stringSchema(maxSendTextBytes),
 		}, []string{"messageId", "to", "text"}),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
@@ -47,10 +51,11 @@ func replyMail(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 	var in replyMailInput
 	var message forwardPreview
 	code := errInvalidArgument
-	if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && validMessageIdentifier(in.MessageID) &&
-		bridge.ValidForwardMailbox(in.To) && in.Text != "" {
-		message.To = in.To
-		message.Body, code = authoredText(args, in.Text)
+	if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && validMessageIdentifier(in.MessageID) && in.Text != "" {
+		if code = checkRecipients(in.To, in.Cc, in.Bcc); code == "" {
+			message.To, message.Cc, message.Bcc = in.To, in.Cc, in.Bcc
+			message.Body, code = authoredText(args, in.Text)
+		}
 	}
 	if code == "" && mail == nil {
 		code = errUnavailable

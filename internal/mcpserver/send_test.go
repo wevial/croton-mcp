@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/mail"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -371,6 +372,193 @@ func TestSendMail(t *testing.T) {
 		}
 		const event = `{"event":"tool_call","tool":"send_mail","outcome":"unknown"}` + "\n" +
 			`{"event":"tool_call","tool":"send_mail","outcome":"refused","code":"quota_reached"}` + "\n"
+		if audit.String() != event {
+			t.Fatalf("unexpected audit fields: %s", audit.String())
+		}
+	})
+}
+
+func authorizeRolesToken(token string) (owneroauth.BearerAccess, bool) {
+	if token == "roles.test" {
+		return owneroauth.BearerAccess{Client: "r", Scopes: []string{owneroauth.ScopeSend, owneroauth.ScopeReply}}, true
+	}
+	return authorizeReplyToken(token)
+}
+
+// rolesArgs returns send_mail or reply_mail arguments for f's message with
+// cc and bcc set only when non-nil.
+func rolesArgs(f *forwardFixture, tool string, cc, bcc any) map[string]any {
+	args := sendArgs(forwardTo, "Hello", "Plain text")
+	if tool == replyMailTool {
+		args = replyArgs(f.id, forwardTo, "Plain text")
+	}
+	if cc != nil {
+		args["cc"] = cc
+	}
+	if bcc != nil {
+		args["bcc"] = bcc
+	}
+	return args
+}
+
+func rcptLines(recipients ...string) string {
+	var lines strings.Builder
+	for _, recipient := range recipients {
+		lines.WriteString("RCPT TO:<" + recipient + ">\r\n")
+	}
+	return lines.String()
+}
+
+func TestMailRecipientRoles(t *testing.T) {
+	tools := []string{sendMailTool, replyMailTool}
+	// Local parts keep their case, so Reviewer@ is not reviewer@.
+	cc := []string{"Reviewer@Recipient.test", "second@copy.test", "third@copy.test", "a@[IPv6:2001:db8::1]"}
+	bcc := []string{"one@blind.test", "two@blind.test", "three@blind.test", "four@blind.test", "five@blind.test"}
+	envelope := rcptLines(slices.Concat([]string{forwardTo}, cc, bcc)...)
+
+	t.Run("Wire", func(t *testing.T) {
+		f := plainForwardFixture(t)
+		p := newSMTPPeer(t, "", "")
+		// Two ten-recipient calls fit a quota of two, then a third is refused.
+		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 2))
+		var audit bytes.Buffer
+		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeRolesToken), "roles.test", "2026-07-28")
+		for _, tool := range tools {
+			requireRemoteOutcome(t, callTool(t, session, tool, rolesArgs(f, tool, cc, bcc)), "accepted")
+			got := <-p.deliveries
+			if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != envelope {
+				t.Fatalf("%s SMTP envelope differs from the explicit To, Cc and Bcc", tool)
+			}
+			header, _, _ := strings.Cut(got.message, "\r\n\r\n")
+			if strings.Contains(got.message, "blind.test") || strings.Contains(strings.ToLower(header), "bcc") {
+				t.Fatalf("%s MIME reveals a Bcc recipient", tool)
+			}
+			msg, err := mail.ReadMessage(strings.NewReader(got.message))
+			requireForwardSetup(t, err)
+			visible, err := msg.Header.AddressList("Cc")
+			requireForwardSetup(t, err)
+			var gotCC []string
+			for _, address := range visible {
+				gotCC = append(gotCC, address.Address)
+			}
+			if msg.Header.Get("To") != forwardTo || len(msg.Header["Cc"]) != 1 || !slices.Equal(gotCC, cc) {
+				t.Fatalf("%s MIME To and Cc differ from the explicit recipients", tool)
+			}
+		}
+		requireToolError(t, callTool(t, session, sendMailTool, rolesArgs(f, sendMailTool, cc, bcc)), "quota_reached")
+		if p.connections.Load() != 2 || p.mail.Load() != 2 || p.data.Load() != 2 {
+			t.Fatal("expected one SMTP transaction and one quota slot per call")
+		}
+		const event = `{"event":"tool_call","tool":"send_mail","outcome":"accepted"}` + "\n" +
+			`{"event":"tool_call","tool":"reply_mail","outcome":"accepted"}` + "\n" +
+			`{"event":"tool_call","tool":"send_mail","outcome":"refused","code":"quota_reached"}` + "\n"
+		if audit.String() != event {
+			t.Fatalf("unexpected audit fields: %s", audit.String())
+		}
+
+		// Empty or absent optional lists send what a To-only call sent before.
+		plain := newSMTPPeer(t, "", "")
+		session = seenClient(t, forwardEndpoint(t, f, plain.config, nil, authorizeRolesToken), "roles.test", "2026-07-28")
+		volatile := regexp.MustCompile(`(?m)^(Date|Message-ID): .*\r\n`)
+		for _, tool := range tools {
+			var messages []string
+			for _, args := range []map[string]any{rolesArgs(f, tool, nil, nil), rolesArgs(f, tool, []string{}, []string{})} {
+				requireRemoteOutcome(t, callTool(t, session, tool, args), "accepted")
+				got := <-plain.deliveries
+				if got.to != rcptLines(forwardTo) || strings.Contains(got.message, "\r\nCc:") {
+					t.Fatalf("%s without Cc or Bcc changed its envelope or header", tool)
+				}
+				messages = append(messages, volatile.ReplaceAllString(got.message, ""))
+			}
+			if messages[0] != messages[1] {
+				t.Fatalf("%s with empty lists differs from a To-only call", tool)
+			}
+		}
+
+		// Stdio takes the same lists.
+		store := NewForwardPreviews(f.store.adapter)
+		store.Submission = plain.config
+		local := connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: true,
+			WriteScopes: &bridge.WriteScopes{bridge.WriteScopeSend, bridge.WriteScopeReply}})
+		for _, tool := range tools {
+			requireRemoteOutcome(t, callTool(t, local, tool, rolesArgs(f, tool, cc, bcc)), "accepted")
+			if got := <-plain.deliveries; got.to != envelope || strings.Contains(got.message, "blind.test") {
+				t.Fatalf("stdio %s envelope or MIME differs", tool)
+			}
+		}
+	})
+
+	t.Run("Refused", func(t *testing.T) {
+		f := plainForwardFixture(t)
+		p := newSMTPPeer(t, "", "")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeRolesToken), "roles.test", "2026-07-28")
+		eleven := slices.Concat(cc, bcc, []string{"six@blind.test"})
+		for _, tc := range []struct {
+			cc, bcc any
+			want    string
+		}{
+			{"second@copy.test", nil, errInvalidArgument},
+			{[]any{nil}, nil, errInvalidArgument},
+			{[]string{""}, nil, errInvalidArgument},
+			{[]string{"Reviewer <second@copy.test>"}, nil, errInvalidArgument},
+			{[]string{"second@copy.test, third@copy.test"}, nil, errInvalidArgument},
+			{nil, []string{"one@blind.test\r\nCc: trap@sender.test"}, errInvalidArgument},
+			// Duplicates under the canonical rules, within or across roles.
+			{[]string{forwardTo}, nil, errInvalidArgument},
+			{nil, []string{"reviewer@RECIPIENT.TEST"}, errInvalidArgument},
+			{[]string{"second@copy.test", "second@Copy.test"}, nil, errInvalidArgument},
+			{[]string{"second@copy.test"}, []string{"second@copy.test"}, errInvalidArgument},
+			{[]string{"a@[IPv6:2001:db8::1]"}, []string{"a@[IPv6:2001:0db8:0:0:0:0:0:1]"}, errInvalidArgument},
+			// More than ten in total, in either list or across both.
+			{eleven[:10], nil, errBoundsExceeded},
+			{nil, eleven[:10], errBoundsExceeded},
+			{cc, slices.Concat(bcc, []string{"six@blind.test"}), errBoundsExceeded},
+		} {
+			for _, tool := range tools {
+				requireToolError(t, callTool(t, session, tool, rolesArgs(f, tool, tc.cc, tc.bcc)), tc.want)
+			}
+		}
+		if f.commandCount() != 0 || p.connections.Load() != 0 {
+			t.Fatal("refused recipients reached Bridge")
+		}
+
+		// A refused second recipient ends the transaction before DATA, sends
+		// the third to no one and opens no replacement transaction.
+		refused := newSMTPPeer(t, "", refuseRcpt2)
+		session = seenClient(t, forwardEndpoint(t, f, refused.config, nil, authorizeRolesToken), "roles.test", "2026-07-28")
+		for i, tool := range tools {
+			requireRemoteOutcome(t, callTool(t, session, tool, rolesArgs(f, tool, cc[:1], bcc[:1])), "not_submitted")
+			if n := int32(i + 1); refused.connections.Load() != n || refused.mail.Load() != n || refused.rcpt.Load() != 2*n {
+				t.Fatalf("%s continued or replaced the refused transaction", tool)
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+		if refused.connections.Load() != 2 || refused.data.Load() != 0 || len(refused.deliveries) != 0 {
+			t.Fatal("a refused recipient reached DATA or a retry")
+		}
+	})
+
+	t.Run("Unknown", func(t *testing.T) {
+		f := plainForwardFixture(t)
+		lost := newSMTPPeer(t, "", "lost final reply")
+		var audit bytes.Buffer
+		session := seenClient(t, forwardEndpoint(t, f, lost.config, NewAuditor(&audit), authorizeRolesToken), "roles.test", "2026-07-28")
+		for i, tool := range tools {
+			requireRemoteOutcome(t, callTool(t, session, tool, rolesArgs(f, tool, cc, bcc)), "unknown")
+			if got := <-lost.deliveries; got.to != envelope {
+				t.Fatalf("%s submitted a different envelope", tool)
+			}
+			if n := int32(i + 1); lost.connections.Load() != n || lost.data.Load() != n {
+				t.Fatalf("%s resent after an unknown outcome", tool)
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+		if lost.connections.Load() != 2 || len(lost.deliveries) != 0 {
+			t.Fatal("an unknown outcome was resent")
+		}
+		// Diagnostics carry no recipient.
+		const event = `{"event":"tool_call","tool":"send_mail","outcome":"unknown"}` + "\n" +
+			`{"event":"tool_call","tool":"reply_mail","outcome":"unknown"}` + "\n"
 		if audit.String() != event {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}

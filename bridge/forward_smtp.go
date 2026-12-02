@@ -50,8 +50,9 @@ func sessionOpen(closed <-chan struct{}) bool {
 // session, then submits the frozen envelope and MIME in one SMTP transaction.
 // Both forwards and composed messages use it. reserve receives the Bridge
 // operation context, so its lock wait ends by the command deadline.
-func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, login, to, message string, closed <-chan struct{}, reserve func(context.Context) error) (string, error) {
-	if closed == nil || reserve == nil || !ValidForwardMailbox(login) || !ValidForwardMailbox(to) ||
+// recipients is the ordered envelope; every one must be accepted before DATA.
+func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, login string, recipients []string, message string, closed <-chan struct{}, reserve func(context.Context) error) (string, error) {
+	if closed == nil || reserve == nil || !ValidForwardMailbox(login) || !ValidForwardRecipients(recipients) ||
 		len(message) > MaxForwardMIMEBytes || !strings.HasSuffix(message, "\r\n") {
 		return "", errorCode(CodeInvalidRequest)
 	}
@@ -143,9 +144,18 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 	if !sessionOpen(closed) {
 		return "", errorCode(CodeAuthentication)
 	}
-	if smtp.command("MAIL FROM:<"+login+">", 250) == nil ||
-		smtp.command("RCPT TO:<"+to+">", 250, 251, 252) == nil {
+	// The envelope gets its own reply budget, so ten recipients fit beside a
+	// long EHLO.
+	smtp.budget = startTLSResponseBudget{}
+	if smtp.command("MAIL FROM:<"+login+">", 250) == nil {
 		return forwardNotSubmitted, nil
+	}
+	// A refused recipient ends the transaction before DATA: closing the
+	// connection discards the whole envelope, so no subset is ever sent.
+	for _, to := range recipients {
+		if smtp.command("RCPT TO:<"+to+">", 250, 251, 252) == nil {
+			return forwardNotSubmitted, nil
+		}
 	}
 	if !sessionOpen(closed) {
 		return "", errorCode(CodeAuthentication)
@@ -180,7 +190,8 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 	return "accepted", nil
 }
 
-// Replies share one line, count and byte budget from greeting to acceptance.
+// Replies share one line, count and byte budget from greeting to
+// authentication, and another from the envelope to acceptance.
 type smtpSession struct {
 	conn   net.Conn
 	reader *bufio.Reader
