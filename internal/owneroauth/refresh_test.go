@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wevial/croton-mcp/bridge"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -332,4 +333,136 @@ func TestOwnerOAuthRefreshTransaction(t *testing.T) {
 		t.Fatal("reuse marker failed to revoke retried exchange")
 	}
 	requireGrantDenial(t, PostToken(a, refreshForm(client, replacement.Refresh)))
+}
+
+// pairScopes approves and exchanges a refresh-enabled grant for scope.
+func pairScopes(t *testing.T, a *Authority, scope string) (string, tokenPair) {
+	t.Helper()
+	owner, err := a.claim(startWindow(t, a).Fragment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := authorizationQuery(registerClient(t, a, registration{Redirects: []string{nativeRedirect}, Grants: []string{"authorization_code", "refresh_token"}}), nativeRedirect)
+	query.Set("scope", scope)
+	req, err := a.authorize(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	details, err := a.signin(owner, req.browser, req.requestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.approve(t.Context(), req.requestID, details.Code, false); err != nil {
+		t.Fatal(err)
+	}
+	return req.Client, IssuedPair(t, PostToken(a, codeForm(collectGrant(t, a, owner, req), req)))
+}
+
+func requireScope(t *testing.T, a *Authority, pair tokenPair, want string) {
+	t.Helper()
+	bearer, ok := a.Access(pair.Access)
+	if pair.Scope != want || !ok || strings.Join(bearer.Scopes, " ") != want {
+		t.Fatalf("issued %q, bearer has %v, want %q", pair.Scope, bearer.Scopes, want)
+	}
+}
+
+// rotate refreshes without scope and checks that both tokens were replaced.
+func rotate(t *testing.T, a *Authority, client string, old tokenPair, want string) tokenPair {
+	t.Helper()
+	pair := IssuedPair(t, PostToken(a, refreshForm(client, old.Refresh)))
+	if pair.Access == old.Access || pair.Refresh == old.Refresh {
+		t.Fatal("incomplete rotation")
+	}
+	if _, ok := a.Access(old.Access); ok {
+		t.Fatal("previous access survived rotation")
+	}
+	requireScope(t, a, pair, want)
+	return pair
+}
+
+// requireInvalidScope checks the refusal kept the current bearer record. A
+// later rotation of the same refresh token proves it was not consumed.
+func requireInvalidScope(t *testing.T, a *Authority, client string, pair tokenPair, scope string) {
+	t.Helper()
+	form := refreshForm(client, pair.Refresh)
+	form.Set("scope", scope)
+	if w := PostToken(a, form); w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"invalid_scope"}` {
+		t.Fatalf("scope %q: expected invalid_scope (HTTP %d)", scope, w.Code)
+	}
+	if err := a.db.View(func(tx *bolt.Tx) error {
+		if tx.Bucket([]byte("access")).Get(digest(pair.Access)) == nil {
+			t.Fatalf("scope %q consumed the current access", scope)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRefreshFamilyScope(t *testing.T) {
+	on, off := Defaults(), Defaults()
+	on.SetWrites(bridge.WritesConfig{})
+	dir := privateDir(t)
+	a := openTest(t, dir, on)
+	client, pair := pairScopes(t, a, "mail.read mail.seen")
+	writer, seen := pairScopes(t, a, ScopeSeen)
+	replayed, first := pairScopes(t, a, "mail.read mail.seen")
+	second := rotate(t, a, replayed, first, "mail.read mail.seen")
+	requireGrantDenial(t, PostToken(a, refreshForm(replayed, first.Refresh)))
+	revoked, current := pairScopes(t, a, "mail.read mail.seen")
+	if err := unpair(a.db, revoked); err != nil {
+		t.Fatal(err)
+	}
+	narrowed, explicit := pairScopes(t, a, "mail.read mail.seen")
+	legacy, read := pairScopes(t, a, ScopeRead)
+	// A family from before scope support lacks the Scopes field.
+	if err := a.db.Update(func(tx *bolt.Tx) error {
+		return putRecord(tx.Bucket([]byte("families")).Bucket(digest(legacy)), []byte("current"), map[string]any{
+			"Resource": issuer + "/mcp", "Access": digest(read.Access), "Refresh": digest(read.Refresh), "Expires": time.Now().Add(time.Hour),
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	requireEnded := func() {
+		t.Helper()
+		requireGrantDenial(t, PostToken(a, refreshForm(replayed, second.Refresh)))
+		requireGrantDenial(t, PostToken(a, refreshForm(revoked, current.Refresh)))
+	}
+
+	// Later refreshes prove that no refusal consumed the presented token.
+	requireInvalidScope(t, a, client, pair, ScopeMove)
+	requireInvalidScope(t, a, client, pair, "mail.read mail.move")
+	if _, ok := a.Access(pair.Access); !ok {
+		t.Fatal("refusal revoked the current bearer")
+	}
+
+	a = reopenTest(t, a, dir, off)
+	requireEnded()
+	for _, disabled := range []string{ScopeSeen, "mail.read mail.seen"} {
+		requireInvalidScope(t, a, client, pair, disabled)
+		if bearer, ok := a.Access(pair.Access); !ok || !bearer.Scopes.ExactOne(ScopeRead) {
+			t.Fatalf("scope %q refusal left the current bearer unable to read", disabled)
+		}
+	}
+	requireGrantDenial(t, PostToken(a, refreshForm(writer, seen.Refresh)))
+	requireInvalidScope(t, a, writer, seen, ScopeRead)
+	pair = rotate(t, a, client, pair, ScopeRead)
+	// An explicit subset narrows the grant even while writes are off.
+	form := refreshForm(narrowed, explicit.Refresh)
+	form.Set("scope", ScopeRead)
+	explicit = IssuedPair(t, PostToken(a, form))
+	requireScope(t, a, explicit, ScopeRead)
+
+	a = reopenTest(t, a, dir, on)
+	requireEnded()
+	requireScope(t, a, pair, ScopeRead)
+	rotate(t, a, client, pair, "mail.read mail.seen")
+	rotate(t, a, writer, seen, ScopeSeen)
+	explicit = rotate(t, a, narrowed, explicit, ScopeRead)
+	requireInvalidScope(t, a, narrowed, explicit, ScopeSeen)
+	for _, write := range []string{ScopeSeen, ScopeMove, ScopeDraft, "mail.read mail.seen"} {
+		requireInvalidScope(t, a, legacy, read, write)
+	}
+	read = rotate(t, a, legacy, read, ScopeRead)
+	rotate(t, a, legacy, read, ScopeRead)
 }

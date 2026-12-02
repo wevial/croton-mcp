@@ -177,15 +177,9 @@ func TestRemoteWriteGrant(t *testing.T) {
 		t.Fatal("code exchange did not preserve the default read grant")
 	}
 
-	// Legacy access and refresh records lack a Scopes field.
+	// Legacy access records lack a Scopes field.
 	err = a.db.Update(func(tx *bolt.Tx) error {
-		legacy := map[string]any{"Client": id, "Resource": req.Resource, "Expires": time.Now().Add(time.Hour)}
-		if err := put(tx, "access", "legacy.test", legacy); err != nil {
-			return err
-		}
-		legacy["Refresh"] = digest(pair.Refresh)
-		legacy["Access"] = digest(pair.Access)
-		return putRecord(tx.Bucket([]byte("families")).Bucket(digest(id)), []byte("current"), legacy)
+		return put(tx, "access", "legacy.test", map[string]any{"Client": id, "Resource": req.Resource, "Expires": time.Now().Add(time.Hour)})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -193,7 +187,6 @@ func TestRemoteWriteGrant(t *testing.T) {
 	if bearer, ok := a.Access("legacy.test"); !ok || !bearer.Scopes.ExactOne(ScopeRead) {
 		t.Fatal("legacy access did not remain read-only")
 	}
-	checkReadOnlyRefresh()
 
 	// Without Bridge SMTP settings, mail.forward, mail.send and mail.reply stay
 	// unsupported, but mail.draft, mail.star and mail.restore need no SMTP.

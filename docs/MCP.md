@@ -223,10 +223,16 @@ before pairing again. To retry, run `croton-mcp pair` and open the new link.
 After bearer expiry, the client can POST a URL-encoded form to the advertised HTTPS
 token endpoint with the pairing window closed. Send `grant_type=refresh_token`,
 the original `client_id` and the latest `refresh_token`. Omit `resource` or send
-the exact approved MCP resource URL. Omit `scope` to preserve current
-permissions or request a subset to narrow both replacement tokens. Later
-rotations keep the narrower grant. Regaining a removed scope requires a new
-terminal approval. Send one request at a time and replace both tokens on
+the exact approved MCP resource URL. Omit `scope` to keep the approved grant.
+Both tokens rotate, and the new bearer and the response `scope` carry only the
+approved scopes that the current configuration permits. A scope withheld while
+writes are off returns on the next refresh after they are back on. A bearer
+already issued stays narrower. If no approved scope is permitted, the refresh
+returns `invalid_grant`. Request a subset of the permitted approved scopes to
+narrow both replacement tokens and the grant. Later rotations keep the narrower
+grant. Regaining a removed scope requires a new terminal approval. A requested
+scope that is disabled or was never approved returns `invalid_scope`. Neither
+refusal consumes the presented refresh token. Send one request at a time and replace both tokens on
 success. Reusing a consumed refresh token revokes the family, including its
 current bearer and refresh token. Pair again
 after revocation or idle expiry. Clients previously issued a refresh token over
@@ -403,8 +409,9 @@ Without a `start` parameter, the first child is the HTML root.
 Files and attached messages require explicit `text_only: true` consent.
 Their content is never fetched.
 
-The tool uses one read-only Bridge operation to check the mailbox generation,
-UID and extended BODYSTRUCTURE. Before fetching the selected plain section,
+An ID issued before the Bridge session reopened as another login returns
+`stale_id` before any Bridge read for it. The tool uses one read-only Bridge
+operation to check the mailbox generation, UID and extended BODYSTRUCTURE. Before fetching the selected plain section,
 it checks the original MIME declarations in the message header and the
 headers of inline parts. Ambiguous declarations, HTML-only, signed or flowed
 mail, primary nested messages and incomplete or undecodable text are refused.
@@ -551,8 +558,8 @@ The selected message supplies only threading context. Croton confirms its
 UIDVALIDITY and UID with `EXAMINE`, then reads only its root header with one
 bounded `BODY.PEEK[HEADER]`. It reads no body and changes no flags, so the
 message's Seen state is unchanged. A stale ID returns `stale_id`, as does an
-ID issued before the Bridge session reopened as another login. Other tools
-still accept such an ID. The header must be complete and within
+ID issued before the Bridge session reopened as another login. Forwards
+refuse such an ID too; other tools still accept it. The header must be complete and within
 `bounds.maxHeaderBytes` and the header count limit, or the call returns
 `bounds_exceeded` or `unavailable`. The whole header must contain exactly
 one `Message-ID` field, counting the obsolete spelling with whitespace

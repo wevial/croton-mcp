@@ -42,7 +42,8 @@ type ForwardOmissions struct {
 }
 
 // ReadForwardSource selects and decodes exactly one complete plain section.
-// A transport retry starts again at EXAMINE on the new authenticated session.
+// The selection must come from the account still authenticated. A transport
+// retry starts again at EXAMINE on the new authenticated session.
 func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string, textOnly bool) (ForwardSource, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
@@ -52,6 +53,10 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 	bounds := adapter.config.Bounds
 	var source ForwardSource
 	err = adapter.execute(ctx, func(ctx context.Context, session bridgeSession) error {
+		// This session may have reopened as another login since the ID was issued.
+		if id.Account != adapter.account {
+			return errorCode(CodeStaleMessageID)
+		}
 		if err := id.checkUID(ctx, session); err != nil {
 			return err
 		}
