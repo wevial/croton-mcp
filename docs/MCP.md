@@ -463,26 +463,39 @@ returns `access_denied`, or an unknown tool error without SMTP settings.
 | Argument | Rule |
 | --- | --- |
 | `to` (required) | one bare mailbox address, as for `prepare_forward` |
+| `cc` (optional) | a list of bare mailbox addresses, shown to every recipient |
+| `bcc` (optional) | a list of bare mailbox addresses, never shown in the message |
 | `subject` (required) | 1 to 512 bytes of UTF-8 with no CR or LF |
 | `text` (required) | 1 to 16 384 bytes of UTF-8; CRLF is read as a newline, and a bare CR is refused |
 
-A malformed or display-name address, a list, a line break in `to` or
-`subject`, or a bare CR in `text` returns `invalid_argument`. Tabs, form
-feeds and other characters are kept exactly. An
-oversize `subject` or `text` returns `bounds_exceeded`. Each refusal happens
-before any Bridge connection. There is no CC, BCC, HTML, attachment, reply
-or draft input. Only the caller supplies the recipient. Croton never takes
-one from mail.
+A malformed or display-name address, a list in `to`, a `cc` or `bcc` that is
+not a list of single addresses, a line break in any address or `subject`, or
+a bare CR in `text` returns `invalid_argument`. So does any address named
+twice across `to`, `cc` and `bcc`: domains compare without case, IPv6
+literals by value, and local parts exactly, so `Name@example.test` and
+`name@example.test` are different recipients. More than ten recipients in
+total, or an oversize `subject` or `text`, returns `bounds_exceeded`. Tabs,
+form feeds and other characters are kept exactly. Each refusal happens
+before any Bridge connection. An empty or omitted `cc` or `bcc` sends
+exactly what a call without it sends. There is no HTML, attachment, reply
+or draft input. Only the caller supplies recipients. Croton never takes one
+from mail.
 
 From and the SMTP envelope sender are the login authenticated on the
 current Bridge session. A session that Bridge already closed is reopened
-first. Within the call, Croton fixes the envelope and the
-MIME: From, To, Date, a fresh `Message-ID`, the subject as UTF-8 encoded
-words and the text as quoted-printable `text/plain; charset=UTF-8`. It then
-submits them once, for that one recipient, on the same Bridge session. If
-the credential helper reports another login, or the session closes before
-the message's final dot, the call returns `unavailable` and Bridge receives
-no complete message. A reserved slot stays spent.
+first. Within the call, Croton fixes the envelope, `to` then `cc` then `bcc`
+in the order given, and the MIME: From, To, Cc when `cc` is not empty, Date,
+a fresh `Message-ID`, the subject as UTF-8 encoded words and the text as
+quoted-printable `text/plain; charset=UTF-8`. The MIME never has a Bcc
+field. It then submits them once, in one SMTP transaction with one `RCPT`
+per recipient, on the same Bridge session. If Bridge refuses any recipient,
+Croton ends the connection before `DATA` and returns `not_submitted`: no
+recipient gets the message, and Croton never retries with fewer. Send
+again with a corrected list, as a new call the user approves. If the
+credential helper reports another login, or the session closes before the
+message's final dot, the call returns `unavailable` and Bridge receives no
+complete message. A reserved slot stays spent. Audit lines and other
+diagnostics never name a recipient.
 
 The tool is annotated as a destructive, non-idempotent, open-world write.
 Croton sends no form and keeps no handle, so the client's approval prompt is
@@ -490,9 +503,9 @@ the only one, including **Always allow**. Two identical calls send two
 messages. Over HTTP, the bearer checks, the shared write slot and their
 outcomes are those of [Remote `send_forward`](#remote-send_forward).
 
-Each call spends one slot of the same rolling daily quota as `send_forward`
-on both transports, for the same Bridge login and `forward.stateDir`, under
-the rules described there. Forwards and composed messages count together.
+Each call spends one slot, however many recipients it names, of the same
+rolling daily quota as `send_forward` on both transports, for the same Bridge
+login and `forward.stateDir`, under the rules described there. Forwards and composed messages count together.
 On stdio, where a request has no deadline, the quota lock wait ends at
 `imap.commandTimeoutMs` with `unavailable` and spends no slot. A
 full quota returns `quota_reached` before SMTP. The result's `outcome` is
@@ -513,13 +526,17 @@ name under the same rules as `send_mail`; neither `mail.send` nor
 | --- | --- |
 | `messageId` (required) | the opaque ID of the message being replied to |
 | `to` (required) | one bare mailbox address, as for `send_mail` |
+| `cc` (optional) | a list of bare mailbox addresses, as for `send_mail` |
+| `bcc` (optional) | a list of bare mailbox addresses, as for `send_mail` |
 | `text` (required) | the reply, under the `send_mail` `text` rules |
 
-Malformed arguments, including any other field such as `subject`, `cc`,
+Malformed arguments, including any other field such as `subject`,
 `inReplyTo` or `references`, return `invalid_argument` or `bounds_exceeded`
-before any Bridge connection. The caller always names the recipient. Croton
-never takes it from the selected message's From, Reply-To or content. There
-is no reply-all, quoting, CC, BCC, HTML or attachment input.
+before any Bridge connection. Recipients follow the `send_mail` rules,
+including at most ten in total and no address named twice. The caller always
+names every recipient. Croton never takes one from the selected message's
+From, To, Cc, Reply-To or content. There is no reply-all, quoting, HTML or
+attachment input.
 
 The selected message supplies only threading context. Croton confirms its
 UIDVALIDITY and UID with `EXAMINE`, then reads only its root header with one
@@ -541,8 +558,8 @@ leading `Re:` prefixes removed and one `Re: ` added. It is cut at a UTF-8
 boundary to at most 512 bytes. `In-Reply-To` and `References` each carry
 only the selected `Message-ID`. Croton writes no other thread headers.
 Other clients may use these headers to group the reply, but they do not
-prove that a thread exists. From, the envelope sender, the fresh
-`Message-ID` and the MIME are those of `send_mail`. The login and session
+prove that a thread exists. From, the envelope, the fresh `Message-ID`, the
+MIME and the handling of a refused recipient are those of `send_mail`. The login and session
 are the ones that read the selected message. If the login changes, or the
 session closes before the final dot, the call returns `unavailable` and
 Bridge receives no complete message.
