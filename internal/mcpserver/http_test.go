@@ -16,7 +16,7 @@ func TestHTTPTransportAdmission(t *testing.T) {
 	now := time.Unix(100, 0)
 	tokens := map[string]time.Time{"valid": now.Add(time.Minute), "expired": now}
 	var checks int
-	handler, err := NewHTTP(origin, "", false, nil, nil, nil, nil, time.Second, func(token string) (owneroauth.BearerAccess, bool) {
+	handler, err := NewHTTP(origin, "", []string{owneroauth.ScopeRead}, false, nil, nil, nil, nil, time.Second, func(token string) (owneroauth.BearerAccess, bool) {
 		checks++
 		return owneroauth.BearerAccess{Scopes: []string{owneroauth.ScopeRead}}, now.Before(tokens[token])
 	}, http.NotFoundHandler())
@@ -30,7 +30,7 @@ func TestHTTPTransportAdmission(t *testing.T) {
 			req.Header.Set("Authorization", credential)
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, req)
-			if w.Code != 401 || w.Header().Get("WWW-Authenticate") != `Bearer resource_metadata="http://127.0.0.1:8787/.well-known/oauth-protected-resource/mcp"` || w.Body.Len() != 0 {
+			if w.Code != 401 || w.Header().Get("WWW-Authenticate") != `Bearer resource_metadata="http://127.0.0.1:8787/.well-known/oauth-protected-resource/mcp", scope="mail.read"` || w.Body.Len() != 0 {
 				t.Fatal("incorrect bearer rejection for", method)
 			}
 		}

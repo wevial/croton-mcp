@@ -6,14 +6,15 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 )
 
 // StatefulOptions opts a Server into a mutable synthetic mailbox model. It is
-// test infrastructure only: Seen-only UID STORE and UID MOVE change fixture
-// state, while every other mutation is recorded and refused.
+// test infrastructure only: UID STORE of \Seen or \Flagged alone and UID MOVE
+// change fixture state, while every other mutation is recorded and refused.
 type StatefulOptions struct {
 	// Mailboxes seeds the namespace in LIST order. INBOX is not implicit.
 	Mailboxes []MailboxSeed
@@ -68,7 +69,8 @@ var (
 	errNotStateful      = errors.New("testkit: server is not in stateful mode")
 	errUnknownMailbox   = errors.New("testkit: unknown mailbox")
 	trailingLiteral     = regexp.MustCompile(`\{[0-9]+(\+?)\}$`)
-	permanentSeenFlags  = "* OK [PERMANENTFLAGS (\\Seen)] only \\Seen is mutable"
+	permanentFlags      = "* OK [PERMANENTFLAGS (\\Seen \\Flagged)] only \\Seen and \\Flagged are mutable"
+	storableFlags       = []string{"\\Seen", "\\Flagged"}
 	systemFlagsResponse = "* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)"
 )
 
@@ -268,32 +270,24 @@ func (mailbox *statefulMailbox) snapshot() MailboxState {
 }
 
 func (message *statefulMessage) seen() bool {
-	for _, flag := range message.flags {
-		if strings.EqualFold(flag, "\\Seen") {
-			return true
-		}
-	}
-
-	return false
+	return message.hasFlag("\\Seen")
 }
 
-func (message *statefulMessage) setSeen(seen bool) {
-	if message.seen() == seen {
+func (message *statefulMessage) hasFlag(name string) bool {
+	return slices.ContainsFunc(message.flags, func(flag string) bool { return strings.EqualFold(flag, name) })
+}
+
+func (message *statefulMessage) setFlag(name string, set bool) {
+	if message.hasFlag(name) == set {
 		return
 	}
 
-	if seen {
-		message.flags = append(message.flags, "\\Seen")
+	if set {
+		message.flags = append(message.flags, name)
 		return
 	}
 
-	kept := message.flags[:0]
-	for _, flag := range message.flags {
-		if !strings.EqualFold(flag, "\\Seen") {
-			kept = append(kept, flag)
-		}
-	}
-	message.flags = kept
+	message.flags = slices.DeleteFunc(message.flags, func(flag string) bool { return strings.EqualFold(flag, name) })
 }
 
 // Snapshot returns a detached copy of every stateful mailbox in LIST order.
@@ -543,16 +537,16 @@ func (server *Server) statefulSelect(session *statefulSession, tag, name string,
 	session.selected = mailbox.name
 	session.readOnly = name == "EXAMINE"
 
-	permanentFlags, completion := permanentSeenFlags, "OK [READ-WRITE] SELECT completed"
+	permanent, completion := permanentFlags, "OK [READ-WRITE] SELECT completed"
 	if session.readOnly {
-		permanentFlags, completion = "* OK [PERMANENTFLAGS ()] read-only", "OK [READ-ONLY] EXAMINE completed"
+		permanent, completion = "* OK [PERMANENTFLAGS ()] read-only", "OK [READ-ONLY] EXAMINE completed"
 	}
 
 	return []string{
 		systemFlagsResponse,
 		fmt.Sprintf("* %d EXISTS", len(mailbox.messages)),
 		"* 0 RECENT",
-		permanentFlags,
+		permanent,
 		fmt.Sprintf("* OK [UIDVALIDITY %d] mailbox generation", mailbox.uidValidity),
 		fmt.Sprintf("* OK [UIDNEXT %d] next UID", mailbox.uidNext),
 		tagged(tag, completion),
@@ -846,7 +840,8 @@ func parsePartial(match []string) (uint64, uint64, bool) {
 	return offset, size, offsetErr == nil && sizeErr == nil && size > 0
 }
 
-// statefulStore permits only adding or removing \Seen on a read-write selection.
+// statefulStore permits only adding or removing \Seen or \Flagged, one flag
+// per command, on a read-write selection.
 func statefulStore(session *statefulSession, mailbox *statefulMailbox, tag string, arguments []imapToken) []string {
 	if session.readOnly {
 		return []string{tagged(tag, "NO [READ-ONLY] mailbox was opened with EXAMINE")}
@@ -863,12 +858,12 @@ func statefulStore(session *statefulSession, mailbox *statefulMailbox, tag strin
 
 	operation := strings.ToUpper(arguments[1].value)
 	silent := strings.HasSuffix(operation, ".SILENT")
-	var seen bool
+	var set bool
 	switch strings.TrimSuffix(operation, ".SILENT") {
 	case "+FLAGS":
-		seen = true
+		set = true
 	case "-FLAGS":
-		seen = false
+		set = false
 	case "FLAGS":
 		return []string{refused(tag, "FLAGS replacement")}
 	default:
@@ -879,8 +874,12 @@ func statefulStore(session *statefulSession, mailbox *statefulMailbox, tag strin
 	if arguments[2].isList {
 		flags = arguments[2].list
 	}
-	if len(flags) != 1 || flags[0].isList || flags[0].quoted || !strings.EqualFold(flags[0].value, "\\Seen") {
-		return []string{refused(tag, "changing flags other than \\Seen")}
+	storable := -1
+	if len(flags) == 1 && !flags[0].isList && !flags[0].quoted {
+		storable = slices.IndexFunc(storableFlags, func(flag string) bool { return strings.EqualFold(flags[0].value, flag) })
+	}
+	if storable < 0 {
+		return []string{refused(tag, "changing flags other than one of \\Seen or \\Flagged")}
 	}
 
 	var lines []string
@@ -889,7 +888,7 @@ func statefulStore(session *statefulSession, mailbox *statefulMailbox, tag strin
 			continue
 		}
 
-		message.setSeen(seen)
+		message.setFlag(storableFlags[storable], set)
 
 		if !silent {
 			lines = append(lines, fmt.Sprintf("* %d FETCH (UID %d FLAGS (%s))", index+1, message.uid, strings.Join(message.flags, " ")))

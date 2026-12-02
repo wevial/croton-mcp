@@ -30,10 +30,12 @@ type Mail interface {
 // Options configures Croton's MCP server.
 type Options struct {
 	Mail Mail
-	// Triage registers the mark_read, mark_unread, move_mail, archive_mail
-	// and trash_mail tools when non-nil and Writes is set.
+	// Triage registers the mark_read, mark_unread, star_mail, unstar_mail,
+	// move_mail, archive_mail and trash_mail tools when non-nil and Writes is
+	// set.
 	Triage   Triage
 	seen     SeenWriter
+	starrer  Starrer
 	folders  FolderMover
 	archiver Archiver
 	trasher  Trasher
@@ -61,6 +63,8 @@ type Options struct {
 var localWriteScopes = map[string]string{
 	markReadTool:    bridge.WriteScopeSeen,
 	markUnreadTool:  bridge.WriteScopeSeen,
+	starMailTool:    bridge.WriteScopeStar,
+	unstarMailTool:  bridge.WriteScopeStar,
 	moveMailTool:    bridge.WriteScopeMove,
 	archiveMailTool: bridge.WriteScopeArchive,
 	trashMailTool:   bridge.WriteScopeTrash,
@@ -87,7 +91,7 @@ func New(options Options) *Server {
 		options.Triage = nil
 	}
 	if options.Triage != nil {
-		options.seen = options.Triage
+		options.seen, options.starrer = options.Triage, options.Triage
 	}
 	description := "Read-only MCP access to Proton Mail through Proton Mail Bridge"
 	if options.seen != nil {

@@ -344,7 +344,7 @@ func TestReplyMail(t *testing.T) {
 		cfg := p.config
 		cfg.Enabled = false
 		server := httptest.NewUnstartedServer(nil)
-		handler, err := NewHTTP("http://"+server.Listener.Addr().String(), "", false, f.store.adapter, func(scope, token string, send func()) bool {
+		handler, err := NewHTTP("http://"+server.Listener.Addr().String(), "", nil, false, f.store.adapter, func(scope, token string, send func()) bool {
 			if grant, ok := authorizeReplyToken(token); !ok || !grant.Scopes.Has(scope) {
 				return false
 			}
