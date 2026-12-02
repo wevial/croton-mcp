@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"mime/quotedprintable"
 	"net/http"
@@ -249,6 +250,22 @@ func TestRemoteForward(t *testing.T) {
 		if held.mail.Load() != 0 || held.rcpt.Load() != 0 || held.data.Load() != 0 {
 			t.Fatal("revoked bearer issued the SMTP envelope")
 		}
+		// The unpaired bearer can neither discover nor call the tool again.
+		f.mu.Lock()
+		commands = len(f.commands)
+		f.mu.Unlock()
+		if _, err := session.ListTools(t.Context(), nil); err == nil {
+			t.Fatal("unpaired bearer listed tools")
+		}
+		if result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: sendForwardTool, Arguments: args}); err == nil {
+			requireToolError(t, result, errAccessDenied)
+		}
+		f.mu.Lock()
+		after := len(f.commands)
+		f.mu.Unlock()
+		if after != commands || held.connections.Load() != 1 {
+			t.Fatal("unpaired bearer reached Bridge")
+		}
 
 		// A stalled SMTP reply never holds the owner's guard, and an unpair
 		// that completes during it stops the forward before its final dot.
@@ -359,7 +376,7 @@ func TestRemoteForward(t *testing.T) {
 	t.Run("Quota", func(t *testing.T) {
 		f := plainForwardFixture(t)
 		p := newSMTPPeer(t, "", "")
-		p.config.DailyLimit = new(3)
+		p.config.DailyLimit = new(4)
 		// The listener's configuration seeds recipients that stdio's does not,
 		// one of them unusable. A remote call never reads either.
 		local := p.config
@@ -373,11 +390,28 @@ func TestRemoteForward(t *testing.T) {
 		requireRemoteOutcome(t, callTool(t, remote, sendForwardTool, args), "accepted")
 		policy, err := forwardpolicy.Inspect(local, forwardLogin)
 		requireForwardSetup(t, err)
-		if len(policy.RememberedRecipients) != 0 || policy.DailyLimit != 3 {
+		if len(policy.RememberedRecipients) != 0 || policy.DailyLimit != 4 {
 			t.Fatal("remote forward seeded or learned remembered recipients")
 		}
 
 		requireSendOutcome(t, f.store.send(t.Context(), local, confirmation(t, f, local, f.prepare(t, false)), nil), "accepted")
+		// With a stored policy, a remote forward to a recipient stdio never
+		// confirmed is sent, and the remembered recipients stay unchanged.
+		stored, err := forwardpolicy.Inspect(local, forwardLogin)
+		requireForwardSetup(t, err)
+		other := maps.Clone(args)
+		other["to"] = "other@recipient.test"
+		requireRemoteOutcome(t, callTool(t, remote, sendForwardTool, other), "accepted")
+		policy, err = forwardpolicy.Inspect(local, forwardLogin)
+		requireForwardSetup(t, err)
+		if len(stored.RememberedRecipients) == 0 || !slices.Equal(policy.RememberedRecipients, stored.RememberedRecipients) {
+			t.Fatal("remote forward consulted or updated stored remembered recipients")
+		}
+		<-p.deliveries
+		<-p.deliveries
+		if got := <-p.deliveries; got.to != "RCPT TO:<other@recipient.test>\r\n" {
+			t.Fatal("remote forward did not reach the explicit new recipient")
+		}
 		uncertain := seenClient(t, forwardEndpoint(t, f, lost.config, nil, authorizeForwardToken), "forward.test", "2026-07-28")
 		requireRemoteOutcome(t, callTool(t, uncertain, sendForwardTool, args), "unknown")
 
@@ -389,7 +423,7 @@ func TestRemoteForward(t *testing.T) {
 		requireToolError(t, callTool(t, remote, sendForwardTool, args), "quota_reached")
 		// Stdio learned the recipient it confirmed, so it asks no form now.
 		requireToolError(t, f.store.send(t.Context(), local, forwardRequest(t, f, f.prepare(t, false)), nil), "quota_reached")
-		if p.connections.Load() != 2 || lost.connections.Load() != 1 {
+		if p.connections.Load() != 3 || lost.connections.Load() != 1 {
 			t.Fatal("quota refusal opened SMTP")
 		}
 

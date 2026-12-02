@@ -54,7 +54,7 @@ func NewHTTP(origin, basePath string, public bool, mail Mail, dispatchWrite func
 		seen, seenOK = mail.(SeenWriter)
 		folders, moveOK = mail.(FolderMover)
 		archiver, archiveOK = mail.(Archiver)
-		_, forwardOK := mail.(forwardMail)
+		_, forwardOK := mail.(*bridge.Adapter)
 		if !seenOK || !moveOK || !archiveOK || forward != nil && !forwardOK {
 			return nil, errors.New("HTTP mail writers unavailable")
 		}

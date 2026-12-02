@@ -495,10 +495,12 @@ stdio session ignores these settings.
 
 Initialize `stateDir` once with `init-forward-state` as above, using this
 configuration. To share one quota with stdio, point both configurations at
-the same `stateDir` and Bridge login. Every call from either transport counts,
-including uncertain ones, across restarts. Remote calls never read, seed or
-change remembered recipients, so the listener's `rememberedRecipients` has no
-effect.
+the same `stateDir` and Bridge login. Every reserved slot from either
+transport counts across restarts, including uncertain sends. A call refused
+before its reservation, such as a stale message ID, spends none. An invalid
+`rememberedRecipients` entry still stops the listener from starting, but
+remote calls ignore valid entries and never read, seed or change remembered
+recipients.
 
 Set an explicit limit; 50 per rolling 24 hours is recommended, within the
 1 to 100 range. Until a stdio call or owner command stores a login's policy,

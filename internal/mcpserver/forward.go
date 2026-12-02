@@ -74,13 +74,6 @@ func NewForwardPreviews(adapter *bridge.Adapter) *ForwardPreviews {
 	return &ForwardPreviews{adapter: adapter}
 }
 
-// forwardMail reads one complete inline source and submits one forward
-// through pinned local Bridge SMTP. *bridge.Adapter satisfies it.
-type forwardMail interface {
-	ReadForwardSource(ctx context.Context, identifier string, textOnly bool) (bridge.ForwardSource, error)
-	SubmitForward(ctx context.Context, cfg bridge.ForwardConfig, login, to, message string, closed <-chan struct{}, reserve func() error) (string, error)
-}
-
 func forwardInputSchema() json.RawMessage {
 	return objectSchema(map[string]json.RawMessage{
 		"messageId": stringSchema(maxMessageIDArgumentBytes),
@@ -135,7 +128,7 @@ func registerForward(server *mcp.Server, options Options) {
 
 // renderForward composes one complete inline forward from a verified source
 // to the caller's explicit recipient. Mail content never chooses a recipient.
-func renderForward(ctx context.Context, mail forwardMail, args json.RawMessage) (forwardPreview, <-chan struct{}, string) {
+func renderForward(ctx context.Context, mail *bridge.Adapter, args json.RawMessage) (forwardPreview, <-chan struct{}, string) {
 	var in forwardInput
 	if !strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) || !validMessageIdentifier(in.MessageID) || !bridge.ValidForwardMailbox(in.To) {
 		return forwardPreview{}, nil, errInvalidArgument
@@ -343,7 +336,7 @@ func registerRemoteForward(server *mcp.Server, options Options) {
 // sendRemoteForward freezes the envelope and MIME from one verified read, then
 // spends a slot of the quota stdio shares and submits once on that session.
 func (options Options) sendRemoteForward(ctx context.Context, args json.RawMessage) *mcp.CallToolResult {
-	mail, ok := options.Mail.(forwardMail)
+	mail, ok := options.Mail.(*bridge.Adapter)
 	if !ok {
 		options.Audit.ToolCall(sendForwardTool, "error", errUnavailable, false)
 		return errorResult(errUnavailable)
