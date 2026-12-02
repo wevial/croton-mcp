@@ -121,6 +121,11 @@ func requireNoWrites(t *testing.T, server *testkit.Server, before []testkit.Mail
 
 // wantSeen is before with Seen set or cleared on the given INBOX UIDs.
 func wantSeen(before []testkit.MailboxState, seen bool, uids ...uint32) []testkit.MailboxState {
+	return wantFlag(before, `\Seen`, seen, uids...)
+}
+
+// wantFlag is before with one flag set or cleared on the given INBOX UIDs.
+func wantFlag(before []testkit.MailboxState, flag string, set bool, uids ...uint32) []testkit.MailboxState {
 	want := cloneStates(before)
 	for _, mailbox := range want {
 		if mailbox.Name != "INBOX" {
@@ -131,9 +136,9 @@ func wantSeen(before []testkit.MailboxState, seen bool, uids ...uint32) []testki
 			if !slices.Contains(uids, message.UID) {
 				continue
 			}
-			message.Flags = slices.DeleteFunc(message.Flags, func(flag string) bool { return flag == `\Seen` })
-			if seen {
-				message.Flags = append(message.Flags, `\Seen`)
+			message.Flags = slices.DeleteFunc(message.Flags, func(kept string) bool { return kept == flag })
+			if set {
+				message.Flags = append(message.Flags, flag)
 			}
 		}
 	}

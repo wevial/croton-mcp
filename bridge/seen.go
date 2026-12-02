@@ -50,6 +50,23 @@ func dispatchWrite(ctx context.Context, send func()) bool {
 // without dispatch, and an uncertain completion stops all further writes and
 // is never replayed.
 func (adapter *Adapter) SetSeen(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, seen bool) ([]TriageResult, error) {
+	return adapter.storeFlags(ctx, mailbox, uidValidity, uids, func(ctx context.Context, session bridgeSession, uid uint32) error {
+		return session.StoreSeen(ctx, uid, seen)
+	})
+}
+
+// SetFlagged adds or removes only the \Flagged flag, under the same rules as
+// SetSeen. \Seen and every other flag are left as they are.
+func (adapter *Adapter) SetFlagged(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, flagged bool) ([]TriageResult, error) {
+	return adapter.storeFlags(ctx, mailbox, uidValidity, uids, func(ctx context.Context, session bridgeSession, uid uint32) error {
+		return session.StoreFlagged(ctx, uid, flagged)
+	})
+}
+
+// storeUID sends the one fixed-flag STORE of a SetSeen or SetFlagged call.
+type storeUID func(ctx context.Context, session bridgeSession, uid uint32) error
+
+func (adapter *Adapter) storeFlags(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, store storeUID) ([]TriageResult, error) {
 	if err := validateTriageRequest(mailbox, uidValidity, uids); err != nil {
 		return nil, err
 	}
@@ -67,7 +84,7 @@ func (adapter *Adapter) SetSeen(ctx context.Context, mailbox string, uidValidity
 	results := pendingResults(uids)
 
 	for index, uid := range uids {
-		result, stop := adapter.storeSeen(ctx, session, uid, seen)
+		result, stop := adapter.storeOne(ctx, session, uid, store)
 		if index == 0 && result.Code == CodeAccessDenied {
 			return nil, errorCode(CodeAccessDenied)
 		}
@@ -143,10 +160,10 @@ func (adapter *Adapter) selectTriageSource(ctx context.Context, mailbox string) 
 	return session, snapshot, err
 }
 
-// storeSeen confirms one UID is present, then dispatches its single STORE.
+// storeOne confirms one UID is present, then dispatches its single STORE.
 // Every step has its own command deadline, so the batch latency is bounded.
 // It reports whether every later UID must be left unattempted.
-func (adapter *Adapter) storeSeen(ctx context.Context, session bridgeSession, uid uint32, seen bool) (TriageResult, bool) {
+func (adapter *Adapter) storeOne(ctx context.Context, session bridgeSession, uid uint32, store storeUID) (TriageResult, bool) {
 	operationContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
 
@@ -158,7 +175,7 @@ func (adapter *Adapter) storeSeen(ctx context.Context, session bridgeSession, ui
 		return adapter.abandonUID(operationContext, session, uid, err), true
 	}
 
-	err := session.StoreSeen(operationContext, uid, seen)
+	err := store(operationContext, session, uid)
 	if err == nil {
 		return TriageResult{UID: uid, Outcome: OutcomeApplied}, false
 	}
