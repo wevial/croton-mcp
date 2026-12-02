@@ -173,11 +173,16 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 			return errorCode(CodeUnsupported)
 		}
 		if len(subjects) == 1 {
+			// Unfold as get_message does, so the subject it shows matches.
+			parsed := message.Header["Subject"]
+			if len(parsed) != 1 {
+				return errorCode(CodeUnsupported)
+			}
 			var truncated bool
-			subject, truncated, err = canonicalHeaderValue(mail.Header{"Subject": subjects}, "Subject", limit)
+			subject, truncated, err = canonicalHeaderValue(message.Header, "Subject", limit)
 			// create_draft keeps every subject character but CR and LF, and
 			// the decoded subject is only compared, never sent.
-			if err != nil || !validDecodedHeader(subjects[0], subject) {
+			if err != nil || !validDecodedHeader(parsed[0], subject) {
 				return errorCode(CodeUnsupported)
 			}
 			// A decoded prefix is not the stored subject, so it can never
@@ -200,6 +205,9 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 		if err != nil {
 			return err
 		}
+		// Another client may store a bare CR. As in the caller's text, CR,
+		// CRLF and LF each end one line.
+		text = strings.ReplaceAll(text, "\r", "\n")
 
 		draft = Draft{Login: adapter.login, ConnectionClosed: adapter.connectionClosed,
 			To: mailboxes[0], Subject: subject, Text: text}

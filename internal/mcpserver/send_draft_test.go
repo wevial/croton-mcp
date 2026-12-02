@@ -211,6 +211,10 @@ func TestSendDraft(t *testing.T) {
 		const other = "From: Owner <owner@bridge.test>\r\nTo: Reviewer <reviewer@Recipient.TEST>\r\nSubject:  Plain  status \r\n" +
 			"Message-ID: <saved@client.test>\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n"
 		const otherText = "Line one\r\nLine two\r\n"
+		const folded = "From: owner@bridge.test\r\nTo: " + forwardTo + "\r\nSubject: Project\r\n\tupdate\r\n" + plainMIME + "\r\n"
+		const crHeader = "From: owner@bridge.test\r\nTo: " + forwardTo + "\r\nSubject: Status\r\n" + qpMIME + "\r\n"
+		const crText = "Line one=0DLine two"
+		crStructure := textStructure("plain", "quoted-printable", utf8Params, len(crText))
 		cases := []struct {
 			set           func()
 			subject, text string
@@ -224,9 +228,20 @@ func TestSendDraft(t *testing.T) {
 			// both intact.
 			{func() { f.setDraft(forwardTo, draftSubject, "Page one\fPage two") }, draftSubject, "Page one\fPage two"},
 			{func() { f.setDraft(forwardTo, "Page one\fPage two", draftText) }, "Page one\fPage two", draftText},
+			// A plain subject folded at a tab is unfolded as get_message
+			// shows it, and a quoted-printable bare CR ends one line.
+			{func() { f.setRaw(folded, plainStructure("Hello"), "Hello") }, "", "Hello"},
+			{func() { f.setRaw(crHeader, crStructure, crText) }, "Status", "Line one\nLine two"},
 		}
 		for _, tc := range cases {
 			tc.set()
+			if tc.subject == "" {
+				var shown getMessageResult
+				callJSON(t, f.client, "get_message", map[string]any{"messageId": id}, &shown)
+				if tc.subject = shown.Headers.Subject; tc.subject != "Project update" {
+					t.Fatalf("get_message subject = %q", tc.subject)
+				}
+			}
 			f.takeLog()
 			requireRemoteOutcome(t, callTool(t, session, sendDraftTool, sendDraftArgs(id, forwardTo, tc.subject, tc.text)), "accepted")
 			f.requireDraftReads(t, 1)
