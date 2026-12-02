@@ -11,6 +11,10 @@ import (
 // labelsPrefix is the only namespace ApplyLabel writes to.
 const labelsPrefix = "Labels/"
 
+// OutcomeAlreadyLabelled reports that the label view already held the message
+// at check time, so no COPY was sent.
+const OutcomeAlreadyLabelled = "already_labelled"
+
 // protonIDHeader carries the Proton message ID. Bridge sets it on every IMAP
 // literal, replacing any sender-supplied field, so every label view of one
 // message carries the same value.
@@ -31,11 +35,12 @@ const maxLabelScanMessages = 250
 // Every check runs read-only on the writing session: EXAMINE confirms the
 // ID's UIDVALIDITY, login and UID, one fresh LIST must show an INBOX or
 // ordinary Folders/ source and an exact selectable Labels/ entry, and the
-// label view must show no message with the source's Proton ID, since Bridge
-// re-adds a label it already holds by first removing it through Proton. Only
-// then is the source selected read-write, as Bridge requires for COPY, which
-// clears its \Recent flags. A stale ID fails as CodeStaleMessageID and any
-// other mismatch as CodeUnsupported, with nothing written. A sent COPY is
+// label view is searched for the source's Proton ID. Bridge re-adds a label
+// it already holds by first removing it through Proton, so a held label is
+// reported as OutcomeAlreadyLabelled without a COPY. Only then is the source
+// selected read-write, as Bridge requires for COPY, which clears its \Recent
+// flags. A stale ID fails as CodeStaleMessageID and any other mismatch as
+// CodeUnsupported, with nothing written. A sent COPY is
 // reported, never replayed: applied on OK, otherwise unknown, because Bridge
 // applies the label through Proton before it can still answer NO.
 func (adapter *Adapter) ApplyLabel(ctx context.Context, identifier, label string) (TriageResult, error) {
@@ -75,8 +80,12 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifier, label string
 		}
 		return TriageResult{}, errorCode(refusal.Code)
 	}
-	if err := adapter.requireUnlabeled(ctx, session, id, target); err != nil {
+	held, err := adapter.prepareLabelCopy(ctx, session, id, target)
+	if err != nil {
 		return TriageResult{}, err
+	}
+	if held {
+		return TriageResult{UID: id.UID, Outcome: OutcomeAlreadyLabelled}, nil
 	}
 
 	operationContext, cancel := adapter.operationContext(ctx)
@@ -105,12 +114,13 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifier, label string
 	return TriageResult{UID: id.UID, Outcome: OutcomeUnknown, Code: CodeOf(err)}, nil
 }
 
-// requireUnlabeled reads the examined message's Proton ID, then fails with
-// CodeUnsupported when the label view already holds a message with that ID,
-// holds more than maxLabelScanMessages, or the ID is missing, repeated or
-// malformed. Otherwise it selects the source read-write and rechecks its
-// generation and UID, so the COPY that follows has the same source.
-func (adapter *Adapter) requireUnlabeled(ctx context.Context, session bridgeSession, id messageIDPayload, label string) error {
+// prepareLabelCopy reads the examined message's Proton ID and reports held
+// when the label view already holds a message with that ID. It fails with
+// CodeUnsupported when the view holds more than maxLabelScanMessages or the
+// ID is missing, repeated or malformed. Otherwise it selects the source
+// read-write and rechecks its generation and UID, so the COPY that follows
+// has the same source.
+func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSession, id messageIDPayload, label string) (bool, error) {
 	operationContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
 	abandon := func(err error) error {
@@ -120,51 +130,51 @@ func (adapter *Adapter) requireUnlabeled(ctx context.Context, session bridgeSess
 
 	raw, err := session.fetchMIMEHeader(operationContext, id.UID, nil, adapter.config.Bounds.MaxHeaderBytes)
 	if err != nil {
-		return abandon(err)
+		return false, abandon(err)
 	}
 	if headerTerminatorEnd(raw) != len(raw) {
-		return abandon(errorCode(CodeIMAPProtocol))
+		return false, abandon(errorCode(CodeIMAPProtocol))
 	}
 	values := rawHeaderFields(raw, protonIDHeader)
 	if len(values) != 1 {
-		return errorCode(CodeUnsupported)
+		return false, errorCode(CodeUnsupported)
 	}
 	protonID := strings.Trim(values[0], " \t")
 	if !protonMessageID.MatchString(protonID) {
-		return errorCode(CodeUnsupported)
+		return false, errorCode(CodeUnsupported)
 	}
 
 	view, err := session.Examine(operationContext, label)
 	if err != nil {
-		return abandon(err)
+		return false, abandon(err)
 	}
 	if view.Messages > maxLabelScanMessages {
-		return errorCode(CodeUnsupported)
+		return false, errorCode(CodeUnsupported)
 	}
 	if view.Messages > 0 {
 		held, err := session.UIDSearchHeader(operationContext, protonIDHeader, protonID)
 		if err != nil {
-			return abandon(err)
+			return false, abandon(err)
 		}
 		if held {
-			return errorCode(CodeUnsupported)
+			return true, nil
 		}
 	}
 
 	snapshot, err := session.SelectSource(operationContext, id.Mailbox)
 	if err != nil {
-		return abandon(err)
+		return false, abandon(err)
 	}
 	if snapshot.UIDValidity != id.UIDValidity || snapshot.Messages == 0 {
-		return errorCode(CodeStaleMessageID)
+		return false, errorCode(CodeStaleMessageID)
 	}
 	if err := requireMessageUID(operationContext, session, id.UID); err != nil {
 		if CodeOf(err) == CodeStaleMessageID {
-			return err
+			return false, err
 		}
-		return abandon(err)
+		return false, abandon(err)
 	}
-	return nil
+	return false, nil
 }
 
 // validateLabel bounds the decoded name. Unlike a move destination, '*' and

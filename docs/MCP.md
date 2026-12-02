@@ -978,12 +978,13 @@ On one session, under the shared write slot, every check is read-only:
    `X-Pm-Internal-Id` Bridge sets on the message, `EXAMINE`s the label and,
    unless it is empty, searches it for that header. Bridge reads every
    message in the label to answer, so a label holding more than 250 messages
-   is not searched. A message the label already holds, a label over that
-   bound, or a message whose `X-Pm-Internal-Id` is missing, repeated or
-   malformed fails with `unsupported`.
+   is not searched. A message the label already holds gets no COPY and the
+   result is `{"outcome": "already_labelled"}`. A label over that bound, or a
+   message whose `X-Pm-Internal-Id` is missing, repeated or malformed, fails
+   with `unsupported`.
 5. Only then is the source selected read-write, which Bridge requires for
    COPY and which clears Bridge's `\Recent` flags in that mailbox; a call
-   refused in steps 1 to 4 leaves them. The generation and UID are checked
+   that ends in steps 1 to 4 leaves them. The generation and UID are checked
    again, and one `UID COPY <uid> <label>` is sent through the same
    one-command dispatch guard as a native MOVE, so no other command can leave
    the session while it is in flight. There is no MOVE, STORE, EXPUNGE or

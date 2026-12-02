@@ -314,9 +314,10 @@ func TestApplyMailLabel(t *testing.T) {
 			requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(inbox[101], label)), errUnsupported)
 		}
 		// Bridge would remove a label the message already carries before
-		// adding it back, so that label is refused. So is a message whose
-		// Proton ID is missing or repeated, as membership cannot be checked.
-		requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(inbox[101], "Labels/Travel")), errUnsupported)
+		// adding it back, so that label is reported as already applied with
+		// no COPY. A message whose Proton ID is missing or repeated is
+		// refused, as membership cannot be checked.
+		requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(inbox[101], "Labels/Travel")), "already_labelled")
 		for _, uid := range []uint32{109, 110} {
 			requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(inbox[uid], "Labels/Work")), errUnsupported)
 		}
@@ -336,7 +337,8 @@ func TestApplyMailLabel(t *testing.T) {
 		want = wantLabeled(want, "INBOX", "Labels/100%", 103)
 		requireState(t, server, want)
 		// Once applied, the same label is not sent again.
-		requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(inbox[101], "Labels/Work")), errUnsupported)
+		requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(inbox[101], "Labels/Work")), "already_labelled")
+		requireState(t, server, want)
 		requireCopies(t, server, mark,
 			`UID COPY 101 "Labels/Work"`,
 			`UID COPY 501 "Labels/R&-D"`,
