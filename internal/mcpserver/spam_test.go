@@ -16,7 +16,6 @@ import (
 // modified UTF-7.
 const junkWire = "Ind&AOk-sirables"
 
-// junkMove is the quoted MOVE destination for junkWire.
 const junkMove = `"` + junkWire + `"`
 
 // spamSeeds is triageSeeds with six messages in junkWire, an unmarked root
