@@ -177,6 +177,18 @@ func (s *Settings) SetWrites(writes bridge.WritesConfig) {
 	s.ExplicitWrites = writes.Enabled != nil && *writes.Enabled
 }
 
+// SetExport applies the owner's attachments section after SetWrites. With
+// writes on, a named export directory permits mail.attachment_export, and
+// SetExport returns the directory that HTTP save_attachment writes into;
+// otherwise it returns the empty string.
+func (s *Settings) SetExport(attachments bridge.AttachmentsConfig) string {
+	s.RemoteExport = s.RemoteWrites && attachments.ExportDir != ""
+	if !s.RemoteExport {
+		return ""
+	}
+	return attachments.ExportDir
+}
+
 // Scopes lists every scope the configuration enables. Both metadata documents
 // and the bearer challenge advertise this list.
 func (s Settings) Scopes() oauth2.Arguments {

@@ -776,26 +776,34 @@ others, or on macOS one with an ACL allow entry, which new files could
 inherit, returns `unavailable`. Croton then takes an exclusive lock on the
 directory, so saves from every Croton process are serialized, and a call that
 finds it held returns `busy`. A directory that already holds 32 entries,
-including files the owner has not cleared, returns `bounds_exceeded`.
+including files the owner has not cleared, returns `bounds_exceeded`. Croton
+then creates and removes an empty entry named `.croton-probe`, a name it
+reserves there. A directory where that entry cannot be removed again, such as
+one with a macOS `deny delete_child` ACL entry or an append-only flag,
+returns `unavailable`, since a failed save there could not remove its
+temporary file.
 
 Croton confirms the generation and UID with `EXAMINE`, reads a fresh extended
 `BODYSTRUCTURE` within the `bounds.maxMimeParts` and depth limits, and requires
 the same section to be savable still; otherwise the call returns
-`unsupported`. One `BODY.PEEK` partial fetch then reads that section and one
-more octet, at most 384 KiB in all, so the message's Seen state is
-unchanged. A section declared at 384 KiB or more, or a 7bit section over
-256 KiB, returns `bounds_exceeded` before it is read. Base64 must decode
+`unsupported`. A section declared over 384 KiB, or a 7bit section over
+256 KiB, returns `bounds_exceeded` before it is read. Otherwise one
+`BODY.PEEK` partial fetch reads that section, so the message's Seen state is
+unchanged. It asks for one octet more than declared but never reads past the
+declaration: a longer section returns `bounds_exceeded` from its literal's
+announced length. Base64 must decode
 strictly, ignoring only line breaks; one whose decoded size would exceed
 256 KiB returns `bounds_exceeded` before it is decoded. 7bit must contain no
 NUL or 8-bit octet, CR and LF only as CRLF, and no line over 998 octets.
-Other malformed data returns `unsupported`, and a section that differs from
-its declared size returns `unavailable`.
+Other malformed data returns `unsupported`, and a section shorter than
+declared returns `unavailable`.
 
 The decoded bytes go to a hidden temporary file, created exclusively with
 mode `0600` and synced, which is then linked under a new name: `attachment-`
 followed by 32 lowercase hexadecimal digits, with no extension. The link
 never replaces an existing entry, and the temporary name is always removed,
-so a failed call leaves no file. Caller and sender names, including the
+so a failed call leaves no file; if the temporary name cannot be removed, the
+new name is removed too and the call returns `unavailable`. Caller and sender names, including the
 attachment's file name, never become paths. Croton never opens, runs or
 unpacks a saved file.
 

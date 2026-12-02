@@ -97,9 +97,8 @@ func exportEndpoint(t *testing.T, mail Mail, writes bool, dir string, guard func
 	return s
 }
 
-// exportStdio serves stdio under writes and attachments loaded from an
-// owner configuration file.
-func exportStdio(t *testing.T, f *forwardFixture, owner string) *mcp.ClientSession {
+// loadOwner loads owner as a private owner configuration file.
+func loadOwner(t *testing.T, owner string) bridge.Config {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -113,6 +112,14 @@ func exportStdio(t *testing.T, f *forwardFixture, owner string) *mcp.ClientSessi
 	if err != nil {
 		t.Fatal(err)
 	}
+	return loaded
+}
+
+// exportStdio serves stdio under writes and attachments loaded from an
+// owner configuration file.
+func exportStdio(t *testing.T, f *forwardFixture, owner string) *mcp.ClientSession {
+	t.Helper()
+	loaded := loadOwner(t, owner)
 	return connectTestClient(t, Options{Mail: f.store.adapter, Triage: f.store.adapter, Writes: loaded.Writes.On(), WriteScopes: loaded.Writes.Scopes, ExportDir: loaded.Attachments.ExportDir})
 }
 
@@ -255,22 +262,35 @@ func TestSaveAttachment(t *testing.T) {
 			}
 		}
 
-		// HTTP advertises and keeps mail.attachment_export only while writes
-		// are on and the owner names an export directory.
-		settings := owneroauth.Defaults()
-		settings.SetWrites(bridge.WritesConfig{})
+		// As serve does, settings derived from the loaded owner configuration
+		// advertise and keep mail.attachment_export, and hand HTTP the export
+		// directory, only while writes are on and the owner names one.
 		stored := oauth2.Arguments{owneroauth.ScopeRead, owneroauth.ScopeExport}
-		if slices.Contains(settings.Scopes(), owneroauth.ScopeExport) || slices.Contains(settings.EffectiveScopes(stored), owneroauth.ScopeExport) {
-			t.Fatal("mail.attachment_export enabled without an export directory")
-		}
-		settings.RemoteExport = true
-		if !slices.Contains(settings.Scopes(), owneroauth.ScopeExport) || !slices.Equal(settings.EffectiveScopes(stored), stored) {
-			t.Fatalf("scopes = %v, want mail.attachment_export", settings.Scopes())
-		}
-		off := false
-		settings.SetWrites(bridge.WritesConfig{Enabled: &off})
-		if !slices.Equal(settings.Scopes(), []string{owneroauth.ScopeRead}) {
-			t.Fatalf("scopes with writes off = %v", settings.Scopes())
+		for _, tc := range []struct {
+			owner, wantDir string
+		}{
+			{`{"attachments":{"exportDir":"` + dir + `"}}`, dir},
+			{`{"writes":{"enabled":true},"attachments":{"exportDir":"` + dir + `"}}`, dir},
+			{`{}`, ""},
+			{`{"writes":{"enabled":false},"attachments":{"exportDir":"` + dir + `"}}`, ""},
+		} {
+			loaded := loadOwner(t, tc.owner)
+			settings := owneroauth.Defaults()
+			settings.SetWrites(loaded.Writes)
+			exportDir := settings.SetExport(loaded.Attachments)
+			enabled := tc.wantDir != ""
+			if exportDir != tc.wantDir || slices.Contains(settings.Scopes(), owneroauth.ScopeExport) != enabled || slices.Equal(settings.EffectiveScopes(stored), stored) != enabled {
+				t.Fatalf("%s: export directory %q, scopes %v", tc.owner, exportDir, settings.Scopes())
+			}
+			handler, err := NewHTTP("http://127.0.0.1:8787", "", settings.Scopes(), false, f.store.adapter, nil, nil, exportDir, nil, time.Second, authorizeExportToken, http.NotFoundHandler())
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8787/mcp", strings.NewReader("{}")))
+			if challenge := w.Header().Get("WWW-Authenticate"); w.Code != http.StatusUnauthorized || strings.Contains(challenge, owneroauth.ScopeExport) != enabled {
+				t.Fatalf("%s: challenge %q", tc.owner, challenge)
+			}
 		}
 
 		// Stdio lists save_attachment only when the loaded owner
@@ -466,11 +486,29 @@ func TestSaveAttachment(t *testing.T) {
 		requireSaved(t, save(listPart(t, session, f.id)), dir, len(payload))
 		takeExports(t, dir)
 
-		// The FETCH reads at most 384 KiB, one octet past the declared size, so
-		// a section declared at 384 KiB, or a 7bit one over 256 KiB, is refused
-		// before it is read.
+		// A section of exactly 384 KiB saves: 256 KiB in 21 844 base64 lines
+		// of 16 characters and a final line of 24, joined by CRLF.
+		limit := exportPayload(bridge.MaxAttachmentBytes)
+		encoded := base64.StdEncoding.EncodeToString(limit)
+		var lines []string
+		for len(encoded) > 24 {
+			lines, encoded = append(lines, encoded[:16]), encoded[16:]
+		}
+		exact := strings.Join(append(lines, encoded), "\r\n")
+		if len(lines) != 21844 || len(exact) != bridge.MaxAttachmentEncodedBytes {
+			t.Fatalf("limit fixture has %d lines and %d octets", len(lines), len(exact))
+		}
+		f.setAttachment(leafStructure("base64", "attachment", len(exact)), exact)
+		name = requireSaved(t, save(listPart(t, session, f.id)), dir, len(limit))
+		requireCommands("a section at the limit", slices.Concat(structureRead, structureRead, []string{peek(len(exact))})...)
+		if files := takeExports(t, dir); !bytes.Equal(files[name], limit) || len(files) != 1 {
+			t.Fatal("a section at the limit was not saved")
+		}
+
+		// A section declared over 384 KiB, or a 7bit one over 256 KiB, is
+		// refused before it is read.
 		for _, leaf := range []string{
-			leafStructure("base64", "attachment", bridge.MaxAttachmentEncodedBytes),
+			leafStructure("base64", "attachment", bridge.MaxAttachmentEncodedBytes+1),
 			leafStructure("7bit", "attachment", bridge.MaxAttachmentBytes+1),
 		} {
 			f.setAttachment(leaf, "")
@@ -494,6 +532,14 @@ func TestSaveAttachment(t *testing.T) {
 		requireToolError(t, save(listPart(t, session, f.id)), errBoundsExceeded)
 		requireCommands("an oversize decode", slices.Concat(structureRead, structureRead, []string{peek(len(large))})...)
 		requireNoExport(t, dir, "an oversize decode")
+
+		// A section longer than declared is refused by its literal's announced
+		// length, before any octet past the declaration is read.
+		longer := wrappedBase64(exportPayload(300))
+		f.setAttachment(leafStructure("base64", "attachment", len(longer)-4), longer)
+		requireToolError(t, save(listPart(t, session, f.id)), errBoundsExceeded)
+		requireCommands("a longer section", slices.Concat(structureRead, structureRead, []string{peek(len(longer) - 4)})...)
+		requireNoExport(t, dir, "a longer section")
 
 		// Malformed base64, and 7bit with 8-bit or NUL octets, a bare CR or
 		// LF, or a line over 998 octets, publish nothing.
@@ -578,6 +624,33 @@ func TestSaveAttachment(t *testing.T) {
 			}
 			refuse(inherited, errUnavailable, "an inherited ACL")
 			requireNoExport(t, inherited, "an inherited ACL")
+		}
+
+		// A directory where a created entry cannot be removed again is
+		// refused before any Bridge read or attachment byte, since a failed
+		// save could not clean up. On macOS a deny delete_child ACL entry
+		// does this; anywhere, so does an unremovable entry at the probe name.
+		stuck := newExportDir(t)
+		if err := os.MkdirAll(filepath.Join(stuck, probeName, "kept"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		refuse(stuck, errUnavailable, "an unremovable probe")
+		if entries, err := os.ReadDir(stuck); err != nil || len(entries) != 1 || entries[0].Name() != probeName {
+			t.Fatalf("an unremovable probe left %d entries: %v", len(entries), err)
+		}
+		if runtime.GOOS == "darwin" {
+			undeletable := newExportDir(t)
+			if err := exec.Command("/bin/chmod", "+a", "everyone deny delete_child", undeletable).Run(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = exec.Command("/bin/chmod", "-N", undeletable).Run() })
+			for range 2 {
+				refuse(undeletable, errUnavailable, "a deny delete_child ACL")
+			}
+			entries, err := os.ReadDir(undeletable)
+			if err != nil || len(entries) > 1 || len(entries) == 1 && entries[0].Name() != probeName {
+				t.Fatalf("a deny delete_child ACL left %d entries: %v", len(entries), err)
+			}
 		}
 
 		// A generated name that already exists is never replaced: the save

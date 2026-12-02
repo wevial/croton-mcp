@@ -28,7 +28,10 @@ type exportDir struct {
 // and a directory that is not owned by this user, is open to group or others,
 // or on macOS carries an allow ACL entry that new files would inherit. A
 // directory locked by another save is busy, and one holding maxExportFiles
-// entries is full. Errors never name the path.
+// entries is full. A directory where a created entry cannot be removed again,
+// such as one with a macOS deny delete_child ACL entry or an append-only
+// flag, is refused before any attachment byte is written, since a failed
+// save could not remove its temporary file. Errors never name the path.
 func openExportDir(path string) (*exportDir, string) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" {
 		return nil, errUnavailable
@@ -76,8 +79,30 @@ func openExportDir(path string) (*exportDir, string) {
 		dir.Close()
 		return nil, errBoundsExceeded
 	}
+	if !dir.removable() {
+		dir.Close()
+		return nil, errUnavailable
+	}
 
 	return dir, ""
+}
+
+// probeName is reserved in the export directory for removable.
+const probeName = ".croton-probe"
+
+// removable creates and removes an empty probe entry. A probe left by an
+// earlier refusal is removed first, so refusals never accumulate entries.
+func (dir *exportDir) removable() bool {
+	fd := int(dir.file.Fd())
+	if err := unix.Unlinkat(fd, probeName, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+		return false
+	}
+	probe, err := unix.Openat(fd, probeName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return false
+	}
+	_ = unix.Close(probe)
+	return unix.Unlinkat(fd, probeName, 0) == nil
 }
 
 // Close releases the lock with the descriptor.
@@ -88,7 +113,8 @@ func (dir *exportDir) Close() {
 // publish writes content to an exclusive mode-0600 temporary file, then links
 // it under a new generated name, which never replaces an existing entry. A
 // remote call links only through its bearer guard. The temporary name is
-// always removed, so a failure leaves no file.
+// always removed, so a failure leaves no file; if it cannot be, the published
+// name is withdrawn and the save fails.
 func (dir *exportDir) publish(ctx context.Context, content []byte) (string, string) {
 	fd := int(dir.file.Fd())
 	temporary, name := ".croton-"+randomName()+".part", "attachment-"+randomName()
@@ -113,6 +139,10 @@ func (dir *exportDir) publish(ctx context.Context, content []byte) (string, stri
 		return "", errAccessDenied
 	}
 	if linkErr != nil {
+		return "", errUnavailable
+	}
+	if unix.Unlinkat(fd, temporary, 0) != nil {
+		_ = unix.Unlinkat(fd, name, 0)
 		return "", errUnavailable
 	}
 	_ = unix.Fsync(fd)

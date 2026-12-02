@@ -101,12 +101,12 @@ func (adapter *Adapter) GetMessageAttachmentStructure(ctx context.Context, ident
 // GetMessageAttachmentStructure. The ID must come from the login still
 // authenticated. A fresh EXAMINE confirms its generation and UID, and a fresh
 // bounded BODYSTRUCTURE must still show the same savable section, which is
-// then read with one BODY.PEEK partial FETCH, so \Seen is unchanged. The
-// FETCH reads at most MaxAttachmentEncodedBytes, one octet past the declared
-// size, so a section declared at that bound, or a 7bit one over
-// MaxAttachmentBytes, is refused before it is read. Base64 whose exact decoded
-// size exceeds MaxAttachmentBytes is refused before it is decoded, and a short
-// or long literal or a malformed encoding returns no bytes.
+// then read with one BODY.PEEK partial FETCH, so \Seen is unchanged. A
+// section declared over MaxAttachmentEncodedBytes, or a 7bit one over
+// MaxAttachmentBytes, is refused before it is read, and the FETCH never reads
+// more octets than declared. Base64 whose exact decoded size exceeds
+// MaxAttachmentBytes is refused before it is decoded, and a short or long
+// literal or a malformed encoding returns no bytes.
 func (adapter *Adapter) ReadAttachment(ctx context.Context, partID string) ([]byte, error) {
 	id, ok := adapter.openPayload([]byte(attachmentPartDomain), partID)
 	if !ok || id.Part == "" {
@@ -139,11 +139,10 @@ func (adapter *Adapter) ReadAttachment(ctx context.Context, partID string) ([]by
 		}
 
 		leaf := projector.leaves[index]
-		if leaf.size >= MaxAttachmentEncodedBytes || (leaf.encoding == "7bit" && leaf.size > MaxAttachmentBytes) {
+		if leaf.size > MaxAttachmentEncodedBytes || (leaf.encoding == "7bit" && leaf.size > MaxAttachmentBytes) {
 			return errPreflightBounds
 		}
-		// Read one octet past the declared size to detect an underdeclared section.
-		raw, err := session.UIDFetchBody(ctx, id.UID, leaf.part, int(leaf.size)+1)
+		raw, err := session.fetchExactBody(ctx, id.UID, leaf.part, int(leaf.size))
 		if err != nil {
 			return err
 		}

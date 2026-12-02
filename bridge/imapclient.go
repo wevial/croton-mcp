@@ -55,6 +55,7 @@ type bridgeSession interface {
 	UIDFetchHeaders(context.Context, uint32, int) (MessageHeaders, error)
 	UIDFetchBody(context.Context, uint32, []int, int) ([]byte, error)
 	fetchMIMEHeader(context.Context, uint32, []int, int) ([]byte, error)
+	fetchExactBody(context.Context, uint32, []int, int) ([]byte, error)
 	fetchUIDStructure(context.Context, uint32) (bodyStructure, error)
 	StoreSeen(context.Context, uint32, bool) error
 	StoreFlagged(context.Context, uint32, bool) error
@@ -763,6 +764,19 @@ func (session *imapSession) UIDFetchBody(ctx context.Context, uid uint32, part [
 
 	section := &imap.FetchItemBodySection{Part: part, Peek: true, Partial: &imap.SectionPartial{Offset: 0, Size: int64(limit)}}
 	return session.fetchSection(ctx, uid, section, limit)
+}
+
+// fetchExactBody reads one body part section declared at size octets. Its
+// BODY.PEEK partial asks for one octet more, so a section longer than
+// declared answers with a longer literal, which is refused by its announced
+// length before any of it is read.
+func (session *imapSession) fetchExactBody(ctx context.Context, uid uint32, part []int, size int) ([]byte, error) {
+	if len(part) == 0 || size < 0 {
+		return nil, errorCode(CodeBoundsExceeded)
+	}
+
+	section := &imap.FetchItemBodySection{Part: part, Peek: true, Partial: &imap.SectionPartial{Offset: 0, Size: int64(size) + 1}}
+	return session.fetchSection(ctx, uid, section, max(size, 1))
 }
 
 // The root uses HEADER. Numbered MIME sections contain only the entity header,

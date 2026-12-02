@@ -210,7 +210,9 @@ func TestRemoteWriteGrant(t *testing.T) {
 func testAttachmentExportGrant(t *testing.T) {
 	settings := Defaults()
 	settings.SetWrites(bridge.WritesConfig{})
-	settings.RemoteExport = true
+	if settings.SetExport(bridge.AttachmentsConfig{ExportDir: "/exports.test"}) != "/exports.test" {
+		t.Fatal("writes on with an export directory did not enable it")
+	}
 	dir := privateDir(t)
 	a := openTest(t, dir, settings)
 	owner, err := a.claim(startWindow(t, a).Fragment)
@@ -249,7 +251,7 @@ func testAttachmentExportGrant(t *testing.T) {
 		t.Fatal("the export grant admitted mail.seen")
 	}
 
-	settings.RemoteExport = false
+	settings.SetExport(bridge.AttachmentsConfig{})
 	a = reopenTest(t, a, dir, settings)
 	if access, ok := a.Access(pair.Access); !ok || strings.Join(access.Scopes, " ") != ScopeRead ||
 		a.DispatchWrite(ScopeExport, pair.Access, func() { t.Fatal("export dispatched without an export directory") }) {

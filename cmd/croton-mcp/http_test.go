@@ -836,3 +836,29 @@ func TestWritesConfig(t *testing.T) {
 		t.Fatal("catalog or revoked call reached Bridge")
 	}
 }
+
+// TestAttachmentExportConfig requires serve to derive mail.attachment_export
+// from attachments.exportDir: the bearer challenge advertises it, owner
+// approval grants it and the paired client lists save_attachment.
+func TestAttachmentExportConfig(t *testing.T) {
+	path := writeServerConfig(t, fixtureBridge(t))
+	editConfig(t, path, func(cfg map[string]any) {
+		cfg["attachments"] = map[string]string{"exportDir": "/croton-exports.test"}
+	})
+
+	p := startHTTP(t, path, nil)
+	headers, _ := p.request(t, "GET", "/mcp", "", "", http.StatusUnauthorized)
+	if !strings.HasSuffix(headers.Get("WWW-Authenticate"), ` mail.spam mail.attachment_export"`) {
+		t.Fatal("bearer challenge omits mail.attachment_export")
+	}
+	paired := approveClient(t, p, "mail.read", "mail.attachment_export")
+	paired.tokens(t, p, paired.exchangeForm(t, p))
+	result, err := p.session(t, paired.Access, "2026-07-28").ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(result.Tools, func(tool *mcp.Tool) bool { return tool.Name == "save_attachment" }) {
+		t.Fatal("a paired mail.attachment_export client does not list save_attachment")
+	}
+	p.stop(t)
+}

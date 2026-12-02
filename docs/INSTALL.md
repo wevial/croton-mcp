@@ -409,8 +409,8 @@ prompt-injected client could mark, move, archive or trash mail.
 `save_attachment` writes one selected attachment into a directory on the
 machine that runs Croton, never to the client's device. Create the
 directory yourself, owned by the user that runs Croton and with mode `0700`,
-on a path with no symlinks and, on macOS, with no ACL allow entry, then
-name it:
+on a path with no symlinks and, on macOS, with no ACL allow or
+`delete_child` deny entry, then name it:
 
 ```sh
 umask 077 && mkdir -p /home/you/croton-exports
@@ -421,7 +421,9 @@ umask 077 && mkdir -p /home/you/croton-exports
 ```
 
 The path must be absolute and clean, and not `/`, or startup stops. Croton
-never creates, repairs or empties the directory. With writes on, stdio lists
+never creates, repairs or empties the directory, and reserves the name
+`.croton-probe` in it to check before each save that it can remove what it
+creates. With writes on, stdio lists
 `save_attachment` when `writes.scopes` allows `mail.attachment_export`, and an
 HTTP client can pair with `mail.attachment_export`. Each save adds one mode
 `0600` file named `attachment-` and 32 hexadecimal digits; the sender's file
