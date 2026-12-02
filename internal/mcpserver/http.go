@@ -32,8 +32,8 @@ type httpDispatch struct {
 
 // NewHTTP mounts a scoped SDK server and the owner's OAuth endpoints on
 // the exact configured origin. Only the Seen writers, the ordinary-folder
-// move_mail and, with forward SMTP settings, send_forward can be registered
-// over HTTP.
+// move_mail, archive_mail and, with forward SMTP settings, send_forward can
+// be registered over HTTP.
 func NewHTTP(origin, basePath string, public bool, mail Mail, dispatchWrite func(scope, token string, send func()) bool, forward *bridge.ForwardConfig, audit *Auditor, timeout time.Duration, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" || authorize == nil || oauth == nil || timeout <= 0 {
@@ -47,19 +47,21 @@ func NewHTTP(origin, basePath string, public bool, mail Mail, dispatchWrite func
 
 	var seen SeenWriter
 	var folders FolderMover
+	var archiver Archiver
 	var smtp *bridge.ForwardConfig
 	if dispatchWrite != nil {
-		var seenOK, moveOK bool
+		var seenOK, moveOK, archiveOK bool
 		seen, seenOK = mail.(SeenWriter)
 		folders, moveOK = mail.(FolderMover)
+		archiver, archiveOK = mail.(Archiver)
 		_, forwardOK := mail.(forwardMail)
-		if !seenOK || !moveOK || forward != nil && !forwardOK {
+		if !seenOK || !moveOK || !archiveOK || forward != nil && !forwardOK {
 			return nil, errors.New("HTTP mail writers unavailable")
 		}
 		smtp = forward
 	}
 
-	server := New(Options{Mail: mail, seen: seen, folders: folders, smtp: smtp, Audit: audit})
+	server := New(Options{Mail: mail, seen: seen, folders: folders, archiver: archiver, smtp: smtp, Audit: audit})
 	server.sdk.AddReceivingMiddleware(scopedTools(dispatchWrite, authorize, audit))
 	// The SDK deliberately detaches legacy sessions from the POST context.
 	// Restore its deadline and shutdown signal for Bridge operations on every version.
@@ -174,6 +176,7 @@ var writeScopes = map[string]string{
 	markReadTool:    owneroauth.ScopeSeen,
 	markUnreadTool:  owneroauth.ScopeSeen,
 	moveMailTool:    owneroauth.ScopeMove,
+	archiveMailTool: owneroauth.ScopeArchive,
 	sendForwardTool: owneroauth.ScopeForward,
 }
 

@@ -220,7 +220,7 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 
 	scopes := oauth2.Arguments{ScopeRead}
 	if q.Has("scope") {
-		scopes, err = requestedScopes(q.Get("scope"), a.supportedScopes())
+		scopes, err = requestedScopes(q.Get("scope"), a.settings.supportedScopes())
 		if err != nil {
 			return nil, err
 		}
@@ -278,11 +278,14 @@ func (w *window) details() review {
 	}
 }
 
-func (a *Authority) approve(id, comparison string) error {
+func (a *Authority) approve(id, comparison string, tailnet bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
 	if !a.openWindow() || a.window.review == nil || !matches(a.window.review.requestID, id) || !matches(a.window.review.comparison, comparison) {
+		return errDenied
+	}
+	if tailnet && !slices.Equal(a.window.review.Scopes, oauth2.Arguments{ScopeRead}) {
 		return errDenied
 	}
 

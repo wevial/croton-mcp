@@ -18,11 +18,17 @@ type FolderMover interface {
 	MoveToFolder(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string) ([]bridge.TriageResult, error)
 }
 
+// Archiver natively moves exact UIDs to the one selectable mailbox a fresh
+// listing marks \Archive. Callers never name the destination.
+type Archiver interface {
+	Archive(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) ([]bridge.TriageResult, error)
+}
+
 // Triage is the opt-in Seen and native-move surface for stdio.
 type Triage interface {
 	SeenWriter
+	Archiver
 	Move(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string) ([]bridge.TriageResult, error)
-	Archive(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) ([]bridge.TriageResult, error)
 	Trash(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) ([]bridge.TriageResult, error)
 }
 
@@ -103,15 +109,7 @@ func moveToolDefinitions() []triageTool {
 			},
 			destructive: true,
 		},
-		{
-			toolDefinition: toolDefinition{
-				name:        archiveMailTool,
-				description: "Natively move the given UIDs of one mailbox generation to the one selectable mailbox the server marks with the \\Archive attribute. Call only for an exact payload the user approved.",
-				schema:      triageSchema(false),
-				run:         runArchiveMail,
-			},
-			destructive: true,
-		},
+		archiveToolDefinition(),
 		{
 			toolDefinition: toolDefinition{
 				name:        trashMailTool,
@@ -124,8 +122,23 @@ func moveToolDefinitions() []triageTool {
 	}
 }
 
+// archiveToolDefinition is archive_mail on both transports. It takes no
+// destination, so neither the caller nor mail content can choose one.
+func archiveToolDefinition() triageTool {
+	return triageTool{
+		toolDefinition: toolDefinition{
+			name:        archiveMailTool,
+			description: "Natively move the given UIDs of one mailbox generation to the one selectable mailbox the server marks with the \\Archive attribute. Call only for an exact payload the user approved.",
+			schema:      triageSchema(false),
+			run:         runArchiveMail,
+		},
+		destructive: true,
+	}
+}
+
 // folderMoveToolDefinition is the remote move_mail. It never reaches a
-// system-role mailbox, so it has no Archive or Trash counterpart.
+// system-role mailbox; only archive_mail reaches \Archive, and nothing remote
+// reaches \Trash.
 func folderMoveToolDefinition() triageTool {
 	return triageTool{
 		toolDefinition: toolDefinition{
@@ -209,28 +222,37 @@ func runExactMove(ctx context.Context, arguments json.RawMessage, move exactMove
 }
 
 func runArchiveMail(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
-	return runAttributeMove(ctx, deps, arguments, false)
+	var move attributeMove
+	switch {
+	case deps.Triage != nil:
+		move = deps.Triage.Archive
+	case deps.archiver != nil:
+		move = deps.archiver.Archive
+	}
+	return runAttributeMove(ctx, arguments, move)
 }
 
 func runTrashMail(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
-	return runAttributeMove(ctx, deps, arguments, true)
+	var move attributeMove
+	if deps.Triage != nil {
+		move = deps.Triage.Trash
+	}
+	return runAttributeMove(ctx, arguments, move)
 }
+
+type attributeMove func(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) ([]bridge.TriageResult, error)
 
 // runAttributeMove serves archive_mail and trash_mail. The destination is
 // mapped by the adapter from protocol attributes; callers cannot name one.
-func runAttributeMove(ctx context.Context, deps Options, arguments json.RawMessage, trash bool) (any, string) {
+func runAttributeMove(ctx context.Context, arguments json.RawMessage, move attributeMove) (any, string) {
 	var input triageInput
 	if !decodeArguments(arguments, &input) || !validTriageInput(input) {
 		return nil, errInvalidArgument
 	}
-	if deps.Triage == nil {
+	if move == nil {
 		return nil, errUnavailable
 	}
 
-	move := deps.Triage.Archive
-	if trash {
-		move = deps.Triage.Trash
-	}
 	outcomes, err := move(ctx, input.Mailbox, input.UIDValidity, input.UIDs)
 	if err != nil {
 		return nil, mapAdapterError(err)

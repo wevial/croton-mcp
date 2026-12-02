@@ -118,7 +118,7 @@ func (a *Authority) handleOwner(conn *net.UnixConn) {
 		}
 	case command == "approve":
 		id, code, _ := strings.Cut(arg, " ")
-		out.OK = a.approve(id, code) == nil
+		out.OK = a.approve(id, code, false) == nil
 	}
 	_ = encoder.Encode(out)
 }

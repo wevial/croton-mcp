@@ -63,8 +63,9 @@ type AuditConfig struct {
 }
 
 // WritesConfig is the owner's switch for mail writes over stdio and HTTP.
-// Absent or true makes eligible writes available; false keeps both transports
-// read-only. It never approves an individual call or grants an HTTP scope.
+// Absent or true makes eligible writes available, except that HTTP Archive
+// needs an explicit true; false keeps both transports read-only. It never
+// approves an individual call or grants an HTTP scope.
 // Scopes narrows stdio writes only; HTTP grants stay independent of it.
 type WritesConfig struct {
 	Enabled *bool        `json:"enabled,omitempty"`

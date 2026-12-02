@@ -1,0 +1,172 @@
+package mcpserver
+
+import (
+	"slices"
+	"sync/atomic"
+	"testing"
+
+	"github.com/wevial/croton-mcp/bridge"
+	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"github.com/wevial/croton-mcp/internal/testkit"
+)
+
+var archiveTokens = map[string]owneroauth.BearerAccess{
+	"archive.test":            {Client: "x", Scopes: []string{owneroauth.ScopeArchive}},
+	"every.test":              {Client: "e", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeSeen, owneroauth.ScopeMove, owneroauth.ScopeArchive}},
+	"clientless-archive.test": {Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeArchive}},
+}
+
+func authorizeArchiveToken(token string) (owneroauth.BearerAccess, bool) {
+	if grant, ok := archiveTokens[token]; ok {
+		return grant, true
+	}
+	return authorizeMoveToken(token)
+}
+
+func TestRemoteArchive(t *testing.T) {
+	t.Run("Access", func(t *testing.T) {
+		remote, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
+		endpoint := seenEndpoint(t, adapter, true, nil, authorizeArchiveToken)
+		args := triageArgs([]uint32{101}, "")
+		for _, tc := range []struct {
+			token string
+			want  []string
+		}{
+			{"legacy.test", readTools},
+			{"reader.test", readTools},
+			{"seen.test", seenTools},
+			{"both.test", slices.Concat(readTools, seenTools)},
+			{"move.test", []string{"move_mail"}},
+			{"all.test", slices.Concat(readTools, seenTools, []string{"move_mail"})},
+			{"clientless-archive.test", readTools},
+			{"archive.test", []string{"archive_mail"}},
+			{"every.test", slices.Concat(readTools, seenTools, []string{"move_mail", "archive_mail"})},
+		} {
+			session := seenClient(t, endpoint, tc.token, "2026-07-28")
+			requireCatalog(t, session, tc.want...)
+			if !slices.Contains(tc.want, "archive_mail") {
+				requireToolError(t, callTool(t, session, "archive_mail", args), errAccessDenied)
+			}
+		}
+
+		list, err := seenClient(t, endpoint, "archive.test", "2025-11-25").ListTools(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hints := list.Tools[0].Annotations
+		if hints.ReadOnlyHint || hints.DestructiveHint == nil || !*hints.DestructiveHint || hints.IdempotentHint || hints.OpenWorldHint == nil || *hints.OpenWorldHint {
+			t.Fatalf("archive_mail annotations = %+v, want a destructive, non-idempotent closed-world write", hints)
+		}
+
+		disabled := seenEndpoint(t, adapter, false, nil, authorizeArchiveToken)
+		session := seenClient(t, disabled, "archive.test", "2026-07-28")
+		requireCatalog(t, session)
+		requireToolError(t, callTool(t, session, "archive_mail", args), errAccessDenied)
+		session = seenClient(t, disabled, "every.test", "2026-07-28")
+		requireCatalog(t, session, readTools...)
+		requireToolError(t, callTool(t, session, "archive_mail", args), errAccessDenied)
+
+		// The listener maps writes.enabled through owneroauth.Settings, and its
+		// bearer check applies the effective scopes. Omitting the setting keeps
+		// Seen and Move but leaves remote Archive off.
+		on, off := true, false
+		for _, tc := range []struct {
+			name   string
+			writes bridge.WritesConfig
+			want   []string
+		}{
+			{"Omitted", bridge.WritesConfig{}, slices.Concat(readTools, seenTools, []string{"move_mail"})},
+			{"False", bridge.WritesConfig{Enabled: &off}, readTools},
+			{"True", bridge.WritesConfig{Enabled: &on}, slices.Concat(readTools, seenTools, []string{"move_mail", "archive_mail"})},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var settings owneroauth.Settings
+				settings.SetWrites(tc.writes)
+				access := func(token string) (owneroauth.BearerAccess, bool) {
+					grant, ok := authorizeArchiveToken(token)
+					grant.Scopes = settings.EffectiveScopes(grant.Scopes)
+					return grant, ok && len(grant.Scopes) > 0
+				}
+				session := seenClient(t, seenEndpoint(t, adapter, settings.RemoteWrites, nil, access), "every.test", "2026-07-28")
+				requireCatalog(t, session, tc.want...)
+				if !slices.Contains(tc.want, "archive_mail") {
+					requireToolError(t, callTool(t, session, "archive_mail", args), errAccessDenied)
+				}
+			})
+		}
+		if len(remote.Commands()) != 0 {
+			t.Fatal("unauthorized archive reached Bridge")
+		}
+
+		// A bearer revoked after admission is refused at the MOVE dispatch.
+		var revoked atomic.Bool
+		access := func(token string) (owneroauth.BearerAccess, bool) {
+			if revoked.Load() {
+				return owneroauth.BearerAccess{}, false
+			}
+			return authorizeArchiveToken(token)
+		}
+		seeds := triageSeeds()
+		seeds.BeforeUIDSearch = func() { revoked.Store(true) }
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+		before := server.Snapshot()
+		session = seenClient(t, seenEndpoint(t, adapter, true, nil, access), "archive.test", "2026-07-28")
+		requireToolError(t, callTool(t, session, "archive_mail", triageArgs([]uint32{101, 103}, "")), errAccessDenied)
+		requireWrites(t, server, "UID MOVE")
+		requireState(t, server, before)
+	})
+
+	t.Run("Wire", func(t *testing.T) {
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
+		session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeArchiveToken), "archive.test", "2026-07-28")
+		before := server.Snapshot()
+
+		stale := triageArgs([]uint32{101}, "")
+		stale["uidvalidity"] = 7002
+		requireToolError(t, callTool(t, session, "archive_mail", stale), errStaleID)
+		// The destination comes only from the \Archive attribute.
+		for _, destination := range []string{"Archivage", "Folders/Existing"} {
+			requireToolError(t, callTool(t, session, "archive_mail", triageArgs([]uint32{101}, destination)), errInvalidArgument)
+		}
+		requireWrites(t, server, "UID MOVE")
+		requireState(t, server, before)
+
+		uids := []uint32{103, 999, 101}
+		requireOutcomes(t, callTool(t, session, "archive_mail", triageArgs(uids, "")), uids, "applied", "refused:not_found", "applied")
+		requireState(t, server, wantMoved(before, "Archivage", 103, 101))
+		requireWrites(t, server, "UID MOVE", `UID MOVE 103 "Archivage"`, `UID MOVE 101 "Archivage"`)
+
+		t.Run("Role", func(t *testing.T) {
+			for _, tc := range []struct {
+				name      string
+				mailboxes func([]testkit.MailboxSeed) []testkit.MailboxSeed
+			}{
+				{"NameOnly", func(seeds []testkit.MailboxSeed) []testkit.MailboxSeed {
+					seeds = slices.DeleteFunc(seeds, func(mailbox testkit.MailboxSeed) bool { return mailbox.Name == "Archivage" })
+					return append(seeds, testkit.MailboxSeed{Name: "Archive", UIDValidity: 8300})
+				}},
+				{"Ambiguous", func(seeds []testkit.MailboxSeed) []testkit.MailboxSeed {
+					return append(seeds, testkit.MailboxSeed{Name: "Folders/Archive", UIDValidity: 8300, Attributes: []string{`\Archive`}})
+				}},
+				{"Nonselectable", func(seeds []testkit.MailboxSeed) []testkit.MailboxSeed {
+					index := slices.IndexFunc(seeds, func(mailbox testkit.MailboxSeed) bool { return mailbox.Name == "Archivage" })
+					seeds[index].Attributes = []string{`\Archive`, `\Noselect`}
+					return seeds
+				}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					seeds := triageSeeds()
+					seeds.Mailboxes = tc.mailboxes(seeds.Mailboxes)
+					server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+					session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeArchiveToken), "archive.test", "2026-07-28")
+					before := server.Snapshot()
+
+					uids := []uint32{101, 103}
+					requireOutcomes(t, callTool(t, session, "archive_mail", triageArgs(uids, "")), uids, "refused:unsupported", "refused:unsupported")
+					requireWrites(t, server, "UID MOVE")
+					requireState(t, server, before)
+				})
+			}
+		})
+	})
+}

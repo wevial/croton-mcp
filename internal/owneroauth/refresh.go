@@ -92,7 +92,7 @@ func (a *Authority) refresh(ctx context.Context, form url.Values) (tokenPair, er
 		s := refreshTx{
 			bucket: bucket, now: a.settings.Now(),
 			client: &oauth2.DefaultClient{
-				ID: client, Scopes: a.supportedScopes(), Public: true, GrantTypes: []string{"refresh_token"}, Resource: []string{resource},
+				ID: client, Scopes: a.settings.supportedScopes(), Public: true, GrantTypes: []string{"refresh_token"}, Resource: []string{resource},
 			},
 		}
 		if err := json.Unmarshal(bucket.Get([]byte("current")), &s.family); err != nil {
@@ -105,7 +105,7 @@ func (a *Authority) refresh(ctx context.Context, form url.Values) (tokenPair, er
 			return families.DeleteBucket(key)
 		}
 
-		s.family.Scopes = a.effectiveScopes(s.family.Scopes)
+		s.family.Scopes = a.settings.EffectiveScopes(s.family.Scopes)
 		req := oauth2.NewAccessRequest(&oauth2.DefaultSession{})
 		req.Client = s.client
 		req.GrantTypes = oauth2.Arguments{"refresh_token"}

@@ -195,6 +195,34 @@ on the published origin. Funnel still proxies the host root.
    `authorization_code` and `refresh_token` can renew access after expiry
    without opening another pairing window.
 
+**Optionally approve from a browser on your tailnet.** Instead of step 3,
+you can approve a read-only request in a browser on another of your own
+devices in the tailnet. The public origin, its OAuth endpoints and the
+terminal `approve` command stay as they are, and `croton-mcp pair` still opens
+each window. This assumes Linux with kernel-mode Tailscale on the serving node.
+Add these flags to `serve`:
+
+| Flag | What to supply |
+| --- | --- |
+| `--tailnet-bind` | This node's Tailscale IP and a port other than 443, e.g. `100.64.0.1:8443` |
+| `--tailnet-url` | The lowercase HTTPS origin your browser uses for that listener, with the same port as `--tailnet-bind`, e.g. `https://croton.tail.test:8443` |
+| `--tailnet-tls-cert`, `--tailnet-tls-key` | A certificate and key that your browser trusts for that origin |
+| `--tailnet-id` | `CurrentTailnet.StableID` from `tailscale status --json` |
+| `--tailnet-owner` | Your numeric Tailscale user ID: `UserProfile.ID` from `tailscale whois --json` for one of your devices |
+
+Croton serves only `/owner/approve` (after any base path) on that dedicated
+listener, never through Serve or Funnel, and changes no Tailscale route or
+certificate. For each request, it asks the local Tailscale daemon who owns
+the connecting address, with a two-second limit. It refuses unless the daemon
+is running in the configured tailnet and the peer is a different, untagged,
+unshared device of the configured user. It ignores identity and forwarding
+headers. When the public browser shows the comparison code, open the
+displayed private URL. Check the client, redirect, resource and scopes. Enter
+the code and select **Approve read access**, or **Deny** to close the window.
+Then select **Continue after approval** in the public browser. Opening the
+page approves nothing. A request for `mail.seen` needs terminal approval even
+when remote writes are enabled.
+
 **State and lifetimes.** Use the same absolute, symlink-free `--state-dir`
 for every command. Croton creates it with mode `0700` and stores paired
 grants in `oauth.db` (mode `0600`). The running server accepts local owner
@@ -278,6 +306,15 @@ configured. An HTTP client paired with `mail.seen` lists `mark_read` and
 `mark_unread`, one paired with `mail.move` lists `move_mail`, and one paired
 with `mail.forward` lists `send_forward` when forward SMTP settings are
 configured (see [MCP.md](MCP.md#terminal-paired-loopback-http)).
+
+Remote Archive stays off unless you opt in explicitly:
+
+```json
+"writes": {"enabled": true}
+```
+
+Only then can an HTTP client pair with `mail.archive` and list
+`archive_mail`. Stdio is unaffected.
 
 To make both transports read-only, set:
 

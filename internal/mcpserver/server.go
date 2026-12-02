@@ -32,9 +32,10 @@ type Options struct {
 	Mail Mail
 	// Triage registers the mark_read, mark_unread, move_mail, archive_mail
 	// and trash_mail tools when non-nil and Writes is set.
-	Triage  Triage
-	seen    SeenWriter
-	folders FolderMover
+	Triage   Triage
+	seen     SeenWriter
+	folders  FolderMover
+	archiver Archiver
 	// Forward enables inline preview only in the local stdio session.
 	Forward *ForwardPreviews
 	// smtp registers the remote send_forward. Only NewHTTP sets it, and Mail
