@@ -12,10 +12,10 @@ func TestForwardSelectionContinuity(t *testing.T) {
 		Messages:       []string{"From: Sender <sender@croton.test>\r\nDate: Tue, 01 Dec 2026 10:00:00 +0000\r\nSubject: forward me\r\n\r\nfirst\r\n"},
 		BodyStructures: []*testkit.BodyPart{{Kind: testkit.BodyPartText, Type: "text", Subtype: "plain", Size: 7, Lines: 1}},
 	}
+	ctx := context.Background()
 
 	t.Run("ChangedLogin", func(t *testing.T) {
 		server, adapter := startTLSHeaderAdapter(t, testkit.ImplicitTLS, options)
-		ctx := context.Background()
 
 		// Login A authenticates and issues the selection.
 		if _, err := adapter.ReadForwardSource(ctx, headerTestID(t, adapter, 9001, 101), true); err != nil {
@@ -51,7 +51,6 @@ func TestForwardSelectionContinuity(t *testing.T) {
 	t.Run("ValidControls", func(t *testing.T) {
 		_, adapter := startTLSHeaderAdapter(t, testkit.ImplicitTLS, options)
 		_, other := startTLSHeaderAdapter(t, testkit.ImplicitTLS, options)
-		ctx := context.Background()
 
 		if _, err := adapter.ReadForwardSource(ctx, headerTestID(t, adapter, 9001, 101), true); err != nil {
 			t.Fatalf("first ReadForwardSource: %v", err)
@@ -79,7 +78,6 @@ func TestForwardSelectionContinuity(t *testing.T) {
 
 	t.Run("ChangedLoginOnRetry", func(t *testing.T) {
 		server, adapter := startTLSHeaderAdapter(t, testkit.ImplicitTLS, options)
-		ctx := context.Background()
 
 		if _, err := adapter.ReadForwardSource(ctx, headerTestID(t, adapter, 9001, 101), true); err != nil {
 			t.Fatalf("login A ReadForwardSource: %v", err)
