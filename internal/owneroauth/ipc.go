@@ -18,7 +18,10 @@ import (
 
 const socketName = "owner.sock"
 
-var errOffline = errors.New("owner socket unavailable")
+var (
+	errOffline         = errors.New("owner socket unavailable")
+	errApprovalUnknown = errors.New("approval outcome unknown; check croton-mcp clients")
+)
 
 // JSON can use six bytes per byte of the 2048-byte redirect and 256-byte
 // client name. The remaining space covers the loopback resource, IDs and framing.
@@ -223,6 +226,19 @@ func Terminal(ctx context.Context, dir, command string, tty io.ReadWriter) error
 
 	// The owner socket waits two seconds from after this point.
 	cutoff := time.Now().Add(time.Second).UnixMilli()
-	_, err = ownerRequest(ctx, dir, "approve "+r.RequestID+" "+r.Code+" "+strconv.FormatInt(cutoff, 10))
-	return err
+	conn, err := sendOwnerRequest(ctx, dir, "approve "+r.RequestID+" "+r.Code+" "+strconv.FormatInt(cutoff, 10))
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	// Only a reply that arrives can report a refusal; a lost one may follow a commit.
+	var result reply
+	if json.NewDecoder(io.LimitReader(conn, maxOwnerReplyBytes)).Decode(&result) != nil {
+		return errApprovalUnknown
+	}
+	if !result.OK {
+		return errDenied
+	}
+	return nil
 }

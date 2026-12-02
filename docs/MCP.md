@@ -117,9 +117,11 @@ under the same rules and refusals as remote `archive_mail`. It never deletes,
 expunges or empties anything. A `mail.move` or `mail.archive` grant never
 reaches it.
 
-The client owns tool approval, including **Always allow**. Each write call
-takes the exact mailbox, UIDVALIDITY and UIDs described under **Triage writes**.
-The server checks the bearer at tool dispatch and again after confirming each
+The client owns tool approval, including **Always allow**. Each triage write
+call takes the exact mailbox, UIDVALIDITY and UIDs described under **Triage
+writes**. `send_forward` takes the arguments under
+[Remote `send_forward`](#remote-send_forward) instead. For a triage write, the
+server checks the bearer at tool dispatch and again after confirming each
 UID is present (and, for a move, archive or trash, its destination),
 immediately before issuing its STORE or MOVE. Unpairing blocks new calls and
 any write still waiting for those checks. A write already being issued
@@ -171,7 +173,10 @@ spent. No check waits for the quota lock or an SMTP reply. The final dot
 write runs under the owner guard, so a Bridge that stops reading can delay
 `unpair` until that write completes or fails. A terminal approval still
 waiting one second after the code is entered is refused and records
-nothing; run `croton-mcp approve` again.
+nothing; run `croton-mcp approve` again. If the terminal gets no reply, it
+reports the outcome as unknown, because the approval may have been recorded.
+Run `croton-mcp clients`, and `croton-mcp unpair` any client you did not mean
+to approve.
 
 Each call spends one slot of the rolling daily quota that stdio
 `send_forward` uses for the same Bridge login and `forward.stateDir`. It

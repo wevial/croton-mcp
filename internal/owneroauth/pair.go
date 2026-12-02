@@ -280,12 +280,13 @@ func (w *window) details() review {
 }
 
 // approve commits nothing once ctx ends, because a caller that stopped waiting
-// while a write submission held the lock reports the approval as refused.
+// while a write submission or another store write held a lock reports the
+// approval as refused.
 func (a *Authority) approve(ctx context.Context, id, comparison string, tailnet bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	if ctx.Err() != nil || !a.openWindow() || a.window.review == nil || !matches(a.window.review.requestID, id) || !matches(a.window.review.comparison, comparison) {
+	if !a.openWindow() || a.window.review == nil || !matches(a.window.review.requestID, id) || !matches(a.window.review.comparison, comparison) {
 		return errDenied
 	}
 	if tailnet && !slices.Equal(a.window.review.Scopes, oauth2.Arguments{ScopeRead}) {
@@ -301,6 +302,10 @@ func (a *Authority) approve(ctx context.Context, id, comparison string, tailnet 
 	d.Expires = now.Add(a.settings.CodeLifetime)
 
 	err := a.db.Update(func(tx *bolt.Tx) error {
+		// Checked after the store's write lock, the last wait before commit.
+		if ctx.Err() != nil {
+			return errDenied
+		}
 		if err := prune(tx, now); err != nil {
 			return err
 		}
@@ -315,6 +320,9 @@ func (a *Authority) approve(ctx context.Context, id, comparison string, tailnet 
 
 		return put(tx, "deliveries", a.issuer, d)
 	})
+	if errors.Is(err, errDenied) {
+		return errDenied
+	}
 	if err != nil {
 		return errState
 	}

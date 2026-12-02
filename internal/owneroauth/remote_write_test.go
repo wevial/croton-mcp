@@ -4,7 +4,9 @@ package owneroauth
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -202,6 +204,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 
 	t.Run("UnpairDuringDispatch/"+ScopeSeen, testUnpairDuringDispatch)
 	t.Run("ApproveDuringDispatch/"+ScopeSeen, testApproveDuringDispatch)
+	t.Run("ApproveDuringStoreWrite", testApproveDuringStoreWrite)
 }
 
 func testUnpairDuringDispatch(t *testing.T) {
@@ -271,18 +274,7 @@ func testApproveDuringDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	owner, err := a.claim(startWindow(t, a).Fragment)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req, err := a.authorize(authorizationQuery(registerClient(t, a, registration{Redirects: []string{nativeRedirect}}), nativeRedirect))
-	if err != nil {
-		t.Fatal(err)
-	}
-	details, err := a.signin(owner, req.browser, req.requestID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	details := reviewedRequest(t, a)
 
 	stop, err := a.ListenOwner(t.Context())
 	if err != nil {
@@ -313,6 +305,9 @@ func testApproveDuringDispatch(t *testing.T) {
 			if err == nil {
 				t.Fatal("terminal approval completed during the write submission")
 			}
+			if !errors.Is(err, errApprovalUnknown) {
+				t.Fatalf("terminal reported a lost approval reply as %v", err)
+			}
 		case <-time.After(5 * time.Second):
 			t.Fatal("terminal kept waiting on the write submission")
 		}
@@ -325,4 +320,48 @@ func testApproveDuringDispatch(t *testing.T) {
 	if _, err := ownerRequest(t.Context(), dir, "inspect"); err != nil {
 		t.Fatal("approval committed after the terminal reported it refused")
 	}
+}
+
+func testApproveDuringStoreWrite(t *testing.T) {
+	a := openTest(t, privateDir(t), Defaults())
+	details := reviewedRequest(t, a)
+
+	// A store write holds bbolt's lock past the approval's cutoff.
+	held := make(chan struct{})
+	release := make(chan struct{})
+	go func() {
+		_ = a.db.Update(func(*bolt.Tx) error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	time.AfterFunc(300*time.Millisecond, func() { close(release) })
+
+	if err := a.approve(ctx, details.RequestID, details.Code, false); !errors.Is(err, errDenied) {
+		t.Fatalf("approval waiting on the store past its cutoff returned %v", err)
+	}
+	if _, err := a.inspect(); err != nil {
+		t.Fatal("approval committed after its cutoff")
+	}
+}
+
+func reviewedRequest(t *testing.T, a *Authority) review {
+	t.Helper()
+	owner, err := a.claim(startWindow(t, a).Fragment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := a.authorize(authorizationQuery(registerClient(t, a, registration{Redirects: []string{nativeRedirect}}), nativeRedirect))
+	if err != nil {
+		t.Fatal(err)
+	}
+	details, err := a.signin(owner, req.browser, req.requestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return details
 }
