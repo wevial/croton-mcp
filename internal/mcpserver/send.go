@@ -71,7 +71,8 @@ func sendMail(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConfi
 // text come only from the arguments, never from mail.
 func composeMail(args json.RawMessage) (forwardPreview, string) {
 	var in sendMailInput
-	if !strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) || !bridge.ValidForwardMailbox(in.To) {
+	if !strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) || !bridge.ValidForwardMailbox(in.To) ||
+		in.Subject == "" || in.Text == "" {
 		return forwardPreview{}, errInvalidArgument
 	}
 	message, code := authoredMessage(args, in.Subject, in.Text)
@@ -79,12 +80,9 @@ func composeMail(args json.RawMessage) (forwardPreview, string) {
 	return message, code
 }
 
-// authoredMessage checks one nonempty caller-authored subject and text from
-// args and returns them without an address.
+// authoredMessage checks one caller-authored subject and text from args,
+// either of which may be empty, and returns them without an address.
 func authoredMessage(args json.RawMessage, subject, text string) (forwardPreview, string) {
-	if subject == "" || text == "" {
-		return forwardPreview{}, errInvalidArgument
-	}
 	if len(subject) > maxSendSubjectBytes || len(text) > maxSendTextBytes {
 		return forwardPreview{}, errBoundsExceeded
 	}
@@ -102,12 +100,9 @@ func authoredMessage(args json.RawMessage, subject, text string) (forwardPreview
 	return forwardPreview{Subject: subject, Body: body}, ""
 }
 
-// authoredText checks one nonempty caller-authored body from args and returns
-// it with CRLF line ends.
+// authoredText checks one caller-authored body from args and returns it with
+// CRLF line ends.
 func authoredText(args json.RawMessage, text string) (string, string) {
-	if text == "" {
-		return "", errInvalidArgument
-	}
 	if len(text) > maxSendTextBytes {
 		return "", errBoundsExceeded
 	}

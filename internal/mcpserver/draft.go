@@ -13,10 +13,11 @@ import (
 
 const createDraftTool = "create_draft"
 
+// Absent keys stay nil; an explicit empty subject or text is a valid draft.
 type createDraftInput struct {
 	To      *string `json:"to"`
-	Subject string  `json:"subject"`
-	Text    string  `json:"text"`
+	Subject *string `json:"subject"`
+	Text    *string `json:"text"`
 }
 
 // registerCreateDraft adds create_draft on either transport. It needs no
@@ -47,8 +48,9 @@ func createDraft(ctx context.Context, mail *bridge.Adapter, args json.RawMessage
 	var in createDraftInput
 	var message forwardPreview
 	code := errInvalidArgument
-	if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && (in.To == nil || bridge.ValidForwardMailbox(*in.To)) {
-		message, code = authoredMessage(args, in.Subject, in.Text)
+	if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && in.Subject != nil && in.Text != nil &&
+		(in.To == nil || bridge.ValidForwardMailbox(*in.To)) {
+		message, code = authoredMessage(args, *in.Subject, *in.Text)
 		if in.To != nil {
 			message.To = *in.To
 		}

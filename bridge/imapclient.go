@@ -353,7 +353,7 @@ func (session *imapSession) dispatchMove(ctx context.Context, uid uint32, destin
 // write, which a remote call submits through its guard, so nothing earlier
 // can store a message. Any failure closes the connection first, so a short
 // literal can never be completed by a later line end. It reports whether the
-// final write began.
+// final write began; only a failure before it is a definite refusal.
 func (session *imapSession) AppendDraft(ctx context.Context, mailbox, message string) (bool, error) {
 	if mailbox == "" || message == "" {
 		return false, errorCode(CodeIMAPProtocol)

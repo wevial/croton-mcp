@@ -48,7 +48,7 @@ func replyMail(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 	var message forwardPreview
 	code := errInvalidArgument
 	if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && validMessageIdentifier(in.MessageID) &&
-		bridge.ValidForwardMailbox(in.To) {
+		bridge.ValidForwardMailbox(in.To) && in.Text != "" {
 		message.To = in.To
 		message.Body, code = authoredText(args, in.Text)
 	}

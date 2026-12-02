@@ -559,14 +559,15 @@ unknown tool error and HTTP returns `access_denied`.
 
 | Argument | Rule |
 | --- | --- |
-| `subject` (required) | as for `send_mail` |
-| `text` (required) | as for `send_mail` |
+| `subject` (required) | 0 to 512 bytes of UTF-8 with no CR or LF |
+| `text` (required) | 0 to 16 384 bytes of UTF-8, under the `send_mail` line-end rules |
 | `to` (optional) | one bare mailbox address, as for `send_mail`; omit it to leave the draft unaddressed |
 
+`subject` and `text` must be present, but either may be the empty string.
 Malformed arguments return `invalid_argument` and an oversize `subject` or
 `text` returns `bounds_exceeded`, both before any Bridge connection. This
-includes an empty or null `to`, a list, and any other field such as `cc` or
-`mailbox`. There is no CC, BCC, HTML, attachment or folder input, and no way
+includes a missing `subject` or `text`, an empty or null `to`, a list, and
+any other field such as `cc` or `mailbox`. There is no CC, BCC, HTML, attachment or folder input, and no way
 to edit, replace, send or delete a draft. Only the caller supplies the
 recipient. Croton never takes one from mail.
 
@@ -595,10 +596,14 @@ returns `access_denied`, and Bridge receives no complete message.
 The result's `outcome` is `accepted`, `not_saved` or `unknown`. `accepted`
 is Bridge's acknowledgment only. It does not mean the draft has synced to
 Proton, and the result carries no message ID, even when Bridge reports one.
-`not_saved` means Bridge refused the `APPEND` or the connection failed
-before the message was complete. `unknown` means the message was complete
-but Bridge's reply was lost. Croton then drops the session and never
-appends again, deletes or cleans up; check Drafts yourself. Each Bridge
+`not_saved` means the `APPEND` ended before Croton began writing the
+message's final byte, for example because Bridge refused it before
+accepting the message, so nothing was stored. `unknown` means Croton began
+that final write but could not confirm the save: the connection failed,
+Bridge's reply was lost or late, or Bridge answered with a refusal, which it
+can send even after storing the draft. Croton then drops the session and
+never appends again, deletes or cleans up; check Drafts yourself before
+retrying. Each Bridge
 command runs under `imap.commandTimeoutMs`.
 
 ### `list_attachments`

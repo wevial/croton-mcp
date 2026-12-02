@@ -51,7 +51,7 @@ func draftFixture(t *testing.T) *forwardFixture {
 	f := plainForwardFixture(t)
 	f.mu.Lock()
 	f.listing = draftListing
-	f.commands = nil
+	f.commands, f.log = nil, nil
 	f.mu.Unlock()
 	return f
 }
@@ -72,31 +72,79 @@ func requireDraftHints(t *testing.T, session *mcp.ClientSession) {
 	}
 }
 
-// takeAppends returns the commands and APPEND literals since the last call,
-// ignoring the NOOP that follows a reconnect's LOGIN.
-func (f *forwardFixture) takeAppends() ([]string, []string) {
+// takeLog returns each command line since the last call as Bridge received
+// it, with its connection, and the complete APPEND literals. It drops the
+// NOOP and CAPABILITY that follow a reconnect's LOGIN.
+func (f *forwardFixture) takeLog() ([]sessionCommand, []string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	commands := slices.DeleteFunc(f.commands, func(command string) bool { return command == "NOOP" })
+	log := slices.DeleteFunc(f.log, func(c sessionCommand) bool { return c.command == "NOOP" || c.command == "CAPABILITY" })
 	appended := f.appended
-	f.commands, f.appended = nil, nil
-	return commands, appended
+	f.log, f.appended, f.commands = nil, nil, nil
+	return log, appended
 }
 
-// requireOneAppend requires exactly one fresh LIST and one APPEND of a
-// literal to the localized Drafts mailbox with only the \Draft flag, and
-// returns that literal.
-func (f *forwardFixture) requireOneAppend(t *testing.T) string {
+func commandLines(log []sessionCommand) []string {
+	lines := make([]string, 0, len(log))
+	for _, c := range log {
+		lines = append(lines, c.command)
+	}
+	return lines
+}
+
+const draftAppendPrefix = `APPEND "Entw&APw-rfe" (\Draft) {`
+
+// requireOneAppend requires one fresh LIST and then one APPEND of one
+// complete literal to the localized Drafts mailbox with only the \Draft
+// flag, both on the same connection. It returns the literal and connection.
+func (f *forwardFixture) requireOneAppend(t *testing.T) (string, int) {
 	t.Helper()
-	commands, appended := f.takeAppends()
+	log, appended := f.takeLog()
 	if len(appended) != 1 {
-		t.Fatalf("APPEND count = %d, want 1", len(appended))
+		t.Fatalf("complete APPEND count = %d, want 1", len(appended))
 	}
-	want := []string{`LIST "" "*"`, fmt.Sprintf(`APPEND "Entw&APw-rfe" (\Draft) {%d}`, len(appended[0]))}
-	if !slices.Equal(commands, want) {
-		t.Fatalf("Bridge commands = %q, want %q", commands, want)
+	want := []string{`LIST "" "*"`, fmt.Sprintf("%s%d}", draftAppendPrefix, len(appended[0]))}
+	if !slices.Equal(commandLines(log), want) || log[0].session != log[1].session {
+		t.Fatalf("Bridge commands = %v, want %q on one connection", log, want)
 	}
-	return appended[0]
+	return appended[0], log[0].session
+}
+
+// requireIncompleteAppend requires one fresh LIST and then one APPEND
+// command on the same connection, with no complete literal, and returns the
+// connection.
+func (f *forwardFixture) requireIncompleteAppend(t *testing.T) int {
+	t.Helper()
+	log, appended := f.takeLog()
+	if len(appended) != 0 || len(log) != 2 || log[0].command != `LIST "" "*"` ||
+		!strings.HasPrefix(log[1].command, draftAppendPrefix) || log[0].session != log[1].session {
+		t.Fatalf("Bridge commands = %v with %d complete literals, want one incomplete APPEND", log, len(appended))
+	}
+	return log[0].session
+}
+
+// requireEnded requires the client to close session.
+func (f *forwardFixture) requireEnded(t *testing.T, session int) {
+	t.Helper()
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		f.mu.Lock()
+		ended := slices.Contains(f.ended, session)
+		f.mu.Unlock()
+		if ended {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Croton kept the writing connection open")
+		}
+	}
+}
+
+// requireNoBridge requires no command since the last check.
+func (f *forwardFixture) requireNoBridge(t *testing.T, label string) {
+	t.Helper()
+	if log, _ := f.takeLog(); len(log) != 0 {
+		t.Fatalf("%s reached Bridge: %v", label, log)
+	}
 }
 
 func TestCreateDraft(t *testing.T) {
@@ -131,8 +179,9 @@ func TestCreateDraft(t *testing.T) {
 				requireUnknownWriters(t, session, createDraftTool)
 			}
 		}
-		if f.commandCount() != 0 || p.connections.Load() != 0 {
-			t.Fatal("listing reached Bridge or SMTP")
+		f.requireNoBridge(t, "listing")
+		if p.connections.Load() != 0 {
+			t.Fatal("listing reached SMTP")
 		}
 		local := stdio(true, &bridge.WriteScopes{bridge.WriteScopeDraft}, bridge.ForwardConfig{})
 		requireCatalog(t, local, slices.Concat(stdioReads, []string{createDraftTool})...)
@@ -172,8 +221,9 @@ func TestCreateDraft(t *testing.T) {
 			requireCatalog(t, session)
 			requireToolError(t, callTool(t, session, createDraftTool, args), errAccessDenied)
 		}
-		if f.commandCount() != 0 || p.connections.Load() != 0 {
-			t.Fatal("an unauthorized create_draft reached Bridge or SMTP")
+		f.requireNoBridge(t, "an unauthorized create_draft")
+		if p.connections.Load() != 0 {
+			t.Fatal("an unauthorized create_draft reached SMTP")
 		}
 
 		// The client's approval is the only one, including Always allow, and
@@ -219,7 +269,7 @@ func TestCreateDraft(t *testing.T) {
 			{draftArgs(subject, text), "", []string{"From", "Date", "Message-ID", "Subject", "MIME-Version", "Content-Type", "Content-Transfer-Encoding"}},
 		} {
 			requireRemoteOutcome(t, callTool(t, session, createDraftTool, tc.args), "accepted")
-			literal := f.requireOneAppend(t)
+			literal, _ := f.requireOneAppend(t)
 			if !strings.HasSuffix(literal, "\r\n") || strings.Contains(strings.ReplaceAll(literal, "\r\n", ""), "\n") {
 				t.Fatal("APPEND literal is not CRLF-delimited")
 			}
@@ -255,8 +305,21 @@ func TestCreateDraft(t *testing.T) {
 				t.Fatal("draft body differs from the authored text")
 			}
 		}
+		// Explicit empty subject or text keys are a draft, not a refusal.
+		for _, tc := range []struct{ subject, text string }{{"Reminder", ""}, {"", "Body only\n"}, {"", ""}} {
+			requireRemoteOutcome(t, callTool(t, session, createDraftTool, draftArgs(tc.subject, tc.text)), "accepted")
+			literal, _ := f.requireOneAppend(t)
+			msg, err := mail.ReadMessage(strings.NewReader(literal))
+			requireForwardSetup(t, err)
+			decoded, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject"))
+			requireForwardSetup(t, err)
+			body, err := io.ReadAll(quotedprintable.NewReader(msg.Body))
+			if err != nil || decoded != tc.subject || string(body) != strings.ReplaceAll(tc.text, "\n", "\r\n") {
+				t.Fatalf("draft subject %q and body %q differ from the authored ones", decoded, body)
+			}
+		}
 		const event = `{"event":"tool_call","tool":"create_draft","outcome":"accepted"}` + "\n"
-		if audit.String() != strings.Repeat(event, 2) {
+		if audit.String() != strings.Repeat(event, 5) {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}
 		audit.Reset()
@@ -273,8 +336,6 @@ func TestCreateDraft(t *testing.T) {
 		}{
 			{map[string]any{"text": "Text"}, errInvalidArgument},
 			{map[string]any{"subject": "Hello"}, errInvalidArgument},
-			{draftArgs("", "Text"), errInvalidArgument},
-			{draftArgs("Hello", ""), errInvalidArgument},
 			{draftArgs("Hello\r\nBcc: trap@sender.test", "Text"), errInvalidArgument},
 			{draftArgs("Hello", "Bare\rreturn"), errInvalidArgument},
 			{withField("to", ""), errInvalidArgument},
@@ -289,9 +350,7 @@ func TestCreateDraft(t *testing.T) {
 		} {
 			requireToolError(t, callTool(t, session, createDraftTool, tc.args), tc.want)
 		}
-		if f.commandCount() != 0 {
-			t.Fatal("refused input reached Bridge")
-		}
+		f.requireNoBridge(t, "refused input")
 
 		// Only a unique, selectable \Drafts holder is a target. A name alone,
 		// several holders or a nonselectable holder issue no APPEND.
@@ -308,8 +367,8 @@ func TestCreateDraft(t *testing.T) {
 			f.listing = listing
 			f.mu.Unlock()
 			requireToolError(t, callTool(t, session, createDraftTool, draftArgs("Hello", "Text")), errUnsupported)
-			if commands, appended := f.takeAppends(); !slices.Equal(commands, []string{`LIST "" "*"`}) || len(appended) != 0 {
-				t.Fatalf("Bridge commands = %q for an unusable Drafts role", commands)
+			if log, appended := f.takeLog(); !slices.Equal(commandLines(log), []string{`LIST "" "*"`}) || len(appended) != 0 {
+				t.Fatalf("Bridge commands = %v for an unusable Drafts role", log)
 			}
 		}
 		if p.connections.Load() != 0 {
@@ -334,26 +393,40 @@ func TestCreateDraft(t *testing.T) {
 		}
 		f.requireOneAppend(t)
 
-		// A tagged NO stored nothing and is not retried.
-		f.mu.Lock()
-		f.appendReply = "NO"
-		f.mu.Unlock()
-		requireRemoteOutcome(t, callTool(t, session, createDraftTool, args), bridge.DraftNotSaved)
-		f.requireOneAppend(t)
-
-		// A lost completion is unknown. Croton drops the session without a
-		// second APPEND, SMTP or any cleanup command.
-		f.mu.Lock()
-		f.appendReply = "drop"
-		f.mu.Unlock()
+		// Bridge can store a draft and still answer NO, so a NO after the
+		// final byte is unknown. Croton drops that connection.
+		setReply := func(reply string) {
+			f.mu.Lock()
+			f.appendReply = reply
+			f.mu.Unlock()
+		}
+		setReply("NO")
 		requireRemoteOutcome(t, callTool(t, session, createDraftTool, args), bridge.OutcomeUnknown)
-		f.requireOneAppend(t)
-		// The next call reconnects and appends only its own draft.
-		f.mu.Lock()
-		f.appendReply = ""
-		f.mu.Unlock()
+		_, refused := f.requireOneAppend(t)
+		f.requireEnded(t, refused)
+
+		// A NO in place of the continuation stored nothing.
+		setReply("early")
+		requireRemoteOutcome(t, callTool(t, session, createDraftTool, args), bridge.DraftNotSaved)
+		f.requireEnded(t, f.requireIncompleteAppend(t))
+
+		// A lost completion is unknown, whether Bridge closes the connection
+		// or keeps it open without a reply. Croton closes the writing
+		// connection itself and sends no second APPEND, SMTP or cleanup
+		// command; the next call appends only its own draft on a new one.
+		setReply("drop")
+		requireRemoteOutcome(t, callTool(t, session, createDraftTool, args), bridge.OutcomeUnknown)
+		_, dropped := f.requireOneAppend(t)
+		setReply("hang")
+		hung := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeDraftToken, time.Second), "draft.test", "2026-07-28")
+		requireRemoteOutcome(t, callTool(t, hung, createDraftTool, args), bridge.OutcomeUnknown)
+		_, held := f.requireOneAppend(t)
+		f.requireEnded(t, held)
+		setReply("")
 		requireRemoteOutcome(t, callTool(t, session, createDraftTool, args), "accepted")
-		f.requireOneAppend(t)
+		if _, next := f.requireOneAppend(t); held == dropped || next == held || next == dropped {
+			t.Fatal("a call after a lost completion reused its connection")
+		}
 		if p.connections.Load() != 0 {
 			t.Fatal("create_draft reached SMTP")
 		}
@@ -374,8 +447,9 @@ func TestCreateDraft(t *testing.T) {
 		server.Start()
 		t.Cleanup(server.Close)
 		requireToolError(t, callTool(t, seenClient(t, server, "draft.test", "2026-07-28"), createDraftTool, args), errAccessDenied)
-		if commands, appended := f.takeAppends(); dispatches.Load() != 2 || !slices.Equal(commands, []string{`LIST "" "*"`}) || len(appended) != 0 {
-			t.Fatalf("a refused final byte completed an APPEND: %q", commands)
+		f.requireEnded(t, f.requireIncompleteAppend(t))
+		if dispatches.Load() != 2 {
+			t.Fatal("the guard did not decide the final byte")
 		}
 
 		// After Bridge reopens as another login, the draft is from that login.
@@ -387,7 +461,7 @@ func TestCreateDraft(t *testing.T) {
 		f.mu.Unlock()
 		waitFor(t, closed, "the Bridge client closing its session")
 		requireRemoteOutcome(t, callTool(t, session, createDraftTool, args), "accepted")
-		literal := f.requireOneAppend(t)
+		literal, _ := f.requireOneAppend(t)
 		if msg, err := mail.ReadMessage(strings.NewReader(literal)); err != nil || msg.Header.Get("From") != "other@bridge.test" {
 			t.Fatal("draft From differs from the authenticated login")
 		}

@@ -5,7 +5,8 @@ import (
 	"strings"
 )
 
-// DraftNotSaved reports an APPEND that definitely stored nothing.
+// DraftNotSaved reports an APPEND that ended before its final write, so it
+// definitely stored nothing.
 const DraftNotSaved = "not_saved"
 
 // AppendDraft saves one frozen message to the one selectable mailbox that a
@@ -15,8 +16,9 @@ const DraftNotSaved = "not_saved"
 // message composed for another login or session is refused before LIST. It
 // issues one APPEND with only the \Draft flag and never submits, replays or
 // cleans up. "accepted" is Bridge's tagged OK only: it carries no message ID
-// and does not promise that the draft has synced. A lost completion is
-// OutcomeUnknown and drops the session.
+// and does not promise that the draft has synced. Once the final write has
+// begun, any other ending is OutcomeUnknown and drops the session: Bridge can
+// store the draft and still answer NO, for example when a later fetch fails.
 func (adapter *Adapter) AppendDraft(ctx context.Context, login, message string, closed <-chan struct{}) (string, error) {
 	if closed == nil || !ValidForwardMailbox(login) || message == "" ||
 		len(message) > MaxForwardMIMEBytes || !strings.HasSuffix(message, "\r\n") {
@@ -65,7 +67,7 @@ func (adapter *Adapter) AppendDraft(ctx context.Context, login, message string, 
 	switch {
 	case CodeOf(err) == CodeAccessDenied:
 		return "", err
-	case !final || CodeOf(err) == CodeIMAPCommand:
+	case !final:
 		return DraftNotSaved, nil
 	default:
 		return OutcomeUnknown, nil
