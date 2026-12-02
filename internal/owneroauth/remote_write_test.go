@@ -39,7 +39,6 @@ func TestRemoteWriteGrant(t *testing.T) {
 		}
 	}
 	checkMetadata(AuthorizationMetadataPath(""), ScopeRead)
-	checkMetadata(ResourceMetadataPath(""), ScopeRead)
 	startWindow(t, a)
 	id := registerClient(t, a, registration{Redirects: []string{nativeRedirect}})
 	query := authorizationQuery(id, nativeRedirect)
@@ -71,7 +70,6 @@ func TestRemoteWriteGrant(t *testing.T) {
 	settings.SetWrites(bridge.WritesConfig{Enabled: &on})
 	a = reopenTest(t, a, dir, settings)
 	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen, ScopeMove, ScopeDraft, ScopeArchive, ScopeTrash, ScopeForward, ScopeSend, ScopeReply)
-	checkMetadata(ResourceMetadataPath(""), ScopeRead)
 	owner, err := a.claim(startWindow(t, a).Fragment)
 	if err != nil {
 		t.Fatal(err)

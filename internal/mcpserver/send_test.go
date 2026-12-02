@@ -267,7 +267,7 @@ func TestSendMail(t *testing.T) {
 		guardedCfg := guarded.config
 		guardedCfg.Enabled = false
 		server := httptest.NewUnstartedServer(nil)
-		handler, err := NewHTTP("http://"+server.Listener.Addr().String(), "", false, f.store.adapter, func(scope, token string, send func()) bool {
+		handler, err := NewHTTP("http://"+server.Listener.Addr().String(), "", nil, false, f.store.adapter, func(scope, token string, send func()) bool {
 			if grant, ok := authorizeSendToken(token); !ok || !grant.Scopes.Has(scope) {
 				return false
 			}

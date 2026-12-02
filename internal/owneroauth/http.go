@@ -25,6 +25,11 @@ func ResourceMetadataPath(basePath string) string {
 	return "/.well-known/oauth-protected-resource" + basePath + "/mcp"
 }
 
+// Challenge is the WWW-Authenticate value for a request without a valid bearer.
+func Challenge(origin, basePath string, scopes []string) string {
+	return `Bearer resource_metadata="` + origin + ResourceMetadataPath(basePath) + `", scope="` + strings.Join(scopes, " ") + `"`
+}
+
 var errInvalid = errors.New("invalid request")
 
 func writeJSON(w http.ResponseWriter, status int, data any) {
@@ -182,10 +187,10 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 
 	switch r.Method + " " + path {
 	case "GET " + ResourceMetadataPath(base), "GET " + ResourceMetadataPath(escapedBase):
-		// Clients use this list to request basic access automatically.
+		// Clients request the scopes listed here.
 		writeJSON(w, http.StatusOK, map[string]any{
 			"resource": a.issuer + "/mcp", "authorization_servers": []string{a.issuer},
-			"bearer_methods_supported": []string{"header"}, "scopes_supported": []string{ScopeRead},
+			"bearer_methods_supported": []string{"header"}, "scopes_supported": a.settings.Scopes(),
 		})
 	case "GET " + AuthorizationMetadataPath(base), "GET " + AuthorizationMetadataPath(escapedBase):
 		writeJSON(w, http.StatusOK, oauth2.OAuth2AuthorizationServerMetadata{
@@ -193,7 +198,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 			AuthorizationEndpoint:             a.issuer + "/authorize",
 			RegistrationEndpoint:              a.issuer + "/register",
 			TokenEndpoint:                     a.issuer + "/token",
-			ScopesSupported:                   a.settings.supportedScopes(),
+			ScopesSupported:                   a.settings.Scopes(),
 			ResponseTypesSupported:            []string{"code"},
 			GrantTypesSupported:               a.supportedGrantTypes(),
 			TokenEndpointAuthMethodsSupported: []string{"none"},

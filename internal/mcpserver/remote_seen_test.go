@@ -44,7 +44,7 @@ func timedEndpoint(t *testing.T, mail Mail, enabled bool, forward *bridge.Forwar
 		}
 	}
 
-	handler, err := NewHTTP("http://"+s.Listener.Addr().String(), "", false, mail, dispatchWrite, forward, audit, timeout, access, http.NotFoundHandler())
+	handler, err := NewHTTP("http://"+s.Listener.Addr().String(), "", nil, false, mail, dispatchWrite, forward, audit, timeout, access, http.NotFoundHandler())
 	if err != nil {
 		t.Fatal(err)
 	}

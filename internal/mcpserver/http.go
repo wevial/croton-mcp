@@ -35,7 +35,7 @@ type httpDispatch struct {
 // move_mail, archive_mail, trash_mail, create_draft over a Bridge adapter
 // and, with forward SMTP settings, send_forward, send_mail and reply_mail can
 // be registered over HTTP.
-func NewHTTP(origin, basePath string, public bool, mail Mail, dispatchWrite func(scope, token string, send func()) bool, forward *bridge.ForwardConfig, audit *Auditor, timeout time.Duration, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
+func NewHTTP(origin, basePath string, scopes []string, public bool, mail Mail, dispatchWrite func(scope, token string, send func()) bool, forward *bridge.ForwardConfig, audit *Auditor, timeout time.Duration, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" || authorize == nil || oauth == nil || timeout <= 0 {
 		return nil, errors.New("HTTP authorizer unavailable")
@@ -103,7 +103,7 @@ func NewHTTP(origin, basePath string, public bool, mail Mail, dispatchWrite func
 	})
 
 	mcpPath := basePath + "/mcp"
-	challenge := `Bearer resource_metadata="` + origin + owneroauth.ResourceMetadataPath(basePath) + `"`
+	challenge := owneroauth.Challenge(origin, basePath, scopes)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origins := r.Header.Values("Origin")
