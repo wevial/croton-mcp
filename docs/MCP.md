@@ -214,10 +214,16 @@ before pairing again. To retry, run `croton-mcp pair` and open the new link.
 After bearer expiry, the client can POST a URL-encoded form to the advertised HTTPS
 token endpoint with the pairing window closed. Send `grant_type=refresh_token`,
 the original `client_id` and the latest `refresh_token`. Omit `resource` or send
-the exact approved MCP resource URL. Omit `scope` to preserve current
-permissions or request a subset to narrow both replacement tokens. Later
-rotations keep the narrower grant. Regaining a removed scope requires a new
-terminal approval. Send one request at a time and replace both tokens on
+the exact approved MCP resource URL. Omit `scope` to keep the approved grant.
+Both tokens rotate, and the new bearer and the response `scope` carry only the
+approved scopes that the current configuration permits. A scope withheld while
+writes are off returns on the next refresh after they are back on. A bearer
+already issued stays narrower. If no approved scope is permitted, the refresh
+returns `invalid_grant`. Request a subset of the permitted approved scopes to
+narrow both replacement tokens and the grant. Later rotations keep the narrower
+grant. Regaining a removed scope requires a new terminal approval. A requested
+scope that is disabled or was never approved returns `invalid_scope`. Neither
+refusal consumes the presented refresh token. Send one request at a time and replace both tokens on
 success. Reusing a consumed refresh token revokes the family, including its
 current bearer and refresh token. Pair again
 after revocation or idle expiry. Clients previously issued a refresh token over
