@@ -48,8 +48,9 @@ func sessionOpen(closed <-chan struct{}) bool {
 
 // SubmitForward spends the reservation while holding the source Bridge
 // session, then submits the frozen envelope and MIME in one SMTP transaction.
-// Both forwards and composed messages use it.
-func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, login, to, message string, closed <-chan struct{}, reserve func() error) (string, error) {
+// Both forwards and composed messages use it. reserve receives the Bridge
+// operation context, so its lock wait ends by the command deadline.
+func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, login, to, message string, closed <-chan struct{}, reserve func(context.Context) error) (string, error) {
 	if closed == nil || reserve == nil || !ValidForwardMailbox(login) || !ValidForwardMailbox(to) ||
 		len(message) > MaxForwardMIMEBytes || !strings.HasSuffix(message, "\r\n") {
 		return "", errorCode(CodeInvalidRequest)
@@ -105,7 +106,7 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 	if !dispatchWrite(ctx, func() {}) {
 		return "", errorCode(CodeAccessDenied)
 	}
-	if err := reserve(); err != nil {
+	if err := reserve(ctx); err != nil {
 		return "", err
 	}
 	// The source session can close while the reservation waits for its lock,

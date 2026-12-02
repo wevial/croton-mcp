@@ -159,6 +159,12 @@ func TestSendMail(t *testing.T) {
 			if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != "RCPT TO:<"+forwardTo+">\r\n" {
 				t.Fatal("SMTP envelope differs from the login and explicit recipient")
 			}
+			header, _, _ := strings.Cut(got.message, "\r\n\r\n")
+			for line := range strings.SplitSeq(header, "\r\n") {
+				if len(line) > 76 {
+					t.Fatalf("header line of %d characters exceeds the RFC 2047 limit", len(line))
+				}
+			}
 			msg, err := mail.ReadMessage(strings.NewReader(got.message))
 			requireForwardSetup(t, err)
 			decoded, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject"))
@@ -313,6 +319,41 @@ func TestSendMail(t *testing.T) {
 		if p.connections.Load() != 1 {
 			t.Fatal("an exhausted quota opened SMTP for send_mail")
 		}
+
+		// A stdio call has no request deadline, so the quota lock wait ends at
+		// the Bridge command timeout and spends no slot.
+		timed := f.config
+		timed.IMAP.CommandTimeoutMs = 1000
+		adapter, err := bridge.NewAdapter(timed)
+		requireForwardSetup(t, err)
+		t.Cleanup(func() { _ = adapter.Close() })
+		free := newSMTPPeer(t, "", "")
+		requireForwardSetup(t, forwardpolicy.SetLimit(free.config, forwardLogin, 1))
+		store := NewForwardPreviews(adapter)
+		store.Submission = free.config
+		local := connectTestClient(t, Options{Mail: adapter, Forward: store, Writes: true, WriteScopes: &bridge.WriteScopes{bridge.WriteScopeSend}})
+		lock, err := os.Open(free.config.StateDir)
+		requireForwardSetup(t, err)
+		requireForwardSetup(t, unix.Flock(int(lock.Fd()), unix.LOCK_EX))
+		unlocked := make(chan struct{})
+		time.AfterFunc(2*time.Second, func() {
+			_ = unix.Flock(int(lock.Fd()), unix.LOCK_UN)
+			close(unlocked)
+		})
+		t.Cleanup(func() {
+			<-unlocked
+			_ = lock.Close()
+		})
+		start := time.Now()
+		requireToolError(t, callTool(t, local, sendMailTool, args), errUnavailable)
+		if waited := time.Since(start); waited > 1900*time.Millisecond {
+			t.Fatalf("stdio send_mail waited %v for the quota lock", waited)
+		}
+		<-unlocked
+		if free.connections.Load() != 0 {
+			t.Fatal("an expired reservation opened SMTP")
+		}
+		requireForwardSetup(t, forwardpolicy.ReserveQuota(t.Context(), free.config, forwardLogin))
 
 		lost := newSMTPPeer(t, "", "lost final reply")
 		requireForwardSetup(t, forwardpolicy.SetLimit(lost.config, forwardLogin, 1))

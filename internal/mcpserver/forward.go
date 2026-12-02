@@ -284,7 +284,7 @@ func (store *ForwardPreviews) send(ctx context.Context, cfg bridge.ForwardConfig
 		return result
 	}
 
-	outcome, err := store.adapter.SubmitForward(ctx, cfg, pending.Preview.From, pending.Preview.To, pending.message, pending.connectionClosed, func() error {
+	outcome, err := store.adapter.SubmitForward(ctx, cfg, pending.Preview.From, pending.Preview.To, pending.message, pending.connectionClosed, func(ctx context.Context) error {
 		return store.reserve(ctx, cfg, pending, confirmedVersion != nil)
 	})
 	if err == nil && outcome == "accepted" && confirmedVersion != nil {
@@ -362,7 +362,7 @@ func submitOnce(ctx context.Context, tool string, mail *bridge.Adapter, cfg brid
 		return errorResult(code)
 	}
 
-	outcome, err := mail.SubmitForward(ctx, cfg, preview.From, preview.To, message, closed, func() error {
+	outcome, err := mail.SubmitForward(ctx, cfg, preview.From, preview.To, message, closed, func(ctx context.Context) error {
 		return forwardpolicy.ReserveQuota(ctx, cfg, preview.From)
 	})
 	return submitted(tool, outcome, err, audit)
@@ -467,10 +467,11 @@ func serializeForward(preview forwardPreview, now time.Time) string {
 	var wire strings.Builder
 	fmt.Fprintf(&wire, "From: %s\r\nTo: %s\r\nDate: %s\r\nMessage-ID: <%s@croton.invalid>\r\nSubject: ",
 		preview.From, preview.To, now.Format(time.RFC1123Z), rand.Text())
-	// RFC 2047 words let even an unbroken ASCII subject fold within the 998-octet limit.
+	// RFC 2047 words let even an unbroken ASCII subject fold. Each 39-byte
+	// word is 64 characters, so even the first line stays within 76.
 	subject := preview.Subject
 	for len(subject) > 0 {
-		end := min(45, len(subject))
+		end := min(39, len(subject))
 		for end < len(subject) && !utf8.RuneStart(subject[end]) {
 			end--
 		}

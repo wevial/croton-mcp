@@ -484,7 +484,9 @@ outcomes are those of [Remote `send_forward`](#remote-send_forward).
 
 Each call spends one slot of the same rolling daily quota as `send_forward`
 on both transports, for the same Bridge login and `forward.stateDir`, under
-the rules described there. Forwards and composed messages count together. A
+the rules described there. Forwards and composed messages count together.
+On stdio, where a request has no deadline, the quota lock wait ends at
+`imap.commandTimeoutMs` with `unavailable` and spends no slot. A
 full quota returns `quota_reached` before SMTP. The result's `outcome` is
 `accepted`, `not_submitted` or `unknown`. Bridge acceptance is not delivery.
 After `unknown`, the slot stays spent and Croton never resends; check Sent
