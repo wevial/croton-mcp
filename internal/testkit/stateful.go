@@ -277,7 +277,6 @@ func (message *statefulMessage) hasFlag(name string) bool {
 	return slices.ContainsFunc(message.flags, func(flag string) bool { return strings.EqualFold(flag, name) })
 }
 
-// setFlag adds or removes one flag and leaves every other flag in place.
 func (message *statefulMessage) setFlag(name string, set bool) {
 	if message.hasFlag(name) == set {
 		return
