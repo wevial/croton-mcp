@@ -274,13 +274,7 @@ func (message *statefulMessage) seen() bool {
 }
 
 func (message *statefulMessage) hasFlag(name string) bool {
-	for _, flag := range message.flags {
-		if strings.EqualFold(flag, name) {
-			return true
-		}
-	}
-
-	return false
+	return slices.ContainsFunc(message.flags, func(flag string) bool { return strings.EqualFold(flag, name) })
 }
 
 // setFlag adds or removes one flag and leaves every other flag in place.
@@ -294,13 +288,7 @@ func (message *statefulMessage) setFlag(name string, set bool) {
 		return
 	}
 
-	kept := message.flags[:0]
-	for _, flag := range message.flags {
-		if !strings.EqualFold(flag, name) {
-			kept = append(kept, flag)
-		}
-	}
-	message.flags = kept
+	message.flags = slices.DeleteFunc(message.flags, func(flag string) bool { return strings.EqualFold(flag, name) })
 }
 
 // Snapshot returns a detached copy of every stateful mailbox in LIST order.
