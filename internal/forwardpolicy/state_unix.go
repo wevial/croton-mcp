@@ -48,12 +48,13 @@ func lockDirectory(ctx context.Context, dir string) (*os.File, error) {
 }
 
 // lock polls for an advisory lock until ctx ends. A lock acquired after ctx
-// ends is refused, so an expired wait spends nothing. The caller's Close
-// releases it.
+// ends or its deadline passes is refused, even before ctx's timer fires, so
+// an expired wait spends nothing. The caller's Close releases it.
 func lock(ctx context.Context, f *os.File, how int) error {
 	for {
 		err := unix.Flock(int(f.Fd()), how|unix.LOCK_NB)
-		if ctx.Err() != nil || (err != nil && err != unix.EWOULDBLOCK) {
+		deadline, ok := ctx.Deadline()
+		if ctx.Err() != nil || (ok && !time.Now().Before(deadline)) || (err != nil && err != unix.EWOULDBLOCK) {
 			return ErrUnavailable
 		}
 		if err == nil {
