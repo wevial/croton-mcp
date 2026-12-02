@@ -249,12 +249,12 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 		}
 		switch path {
 		case pairPath:
-			owner, issued, err := a.claim(form.Get("handoff"))
+			owner, err := a.claim(form.Get("handoff"))
 			if err != nil {
 				return err
 			}
 
-			renderPage(w, http.StatusOK, pairedPage, pageData{PairedOwner: owner, IssuedClient: issued})
+			renderPage(w, http.StatusOK, pairedPage, pageData{PairedOwner: owner})
 		case signinPath:
 			owner := form.Get("owner")
 			id := form.Get("request")

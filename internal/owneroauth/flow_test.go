@@ -165,7 +165,7 @@ func TestOwnerOAuthCodeWindow(t *testing.T) {
 		t.Fatal("ninth registration")
 	}
 	now = now.Add(2 * time.Minute)
-	if _, _, err := a.claim(link.Fragment); err == nil {
+	if _, err := a.claim(link.Fragment); err == nil {
 		t.Fatal("expired handoff")
 	}
 	now = now.Add(time.Minute)
@@ -275,11 +275,11 @@ func TestOwnerOAuthCodeRedirectAndPKCE(t *testing.T) {
 func approveRequest(t *testing.T, a *Authority, grants ...string) (string, *authorization) {
 	t.Helper()
 	link := startWindow(t, a)
-	owner, _, err := a.claim(link.Fragment)
+	owner, err := a.claim(link.Fragment)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := a.claim(link.Fragment); err == nil {
+	if _, err := a.claim(link.Fragment); err == nil {
 		t.Fatal("replayed handoff")
 	}
 	id := registerClient(t, a, registration{Name: "App\x1b[2J\n.test", Redirects: []string{nativeRedirect}, Grants: grants})
@@ -532,7 +532,7 @@ func TestOwnerOAuthCodeLateApprovalCookie(t *testing.T) {
 		settings.CodeLifetime = 3900 * time.Millisecond
 		a := openTest(t, privateDir(t), settings)
 		link := startWindow(t, a)
-		owner, _, err := a.claim(link.Fragment)
+		owner, err := a.claim(link.Fragment)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -616,7 +616,7 @@ func TestOwnerOAuthCodeConfiguredLifetimes(t *testing.T) {
 
 	link := startWindow(t, a)
 	now = now.Add(4 * time.Second)
-	owner, _, err := a.claim(link.Fragment)
+	owner, err := a.claim(link.Fragment)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -637,7 +637,7 @@ func TestOwnerOAuthCodeConfiguredLifetimes(t *testing.T) {
 
 	link = startWindow(t, a)
 	now = now.Add(5 * time.Second)
-	if _, _, err := a.claim(link.Fragment); err == nil {
+	if _, err := a.claim(link.Fragment); err == nil {
 		t.Fatal("configured handoff expiry")
 	}
 	if _, err := a.authorize(authorizationQuery(client, nativeRedirect)); err == nil {

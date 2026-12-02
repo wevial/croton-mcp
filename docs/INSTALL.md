@@ -224,19 +224,13 @@ With these flags, you can add the connector without running
 terminal window is open, Croton holds each automatic registration in memory
 for three minutes, with at most one sign-in for it, and refuses new ones while
 eight are waiting. `--pairing-window` and `--pending-limit` do not change these
-bounds. A full queue never takes the slots of a terminal window, so
-`croton-mcp pair` still works. While a terminal window is open, registrations
-use its `--pending-limit` slots, whoever sends them. A full window refuses
-new registrations and keeps the ones it holds, so once yours is accepted,
-later ones cannot replace it. If others fill the window first, the paired
-browser's page shows an OAuth client ID issued to you, which needs no
-registration. Add the connector again with that client ID in its advanced
-settings and an empty client secret, then start sign-in in the paired browser
-while the window is open. Registrations from others cannot take or replace
-that client. When the public
-browser shows the comparison code, open the displayed private URL. Find the
-request with the client, redirect, resource and scopes you expect. Enter the
-code and select **Approve read access**, or **Deny** to drop the request (or
+bounds. A full queue never takes the slots of a terminal window. While a
+terminal window is open, registrations use its `--pending-limit` slots,
+whoever sends them, as without these flags. If others fill the window or the
+queue before your registration, wait for theirs to expire or run
+`croton-mcp pair` again, then retry. When the public browser shows the
+comparison code, open the displayed private URL. Find the request with the
+client, redirect, resource and scopes you expect. Enter the code and select **Approve read access**, or **Deny** to drop the request (or
 close the terminal window). Then select **Continue after approval** in the
 public browser within `--code-lifetime` of approving (one minute by default).
 A request made without a terminal window must also continue before its three

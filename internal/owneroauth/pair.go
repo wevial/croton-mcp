@@ -18,8 +18,6 @@ import (
 
 const maxClientNameBytes = 256
 
-const issuedClientName = "Issued to the paired browser"
-
 type registration struct {
 	Name        string
 	Redirects   []string
@@ -69,7 +67,6 @@ type unattended struct {
 type window struct {
 	expires, handoffExpires time.Time
 	handoff, owner          string
-	issued                  string // client ID shown only to the paired browser
 	clients                 map[string]registration
 	requests                map[string]*authorization
 	review                  *authorization
@@ -141,21 +138,17 @@ func (a *Authority) openWindow() bool {
 	return true
 }
 
-// claim returns the owner proof and a client ID issued to the owner. The
-// issued client needs no registration, so anonymous registrations cannot keep
-// it out of a full window or replace it.
-func (a *Authority) claim(handoff string) (string, string, error) {
+func (a *Authority) claim(handoff string) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
 	if !a.openWindow() || !a.settings.Now().Before(a.window.handoffExpires) || !matches(a.window.handoff, handoff) {
-		return "", "", errDenied
+		return "", errDenied
 	}
 
 	a.window.handoff = ""
 	a.window.owner = secret()
-	a.window.issued = secret()
-	return a.window.owner, a.window.issued, nil
+	return a.window.owner, nil
 }
 
 func validRedirect(raw string) bool {
@@ -182,7 +175,6 @@ func (a *Authority) register(c registration) (string, error) {
 
 	terminal := a.openWindow()
 	a.pruneUnattended()
-	// A full window keeps what it holds, so a later registration cannot replace the owner's.
 	if terminal && len(a.window.clients) >= a.settings.PendingLimit {
 		return "", errDenied
 	}
@@ -247,10 +239,6 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	a.pruneUnattended()
 	clientID, raw := q.Get("client_id"), q.Get("redirect_uri")
 	client, ok := a.window.clients[clientID]
-	if !ok && matches(a.window.issued, clientID) {
-		// The issued client registers the exact redirect of its first request.
-		client, ok = registration{Name: issuedClientName, Redirects: []string{raw}, Application: "web", Grants: a.supportedGrantTypes()}, true
-	}
 	u := a.unattended[clientID]
 	switch {
 	case ok && a.window.requests[clientID] == nil:
@@ -295,7 +283,6 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 		request.owner = secret()
 		u.request = request
 	} else {
-		a.window.clients[clientID] = client
 		a.window.requests[clientID] = request
 	}
 	return request, nil

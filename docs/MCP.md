@@ -157,10 +157,7 @@ Each rotation restarts the 30-day idle timeout. To change it, set
 listener. An actively refreshed grant has no absolute lifetime.
 
 Opening a pairing window replaces any pending window. Each window admits
-eight registrations and closes on its first approval. The paired page also
-shows a client ID issued for the window. A public client can use it without
-registering, even when the window is full. Its first authorization request
-fixes its exact redirect URI. After approval, `pair`
+eight registrations and closes on its first approval. After approval, `pair`
 refuses a new window until the browser collects the redirect or the code expires.
 The optional `serve` flags `--pairing-window`, `--handoff-lifetime`,
 `--code-lifetime` and `--access-lifetime` take Go durations. `--pending-limit`

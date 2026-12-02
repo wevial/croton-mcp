@@ -176,21 +176,18 @@ func (p *tailnetPending) finishForm() url.Values {
 // signIn pairs the public browser and reaches the approval page in it.
 func (f *tailnetFixture) signIn(t *testing.T, scope string) *tailnetPending {
 	t.Helper()
-	owner, _ := pairBrowser(t, f.a, startWindow(t, f.a))
-	return f.reachApproval(t, owner, scope)
+	return f.reachApproval(t, pairBrowser(t, f.a, startWindow(t, f.a)), scope)
 }
 
-// pairBrowser claims the terminal link and returns the owner proof and the
-// client ID the paired page shows.
-func pairBrowser(t *testing.T, a *Authority, link *url.URL) (string, string) {
+// pairBrowser claims the terminal link and returns the owner proof.
+func pairBrowser(t *testing.T, a *Authority, link *url.URL) string {
 	t.Helper()
 	paired := publicRequest(a, "POST", link.Path, url.Values{"handoff": {link.Fragment}}, nil, nil)
 	proof := regexp.MustCompile(`data-owner="([A-Za-z0-9_-]+)"`).FindStringSubmatch(paired.Body.String())
-	issued := regexp.MustCompile(`<code>([A-Za-z0-9_-]{43})</code>`).FindStringSubmatch(paired.Body.String())
-	if proof == nil || issued == nil {
-		t.Fatal("missing owner proof or issued client")
+	if proof == nil {
+		t.Fatal("missing owner proof")
 	}
-	return proof[1], issued[1]
+	return proof[1]
 }
 
 // unattendedSignIn starts sign-in on the public issuer without a terminal
@@ -674,7 +671,7 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		// Anonymous registrations sent between the connector's registration
 		// and its authorization request fill the window and are then
 		// refused. None replaces the connector's registration.
-		owner, _ := pairBrowser(t, f.a, startWindow(t, f.a))
+		owner := pairBrowser(t, f.a, startWindow(t, f.a))
 		status, id := publicRegister(f.a)
 		if status != http.StatusCreated {
 			t.Fatalf("register returned %d", status)
@@ -689,18 +686,17 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		}
 		f.exchange(t, p, f.finish(t, p, p.finishForm(), p.cookies, http.StatusSeeOther))
 
-		// Anonymous registrations sent after the owner claims a window can
-		// fill it, but neither they nor later ones keep out or replace the
-		// client issued to the paired browser.
-		owner, issued := pairBrowser(t, f.a, startWindow(t, f.a))
+		// Anonymous registrations sent before the connector's fill the window
+		// as they do without tailnet approval, so the window refuses the
+		// connector. The owner opens another window and retries.
+		pairBrowser(t, f.a, startWindow(t, f.a))
 		if flood() != settings.PendingLimit {
 			t.Fatal("window refused registrations before its slots were full")
 		}
-		p = f.authorize(t, issued, "")
-		if flood() != 0 {
-			t.Fatal("registration beyond the window's slots")
+		if status, _ := publicRegister(f.a); status != http.StatusForbidden {
+			t.Fatal("full window accepted the connector's registration")
 		}
-		f.signInRequest(t, p, owner)
+		p = f.signIn(t, "")
 		if err := Terminal(t.Context(), filepath.Dir(f.a.db.Path()), "approve", bytes.NewBufferString(p.comparison+"\n")); err != nil {
 			t.Fatal(err)
 		}
