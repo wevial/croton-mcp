@@ -183,13 +183,22 @@ func TestCreateDraft(t *testing.T) {
 		if p.connections.Load() != 0 {
 			t.Fatal("listing reached SMTP")
 		}
-		local := stdio(true, &bridge.WriteScopes{bridge.WriteScopeDraft}, bridge.ForwardConfig{})
-		requireCatalog(t, local, slices.Concat(stdioReads, []string{createDraftTool})...)
-		requireDraftHints(t, local)
-		requireUnknownWriters(t, local, sendMailTool, replyMailTool)
-		// connectTestClient declares no elicitation, so a form would fail.
-		requireRemoteOutcome(t, callTool(t, local, createDraftTool, args), "accepted")
-		f.requireOneAppend(t)
+		// With only mail.draft, a direct stdio call saves one draft whether
+		// SMTP settings are absent, valid, or enabled for forwarding.
+		enabled := p.config
+		enabled.Enabled = true
+		for _, cfg := range []bridge.ForwardConfig{{}, p.config, enabled} {
+			local := stdio(true, &bridge.WriteScopes{bridge.WriteScopeDraft}, cfg)
+			requireCatalog(t, local, slices.Concat(stdioReads, []string{createDraftTool})...)
+			requireDraftHints(t, local)
+			requireUnknownWriters(t, local, sendForwardTool, sendMailTool, replyMailTool)
+			// connectTestClient declares no elicitation, so a form would fail.
+			requireRemoteOutcome(t, callTool(t, local, createDraftTool, args), "accepted")
+			f.requireOneAppend(t)
+		}
+		if p.connections.Load() != 0 {
+			t.Fatal("a stdio draft reached SMTP")
+		}
 
 		// HTTP admits only an identified client's exact mail.draft grant, and
 		// needs no SMTP settings.
