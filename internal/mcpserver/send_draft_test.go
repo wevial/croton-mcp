@@ -74,8 +74,7 @@ func (f *forwardFixture) setRaw(header, structure, body string) {
 
 // requireDraftReads requires each call since the last check to have read
 // the selected draft whole, read-only and on one connection, and nothing
-// else: a fresh LIST, EXAMINE, the UID check, BODYSTRUCTURE and PEEKs of
-// the root header and the body.
+// else.
 func (f *forwardFixture) requireDraftReads(t *testing.T, calls int) {
 	t.Helper()
 	f.mu.Lock()
