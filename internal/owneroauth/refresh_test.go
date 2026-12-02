@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wevial/croton-mcp/bridge"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -326,4 +327,46 @@ func TestOwnerOAuthRefreshTransaction(t *testing.T) {
 		t.Fatal("reuse marker failed to revoke retried exchange")
 	}
 	requireGrantDenial(t, PostToken(a, refreshForm(client, replacement.Refresh)))
+}
+
+func TestRefreshFamilyScope(t *testing.T) {
+	t.Run("TemporaryOff", func(t *testing.T) {
+		on, off := Defaults(), Defaults()
+		on.SetWrites(bridge.WritesConfig{})
+		dir := privateDir(t)
+		a := openTest(t, dir, on)
+		owner, err := a.claim(startWindow(t, a).Fragment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		query := authorizationQuery(registerClient(t, a, registration{Redirects: []string{nativeRedirect}, Grants: []string{"authorization_code", "refresh_token"}}), nativeRedirect)
+		query.Set("scope", "mail.read mail.seen")
+		req, err := a.authorize(query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		details, err := a.signin(owner, req.browser, req.requestID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.approve(t.Context(), req.requestID, details.Code, false); err != nil {
+			t.Fatal(err)
+		}
+		pair := IssuedPair(t, PostToken(a, codeForm(collectGrant(t, a, owner, req), req)))
+		if pair.Scope != "mail.read mail.seen" {
+			t.Fatalf("pairing issued %q", pair.Scope)
+		}
+
+		a = reopenTest(t, a, dir, off)
+		pair = IssuedPair(t, PostToken(a, refreshForm(req.Client, pair.Refresh)))
+		if pair.Scope != ScopeRead {
+			t.Fatalf("refresh with writes off issued %q", pair.Scope)
+		}
+
+		a = reopenTest(t, a, dir, on)
+		pair = IssuedPair(t, PostToken(a, refreshForm(req.Client, pair.Refresh)))
+		if pair.Scope != "mail.read mail.seen" {
+			t.Fatalf("refresh after re-enable issued %q, want the approved mail.read mail.seen", pair.Scope)
+		}
+	})
 }
