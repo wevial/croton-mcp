@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -48,6 +47,7 @@ type tailnetFixture struct {
 	cli, private string
 	client       *http.Client
 	offset       *atomic.Int64
+	sampled      atomic.Pointer[chan struct{}] // closed after the next clock reading
 	mu           sync.Mutex
 	local        string
 }
@@ -62,7 +62,13 @@ func newTailnetFixture(t *testing.T, settings Settings) *tailnetFixture {
 	server := httptest.NewUnstartedServer(nil)
 	t.Cleanup(server.Close)
 	f.private = "https://" + server.Listener.Addr().String()
-	settings.Now = func() time.Time { return time.Now().Add(time.Duration(f.offset.Load())) }
+	settings.Now = func() time.Time {
+		now := time.Now().Add(time.Duration(f.offset.Load()))
+		if sampled := f.sampled.Swap(nil); sampled != nil {
+			close(*sampled)
+		}
+		return now
+	}
 	settings.Tailnet = Tailnet{Origin: f.private, CLI: filepath.Join(f.cli, "tailscale"), TailnetID: "Towner.test", Owner: 7}
 	f.a = openTest(t, privateDir(t), settings)
 	server.Config.Handler = f.a.PrivateHandler()
@@ -607,21 +613,31 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		held, release := make(chan struct{}), make(chan struct{})
 		go f.a.db.Update(func(*bolt.Tx) error { close(held); <-release; return nil })
 		<-held
-		done := make(chan int)
+		free := sync.OnceFunc(func() { close(release) })
+		defer free()
+		// The handoff's first clock reading is its initial prune, so the entry
+		// it finds is live and only the check inside the transaction can see
+		// the deadline pass.
+		sampled := make(chan struct{})
+		f.sampled.Store(&sampled)
+		done := make(chan int, 1)
 		go func() {
 			done <- publicRequest(f.a, "POST", "/owner/finish", p.finishForm(), p.cookies, nil).Code
 		}()
-		// Once the handoff holds the lane, it has found its live entry and
-		// waits for the store.
-		for f.a.lane.TryLock() {
-			f.a.lane.Unlock()
-			runtime.Gosched()
+		select {
+		case <-sampled:
+		case <-time.After(5 * time.Second):
+			t.Fatal("handoff never read the clock")
 		}
-		time.Sleep(50 * time.Millisecond)
 		f.offset.Add(int64(3 * time.Minute))
-		close(release)
-		if <-done != http.StatusForbidden || pairedCount(t, f.a) != 1 {
-			t.Fatal("handoff completed after its deadline")
+		free()
+		select {
+		case code := <-done:
+			if code != http.StatusForbidden || pairedCount(t, f.a) != 1 {
+				t.Fatal("handoff completed after its deadline")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("handoff did not return")
 		}
 
 		// A handoff sweeps codes that expired without an exchange.
