@@ -54,15 +54,15 @@ func TestRemoteWriteGrant(t *testing.T) {
 	}
 
 	// Omitted writes.enabled permits Seen, Move, Draft, Star, Restore, Spam and,
-	// with SMTP, Forward, Send, Reply, Reply All and Draft Send, but Archive,
-	// Trash and Draft Edit stay off.
+	// Draft Edit and, with SMTP, Forward, Send, Reply, Reply All and Draft
+	// Send, but Archive and Trash stay off.
 	settings.SetWrites(bridge.WritesConfig{})
 	settings.RemoteForward = true
 	a = reopenTest(t, a, dir, settings)
-	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen, ScopeMove, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam, ScopeForward, ScopeSend, ScopeReply, ScopeReplyAll, ScopeDraftSend)
+	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen, ScopeMove, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam, ScopeDraftEdit, ScopeForward, ScopeSend, ScopeReply, ScopeReplyAll, ScopeDraftSend)
 	startWindow(t, a)
 	query = authorizationQuery(registerClient(t, a, registration{Redirects: []string{nativeRedirect}}), nativeRedirect)
-	for _, off := range []string{"mail.read mail.archive", "mail.read mail.trash", "mail.read mail.draft_edit"} {
+	for _, off := range []string{"mail.read mail.archive", "mail.read mail.trash"} {
 		query.Set("scope", off)
 		requireInvalidScope(get("/authorize?" + query.Encode()))
 	}
@@ -70,7 +70,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	on := true
 	settings.SetWrites(bridge.WritesConfig{Enabled: &on})
 	a = reopenTest(t, a, dir, settings)
-	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen, ScopeMove, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam, ScopeArchive, ScopeTrash, ScopeDraftEdit, ScopeForward, ScopeSend, ScopeReply, ScopeReplyAll, ScopeDraftSend)
+	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen, ScopeMove, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam, ScopeDraftEdit, ScopeArchive, ScopeTrash, ScopeForward, ScopeSend, ScopeReply, ScopeReplyAll, ScopeDraftSend)
 	owner, err := a.claim(startWindow(t, a).Fragment)
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +81,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 		query.Set("scope", invalid)
 		requireInvalidScope(get("/authorize?" + query.Encode()))
 	}
-	query.Set("scope", "mail.read mail.seen mail.move mail.draft mail.star mail.restore mail.spam mail.archive mail.trash mail.draft_edit mail.forward mail.send mail.reply mail.reply_all mail.draft_send")
+	query.Set("scope", "mail.read mail.seen mail.move mail.draft mail.star mail.restore mail.spam mail.draft_edit mail.archive mail.trash mail.forward mail.send mail.reply mail.reply_all mail.draft_send")
 	req, err := a.authorize(query)
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	display := bytes.NewBufferString(details.Code + "\n")
 	err = Terminal(t.Context(), dir, "approve", display)
 	stop()
-	if err != nil || !strings.Contains(display.String(), "Requested scopes: mail.read mail.seen mail.move mail.draft mail.star mail.restore mail.spam mail.archive mail.trash mail.draft_edit mail.forward mail.send mail.reply mail.reply_all mail.draft_send\n") {
+	if err != nil || !strings.Contains(display.String(), "Requested scopes: mail.read mail.seen mail.move mail.draft mail.star mail.restore mail.spam mail.draft_edit mail.archive mail.trash mail.forward mail.send mail.reply mail.reply_all mail.draft_send\n") {
 		t.Fatal("terminal approval did not show the requested scopes", err)
 	}
 
@@ -125,23 +125,22 @@ func TestRemoteWriteGrant(t *testing.T) {
 			}
 		}
 	}
-	checkAccess("mail.read mail.seen mail.move mail.draft mail.star mail.restore mail.spam mail.archive mail.trash mail.draft_edit mail.forward mail.send mail.reply mail.reply_all mail.draft_send")
+	checkAccess("mail.read mail.seen mail.move mail.draft mail.star mail.restore mail.spam mail.draft_edit mail.archive mail.trash mail.forward mail.send mail.reply mail.reply_all mail.draft_send")
 	form = refreshForm(id, pair.Refresh)
 	form.Set("resource", req.Resource+"/")
 	requireGrantDenial(t, PostToken(a, form))
 	form.Del("resource")
 	pair = IssuedPair(t, PostToken(a, form))
-	checkAccess("mail.read mail.seen mail.move mail.draft mail.star mail.restore mail.spam mail.archive mail.trash mail.draft_edit mail.forward mail.send mail.reply mail.reply_all mail.draft_send")
+	checkAccess("mail.read mail.seen mail.move mail.draft mail.star mail.restore mail.spam mail.draft_edit mail.archive mail.trash mail.forward mail.send mail.reply mail.reply_all mail.draft_send")
 
-	// Restarting with writes.enabled omitted withdraws Archive, Trash and Draft
-	// Edit from the grant.
+	// Restarting with writes.enabled omitted withdraws Archive and Trash from
+	// the grant.
 	settings.SetWrites(bridge.WritesConfig{})
 	a = reopenTest(t, a, dir, settings)
-	if access, ok := a.Access(pair.Access); !ok || strings.Join(access.Scopes, " ") != "mail.read mail.seen mail.move mail.draft mail.star mail.restore mail.spam mail.forward mail.send mail.reply mail.reply_all mail.draft_send" ||
+	if access, ok := a.Access(pair.Access); !ok || strings.Join(access.Scopes, " ") != "mail.read mail.seen mail.move mail.draft mail.star mail.restore mail.spam mail.draft_edit mail.forward mail.send mail.reply mail.reply_all mail.draft_send" ||
 		a.DispatchWrite(ScopeArchive, pair.Access, func() { t.Fatal("archive dispatched without the explicit switch") }) ||
-		a.DispatchWrite(ScopeTrash, pair.Access, func() { t.Fatal("trash dispatched without the explicit switch") }) ||
-		a.DispatchWrite(ScopeDraftEdit, pair.Access, func() { t.Fatal("draft edit dispatched without the explicit switch") }) {
-		t.Fatal("omitted writes.enabled kept the Archive, Trash or Draft Edit grant")
+		a.DispatchWrite(ScopeTrash, pair.Access, func() { t.Fatal("trash dispatched without the explicit switch") }) {
+		t.Fatal("omitted writes.enabled kept the Archive or Trash grant")
 	}
 	settings.SetWrites(bridge.WritesConfig{Enabled: &on})
 	a = reopenTest(t, a, dir, settings)
@@ -195,7 +194,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	// mail.star, mail.restore, mail.spam and mail.draft_edit need no SMTP.
 	settings.RemoteForward = false
 	a = reopenTest(t, a, dir, settings)
-	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen, ScopeMove, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam, ScopeArchive, ScopeTrash, ScopeDraftEdit)
+	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen, ScopeMove, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam, ScopeDraftEdit, ScopeArchive, ScopeTrash)
 
 	t.Run("UnpairDuringDispatch/"+ScopeSeen, testUnpairDuringDispatch)
 	t.Run("ApproveDuringDispatch/"+ScopeSeen, testApproveDuringDispatch)

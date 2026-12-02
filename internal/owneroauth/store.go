@@ -29,8 +29,8 @@ var (
 )
 
 type Settings struct {
-	RemoteWrites       bool   // owner config permits terminal grants of mail.seen, mail.move, mail.draft, mail.star, mail.restore and mail.spam
-	ExplicitWrites     bool   // owner config explicitly enabled writes, also permitting mail.archive, mail.trash and mail.draft_edit
+	RemoteWrites       bool   // owner config permits terminal grants of mail.seen, mail.move, mail.draft, mail.star, mail.restore, mail.spam and mail.draft_edit
+	ExplicitWrites     bool   // owner config explicitly enabled writes, also permitting mail.archive and mail.trash
 	RemoteForward      bool   // with RemoteWrites, owner config names Bridge SMTP for mail.forward, mail.send, mail.reply, mail.reply_all and mail.draft_send
 	BasePath           string // validated serve prefix, empty at the host root
 	BehindHTTPSProxy   bool   // owner configured an HTTPS origin for the loopback listener
@@ -170,9 +170,9 @@ const (
 var writeScopes = []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward, ScopeSend, ScopeReply, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam, ScopeReplyAll, ScopeDraftSend, ScopeDraftEdit}
 
 // SetWrites applies the owner's writes.enabled. Omitted or true permits the
-// Seen, Move, Draft, Star, Restore and Spam scopes. Remote Archive, Trash and
-// Draft Edit, which moves the original draft to Trash, are default-off: only
-// an explicit true also permits mail.archive, mail.trash and mail.draft_edit.
+// Seen, Move, Draft, Star, Restore, Spam and Draft Edit scopes. Remote Archive
+// and Trash are default-off: only an explicit true also permits mail.archive
+// and mail.trash.
 func (s *Settings) SetWrites(writes bridge.WritesConfig) {
 	s.RemoteWrites = writes.On()
 	s.ExplicitWrites = writes.Enabled != nil && *writes.Enabled
@@ -184,9 +184,9 @@ func (s Settings) Scopes() oauth2.Arguments {
 	if !s.RemoteWrites {
 		return oauth2.Arguments{ScopeRead}
 	}
-	scopes := oauth2.Arguments{ScopeRead, ScopeSeen, ScopeMove, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam}
+	scopes := oauth2.Arguments{ScopeRead, ScopeSeen, ScopeMove, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam, ScopeDraftEdit}
 	if s.ExplicitWrites {
-		scopes = append(scopes, ScopeArchive, ScopeTrash, ScopeDraftEdit)
+		scopes = append(scopes, ScopeArchive, ScopeTrash)
 	}
 	if s.RemoteForward {
 		scopes = append(scopes, ScopeForward, ScopeSend, ScopeReply, ScopeReplyAll, ScopeDraftSend)

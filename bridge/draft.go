@@ -131,8 +131,7 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 		if err != nil {
 			return err
 		}
-		raw, message, section, limit := plain.raw, plain.message, plain.section, plain.limit
-		probe := int(section.size) + 1
+		raw, message, limit := plain.raw, plain.message, plain.limit
 
 		to := rawHeaderFields(raw, "To")
 		if len(to) != 1 || len(rawHeaderFields(raw, "Cc")) != 0 || len(rawHeaderFields(raw, "Bcc")) != 0 {
@@ -167,16 +166,9 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 			}
 		}
 
-		body, err := session.UIDFetchBody(ctx, id.UID, section.part, probe)
-		if err != nil {
-			return err
-		}
-		if len(body) != int(section.size) {
-			return errorCode(CodeIMAPProtocol)
-		}
 		// create_draft keeps every character but CR, so the text may hold a
 		// form feed or another control. It is only compared, never sent.
-		text, err := decodeForwardText(body, section)
+		text, err := plain.text(ctx, session, id.UID)
 		if err != nil {
 			return err
 		}
@@ -248,6 +240,20 @@ func readPlainDraft(ctx context.Context, session bridgeSession, uid uint32, boun
 	return plainDraft{raw: raw, message: message, section: section, limit: limit}, nil
 }
 
+// text reads the draft's whole body by PEEK, one octet past its declared
+// size, and decodes it. A body of another length or one that does not decode
+// under its declarations is refused.
+func (plain plainDraft) text(ctx context.Context, session bridgeSession, uid uint32) (string, error) {
+	body, err := session.UIDFetchBody(ctx, uid, plain.section.part, int(plain.section.size)+1)
+	if err != nil {
+		return "", err
+	}
+	if len(body) != int(plain.section.size) {
+		return "", errorCode(CodeIMAPProtocol)
+	}
+	return decodeForwardText(body, plain.section)
+}
+
 // DraftEdit reports the two writes of one EditDraft separately. Replacement
 // is the AppendDraft outcome. Original is the single MOVE of the selected
 // draft to Trash, under the per-UID triage vocabulary; it is
@@ -267,13 +273,15 @@ type DraftEdit struct {
 // holding the ID's mailbox and a different unique \Trash holder, under the
 // rules of resolveAttributeDestination, and the server must advertise native
 // MOVE. SELECT then confirms the UIDVALIDITY and UID, and the original must be
-// a complete plain-text draft under readPlainDraft. Any failure so far is
+// a complete plain-text draft whose whole body decodes, under readPlainDraft
+// and its text. Any failure so far is
 // returned and nothing is written.
 //
 // The single APPEND follows AppendDraft. Only after its tagged OK does
 // EditDraft recheck the session, login and account, the source UID and both
 // roles from a fresh LIST, then issue one native UID MOVE to the same Trash
-// mailbox through the write guard. Neither command is ever repeated, and a
+// mailbox through the write guard. A tagged NO to that MOVE is
+// OutcomeUnknown, not a refusal. Neither command is ever repeated, and a
 // lost APPEND completion leaves the original untouched.
 func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, message string, closed <-chan struct{}) (DraftEdit, error) {
 	if closed == nil || !ValidForwardMailbox(login) || message == "" ||
@@ -331,12 +339,17 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, messag
 		target, ok := draftEditRoles(listing, id.Mailbox)
 		return target, ok && target == trash
 	})
+	// Bridge can label the original Trash and still answer NO when removing
+	// its Drafts label fails, so a tagged NO leaves its place unknown.
+	if edit.Original.Outcome == OutcomeRefused && edit.Original.Code == CodeIMAPCommand {
+		edit.Original.Outcome = OutcomeUnknown
+	}
 	return edit, nil
 }
 
 // selectEditedDraft checks the roles and selects the draft's mailbox
-// read-write on session, then confirms the UID and reads the original as
-// readPlainDraft does. It returns the Drafts and Trash mailbox names.
+// read-write on session, then confirms the UID and reads the original whole,
+// as readPlainDraft and its text do. It returns the Drafts and Trash mailbox names.
 func (adapter *Adapter) selectEditedDraft(ctx context.Context, session bridgeSession, id messageIDPayload) (string, string, error) {
 	if !session.SupportsMove() {
 		return "", "", errorCode(CodeUnsupported)
@@ -361,7 +374,11 @@ func (adapter *Adapter) selectEditedDraft(ctx context.Context, session bridgeSes
 	if err := requireMessageUID(ctx, session, id.UID); err != nil {
 		return "", "", err
 	}
-	if _, err := readPlainDraft(ctx, session, id.UID, adapter.config.Bounds); err != nil {
+	plain, err := readPlainDraft(ctx, session, id.UID, adapter.config.Bounds)
+	if err != nil {
+		return "", "", err
+	}
+	if _, err := plain.text(ctx, session, id.UID); err != nil {
 		return "", "", err
 	}
 

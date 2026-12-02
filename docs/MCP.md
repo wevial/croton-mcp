@@ -84,14 +84,13 @@ is on unless the private config sets it to false (see
 request `scope=mail.read mail.seen` during pairing for the six reads plus
 `mark_read` and `mark_unread`, `mail.star` for `star_mail` and
 `unstar_mail`, `mail.move` for `move_mail`, `mail.restore` for
-`restore_from_trash`, `mail.spam` for `mark_spam` and `unmark_spam`, and
-`mail.draft` for `create_draft` (see [`create_draft`](#create_draft)), which
-needs no SMTP settings. Remote
+`restore_from_trash`, `mail.spam` for `mark_spam` and `unmark_spam`,
+`mail.draft` for `create_draft` (see [`create_draft`](#create_draft)) and
+`mail.draft_edit` for `edit_draft` (see [`edit_draft`](#edit_draft)), which
+need no SMTP settings. Remote
 Archive and Trash are off unless the config explicitly sets
 `"writes": {"enabled": true}`; only then can a client also request
-`mail.archive` for `archive_mail`, `mail.trash` for `trash_mail` and
-`mail.draft_edit` for `edit_draft` (see [`edit_draft`](#edit_draft)), which
-moves the draft it replaces to Trash and needs no SMTP settings. When the
+`mail.archive` for `archive_mail` and `mail.trash` for `trash_mail`. When the
 configuration also names `forward.smtpPort`, `mail.forward` grants
 `send_forward` (see [Remote `send_forward`](#remote-send_forward)),
 `mail.send` grants `send_mail` (see [`send_mail`](#send_mail)),
@@ -171,7 +170,7 @@ The switch changes availability, not authorization: a bearer still needs the
 exact `mail.seen`, `mail.star`, `mail.move`, `mail.archive`, `mail.trash`,
 `mail.restore`, `mail.spam`, `mail.forward`, `mail.send`, `mail.reply`, `mail.reply_all`, `mail.draft_send`, `mail.draft` or `mail.draft_edit` scope, and no existing grant gains it. Restarting the listener with
 `"writes": {"enabled": false}` removes every HTTP writer, and restarting it with
-`writes.enabled` omitted removes `archive_mail`, `trash_mail` and `edit_draft`, including for
+`writes.enabled` omitted removes `archive_mail` and `trash_mail`, including for
 previously issued tokens, which keep their other scopes. Removing
 `forward.smtpPort` removes `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail` and `send_draft` the same way. The same setting
 controls stdio writes.
@@ -801,9 +800,7 @@ command runs under `imap.commandTimeoutMs`.
 stdio or HTTP: it saves a complete replacement to Drafts, then moves the
 selected original to Trash. It is not an in-place or atomic edit, and it
 never sends. It needs writes on and `mail.draft_edit` granted by the stdio
-`writes.scopes` list or the HTTP grant; over HTTP, `mail.draft_edit` also
-needs `"writes": {"enabled": true}`, as `mail.trash` does. It needs no SMTP
-settings. Neither `mail.draft`, `mail.trash` nor any other scope grants it.
+`writes.scopes` list or the HTTP grant. It needs no SMTP settings. Neither `mail.draft`, `mail.trash` nor any other scope grants it.
 Otherwise the catalog omits `edit_draft` and a call by name is refused
 before Bridge: stdio returns an unknown tool error and HTTP returns
 `access_denied`.
@@ -831,12 +828,14 @@ that the listing marks `\Drafts`, under the `create_draft` target rules, and
 the listing must also show one selectable mailbox marked `\Trash`, other
 than Drafts, under the `trash_mail` rules. Otherwise the call returns
 `unsupported` before `SELECT`. Croton then selects Drafts, confirms the
-UIDVALIDITY and UID, and reads `BODYSTRUCTURE` and the root header with a
-bounded `BODY.PEEK`. A stale ID returns `stale_id`. The original must be one
-complete `text/plain` entity under the `send_draft` structure, header and
-size checks, but it may hold any recipients; a multipart original, a file
-or an attached message returns `unsupported` or `bounds_exceeded`. Each of
-these refusals writes nothing.
+UIDVALIDITY and UID, and reads `BODYSTRUCTURE`, the root header and the
+whole body with bounded `BODY.PEEK` fetches. A stale ID returns `stale_id`.
+The original must be one complete `text/plain` entity under the `send_draft`
+structure, header, size and text decoding checks, but it may hold any
+recipients. A multipart original, a file, an attached message or a body
+that does not decode under its declarations returns `unsupported` or
+`bounds_exceeded`, and a body of another length than its declared size
+returns `unavailable`. Each of these refusals writes nothing.
 
 Croton then issues one `APPEND` of the replacement to Drafts, with only the
 `\Draft` flag, exactly as `create_draft` does. Only after Bridge's tagged
@@ -865,11 +864,12 @@ The result reports the two writes separately:
   replacement is `accepted`. After `accepted`, the code says why: a bearer
   denial (`access_denied`), a session that closed (`unavailable`) or a
   recheck that failed, for example `unavailable` or `timed_out`.
-- `refused`: the original is gone (`not_found`), a role changed or `MOVE`
-  is no longer advertised (`unsupported`), or Bridge refused the `MOVE`
-  (`unavailable`). The original stays where it was.
-- `unknown`: the `MOVE` was sent but its reply was lost or late. The
-  original may be in Drafts or in Trash.
+- `refused`: no `MOVE` was sent because the original is gone (`not_found`),
+  or a role changed or `MOVE` is no longer advertised (`unsupported`). The
+  original stays where it was.
+- `unknown`: the `MOVE` was sent but Bridge refused it (`unavailable`) or
+  its reply was lost or late. Bridge can label the original Trash and still
+  refuse the `MOVE`, so the original may be in Drafts, in Trash or in both.
 
 Croton never repeats the `APPEND` or the `MOVE`, never deletes either
 message and never compensates. A lost `APPEND` completion leaves the

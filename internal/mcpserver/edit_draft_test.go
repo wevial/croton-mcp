@@ -26,14 +26,21 @@ const editDraftListing = draftListing +
 	"* LIST (\\HasNoChildren \\Trash) \"/\" \"Papierkorb\"\r\n" +
 	"* LIST (\\HasNoChildren) \"/\" \"Trash\"\r\n"
 
-// editReads are the commands that select and check one draft before its
-// replacement is appended, editRechecks those that follow the tagged OK, and
-// editMoved those rechecks then the MOVE of the original to Trash.
+// editRechecks are the commands that follow the tagged OK, and editMoved
+// those rechecks then the MOVE of the original to Trash.
 var (
-	editReads    = []string{`LIST "" "*"`, `SELECT "Entw&APw-rfe"`, "UID SEARCH UID 1", "UID FETCH 1 (UID BODYSTRUCTURE)", "UID FETCH 1 (UID BODY.PEEK[HEADER])"}
 	editMoved    = []string{"UID SEARCH UID 1", `LIST "" "*"`, `UID MOVE 1 "Papierkorb"`}
 	editRechecks = editMoved[:2]
 )
+
+// editReads returns the commands that select the served draft and read it
+// whole before its replacement is appended.
+func (f *forwardFixture) editReads() []string {
+	f.mu.Lock()
+	peek := fmt.Sprintf("UID FETCH 1 (UID BODY.PEEK[1]<0.%d>)", len(f.body)+1)
+	f.mu.Unlock()
+	return []string{`LIST "" "*"`, `SELECT "Entw&APw-rfe"`, "UID SEARCH UID 1", "UID FETCH 1 (UID BODYSTRUCTURE)", "UID FETCH 1 (UID BODY.PEEK[HEADER])", peek}
+}
 
 var draftEditTokens = map[string]owneroauth.BearerAccess{
 	"draftedit.test":     {Client: "g", Scopes: []string{owneroauth.ScopeDraftEdit}},
@@ -94,6 +101,7 @@ func requireEdit(t *testing.T, result *mcp.CallToolResult, replacement, original
 // literals. It returns the literals and the connection.
 func (f *forwardFixture) requireEditWire(t *testing.T, literals int, after ...string) ([]string, int) {
 	t.Helper()
+	editReads := f.editReads()
 	log, appended := f.takeLog()
 	lines := commandLines(log)
 	want := slices.Concat(editReads, []string{draftAppendPrefix}, after)
@@ -340,7 +348,7 @@ func TestEditDraft(t *testing.T) {
 		f.generation++
 		f.mu.Unlock()
 		requireToolError(t, callTool(t, session, editDraftTool, args), errStaleID)
-		if lines := f.requireNoEditWrite(t); !slices.Equal(lines, editReads[:2]) {
+		if lines := f.requireNoEditWrite(t); !slices.Equal(lines, f.editReads()[:2]) {
 			t.Fatalf("a stale selection reached %q", lines)
 		}
 		f.mu.Lock()
@@ -348,7 +356,7 @@ func TestEditDraft(t *testing.T) {
 		f.gone = true
 		f.mu.Unlock()
 		requireToolError(t, callTool(t, session, editDraftTool, args), errStaleID)
-		if lines := f.requireNoEditWrite(t); !slices.Equal(lines, editReads[:3]) {
+		if lines := f.requireNoEditWrite(t); !slices.Equal(lines, f.editReads()[:3]) {
 			t.Fatalf("a missing UID reached %q", lines)
 		}
 		f.mu.Lock()
@@ -372,8 +380,30 @@ func TestEditDraft(t *testing.T) {
 			f.setRaw(tc.header, tc.structure, "Hello")
 			f.takeLog()
 			requireToolError(t, callTool(t, session, editDraftTool, args), errUnsupported)
-			if lines := f.requireNoEditWrite(t); !slices.Equal(lines, editReads[:len(lines)]) || len(lines) < 4 {
+			if lines := f.requireNoEditWrite(t); !slices.Equal(lines, f.editReads()[:len(lines)]) || len(lines) < 4 {
 				t.Fatalf("an incompatible original reached %q", lines)
+			}
+		}
+
+		// Valid declarations do not make a body compatible: the original is
+		// read whole and refused when it does not decode or has another
+		// length than declared.
+		for _, tc := range []struct{ header, structure, body, want string }{
+			{header + plainMIME + "\r\n", plainStructure("\xff"), "\xff", errUnsupported},
+			{header + plainMIME + "\r\n", plainStructure("Hello\x00"), "Hello\x00", errUnsupported},
+			{header + qpMIME + "\r\n", textStructure("plain", "quoted-printable", utf8Params, 3), "=C3", errUnsupported},
+			{header + plainMIME + "\r\n", textStructure("plain", "8bit", utf8Params, 10), "Hello", errUnavailable},
+		} {
+			f.setRaw(tc.header, tc.structure, tc.body)
+			f.takeLog()
+			requireToolError(t, callTool(t, session, editDraftTool, args), tc.want)
+			lines := f.requireNoEditWrite(t)
+			want := f.editReads()
+			if tc.want == errUnavailable {
+				want[len(want)-1] = "UID FETCH 1 (UID BODY.PEEK[1]<0.11>)"
+			}
+			if !slices.Equal(lines, want) {
+				t.Fatalf("an undecodable original reached %q, want %q", lines, want)
 			}
 		}
 
@@ -446,8 +476,8 @@ func TestEditDraft(t *testing.T) {
 		quiet()
 
 		// After the tagged OK, the replacement is reported saved and the
-		// original's disposition separately: a denied MOVE is never sent, a
-		// refused one is not repeated, and a lost one is unknown.
+		// original's disposition separately: a denied MOVE is never sent, and
+		// a refused or lost one is unknown and never repeated.
 		guarded, dispatches = countedEndpoint(t, f, 2)
 		requireEdit(t, callTool(t, seenClient(t, guarded, "draftedit.test", "2026-07-28"), editDraftTool, args), "accepted", bridge.OutcomeNotAttempted, errAccessDenied)
 		f.requireEditWire(t, 1, editRechecks...)
@@ -456,8 +486,10 @@ func TestEditDraft(t *testing.T) {
 		}
 		quiet()
 
+		// Bridge can move the original and still answer NO, so a refused
+		// MOVE leaves the original's place unknown.
 		set(func() { f.moveReply = "NO" })
-		requireEdit(t, callTool(t, session, editDraftTool, args), "accepted", bridge.OutcomeRefused, errUnavailable)
+		requireEdit(t, callTool(t, session, editDraftTool, args), "accepted", bridge.OutcomeUnknown, errUnavailable)
 		f.requireEditWire(t, 1, editMoved...)
 		quiet()
 		set(func() { f.moveReply = "drop" })

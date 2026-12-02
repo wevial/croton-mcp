@@ -332,23 +332,20 @@ when `forward.smtpPort` and `forward.stateDir` are valid (see [MCP.md](MCP.md#se
 `star_mail` and `unstar_mail`, one paired with `mail.move` lists
 `move_mail`, one paired with `mail.restore` lists `restore_from_trash`, one
 paired with `mail.spam` lists `mark_spam` and `unmark_spam`, one
-paired with `mail.draft` lists `create_draft`, and one
-paired with `mail.forward`,
+paired with `mail.draft` lists `create_draft`, one paired with
+`mail.draft_edit` lists `edit_draft`, and one paired with `mail.forward`,
 `mail.send`, `mail.reply`, `mail.reply_all` or `mail.draft_send` lists
 `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail` or `send_draft`
 when forward SMTP settings are configured (see [MCP.md](MCP.md#terminal-paired-loopback-http)).
 
-Remote Archive, Trash and draft editing stay off unless you opt in
-explicitly:
+Remote Archive and Trash stay off unless you opt in explicitly:
 
 ```json
 "writes": {"enabled": true}
 ```
 
-Only then can an HTTP client pair with `mail.archive` to list `archive_mail`,
-with `mail.trash` to list `trash_mail` or with `mail.draft_edit` to list
-`edit_draft`, which moves the draft it replaces to Trash. Stdio is
-unaffected.
+Only then can an HTTP client pair with `mail.archive` to list `archive_mail`
+or with `mail.trash` to list `trash_mail`. Stdio is unaffected.
 
 To make both transports read-only, set:
 
