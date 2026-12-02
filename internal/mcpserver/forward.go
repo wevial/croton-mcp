@@ -9,6 +9,8 @@ import (
 	"encoding/json/jsontext"
 	"fmt"
 	"mime/quotedprintable"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,6 +45,9 @@ type forwardPreview struct {
 	Omissions bridge.ForwardOmissions `json:"omissions"`
 	// Parent is the replied-to Message-ID, which only reply_mail sets.
 	Parent string `json:"-"`
+	// Cc and Bcc follow To in the envelope. Only send_mail and reply_mail
+	// set them, and the MIME never carries Bcc.
+	Cc, Bcc []string `json:"-"`
 }
 
 type forwardResult struct {
@@ -271,7 +276,7 @@ func (store *ForwardPreviews) lookup(approval forwardResult, now time.Time) (str
 		store.current = nil
 		return "", false
 	}
-	if pending.forwardResult != approval {
+	if !reflect.DeepEqual(pending.forwardResult, approval) {
 		return "", false
 	}
 	return pending.message, true
@@ -286,7 +291,7 @@ func (store *ForwardPreviews) send(ctx context.Context, cfg bridge.ForwardConfig
 		return result
 	}
 
-	outcome, err := store.adapter.SubmitForward(ctx, cfg, pending.Preview.From, pending.Preview.To, pending.message, pending.connectionClosed, func(ctx context.Context) error {
+	outcome, err := store.adapter.SubmitForward(ctx, cfg, pending.Preview.From, []string{pending.Preview.To}, pending.message, pending.connectionClosed, func(ctx context.Context) error {
 		return store.reserve(ctx, cfg, pending, confirmedVersion != nil)
 	})
 	if err == nil && outcome == "accepted" && confirmedVersion != nil {
@@ -364,7 +369,8 @@ func submitOnce(ctx context.Context, tool string, mail *bridge.Adapter, cfg brid
 		return errorResult(code)
 	}
 
-	outcome, err := mail.SubmitForward(ctx, cfg, preview.From, preview.To, message, closed, func(ctx context.Context) error {
+	recipients := slices.Concat([]string{preview.To}, preview.Cc, preview.Bcc)
+	outcome, err := mail.SubmitForward(ctx, cfg, preview.From, recipients, message, closed, func(ctx context.Context) error {
 		return forwardpolicy.ReserveQuota(ctx, cfg, preview.From)
 	})
 	return submitted(tool, outcome, err, audit)
@@ -471,6 +477,10 @@ func serializeForward(preview forwardPreview, now time.Time) string {
 	// Only an unaddressed create_draft omits To.
 	if preview.To != "" {
 		fmt.Fprintf(&wire, "To: %s\r\n", preview.To)
+	}
+	// One mailbox per line keeps every line within 998 octets.
+	if len(preview.Cc) > 0 {
+		fmt.Fprintf(&wire, "Cc: %s\r\n", strings.Join(preview.Cc, ",\r\n "))
 	}
 	fmt.Fprintf(&wire, "Date: %s\r\nMessage-ID: <%s@croton.invalid>\r\n", now.Format(time.RFC1123Z), rand.Text())
 	if preview.Parent != "" {

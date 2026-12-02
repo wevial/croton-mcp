@@ -152,6 +152,27 @@ func CanonicalForwardMailbox(address string) (string, bool) {
 	return local + "@" + strings.ToLower(domain), true
 }
 
+// MaxForwardRecipients bounds the mailboxes of one SMTP envelope.
+const MaxForwardRecipients = 10
+
+// ValidForwardRecipients reports whether recipients holds 1 to
+// MaxForwardRecipients valid mailboxes that stay distinct under
+// CanonicalForwardMailbox.
+func ValidForwardRecipients(recipients []string) bool {
+	if len(recipients) == 0 || len(recipients) > MaxForwardRecipients {
+		return false
+	}
+	seen := make(map[string]bool, len(recipients))
+	for _, recipient := range recipients {
+		address, ok := CanonicalForwardMailbox(recipient)
+		if !ok || seen[address] {
+			return false
+		}
+		seen[address] = true
+	}
+	return true
+}
+
 // SMTPConfigured reports whether the owner named a Bridge SMTP port. A remote
 // send_forward, and send_mail and reply_mail on either transport, need it;
 // stdio send_forward also needs Enabled.
