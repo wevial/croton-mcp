@@ -32,7 +32,7 @@ type httpDispatch struct {
 
 // NewHTTP mounts a scoped SDK server and the owner's OAuth endpoints on
 // the exact configured origin. Only the Seen writers, the ordinary-folder
-// move_mail and archive_mail can be registered over HTTP.
+// move_mail, archive_mail and trash_mail can be registered over HTTP.
 func NewHTTP(origin, basePath string, public bool, mail Mail, dispatchWrite func(scope, token string, send func()) bool, audit *Auditor, timeout time.Duration, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" || authorize == nil || oauth == nil || timeout <= 0 {
@@ -47,17 +47,19 @@ func NewHTTP(origin, basePath string, public bool, mail Mail, dispatchWrite func
 	var seen SeenWriter
 	var folders FolderMover
 	var archiver Archiver
+	var trasher Trasher
 	if dispatchWrite != nil {
-		var seenOK, moveOK, archiveOK bool
+		var seenOK, moveOK, archiveOK, trashOK bool
 		seen, seenOK = mail.(SeenWriter)
 		folders, moveOK = mail.(FolderMover)
 		archiver, archiveOK = mail.(Archiver)
-		if !seenOK || !moveOK || !archiveOK {
+		trasher, trashOK = mail.(Trasher)
+		if !seenOK || !moveOK || !archiveOK || !trashOK {
 			return nil, errors.New("HTTP mail writers unavailable")
 		}
 	}
 
-	server := New(Options{Mail: mail, seen: seen, folders: folders, archiver: archiver, Audit: audit})
+	server := New(Options{Mail: mail, seen: seen, folders: folders, archiver: archiver, trasher: trasher, Audit: audit})
 	server.sdk.AddReceivingMiddleware(scopedTools(dispatchWrite, authorize, audit))
 	// The SDK deliberately detaches legacy sessions from the POST context.
 	// Restore its deadline and shutdown signal for Bridge operations on every version.
@@ -173,6 +175,7 @@ var writeScopes = map[string]string{
 	markUnreadTool:  owneroauth.ScopeSeen,
 	moveMailTool:    owneroauth.ScopeMove,
 	archiveMailTool: owneroauth.ScopeArchive,
+	trashMailTool:   owneroauth.ScopeTrash,
 }
 
 // All paired clients of this account share one write slot.
