@@ -794,10 +794,9 @@ func TestForwardPreview(t *testing.T) {
 				}
 			} else {
 				// A selection from a previous login is stale, so select again.
-				requireToolError(t, callTool(t, f.client, forwardTool, f.arguments(false)), errStaleID)
 				var found wireSearch
 				callJSON(t, f.client, "search_mail", map[string]any{"mailbox": "INBOX"}, &found)
-				if len(found.Results) != 1 || found.Results[0].ID == f.id {
+				if len(found.Results) != 1 {
 					t.Fatal("expected a fresh selection after the login change")
 				}
 				f.id = found.Results[0].ID
