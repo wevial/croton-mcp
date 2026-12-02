@@ -42,16 +42,16 @@ type Options struct {
 	restorer Restorer
 	// Forward enables inline preview only in the local stdio session.
 	Forward *ForwardPreviews
-	// smtp registers the remote send_forward, send_mail and reply_mail. Only
-	// NewHTTP sets it, and Mail then also reads and submits forwards, composed
-	// mail and replies.
+	// smtp registers the remote send_forward, send_mail, reply_mail and
+	// reply_all_mail. Only NewHTTP sets it, and Mail then also reads and
+	// submits forwards, composed mail and replies.
 	smtp *bridge.ForwardConfig
 	// drafts registers the remote create_draft. Only NewHTTP sets it.
 	drafts *bridge.Adapter
 	Audit  *Auditor
 	// Writes is the owner's writes.enabled switch. Without it, neither Triage,
-	// create_draft nor a configured send_forward, send_mail or reply_mail is
-	// listed or callable.
+	// create_draft nor a configured send_forward, send_mail, reply_mail or
+	// reply_all_mail is listed or callable.
 	Writes bool
 	// WriteScopes is the owner's writes.scopes list, loaded at startup. It
 	// narrows the stdio writers that Writes allows; nil allows all of them.
@@ -73,6 +73,7 @@ var localWriteScopes = map[string]string{
 	sendForwardTool:      bridge.WriteScopeForward,
 	sendMailTool:         bridge.WriteScopeSend,
 	replyMailTool:        bridge.WriteScopeReply,
+	replyAllMailTool:     bridge.WriteScopeReplyAll,
 	createDraftTool:      bridge.WriteScopeDraft,
 }
 
@@ -117,7 +118,7 @@ func New(options Options) *Server {
 		if options.localWrite(createDraftTool) {
 			registerCreateDraft(sdkServer, options, options.Forward.adapter)
 		}
-		// Unlike stdio send_forward, send_mail and reply_mail never stop startup
+		// Unlike stdio send_forward, the composed sends never stop startup
 		// over their SMTP settings: preview-only configurations need not
 		// complete them.
 		if cfg := options.Forward.Submission; cfg.SMTPConfigured() && options.Forward.adapter.ValidateSubmission(cfg) == nil {
@@ -127,6 +128,9 @@ func New(options Options) *Server {
 			if options.localWrite(replyMailTool) {
 				registerReplyMail(sdkServer, options, options.Forward.adapter, cfg)
 			}
+			if options.localWrite(replyAllMailTool) {
+				registerReplyAllMail(sdkServer, options, options.Forward.adapter, cfg)
+			}
 		}
 	}
 	if options.smtp != nil {
@@ -134,6 +138,7 @@ func New(options Options) *Server {
 		mail, _ := options.Mail.(*bridge.Adapter)
 		registerSendMail(sdkServer, options, mail, *options.smtp)
 		registerReplyMail(sdkServer, options, mail, *options.smtp)
+		registerReplyAllMail(sdkServer, options, mail, *options.smtp)
 	}
 	if options.drafts != nil {
 		registerCreateDraft(sdkServer, options, options.drafts)

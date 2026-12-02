@@ -15,7 +15,7 @@ registration steps are in [INSTALL.md](INSTALL.md).
 - Each inbound frame must be one strictly decoded JSON object of at most
   64 KiB before the SDK sees it.
 - Tool arguments are capped at 24 KiB except for `prepare_forward`,
-  `send_forward`, `send_mail`, `reply_mail` and `create_draft`, which may use the space
+  `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail` and `create_draft`, which may use the space
   available in the 64 KiB stdio request frame or HTTP request body.
   Every tool requires one strictly decoded arguments object with no unknown,
   null, duplicate or case-folded-alias fields and no trailing values.
@@ -92,8 +92,10 @@ Archive and Trash are off unless the config explicitly sets
 `mail.archive` for `archive_mail` and `mail.trash` for `trash_mail`. When the
 configuration also names `forward.smtpPort`, `mail.forward` grants
 `send_forward` (see [Remote `send_forward`](#remote-send_forward)),
-`mail.send` grants `send_mail` (see [`send_mail`](#send_mail)) and
-`mail.reply` grants `reply_mail` (see [`reply_mail`](#reply_mail)). A request for
+`mail.send` grants `send_mail` (see [`send_mail`](#send_mail)),
+`mail.reply` grants `reply_mail` (see [`reply_mail`](#reply_mail)) and
+`mail.reply_all` grants `reply_all_mail` (see
+[`reply_all_mail`](#reply_all_mail)). A request for
 only write scopes grants just those tools. Unknown or disabled authorization
 scopes return `invalid_scope`.
 
@@ -135,9 +137,10 @@ session's fresh `LIST` marks `\Trash`, and its destination follows the remote
 
 The client owns tool approval, including **Always allow**. Each triage write
 call takes the exact mailbox, UIDVALIDITY and UIDs described under **Triage
-writes**. `send_forward`, `send_mail`, `reply_mail` and `create_draft` take
-the arguments under [Remote `send_forward`](#remote-send_forward),
-[`send_mail`](#send_mail), [`reply_mail`](#reply_mail) and
+writes**. `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail` and
+`create_draft` take the arguments under
+[Remote `send_forward`](#remote-send_forward), [`send_mail`](#send_mail),
+[`reply_mail`](#reply_mail), [`reply_all_mail`](#reply_all_mail) and
 [`create_draft`](#create_draft) instead. For a triage write, the
 server checks the bearer at tool dispatch and again after confirming each
 UID is present (and, for a move, archive, trash or restore, its destination),
@@ -154,11 +157,11 @@ reply was lost. Croton reports that UID as unknown and never replays it.
 
 The switch changes availability, not authorization: a bearer still needs the
 exact `mail.seen`, `mail.star`, `mail.move`, `mail.archive`, `mail.trash`,
-`mail.restore`, `mail.forward`, `mail.send`, `mail.reply` or `mail.draft` scope, and no existing grant gains it. Restarting the listener with
+`mail.restore`, `mail.forward`, `mail.send`, `mail.reply`, `mail.reply_all` or `mail.draft` scope, and no existing grant gains it. Restarting the listener with
 `"writes": {"enabled": false}` removes every HTTP writer, and restarting it with
 `writes.enabled` omitted removes `archive_mail` and `trash_mail`, including for
 previously issued tokens, which keep their other scopes. Removing
-`forward.smtpPort` removes `send_forward`, `send_mail` and `reply_mail` the same way. The same setting
+`forward.smtpPort` removes `send_forward`, `send_mail`, `reply_mail` and `reply_all_mail` the same way. The same setting
 controls stdio writes.
 
 ### Remote `send_forward`
@@ -551,8 +554,8 @@ Malformed arguments, including any other field such as `subject`,
 before any Bridge connection. Recipients follow the `send_mail` rules,
 including at most ten in total and no address named twice. The caller always
 names every recipient. Croton never takes one from the selected message's
-From, To, Cc, Reply-To or content. There is no reply-all, quoting, HTML or
-attachment input.
+From, To, Cc, Reply-To or content. There is no quoting, HTML or attachment
+input; to reply to all, see [`reply_all_mail`](#reply_all_mail).
 
 The selected message supplies only threading context. Croton confirms its
 UIDVALIDITY and UID with `EXAMINE`, then reads only its root header with one
@@ -583,6 +586,78 @@ Bridge receives no complete message.
 Annotations, approval, the HTTP bearer checks, the shared quota, outcomes
 and the no-resend rule are those of [`send_mail`](#send_mail). Replies,
 composed messages and forwards count together.
+
+### `reply_all_mail`
+
+`reply_all_mail` sends one plain-text reply to everyone on one selected
+message in a single call over stdio or HTTP. It needs writes on,
+`mail.reply_all` granted by the stdio `writes.scopes` list or the HTTP
+grant, and the Bridge SMTP settings that [`send_mail`](#send_mail) needs.
+It is listed, omitted and refused by name under the same rules as
+`send_mail`; neither `mail.reply`, `mail.send` nor `mail.forward` grants it.
+
+| Argument | Rule |
+| --- | --- |
+| `messageId` (required) | the opaque ID of the message being replied to |
+| `to` (required) | one bare mailbox address, as for `send_mail` |
+| `cc` (required) | a list of bare mailbox addresses, as for `send_mail`; it may be empty |
+| `text` (required) | the reply, under the `send_mail` `text` rules |
+
+Malformed arguments, including a missing `cc` and any other field such as
+`bcc` or `subject`, return `invalid_argument` or `bounds_exceeded` before
+any Bridge connection. `to` and `cc` follow the `send_mail` rules,
+including at most ten in total and no address named twice. There is no Bcc,
+quoting, HTML or attachment input.
+
+Croton reads the selected message as `reply_mail` does: `EXAMINE`, then one
+bounded `BODY.PEEK[HEADER]` of the root header, with no body read and no
+flag change, under the same `stale_id`, header bound and `Message-ID`
+rules. From that header and the login on the same session, it projects the
+expected envelope:
+
+- To is the one mailbox in `Reply-To`, or without `Reply-To`, the one
+  mailbox in `From`.
+- Cc is every mailbox in the original `To`, then in `Cc`, in order, without
+  that To or the login, keeping only the first of any repeat.
+
+`From` must appear exactly once; a message without it is refused.
+`Reply-To`, `To` and `Cc` may each be absent, which names no one there, but
+appear at most once. Fields count under any case and the obsolete spelling
+with whitespace before the colon. A routing field that is present may not be
+blank. When `From` supplies To it must hold one mailbox; when `Reply-To`
+does, `From` must still be a valid list but may name several authors.
+A `From` without exactly one mailbox needs a `Sender` field. `Sender` may
+appear at most once and, when present, must hold one valid mailbox. It is
+never a recipient. Every routing field must be valid UTF-8, comments
+included. Every
+header line must start a field, with a printable ASCII name and a colon, or
+continue one, so no line is skipped. Folded fields are unfolded and
+comments count as whitespace. Whitespace may sit between tokens, including
+after `<`, before `>` and around `@`, but whitespace, a comment or a fold
+inside a local part or domain refuses the address rather than joining it.
+Group members count as mailboxes, so an empty group such as
+`undisclosed-recipients:;` names no one. Display names are ignored. Every mailbox must be a bare address that `send_mail` would
+accept. Addresses compare as in `send_mail`: domains without case, IPv6
+literals by value, and local parts exactly. Only the exact login is
+removed. Croton infers no alias, so `owner+tag@` or another address of
+the account stays. `Bcc`, `Mail-Followup-To`, `List-*` and other
+fields are never read. A missing `From`, a missing or invalid `Sender`
+where one is required or present, invalid UTF-8, a repeated or blank routing
+field, a header line that is neither a field nor a continuation, a malformed
+address, a To source without exactly one mailbox, or a To that is the login
+returns `unsupported`.
+
+The call sends only if `to` is that To and `cc` lists exactly that Cc in
+the same order. Otherwise it returns `invalid_argument` and names no
+address. Croton never adds, drops, reorders or substitutes a recipient.
+Each refusal happens before SMTP. The `get_message` result shows only From
+and To, so take Reply-To and Cc from the message itself.
+
+The envelope and MIME are those of `send_mail` with the caller's `to` and
+`cc`. Subject, `In-Reply-To`, `References`, the login, the session and their
+failures are those of [`reply_mail`](#reply_mail). Annotations, approval,
+the HTTP bearer checks, the shared quota, outcomes and the no-resend rule
+are those of [`send_mail`](#send_mail). Each call spends one slot.
 
 ### `create_draft`
 

@@ -96,7 +96,7 @@ JSON: unknown, null, duplicate and case-folded-alias fields fail.
 | `audit.enabled` | false | tool-call audit lines on stderr |
 | `writes.enabled` | true | mail writes over stdio and HTTP; see [Mail writes](#7-mail-writes) |
 | `forward.enabled` | false | with writes on, expose `send_forward` in local stdio |
-| `forward.smtpPort` | none | Bridge SMTP port on `imap.host`; required for stdio forwarding, and with writes on, naming it with a valid `stateDir` offers `send_mail` and `reply_mail` over stdio, and naming it offers `mail.forward`, `mail.send` and `mail.reply` over HTTP |
+| `forward.smtpPort` | none | Bridge SMTP port on `imap.host`; required for stdio forwarding, and with writes on, naming it with a valid `stateDir` offers `send_mail`, `reply_mail` and `reply_all_mail` over stdio, and naming it offers `mail.forward`, `mail.send`, `mail.reply` and `mail.reply_all` over HTTP |
 | `forward.smtpTLSMode` | `starttls` | verified STARTTLS or `implicit` TLS |
 | `forward.smtpSPKISHA256` | IMAP trust settings | optional lowercase hexadecimal SHA-256 pin for the SMTP public key |
 | `forward.stateDir` | none | absolute path to the owner's private forward policy and quota directory; required to send forwards over either transport |
@@ -323,8 +323,8 @@ mail writes over both stdio and HTTP. Omitted or true, stdio also lists
 `mark_read`, `mark_unread`, `star_mail`, `unstar_mail`, `move_mail`,
 `archive_mail`, `trash_mail` and `restore_from_trash` (see
 [MCP.md](MCP.md#triage-writes)), plus `send_forward` when forwarding is
-configured, `send_mail` and `reply_mail` when `forward.smtpPort` and
-`forward.stateDir` are valid (see [MCP.md](MCP.md#send_mail)), and
+configured, `send_mail`, `reply_mail` and `reply_all_mail` when
+`forward.smtpPort` and `forward.stateDir` are valid (see [MCP.md](MCP.md#send_mail)), and
 `create_draft`, which needs no SMTP settings (see
 [MCP.md](MCP.md#create_draft)). An HTTP client paired with `mail.seen` lists
 `mark_read` and `mark_unread`, one paired with `mail.star` lists
@@ -332,8 +332,8 @@ configured, `send_mail` and `reply_mail` when `forward.smtpPort` and
 `move_mail`, one paired with `mail.restore` lists `restore_from_trash`, one
 paired with `mail.draft` lists `create_draft`, and one
 paired with `mail.forward`,
-`mail.send` or `mail.reply` lists `send_forward`, `send_mail` or `reply_mail`
-when forward SMTP settings are configured (see [MCP.md](MCP.md#terminal-paired-loopback-http)).
+`mail.send`, `mail.reply` or `mail.reply_all` lists `send_forward`,
+`send_mail`, `reply_mail` or `reply_all_mail` when forward SMTP settings are configured (see [MCP.md](MCP.md#terminal-paired-loopback-http)).
 
 Remote Archive and Trash stay off unless you opt in explicitly:
 
@@ -374,6 +374,7 @@ To narrow stdio writes, add a `scopes` list to the same section:
 | `mail.forward` | `send_forward` |
 | `mail.send` | `send_mail` |
 | `mail.reply` | `reply_mail` |
+| `mail.reply_all` | `reply_all_mail` |
 | `mail.draft` | `create_draft` |
 
 Omitting `scopes` allows every supported local write; an empty list allows
