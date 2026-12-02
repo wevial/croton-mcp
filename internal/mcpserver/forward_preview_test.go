@@ -84,10 +84,11 @@ type forwardFixture struct {
 	// move advertises native MOVE to connections opened after it is set.
 	// Each UID MOVE is answered by moveReply as appendReply answers an
 	// APPEND. afterAppend runs, under mu, once each literal is complete.
-	// gone answers every UID SEARCH with no UID.
-	move, gone  bool
-	moveReply   string
-	afterAppend func()
+	// gone answers every UID SEARCH with no UID, and trashCopy a Message-ID
+	// search with UID 1.
+	move, gone, trashCopy bool
+	moveReply             string
+	afterAppend           func()
 }
 
 type sessionCommand struct {
@@ -342,7 +343,9 @@ func (f *forwardFixture) reply(command string) string {
 		return f.listing
 	case strings.HasPrefix(command, "EXAMINE "), strings.HasPrefix(command, "SELECT "):
 		return fmt.Sprintf("* 1 EXISTS\r\n* OK [UIDVALIDITY %d] generation\r\n* OK [UIDNEXT 2] next\r\n", f.generation)
-	case strings.HasPrefix(command, "UID SEARCH ") && f.gone:
+	case strings.HasPrefix(command, "UID SEARCH ") && strings.Contains(command, ` HEADER "Message-ID" `) && f.trashCopy:
+		return "* SEARCH 1\r\n"
+	case strings.HasPrefix(command, "UID SEARCH ") && (f.gone || strings.Contains(command, ` HEADER "Message-ID" `)):
 		return "* SEARCH\r\n"
 	case strings.HasPrefix(command, "UID SEARCH "):
 		return "* SEARCH 1\r\n"

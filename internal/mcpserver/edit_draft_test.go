@@ -26,20 +26,36 @@ const editDraftListing = draftListing +
 	"* LIST (\\HasNoChildren \\Trash) \"/\" \"Papierkorb\"\r\n" +
 	"* LIST (\\HasNoChildren) \"/\" \"Trash\"\r\n"
 
-// editRechecks are the commands that follow the tagged OK, and editMoved
-// those rechecks then the MOVE of the original to Trash.
-var (
-	editMoved    = []string{"UID SEARCH UID 1", `LIST "" "*"`, `UID MOVE 1 "Papierkorb"`}
-	editRechecks = editMoved[:2]
-)
-
-// editReads returns the commands that select the served draft and read it
-// whole before its replacement is appended.
+// editReads returns the commands that select the served draft, read it whole
+// and look for a copy of it in Trash before its replacement is appended.
 func (f *forwardFixture) editReads() []string {
 	f.mu.Lock()
 	peek := fmt.Sprintf("UID FETCH 1 (UID BODY.PEEK[1]<0.%d>)", len(f.body)+1)
 	f.mu.Unlock()
-	return []string{`LIST "" "*"`, `SELECT "Entw&APw-rfe"`, "UID SEARCH UID 1", "UID FETCH 1 (UID BODYSTRUCTURE)", "UID FETCH 1 (UID BODY.PEEK[HEADER])", peek}
+	return slices.Concat([]string{`LIST "" "*"`, `SELECT "Entw&APw-rfe"`, "UID SEARCH UID 1", "UID FETCH 1 (UID BODYSTRUCTURE)", "UID FETCH 1 (UID BODY.PEEK[HEADER])", peek}, f.trashCheck())
+}
+
+// trashCheck returns the commands that look in Trash for the served draft's
+// Message-ID and select Drafts again.
+func (f *forwardFixture) trashCheck() []string {
+	f.mu.Lock()
+	msg, err := mail.ReadMessage(strings.NewReader(f.header))
+	f.mu.Unlock()
+	id := ""
+	if err == nil {
+		id = strings.TrimSpace(msg.Header.Get("Message-ID"))
+	}
+	return []string{`EXAMINE "Papierkorb"`, `UID SEARCH UID 1:4294967295 HEADER "Message-ID" "` + id + `"`, `SELECT "Entw&APw-rfe"`}
+}
+
+// editRechecks returns the commands that follow the tagged OK when no MOVE
+// is sent, and editMoved those rechecks then the MOVE of the original.
+func (f *forwardFixture) editRechecks() []string {
+	return append(f.trashCheck(), "UID SEARCH UID 1", `LIST "" "*"`)
+}
+
+func (f *forwardFixture) editMoved() []string {
+	return append(f.editRechecks(), `UID MOVE 1 "Papierkorb"`)
 }
 
 var draftEditTokens = map[string]owneroauth.BearerAccess{
@@ -198,7 +214,7 @@ func TestEditDraft(t *testing.T) {
 			t.Fatalf("edit_draft annotations = %+v, want a destructive, non-idempotent, closed-world write", hints)
 		}
 		requireEdit(t, callTool(t, local, editDraftTool, args), "accepted", bridge.OutcomeApplied, "")
-		f.requireEditWire(t, 1, editMoved...)
+		f.requireEditWire(t, 1, f.editMoved()...)
 
 		// Over HTTP only an identified client's mail.draft_edit lists or
 		// calls it, with writes on and no SMTP settings.
@@ -229,7 +245,7 @@ func TestEditDraft(t *testing.T) {
 		requireToolError(t, callTool(t, off, editDraftTool, args), errAccessDenied)
 		f.requireNoBridge(t, "an unauthorized edit_draft")
 		requireEdit(t, callTool(t, session, editDraftTool, args), "accepted", bridge.OutcomeApplied, "")
-		f.requireEditWire(t, 1, editMoved...)
+		f.requireEditWire(t, 1, f.editMoved()...)
 	})
 
 	t.Run("Wire", func(t *testing.T) {
@@ -255,7 +271,7 @@ func TestEditDraft(t *testing.T) {
 			f.setRaw(original, plainStructure("Old text"), "Old text")
 			f.takeLog()
 			requireEdit(t, callTool(t, session, editDraftTool, tc.args), "accepted", bridge.OutcomeApplied, "")
-			literals, _ := f.requireEditWire(t, 1, editMoved...)
+			literals, _ := f.requireEditWire(t, 1, f.editMoved()...)
 			msg, err := mail.ReadMessage(strings.NewReader(literals[0]))
 			requireForwardSetup(t, err)
 			decoded, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject"))
@@ -398,7 +414,7 @@ func TestEditDraft(t *testing.T) {
 			f.takeLog()
 			requireToolError(t, callTool(t, session, editDraftTool, args), tc.want)
 			lines := f.requireNoEditWrite(t)
-			want := f.editReads()
+			want := f.editReads()[:6]
 			if tc.want == errUnavailable {
 				want[len(want)-1] = "UID FETCH 1 (UID BODY.PEEK[1]<0.11>)"
 			}
@@ -406,6 +422,32 @@ func TestEditDraft(t *testing.T) {
 				t.Fatalf("an undecodable original reached %q, want %q", lines, want)
 			}
 		}
+
+		// Gluon drops an existing Trash membership before a MOVE to Trash,
+		// and Bridge can then delete the message permanently. An original
+		// whose Message-ID is missing, repeated or malformed cannot be looked
+		// for, and one with a copy in Trash is refused before the APPEND.
+		for _, id := range []string{"", "Message-ID: <a@client.test>\r\nMessage-ID: <b@client.test>\r\n", "Message-ID: not an id\r\n"} {
+			f.setRaw(header+id+plainMIME+"\r\n", plain, "Hello")
+			f.takeLog()
+			requireToolError(t, callTool(t, session, editDraftTool, args), errUnsupported)
+			if lines := f.requireNoEditWrite(t); !slices.Equal(lines, f.editReads()[:6]) {
+				t.Fatalf("an original without one Message-ID reached %q", lines)
+			}
+		}
+		f.setDraft(forwardTo, draftSubject, draftText)
+		f.takeLog()
+		set := func(copied bool) {
+			f.mu.Lock()
+			f.trashCopy = copied
+			f.mu.Unlock()
+		}
+		set(true)
+		requireToolError(t, callTool(t, session, editDraftTool, args), errUnsupported)
+		if lines := f.requireNoEditWrite(t); !slices.Equal(lines, f.editReads()[:8]) {
+			t.Fatalf("an original with a copy in Trash reached %q", lines)
+		}
+		set(false)
 
 		// Without native MOVE, nothing reaches Bridge.
 		bare, bareID := editDraftFixture(t, false)
@@ -480,7 +522,7 @@ func TestEditDraft(t *testing.T) {
 		// a refused or lost one is unknown and never repeated.
 		guarded, dispatches = countedEndpoint(t, f, 2)
 		requireEdit(t, callTool(t, seenClient(t, guarded, "draftedit.test", "2026-07-28"), editDraftTool, args), "accepted", bridge.OutcomeNotAttempted, errAccessDenied)
-		f.requireEditWire(t, 1, editRechecks...)
+		f.requireEditWire(t, 1, f.editRechecks()...)
 		if dispatches.Load() != 3 {
 			t.Fatal("the guard did not decide the MOVE")
 		}
@@ -490,33 +532,37 @@ func TestEditDraft(t *testing.T) {
 		// MOVE leaves the original's place unknown.
 		set(func() { f.moveReply = "NO" })
 		requireEdit(t, callTool(t, session, editDraftTool, args), "accepted", bridge.OutcomeUnknown, errUnavailable)
-		f.requireEditWire(t, 1, editMoved...)
+		f.requireEditWire(t, 1, f.editMoved()...)
 		quiet()
 		set(func() { f.moveReply = "drop" })
 		requireEdit(t, callTool(t, session, editDraftTool, args), "accepted", bridge.OutcomeUnknown, errUnavailable)
-		f.requireEditWire(t, 1, editMoved...)
+		f.requireEditWire(t, 1, f.editMoved()...)
 		quiet()
 		set(func() { f.moveReply = "hang" })
 		requireEdit(t, callTool(t, hung, editDraftTool, args), "accepted", bridge.OutcomeUnknown, errTimedOut)
-		_, conn = f.requireEditWire(t, 1, editMoved...)
+		_, conn = f.requireEditWire(t, 1, f.editMoved()...)
 		f.requireEnded(t, conn)
 		quiet()
 		set(func() { f.moveReply = "" })
 
-		// The roles and the source are checked again after the tagged OK.
-		// A changed role or a vanished original is not moved.
+		// The roles, the source and Trash are checked again after the tagged
+		// OK. A changed role, a vanished original or a copy now in Trash is
+		// not moved.
 		set(func() { f.afterAppend = func() { f.listing = draftListing } })
 		requireEdit(t, callTool(t, session, editDraftTool, args), "accepted", bridge.OutcomeRefused, errUnsupported)
-		f.requireEditWire(t, 1, editRechecks...)
+		f.requireEditWire(t, 1, f.editRechecks()...)
 		set(func() { f.listing, f.afterAppend = editDraftListing, func() { f.gone = true } })
 		requireEdit(t, callTool(t, session, editDraftTool, args), "accepted", bridge.OutcomeRefused, errNotFound)
-		f.requireEditWire(t, 1, editRechecks[:1]...)
-		set(func() { f.gone, f.afterAppend = false, nil })
+		f.requireEditWire(t, 1, f.editRechecks()[:4]...)
+		set(func() { f.gone, f.afterAppend = false, func() { f.trashCopy = true } })
+		requireEdit(t, callTool(t, session, editDraftTool, args), "accepted", bridge.OutcomeRefused, errUnsupported)
+		f.requireEditWire(t, 1, f.trashCheck()[:2]...)
+		set(func() { f.trashCopy, f.afterAppend = false, nil })
 		quiet()
 
 		// The next call is a fresh edit with its own single APPEND and MOVE.
 		requireEdit(t, callTool(t, session, editDraftTool, args), "accepted", bridge.OutcomeApplied, "")
-		f.requireEditWire(t, 1, editMoved...)
+		f.requireEditWire(t, 1, f.editMoved()...)
 		if strings.Contains(audit.String(), ".test") || strings.Contains(audit.String(), "Entw") || strings.Contains(audit.String(), "Papierkorb") {
 			t.Fatalf("audit carried mail content: %s", audit.String())
 		}

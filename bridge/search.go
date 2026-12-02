@@ -84,6 +84,9 @@ type SearchQuery struct {
 	Subject string
 	Unread  bool
 	Cursor  string
+	// messageID narrows a session search to a Message-ID header that
+	// contains it. Only EditDraft sets it.
+	messageID string
 }
 
 // searchCursorDomain separates cursor MACs from message-ID MACs under the
