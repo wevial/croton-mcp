@@ -215,6 +215,36 @@ func TestRestoreFromTrash(t *testing.T) {
 				})
 			}
 
+			// A nonselectable \Trash holder never makes the selectable one
+			// ambiguous, and a nested holder is a source even though it is
+			// never a move destination.
+			for _, tc := range []struct {
+				name, source string
+				mailboxes    func([]testkit.MailboxSeed) []testkit.MailboxSeed
+			}{
+				{"NonselectableHolder", "Corbeille", func(seeds []testkit.MailboxSeed) []testkit.MailboxSeed {
+					return append(seeds, testkit.MailboxSeed{Name: "OldTrash", Attributes: []string{`\Trash`, `\Noselect`}})
+				}},
+				{"Nested", "Mail/Deleted", func(seeds []testkit.MailboxSeed) []testkit.MailboxSeed {
+					seeds = slices.DeleteFunc(seeds, func(mailbox testkit.MailboxSeed) bool { return mailbox.Name == "Corbeille" })
+					return append(seeds, testkit.MailboxSeed{Name: "Mail/Deleted", UIDValidity: 7100, Attributes: []string{`\Trash`}, Messages: trashedMessages()})
+				}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					seeds := restoreSeeds()
+					seeds.Mailboxes = tc.mailboxes(seeds.Mailboxes)
+					server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+					session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeRestoreToken), "restore.test", "2026-07-28")
+					before := server.Snapshot()
+
+					args := restoreArgs([]uint32{301}, "INBOX")
+					args["mailbox"] = tc.source
+					requireOutcomes(t, callTool(t, session, "restore_from_trash", args), []uint32{301}, "applied")
+					requireWrites(t, server, "UID MOVE", `UID MOVE 301 INBOX`)
+					requireState(t, server, wantMovedFrom(before, tc.source, "INBOX", 301))
+				})
+			}
+
 			// Each UID rechecks the role on the writing session: once the
 			// source loses \Trash, that UID and every later one are refused.
 			t.Run("Withdrawn", func(t *testing.T) {

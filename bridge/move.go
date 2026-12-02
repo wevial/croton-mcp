@@ -37,8 +37,7 @@ func (adapter *Adapter) MoveToFolder(ctx context.Context, mailbox string, uidVal
 // inferred: the caller names the ordinary destination.
 func (adapter *Adapter) RestoreFromTrash(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string) ([]TriageResult, error) {
 	return adapter.moveToName(ctx, mailbox, uidValidity, uids, destination, func(listing []listedMailbox, destination string) (string, bool) {
-		trash, ok := resolveAttributeDestination(listing, `\Trash`)
-		if !ok || !mailboxIdentityMatches(mailbox, trash) {
+		if !isTrashSource(listing, mailbox) {
 			return "", false
 		}
 
@@ -325,6 +324,29 @@ func resolveAttributeDestination(listing []listedMailbox, attribute string) (str
 	}
 
 	return resolveMoveDestination(listing, holder.Name)
+}
+
+// isTrashSource reports whether mailbox is the one selectable mailbox listing
+// marks \Trash. Nonselectable holders are ignored and several selectable ones
+// are ambiguous. A source is not a move destination, so no destination
+// namespace rule applies, but a Bridge aggregate view is never Trash.
+func isTrashSource(listing []listedMailbox, mailbox string) bool {
+	var holder *listedMailbox
+	for index := range listing {
+		attributes := listing[index].Attributes
+		if !hasAttribute(attributes, []string{`\Trash`}) || hasAttribute(attributes, []string{`\Noselect`, `\NonExistent`}) {
+			continue
+		}
+		if holder != nil {
+			return false
+		}
+		holder = &listing[index]
+	}
+	if holder == nil || hasAttribute(holder.Attributes, refusedDestinationAttributes) || strings.EqualFold(holder.Name, "All Mail") || strings.EqualFold(holder.Name, "Starred") {
+		return false
+	}
+
+	return mailboxIdentityMatches(mailbox, holder.Name)
 }
 
 func isHierarchyRoot(mailbox listedMailbox) bool {

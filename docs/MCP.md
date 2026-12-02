@@ -742,9 +742,10 @@ empty, over 512 bytes, not UTF-8, or contains a control character, `*` or `%`.
    `Starred`; none or several holders, or a holder equal to the source, is
    `unsupported` for that UID and every later one.
 5. `restore_from_trash` needs the same fresh `LIST` to show that the source
-   is the one `\Trash` holder `trash_mail` would map. A mailbox only named
-   Trash, several holders, or none is `unsupported` for that UID and every
-   later one. Its destination must be exactly INBOX or a `Folders/` folder
+   is the one selectable `\Trash` holder, at any hierarchy level, that is not
+   a virtual view, `All Mail` or `Starred`. Nonselectable holders are
+   ignored. A mailbox only named Trash, several selectable holders, or none
+   is `unsupported` for that UID and every later one. Its destination must be exactly INBOX or a `Folders/` folder
    without `\Sent`, `\Drafts`, `\Junk`, `\Archive` or `\Trash`; anything
    else is `unsupported` the same way. It never infers the original folder
    and never restores labels.
