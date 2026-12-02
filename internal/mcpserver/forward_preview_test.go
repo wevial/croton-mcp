@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -448,7 +449,7 @@ func TestForwardPreview(t *testing.T) {
 				result := f.prepare(t, tc.omissions.Files != 0)
 				want := forwardPreview{From: forwardLogin, To: forwardTo, Subject: "Fwd: " + strings.ReplaceAll(tc.subject, "  ", " "), Omissions: tc.omissions,
 					Body: "My note\r\n\r\n---------- Forwarded message ----------\r\nFrom: " + namePrefix + forwardFrom + "\r\nDate: " + tc.date + "\r\nSubject: " + tc.subject + "\r\n\r\none\r\né\r\nlast\r\n\r\n"}
-				if result.Preview != want {
+				if !reflect.DeepEqual(result.Preview, want) {
 					t.Fatalf("preview = %+v", result.Preview)
 				}
 				var fetches []string
