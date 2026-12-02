@@ -65,7 +65,6 @@ func withPolicy(ctx context.Context, cfg bridge.ForwardConfig, login string, quo
 		policy := Policy{DailyLimit: bridge.DefaultForwardDailyLimit, Version: uint64(tx.ID())}
 		switch {
 		case record != nil && quotaOnly:
-			// Read only the stored limit; the recipient list stays opaque.
 			var stored struct{ DailyLimit int }
 			err = json.Unmarshal(record, &stored)
 			policy.DailyLimit = stored.DailyLimit

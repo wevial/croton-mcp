@@ -18,8 +18,6 @@ const forwardNotSubmitted = "not_submitted"
 
 // SubmitForward spends the reservation while holding the preview's Bridge
 // session, then submits the stored envelope and MIME in one SMTP transaction.
-// A remote call passes its write guard before reserving and before MAIL FROM,
-// and sends the final dot only through it.
 func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, login, to, message string, closed <-chan struct{}, reserve func() error) (string, error) {
 	if closed == nil || reserve == nil || !ValidForwardMailbox(login) || !ValidForwardMailbox(to) ||
 		len(message) > MaxForwardMIMEBytes || !strings.HasSuffix(message, "\r\n") {
