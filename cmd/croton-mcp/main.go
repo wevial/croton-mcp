@@ -279,10 +279,12 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 
 	settings.SetWrites(cfg.Writes)
 	settings.RemoteForward = settings.RemoteWrites && cfg.Forward.SMTPConfigured()
+	var forward *bridge.ForwardConfig
 	if settings.RemoteForward {
 		if err := cfg.Forward.ValidateSMTP(validated.IMAP.Host); err != nil {
 			return err
 		}
+		forward = &cfg.Forward
 	}
 	authority, err := owneroauth.Open(dir, origin, settings)
 	if err != nil {
@@ -297,12 +299,8 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 	})
 
 	var dispatchWrite func(string, string, func()) bool
-	var forward *bridge.ForwardConfig
 	if settings.RemoteWrites {
 		dispatchWrite = authority.DispatchWrite
-	}
-	if settings.RemoteForward {
-		forward = &cfg.Forward
 	}
 	handler, err := mcpserver.NewHTTP(origin, settings.BasePath, publicOrigin != "", adapter, dispatchWrite, forward, auditor, time.Duration(validated.IMAP.CommandTimeoutMs)*time.Millisecond, authority.Access, authority)
 	if err != nil {

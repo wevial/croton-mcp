@@ -111,6 +111,30 @@ func guardedEndpoint(t *testing.T, f *forwardFixture, cfg bridge.ForwardConfig, 
 	return server, probe
 }
 
+// startForward calls send_forward in the background and returns once reached
+// reports true. The returned function waits for the call's result.
+func startForward(t *testing.T, session *mcp.ClientSession, args map[string]any, reached func() bool) func() *mcp.CallToolResult {
+	t.Helper()
+	done := make(chan *mcp.CallToolResult, 1)
+	go func() {
+		result, _ := session.CallTool(t.Context(), &mcp.CallToolParams{Name: sendForwardTool, Arguments: args})
+		done <- result
+	}()
+	for deadline := time.Now().Add(2 * time.Second); !reached(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("forward did not reach the awaited step")
+		}
+	}
+	return func() *mcp.CallToolResult {
+		t.Helper()
+		result := waitFor(t, done, "forward result")
+		if result == nil {
+			t.Fatal("missing tool result")
+		}
+		return result
+	}
+}
+
 func (f *forwardFixture) fetchedBody() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -218,23 +242,10 @@ func TestRemoteForward(t *testing.T) {
 			return authorizeForwardToken(token)
 		}
 		session = seenClient(t, forwardEndpoint(t, f, held.config, nil, access), "forward.test", "2026-07-28")
-		done := make(chan *mcp.CallToolResult, 1)
-		go func() {
-			result, _ := session.CallTool(t.Context(), &mcp.CallToolParams{Name: sendForwardTool, Arguments: args})
-			done <- result
-		}()
-		for deadline := time.Now().Add(2 * time.Second); held.connections.Load() == 0; time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatal("forward did not reach SMTP")
-			}
-		}
+		result := startForward(t, session, args, func() bool { return held.connections.Load() != 0 })
 		unpaired.Store(true)
 		close(held.hold)
-		result := waitFor(t, done, "forward after unpair")
-		if result == nil {
-			t.Fatal("missing tool result after unpair")
-		}
-		requireToolError(t, result, errAccessDenied)
+		requireToolError(t, result(), errAccessDenied)
 		if held.mail.Load() != 0 || held.rcpt.Load() != 0 || held.data.Load() != 0 {
 			t.Fatal("revoked bearer issued the SMTP envelope")
 		}
@@ -245,25 +256,13 @@ func TestRemoteForward(t *testing.T) {
 		unpaired.Store(false)
 		server, guard := guardedEndpoint(t, f, stalled.config, access)
 		session = seenClient(t, server, "forward.test", "2026-07-28")
-		go func() {
-			result, _ := session.CallTool(t.Context(), &mcp.CallToolParams{Name: sendForwardTool, Arguments: args})
-			done <- result
-		}()
-		for deadline := time.Now().Add(2 * time.Second); stalled.rcpt.Load() == 0; time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatal("forward did not reach RCPT")
-			}
-		}
+		result = startForward(t, session, args, func() bool { return stalled.rcpt.Load() != 0 })
 		if guard.held.Load() {
 			t.Fatal("the write guard is held across an SMTP reply")
 		}
 		unpaired.Store(true)
 		close(stalled.hold)
-		result = waitFor(t, done, "forward after unpair during RCPT")
-		if result == nil {
-			t.Fatal("missing tool result after unpair")
-		}
-		requireToolError(t, result, errAccessDenied)
+		requireToolError(t, result(), errAccessDenied)
 		if len(stalled.deliveries) != 0 {
 			t.Fatal("revoked bearer completed the message")
 		}
@@ -277,22 +276,10 @@ func TestRemoteForward(t *testing.T) {
 		f.set(plainStructure("Hello"), "1", "Hello")
 		server, guard = guardedEndpoint(t, f, contended.config, authorizeForwardToken)
 		session = seenClient(t, server, "forward.test", "2026-07-28")
-		go func() {
-			result, _ := session.CallTool(t.Context(), &mcp.CallToolParams{Name: sendForwardTool, Arguments: args})
-			done <- result
-		}()
-		for deadline := time.Now().Add(2 * time.Second); !f.fetchedBody(); time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatal("forward did not read its source")
-			}
-		}
+		result = startForward(t, session, args, f.fetchedBody)
 		time.Sleep(300 * time.Millisecond)
 		requireForwardSetup(t, unix.Flock(int(lock.Fd()), unix.LOCK_UN))
-		result = waitFor(t, done, "forward after quota contention")
-		if result == nil {
-			t.Fatal("missing tool result after quota contention")
-		}
-		requireRemoteOutcome(t, result, "accepted")
+		requireRemoteOutcome(t, result(), "accepted")
 		if longest := time.Duration(guard.longest.Load()); longest >= 150*time.Millisecond {
 			t.Fatalf("the write guard was held for %v during quota contention", longest)
 		}
