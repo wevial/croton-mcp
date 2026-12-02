@@ -453,7 +453,7 @@ func (session *imapSession) AppendDraft(ctx context.Context, mailbox, message st
 // keys, and reports more when others match. Gluon answers those keys from stored sizes
 // without reading any literal.
 func (session *imapSession) UIDSearchSize(ctx context.Context, size int64, limit int) ([]uint32, bool, error) {
-	if size < 1 || size == math.MaxInt64 || limit < 1 {
+	if size == math.MaxInt64 {
 		return nil, false, errorCode(CodeBoundsExceeded)
 	}
 	criteria := &imap.SearchCriteria{Larger: size - 1, Smaller: size + 1}
