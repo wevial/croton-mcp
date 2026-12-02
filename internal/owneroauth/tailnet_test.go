@@ -202,21 +202,18 @@ func (f *tailnetFixture) unattendedSignIn(t *testing.T) *tailnetPending {
 // and keeps the values the approval page's finish form carries.
 func (f *tailnetFixture) reachApproval(t *testing.T, owner, scope string) *tailnetPending {
 	t.Helper()
-	p := f.authorize(t, "", scope)
+	status, id := publicRegister(f.a)
+	if status != http.StatusCreated {
+		t.Fatalf("register returned %d", status)
+	}
+	p := f.authorize(t, id, scope)
 	f.signInRequest(t, p, owner)
 	return p
 }
 
-// authorize starts an authorization request for the client, registering one
-// through DCR when none is given.
+// authorize starts an authorization request for the client.
 func (f *tailnetFixture) authorize(t *testing.T, clientID, scope string) *tailnetPending {
 	t.Helper()
-	if clientID == "" {
-		var status int
-		if status, clientID = publicRegister(f.a); status != http.StatusCreated {
-			t.Fatalf("register returned %d", status)
-		}
-	}
 	p := &tailnetPending{clientID: clientID, redirect: "http://127.0.0.1:9876/callback?source=test"}
 	q := authorizationQuery(p.clientID, p.redirect)
 	if scope != "" {
