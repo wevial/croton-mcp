@@ -175,7 +175,9 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 		if len(subjects) == 1 {
 			var truncated bool
 			subject, truncated, err = canonicalHeaderValue(mail.Header{"Subject": subjects}, "Subject", limit)
-			if err != nil || !validForwardHeader(subjects[0], subject) {
+			// create_draft keeps every subject character but CR and LF, and
+			// the decoded subject is only compared, never sent.
+			if err != nil || !validDecodedHeader(subjects[0], subject) {
 				return errorCode(CodeUnsupported)
 			}
 			// A decoded prefix is not the stored subject, so it can never

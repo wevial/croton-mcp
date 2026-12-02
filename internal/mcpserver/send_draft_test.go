@@ -219,9 +219,11 @@ func TestSendDraft(t *testing.T) {
 			// The caller may send the text with CRLF line ends.
 			{func() {}, draftSubject, strings.ReplaceAll(draftText, "\n", "\r\n")},
 			{func() { f.setRaw(other, plainStructure(otherText), otherText) }, "Plain  status", "Line one\nLine two\n"},
-			// create_draft keeps a form-feed page break as =0C, and the send
-			// carries it intact.
+			// create_draft keeps a form-feed page break as =0C in the text and
+			// inside an encoded word in the subject, and the send carries
+			// both intact.
 			{func() { f.setDraft(forwardTo, draftSubject, "Page one\fPage two") }, draftSubject, "Page one\fPage two"},
+			{func() { f.setDraft(forwardTo, "Page one\fPage two", draftText) }, "Page one\fPage two", draftText},
 		}
 		for _, tc := range cases {
 			tc.set()
