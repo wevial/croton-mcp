@@ -249,9 +249,8 @@ func TestApplyMailLabel(t *testing.T) {
 		requireCopies(t, server, mark, `UID COPY 102 "Labels/Work"`)
 		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 102))
 
-		// A bearer revoked after admission is refused at the COPY dispatch.
-		// Revoked after the read-only checks, only the read-write SELECT that
-		// the COPY needs has run.
+		// A bearer revoked during the read-only checks is refused before the
+		// read-write SELECT the COPY needs, so even \Recent is unchanged.
 		var armed, revoked atomic.Bool
 		access := func(token string) (owneroauth.BearerAccess, bool) {
 			if revoked.Load() {
@@ -268,7 +267,7 @@ func TestApplyMailLabel(t *testing.T) {
 		session = seenClient(t, seenEndpoint(t, adapter, true, nil, access), "label.test", "2026-07-28")
 		requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(ids[101], "Labels/Work")), errAccessDenied)
 		requireCopies(t, server, 0)
-		requireState(t, server, withoutRecent(before, "INBOX"))
+		requireState(t, server, before)
 	})
 
 	t.Run("Wire", func(t *testing.T) {
@@ -386,7 +385,9 @@ func TestApplyMailLabel(t *testing.T) {
 		// exact size have their header read. Labels/Big holds 251 others and
 		// one same-size decoy with another Proton ID, so INBOX 101 is applied
 		// and then reported already labelled. Labels/Crowded holds more
-		// same-size messages than the bound and is refused unread.
+		// same-size decoys than the bound and is refused after reading the
+		// first 50. Labels/Held is Crowded with its 50th message the INBOX 101
+		// literal, so the message is reported already labelled.
 		t.Run("Bounded", func(t *testing.T) {
 			seeds := labelSeeds()
 			body := seeds.Mailboxes[0].Messages[0].Body
@@ -399,7 +400,9 @@ func TestApplyMailLabel(t *testing.T) {
 			for uid := uint32(1); uid <= 51; uid++ {
 				crowded.Messages = append(crowded.Messages, testkit.MessageSeed{UID: uid, Body: strings.Replace(body, "synthetic-101==", fmt.Sprintf("synthetic-9%02d==", uid), 1)})
 			}
-			seeds.Mailboxes = append(seeds.Mailboxes, big, crowded)
+			held := testkit.MailboxSeed{Name: "Labels/Held", UIDValidity: 9012, Messages: slices.Clone(crowded.Messages)}
+			held.Messages[49].Body = body
+			seeds.Mailboxes = append(seeds.Mailboxes, big, crowded, held)
 			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
 			session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeLabelToken), "label.test", "2026-07-28")
 			id := labelIDs(t, adapter, "INBOX")[101]
@@ -430,9 +433,13 @@ func TestApplyMailLabel(t *testing.T) {
 			requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Crowded")), errUnsupported)
 			requireCopies(t, server, mark)
 			requireState(t, server, before)
-			if fetched := labelFetches("Labels/Crowded"); fetched != 0 {
-				t.Fatalf("read %d headers in a label over the bound", fetched)
+			if fetched := labelFetches("Labels/Crowded"); fetched != 50 {
+				t.Fatalf("read %d headers in a label over the bound, want 50", fetched)
 			}
+
+			requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Held")), "already_labelled")
+			requireCopies(t, server, mark)
+			requireState(t, server, before)
 
 			requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Big")), "applied")
 			want := wantLabeled(before, "INBOX", "Labels/Big", 101)

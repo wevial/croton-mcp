@@ -980,14 +980,16 @@ On one session, under the shared write slot, every check is read-only:
    and `SMALLER` for messages of exactly that size, which Bridge answers
    without reading any message. It never searches the label by header,
    which would make Bridge read every message in it, and reads the
-   `X-Pm-Internal-Id` of at most 50 same-size messages, so a label of any
-   size is checked. A message the label already holds gets no COPY and the
-   result is `{"outcome": "already_labelled"}`. A label with more than 50
-   messages of that size, or an `X-Pm-Internal-Id` that is missing,
-   repeated or malformed, fails with `unsupported`.
-5. Only then is the source selected read-write, which Bridge requires for
+   `X-Pm-Internal-Id` of at most the first 50 same-size messages Bridge
+   lists, so a label of any size is checked. A message found there gets no
+   COPY and the result is `{"outcome": "already_labelled"}`. A label with
+   more than 50 messages of that size that does not show the message among
+   those 50, or an `X-Pm-Internal-Id` that is missing, repeated or
+   malformed, fails with `unsupported`.
+5. Only then, and for a remote call only while its bearer is still
+   authorized, is the source selected read-write, which Bridge requires for
    COPY and which clears Bridge's `\Recent` flags in that mailbox; a call
-   that ends in steps 1 to 4 leaves them. The generation and UID are checked
+   that ends in steps 1 to 4 or is denied here leaves them. The generation and UID are checked
    again, and one `UID COPY <uid> <label>` is sent through the same
    one-command dispatch guard as a native MOVE, so no other command can leave
    the session while it is in flight. There is no MOVE, STORE, EXPUNGE or
@@ -995,8 +997,8 @@ On one session, under the shared write slot, every check is read-only:
    labels.
 
 Every failure above is a tool error and writes nothing. A remote bearer is
-checked at dispatch and again immediately before the COPY; a denial is
-`access_denied` with nothing sent. Once the COPY is sent, the result is
+checked at dispatch, before the read-write `SELECT` and again immediately
+before the COPY; a denial is `access_denied` with no COPY sent. Once the COPY is sent, the result is
 `{"outcome": ..., "code": ...}`:
 
 - `applied`: the COPY returned OK.

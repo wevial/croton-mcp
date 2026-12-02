@@ -25,8 +25,9 @@ var protonMessageID = regexp.MustCompile(`^[A-Za-z0-9_=-]{1,256}$`)
 // maxLabelCandidates bounds the label messages whose header the membership
 // check reads. Bridge reads the full literal of every message a HEADER search
 // covers, so the check narrows the label by exact size, which Bridge answers
-// from stored sizes, and reads only those headers. A label holding more
-// messages of that size is refused rather than read.
+// from stored sizes, and reads only the first of those headers, up to this
+// bound. A label holding more messages of that size, none of them the source,
+// is refused rather than read further.
 const maxLabelCandidates = 50
 
 // ApplyLabel adds one exact existing label to the message an opaque ID
@@ -40,9 +41,10 @@ const maxLabelCandidates = 50
 // label view's messages of the source's exact size are checked for its
 // Proton ID. Bridge re-adds a label
 // it already holds by first removing it through Proton, so a held label is
-// reported as OutcomeAlreadyLabelled without a COPY. Only then is the source
-// selected read-write, as Bridge requires for COPY, which clears its \Recent
-// flags. A stale ID fails as CodeStaleMessageID and any other mismatch as
+// reported as OutcomeAlreadyLabelled without a COPY. Only then, and for a
+// remote call only while its bearer is authorized, is the source selected
+// read-write, as Bridge requires for COPY, which clears its \Recent flags.
+// A stale ID fails as CodeStaleMessageID and any other mismatch as
 // CodeUnsupported, with nothing written. A sent COPY is reported, never
 // replayed: applied on OK, otherwise unknown, because Bridge applies the
 // label through Proton before it can still answer NO.
@@ -118,11 +120,12 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifier, label string
 }
 
 // prepareLabelCopy reads the examined message's size and Proton ID and
-// reports held when a label message of that size has the same ID. It fails
-// with CodeUnsupported when the label holds more than maxLabelCandidates
-// messages of that size or a Proton ID it reads is missing, repeated or
-// malformed. Otherwise it selects the source read-write and rechecks its
-// generation and UID, so the COPY that follows has the same source.
+// reports held when one of the first maxLabelCandidates label messages of
+// that size has the same ID. It fails with CodeUnsupported when none does and
+// the label holds more of that size, or a Proton ID it reads is missing,
+// repeated or malformed. Otherwise, once a remote bearer is still authorized,
+// it selects the source read-write and rechecks its generation and UID, so
+// the COPY that follows has the same source.
 func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSession, id messageIDPayload, label string) (bool, error) {
 	operationContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
@@ -166,8 +169,9 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 		return false, abandon(err)
 	}
 	if view.Messages > 0 {
-		candidates, err := session.UIDSearchSize(operationContext, metadata[0].Size, maxLabelCandidates)
+		candidates, more, err := session.UIDSearchSize(operationContext, metadata[0].Size, maxLabelCandidates)
 		if CodeOf(err) == CodeBoundsExceeded {
+			// The SEARCH response outgrew its bound mid-read.
 			adapter.invalidate(session)
 			return false, errorCode(CodeUnsupported)
 		}
@@ -183,6 +187,15 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 				return true, nil
 			}
 		}
+		if more {
+			return false, errorCode(CodeUnsupported)
+		}
+	}
+
+	// The read-write SELECT changes \Recent, so a remote call sends it only
+	// while its bearer is authorized. The COPY dispatch checks again.
+	if !dispatchWrite(operationContext, func() {}) {
+		return false, errorCode(CodeAccessDenied)
 	}
 
 	snapshot, err := session.SelectSource(operationContext, id.Mailbox)

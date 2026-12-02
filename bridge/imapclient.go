@@ -12,6 +12,7 @@ import (
 	"mime"
 	"net"
 	"net/mail"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,7 +53,7 @@ type bridgeSession interface {
 	Examine(context.Context, string) (mailboxSnapshot, error)
 	SelectSource(context.Context, string) (mailboxSnapshot, error)
 	UIDSearchWindow(context.Context, SearchQuery, uidWindow, int) ([]uint32, error)
-	UIDSearchSize(context.Context, int64, int) ([]uint32, error)
+	UIDSearchSize(context.Context, int64, int) ([]uint32, bool, error)
 	UIDFetchMetadata(context.Context, string, []uint32, int) ([]MessageMetadata, error)
 	UIDFetchHeaders(context.Context, uint32, int) (MessageHeaders, error)
 	UIDFetchBody(context.Context, uint32, []int, int) ([]byte, error)
@@ -447,12 +448,13 @@ func (session *imapSession) AppendDraft(ctx context.Context, mailbox, message st
 	return final, err
 }
 
-// UIDSearchSize decodes at most limit UIDs of messages in the selected
-// mailbox whose RFC822.SIZE is exactly size, with LARGER and SMALLER keys.
-// Gluon answers those keys from stored sizes without reading any literal.
-func (session *imapSession) UIDSearchSize(ctx context.Context, size int64, limit int) ([]uint32, error) {
+// UIDSearchSize decodes the first limit UIDs Bridge lists of messages in the
+// selected mailbox whose RFC822.SIZE is exactly size, with LARGER and SMALLER
+// keys, and reports more when others match. Gluon answers those keys from stored sizes
+// without reading any literal.
+func (session *imapSession) UIDSearchSize(ctx context.Context, size int64, limit int) ([]uint32, bool, error) {
 	if size < 1 || size == math.MaxInt64 || limit < 1 {
-		return nil, errorCode(CodeBoundsExceeded)
+		return nil, false, errorCode(CodeBoundsExceeded)
 	}
 	criteria := &imap.SearchCriteria{Larger: size - 1, Smaller: size + 1}
 
@@ -463,10 +465,32 @@ func (session *imapSession) UIDSearchSize(ctx context.Context, size int64, limit
 		return searchErr
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	uidSet, ok := data.All.(imap.UIDSet)
+	if !ok && data.All != nil {
+		return nil, false, errorCode(CodeIMAPProtocol)
 	}
 
-	return boundedSearchUIDs(data, uidWindow{Start: 1, End: math.MaxUint32}, limit)
+	uids := make([]uint32, 0, limit)
+	for _, item := range uidSet {
+		if item.Start == 0 || item.Stop < item.Start {
+			return nil, false, errorCode(CodeIMAPProtocol)
+		}
+		for uid := item.Start; ; uid++ {
+			if slices.Contains(uids, uint32(uid)) {
+				return nil, false, errorCode(CodeIMAPProtocol)
+			}
+			if len(uids) == limit {
+				return uids, true, nil
+			}
+			uids = append(uids, uint32(uid))
+			if uid == item.Stop {
+				break
+			}
+		}
+	}
+	return uids, false, nil
 }
 
 // UIDSearchWindow decodes at most limit unique UIDs, which must not exceed the
