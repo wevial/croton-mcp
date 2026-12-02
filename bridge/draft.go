@@ -53,9 +53,14 @@ func (adapter *Adapter) AppendDraft(ctx context.Context, login, message string, 
 	appendContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
 	// A remote call starts the APPEND only while its bearer is authorized and
-	// sends the literal's final byte through its guard.
-	if !dispatchWrite(appendContext, func() {}) {
+	// sends the literal's final byte through its guard. The guard can wait for
+	// the owner's authority, so check the session again inside it.
+	live := true
+	if !dispatchWrite(appendContext, func() { live = sessionOpen(closed) }) {
 		return "", errorCode(CodeAccessDenied)
+	}
+	if !live {
+		return "", errorCode(CodeAuthentication)
 	}
 	final, err := session.AppendDraft(appendContext, target, message)
 	if err == nil {

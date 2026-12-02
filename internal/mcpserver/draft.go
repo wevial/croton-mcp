@@ -49,7 +49,14 @@ func createDraft(ctx context.Context, mail *bridge.Adapter, args json.RawMessage
 	var in createDraftInput
 	var message forwardPreview
 	code := errInvalidArgument
-	if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && in.Subject != nil && in.Text != nil &&
+	// encoding/json matches field names case-insensitively, so require the
+	// schema's exact spellings.
+	var fields map[string]json.RawMessage
+	exact := strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && json.Unmarshal(args, &fields) == nil
+	for key := range fields {
+		exact = exact && (key == "subject" || key == "text" || key == "to")
+	}
+	if exact && in.Subject != nil && in.Text != nil &&
 		(in.To == nil || bridge.ValidForwardMailbox(*in.To)) {
 		// A draft keeps every line break: CR, CRLF and LF each end one line.
 		// Normalizing only shortens the text, so bound the text as received.

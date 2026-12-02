@@ -567,7 +567,7 @@ unknown tool error and HTTP returns `access_denied`.
 Malformed arguments return `invalid_argument` and an oversize `subject` or
 `text` returns `bounds_exceeded`, both before any Bridge connection. This
 includes a missing `subject` or `text`, an empty or null `to`, a list, and
-any other field such as `cc` or `mailbox`. There is no CC, BCC, HTML, attachment or folder input, and no way
+any other field such as `cc`, `mailbox` or `To`. Field names are case-sensitive. There is no CC, BCC, HTML, attachment or folder input, and no way
 to edit, replace, send or delete a draft. Only the caller supplies the
 recipient. Croton never takes one from mail.
 

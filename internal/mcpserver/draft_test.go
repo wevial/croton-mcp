@@ -369,6 +369,10 @@ func TestCreateDraft(t *testing.T) {
 			{withField("to", []string{forwardTo}), errInvalidArgument},
 			{withField("cc", "trap@sender.test"), errInvalidArgument},
 			{withField("mailbox", "Drafts"), errInvalidArgument},
+			// Keys match the schema exactly, not case-insensitively.
+			{withField("To", forwardTo), errInvalidArgument},
+			{map[string]any{"Subject": "Hello", "text": "Text"}, errInvalidArgument},
+			{map[string]any{"subject": "Hello", "TEXT": "Text"}, errInvalidArgument},
 			// One byte over each ceiling, in ASCII and in far fewer characters.
 			{draftArgs(strings.Repeat("s", subjectBytes+1), "Text"), errBoundsExceeded},
 			{draftArgs(strings.Repeat("✓", (subjectBytes+1)/len("✓")), "Text"), errBoundsExceeded},
@@ -479,6 +483,36 @@ func TestCreateDraft(t *testing.T) {
 		f.requireEnded(t, f.requireIncompleteAppend(t))
 		if dispatches.Load() != 2 {
 			t.Fatal("the guard did not decide the final byte")
+		}
+
+		// A session that closes while the guard decides the APPEND's start
+		// is unavailable, and Bridge receives no APPEND.
+		_, closing, err := f.store.adapter.Sender(t.Context())
+		requireForwardSetup(t, err)
+		f.takeLog()
+		closer := httptest.NewUnstartedServer(nil)
+		handler, err = NewHTTP("http://"+closer.Listener.Addr().String(), "", false, f.store.adapter, func(scope, token string, send func()) bool {
+			if grant, ok := authorizeDraftToken(token); !ok || !grant.Scopes.Has(scope) {
+				return false
+			}
+			f.mu.Lock()
+			f.conn.Close()
+			f.mu.Unlock()
+			select {
+			case <-closing:
+			case <-time.After(2 * time.Second):
+				return false
+			}
+			send()
+			return true
+		}, nil, nil, 10*time.Second, authorizeDraftToken, http.NotFoundHandler())
+		requireForwardSetup(t, err)
+		closer.Config.Handler = handler
+		closer.Start()
+		t.Cleanup(closer.Close)
+		requireToolError(t, callTool(t, seenClient(t, closer, "draft.test", "2026-07-28"), createDraftTool, args), errUnavailable)
+		if log, appended := f.takeLog(); !slices.Equal(commandLines(log), []string{`LIST "" "*"`}) || len(appended) != 0 {
+			t.Fatalf("Bridge commands = %v after the session closed before APPEND", log)
 		}
 
 		// After Bridge reopens as another login, the draft is from that login.
