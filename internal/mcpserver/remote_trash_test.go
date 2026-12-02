@@ -32,6 +32,7 @@ func TestRemoteTrash(t *testing.T) {
 			token string
 			want  []string
 		}{
+			{"legacy.test", readTools},
 			{"reader.test", readTools},
 			{"seen.test", seenTools},
 			{"move.test", []string{"move_mail"}},
