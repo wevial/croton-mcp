@@ -48,7 +48,7 @@ func TestStatefulIMAP(t *testing.T) {
 			{imap.StoreFlagsDel, true, baseline},
 			{imap.StoreFlagsAdd, true, seen},
 		} {
-			updates := storeSeen(t, client, 2, step.op, step.silent)
+			updates := storeFlag(t, client, 2, imap.FlagSeen, step.op, step.silent)
 			if step.silent && len(updates) != 0 || !step.silent && (len(updates) != 1 || !reflect.DeepEqual(flagStrings(updates[0].Flags), step.want[0].Messages[1].Flags)) {
 				t.Fatalf("STORE op=%v silent=%t updates = %+v", step.op, step.silent, updates)
 			}
@@ -65,6 +65,32 @@ func TestStatefulIMAP(t *testing.T) {
 			t.Fatal("STORE after EXAMINE succeeded")
 		}
 		requireSnapshot(t, server, seen)
+	})
+
+	t.Run("flagged_alone_changes", func(t *testing.T) {
+		t.Parallel()
+
+		server := startStateful(t, StatefulOptions{Mailboxes: []MailboxSeed{{
+			Name: "INBOX",
+			Messages: []MessageSeed{
+				{Body: syntheticBody(1), Flags: []string{`\Answered`, `\Flagged`}},
+				{Body: syntheticBody(2), Flags: []string{`\Seen`}},
+			},
+		}}})
+		baseline := server.Snapshot()
+
+		client := dialStateful(t, server)
+		selectMailbox(t, client, "INBOX", false)
+		for _, flags := range [][]imap.Flag{{imap.FlagSeen, imap.FlagFlagged}, {imap.FlagAnswered}} {
+			if err := client.Store(imap.UIDSetNum(1), &imap.StoreFlags{Op: imap.StoreFlagsDel, Silent: true, Flags: flags}, nil).Close(); err == nil {
+				t.Fatalf("STORE of %v succeeded", flags)
+			}
+		}
+		requireSnapshot(t, server, baseline)
+
+		storeFlag(t, client, 1, imap.FlagFlagged, imap.StoreFlagsDel, true)
+		storeFlag(t, client, 2, imap.FlagFlagged, imap.StoreFlagsAdd, true)
+		requireSnapshot(t, server, withFlags(withFlags(baseline, "INBOX", 1, `\Answered`), "INBOX", 2, `\Seen`, `\Flagged`))
 	})
 
 	t.Run("move_three_of_ten", func(t *testing.T) {
@@ -177,10 +203,10 @@ func selectMailbox(t *testing.T, client *imapclient.Client, name string, readOnl
 	return data
 }
 
-func storeSeen(t *testing.T, client *imapclient.Client, uid imap.UID, op imap.StoreFlagsOp, silent bool) []*imapclient.FetchMessageBuffer {
+func storeFlag(t *testing.T, client *imapclient.Client, uid imap.UID, flag imap.Flag, op imap.StoreFlagsOp, silent bool) []*imapclient.FetchMessageBuffer {
 	t.Helper()
 
-	updates, err := client.Store(imap.UIDSetNum(uid), &imap.StoreFlags{Op: op, Silent: silent, Flags: []imap.Flag{imap.FlagSeen}}, nil).Collect()
+	updates, err := client.Store(imap.UIDSetNum(uid), &imap.StoreFlags{Op: op, Silent: silent, Flags: []imap.Flag{flag}}, nil).Collect()
 	if err != nil {
 		t.Fatalf("UID STORE %d: %v", uid, err)
 	}

@@ -12,6 +12,11 @@ type SeenWriter interface {
 	SetSeen(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, seen bool) ([]bridge.TriageResult, error)
 }
 
+// Starrer changes only the Flagged flag on an exact mailbox generation.
+type Starrer interface {
+	SetFlagged(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, flagged bool) ([]bridge.TriageResult, error)
+}
+
 // FolderMover natively moves exact UIDs only to INBOX or an ordinary Folders/
 // folder. It is the one move surface a remote connector can reach.
 type FolderMover interface {
@@ -31,9 +36,10 @@ type Trasher interface {
 	Trash(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) ([]bridge.TriageResult, error)
 }
 
-// Triage is the opt-in Seen and native-move surface for stdio.
+// Triage is the opt-in Seen, Flagged and native-move surface for stdio.
 type Triage interface {
 	SeenWriter
+	Starrer
 	Archiver
 	Trasher
 	Move(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string) ([]bridge.TriageResult, error)
@@ -79,6 +85,8 @@ type triageTool struct {
 const (
 	markReadTool    = "mark_read"
 	markUnreadTool  = "mark_unread"
+	starMailTool    = "star_mail"
+	unstarMailTool  = "unstar_mail"
 	moveMailTool    = "move_mail"
 	archiveMailTool = "archive_mail"
 	trashMailTool   = "trash_mail"
@@ -102,6 +110,31 @@ func seenToolDefinitions() []triageTool {
 	return []triageTool{
 		seenTool(markReadTool, "Set", true),
 		seenTool(markUnreadTool, "Clear", false),
+	}
+}
+
+func starToolDefinitions() []triageTool {
+	starTool := func(name, verb string, flagged bool) triageTool {
+		return triageTool{
+			toolDefinition: toolDefinition{
+				name:        name,
+				description: verb + " the Flagged (starred) flag on the given UIDs of one mailbox generation, leaving every other flag as it is. Call only for an exact payload the user approved.",
+				schema:      triageSchema(false),
+				run: func(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
+					var set flagStore
+					if deps.starrer != nil {
+						set = deps.starrer.SetFlagged
+					}
+					return runFlagStore(ctx, arguments, set, flagged)
+				},
+			},
+			idempotent: true,
+		}
+	}
+
+	return []triageTool{
+		starTool(starMailTool, "Set", true),
+		starTool(unstarMailTool, "Clear", false),
 	}
 }
 
@@ -180,15 +213,27 @@ func triageSchema(destination bool) json.RawMessage {
 }
 
 func runSetSeen(ctx context.Context, deps Options, arguments json.RawMessage, seen bool) (any, string) {
+	var set flagStore
+	if deps.seen != nil {
+		set = deps.seen.SetSeen
+	}
+	return runFlagStore(ctx, arguments, set, seen)
+}
+
+// flagStore adds or removes one flag the adapter method fixes; callers never
+// name it.
+type flagStore func(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, add bool) ([]bridge.TriageResult, error)
+
+func runFlagStore(ctx context.Context, arguments json.RawMessage, set flagStore, add bool) (any, string) {
 	var input triageInput
 	if !decodeArguments(arguments, &input) || !validTriageInput(input) {
 		return nil, errInvalidArgument
 	}
-	if deps.seen == nil {
+	if set == nil {
 		return nil, errUnavailable
 	}
 
-	outcomes, err := deps.seen.SetSeen(ctx, input.Mailbox, input.UIDValidity, input.UIDs, seen)
+	outcomes, err := set(ctx, input.Mailbox, input.UIDValidity, input.UIDs, add)
 	if err != nil {
 		return nil, mapAdapterError(err)
 	}

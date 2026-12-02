@@ -38,7 +38,8 @@ func TestIMAPDependencyAndMutationMethodsStayInsideFacade(t *testing.T) {
 			}
 		}
 		if filepath.Base(sourcePath) == "imapclient.go" {
-			// Store is reachable only through StoreSeen: one UID, \Seen only.
+			// Store is reachable only through StoreSeen and StoreFlagged: one
+			// UID, \Seen only or \Flagged only.
 			// Move is reachable only through dispatchMove: one UID, guarded
 			// so go-imap's COPY/STORE/EXPUNGE fallback cannot reach the wire.
 			// Append is reachable only through AppendDraft: one message, the
