@@ -164,6 +164,8 @@ func TestCredentialHelperProcess(t *testing.T) {
 	switch mode {
 	case "valid":
 		fmt.Fprint(os.Stdout, `{"username":"fixture-user","password":"fixture-password"}`)
+	case "other-login":
+		fmt.Fprint(os.Stdout, `{"username":"other-user","password":"fixture-password"}`)
 	case "empty":
 	case "malformed":
 		fmt.Fprint(os.Stdout, `{"username":`)
