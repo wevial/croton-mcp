@@ -84,7 +84,7 @@ is on unless the private config sets it to false (see
 request `scope=mail.read mail.seen` during pairing for the six reads plus
 `mark_read` and `mark_unread`, `mail.star` for `star_mail` and
 `unstar_mail`, `mail.move` for `move_mail`, `mail.restore` for
-`restore_from_trash`, and
+`restore_from_trash`, `mail.spam` for `mark_spam` and `unmark_spam`, and
 `mail.draft` for `create_draft` (see [`create_draft`](#create_draft)), which
 needs no SMTP settings. Remote
 Archive and Trash are off unless the config explicitly sets
@@ -136,6 +136,13 @@ session's fresh `LIST` marks `\Trash`, and its destination follows the remote
 `move_mail` rules: exactly INBOX or an ordinary `Folders/` folder. See
 **Triage writes** for both checks.
 
+Remote `mark_spam` and `unmark_spam` are the stdio tools with their own
+`mail.spam` scope. No other grant, alone or together, reaches them. Neither
+takes a destination: `mark_spam` moves from INBOX or an ordinary `Folders/`
+folder to the one `\Junk` mailbox, and `unmark_spam` moves from that mailbox
+to INBOX. They move only the selected messages; they change no sender
+allow or block list and promise no provider training. See **Triage writes**.
+
 The client owns tool approval, including **Always allow**. Each triage write
 call takes the exact mailbox, UIDVALIDITY and UIDs described under **Triage
 writes**. `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail`,
@@ -144,12 +151,13 @@ writes**. `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail`,
 [`reply_mail`](#reply_mail), [`reply_all_mail`](#reply_all_mail),
 [`send_draft`](#send_draft) and [`create_draft`](#create_draft) instead. For a triage write, the
 server checks the bearer at tool dispatch and again after confirming each
-UID is present (and, for a move, archive, trash or restore, its destination),
+UID is present (and, for a move, archive, trash, restore or spam move, its
+source and destination),
 immediately before issuing its STORE or MOVE. Unpairing blocks new calls and
 any write still waiting for those checks. A write already being issued
 finishes first, so `unpair` can wait up to the IMAP command timeout before it
 revokes and replies. A Seen or star denial on the first UID, or a move,
-archive, trash or restore denial before any UID applied, returns
+archive, trash, restore or spam denial before any UID applied, returns
 `access_denied`. A later denial
 preserves earlier outcomes and marks the remaining UIDs `not_attempted`.
 A competing write from any paired client receives `busy` while one write is
@@ -158,7 +166,7 @@ reply was lost. Croton reports that UID as unknown and never replays it.
 
 The switch changes availability, not authorization: a bearer still needs the
 exact `mail.seen`, `mail.star`, `mail.move`, `mail.archive`, `mail.trash`,
-`mail.restore`, `mail.forward`, `mail.send`, `mail.reply`, `mail.reply_all`, `mail.draft_send` or `mail.draft` scope, and no existing grant gains it. Restarting the listener with
+`mail.restore`, `mail.spam`, `mail.forward`, `mail.send`, `mail.reply`, `mail.reply_all`, `mail.draft_send` or `mail.draft` scope, and no existing grant gains it. Restarting the listener with
 `"writes": {"enabled": false}` removes every HTTP writer, and restarting it with
 `writes.enabled` omitted removes `archive_mail` and `trash_mail`, including for
 previously issued tokens, which keep their other scopes. Removing
@@ -827,13 +835,13 @@ two counters are mailbox STATUS values, not the number of matches examined.
 
 ## Triage writes
 
-On stdio, unless the configuration sets `"writes": {"enabled": false}`, eight
+On stdio, unless the configuration sets `"writes": {"enabled": false}`, ten
 more tools are registered, with `readOnlyHint: false` and
 `openWorldHint: false`. With writes off, they do not exist and Croton sends no
 write. A `writes.scopes` list registers only the tools it grants: `mail.seen`
 for `mark_read` and `mark_unread`, `mail.star` for `star_mail` and
-`unstar_mail`, `mail.move`, `mail.archive`, `mail.trash` and `mail.restore`
-for the matching tool. Calling any other writer by name fails as
+`unstar_mail`, `mail.spam` for `mark_spam` and `unmark_spam`, `mail.move`,
+`mail.archive`, `mail.trash` and `mail.restore` for the matching tool. Calling any other writer by name fails as
 an unknown tool before Bridge is contacted (see
 [INSTALL.md](INSTALL.md#limit-local-writes-by-action)). Croton
 never sends, deletes, expunges, copies or changes labels.
@@ -848,6 +856,8 @@ never sends, deletes, expunges, copies or changes labels.
 | `archive_mail` | `UID MOVE` to the `\Archive` mailbox | destructive |
 | `trash_mail` | `UID MOVE` to the `\Trash` mailbox; nothing is deleted | destructive |
 | `restore_from_trash` | `UID MOVE <uid> <destination>` from the `\Trash` mailbox | destructive |
+| `mark_spam` | `UID MOVE` to the `\Junk` mailbox | destructive |
+| `unmark_spam` | `UID MOVE <uid> INBOX` from the `\Junk` mailbox | destructive |
 
 Each STORE adds or removes its one flag only: `\Seen`, `\Flagged` and every
 other flag a message already has are otherwise left as they are. No tool takes
@@ -860,7 +870,7 @@ user approved.
 
 ### Arguments
 
-All eight take exactly `mailbox`, `uidvalidity` (positive 32-bit) and `uids`
+All ten take exactly `mailbox`, `uidvalidity` (positive 32-bit) and `uids`
 (1 to 50 distinct positive 32-bit UIDs); `move_mail` and `restore_from_trash`
 also take `destination`. There is no approval, ordinal or opaque-ID argument. A missing,
 null, zero, out-of-range, duplicate or unknown value fails the request with
@@ -897,6 +907,19 @@ empty, over 512 bytes, not UTF-8, or contains a control character, `*` or `%`.
    without `\Sent`, `\Drafts`, `\Junk`, `\Archive` or `\Trash`; anything
    else is `unsupported` the same way. It never infers the original folder
    and never restores labels.
+6. `mark_spam` needs the same fresh `LIST` to show that the source is exactly
+   INBOX or a `Folders/` folder without `\Sent`, `\Drafts`, `\Junk`,
+   `\Archive` or `\Trash`. Its destination is the one selectable `\Junk`
+   holder, at any hierarchy level, that is not a virtual view, `All Mail` or
+   `Starred`; nonselectable holders are ignored, and a mailbox only named Spam
+   or Junk is never the destination. The first
+   UID's Junk mailbox is kept for the call: a later `LIST` that shows a
+   different holder, several selectable holders or none, or no longer shows
+   an ordinary source is `unsupported` for that UID and every later one.
+   `unmark_spam` needs the source to be that same `\Junk` holder, at any
+   hierarchy level, and moves only to INBOX. Neither tool takes a destination
+   or falls back to another mailbox, and `unmark_spam` never infers an
+   earlier folder.
 
 ### Result
 
