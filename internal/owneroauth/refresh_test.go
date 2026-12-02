@@ -407,6 +407,16 @@ func TestRefreshFamilyScope(t *testing.T) {
 	if err := unpair(a.db, revoked); err != nil {
 		t.Fatal(err)
 	}
+	narrowed, explicit := pairScopes(t, a, "mail.read mail.seen")
+	legacy, read := pairScopes(t, a, ScopeRead)
+	// A family from before scope support lacks the Scopes field.
+	if err := a.db.Update(func(tx *bolt.Tx) error {
+		return putRecord(tx.Bucket([]byte("families")).Bucket(digest(legacy)), []byte("current"), map[string]any{
+			"Resource": issuer + "/mcp", "Access": digest(read.Access), "Refresh": digest(read.Refresh), "Expires": time.Now().Add(time.Hour),
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	requireEnded := func() {
 		t.Helper()
 		requireGrantDenial(t, PostToken(a, refreshForm(replayed, second.Refresh)))
@@ -422,15 +432,31 @@ func TestRefreshFamilyScope(t *testing.T) {
 
 	a = reopenTest(t, a, dir, off)
 	requireEnded()
-	requireInvalidScope(t, a, client, pair, ScopeSeen)
-	requireInvalidScope(t, a, client, pair, "mail.read mail.seen")
+	for _, disabled := range []string{ScopeSeen, "mail.read mail.seen"} {
+		requireInvalidScope(t, a, client, pair, disabled)
+		if bearer, ok := a.Access(pair.Access); !ok || !bearer.Scopes.ExactOne(ScopeRead) {
+			t.Fatalf("scope %q refusal left the current bearer unable to read", disabled)
+		}
+	}
 	requireGrantDenial(t, PostToken(a, refreshForm(writer, seen.Refresh)))
 	requireInvalidScope(t, a, writer, seen, ScopeRead)
 	pair = rotate(t, a, client, pair, ScopeRead)
+	// An explicit subset narrows the grant even while writes are off.
+	form := refreshForm(narrowed, explicit.Refresh)
+	form.Set("scope", ScopeRead)
+	explicit = IssuedPair(t, PostToken(a, form))
+	requireScope(t, a, explicit, ScopeRead)
 
 	a = reopenTest(t, a, dir, on)
 	requireEnded()
 	requireScope(t, a, pair, ScopeRead)
 	rotate(t, a, client, pair, "mail.read mail.seen")
 	rotate(t, a, writer, seen, ScopeSeen)
+	explicit = rotate(t, a, narrowed, explicit, ScopeRead)
+	requireInvalidScope(t, a, narrowed, explicit, ScopeSeen)
+	for _, write := range []string{ScopeSeen, ScopeMove, ScopeDraft, "mail.read mail.seen"} {
+		requireInvalidScope(t, a, legacy, read, write)
+	}
+	read = rotate(t, a, legacy, read, ScopeRead)
+	rotate(t, a, legacy, read, ScopeRead)
 }
