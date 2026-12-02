@@ -414,6 +414,28 @@ func TestRemoteForward(t *testing.T) {
 				}
 			})
 		}
+
+		// A source session that closes while the reservation waits for its
+		// lock stops the forward before SMTP.
+		closing := newSMTPPeer(t, "", "")
+		lock, err := os.Open(closing.config.StateDir)
+		requireForwardSetup(t, err)
+		defer lock.Close()
+		requireForwardSetup(t, unix.Flock(int(lock.Fd()), unix.LOCK_EX))
+		f.set(plainStructure("Hello"), "1", "Hello")
+		session = seenClient(t, forwardEndpoint(t, f, closing.config, nil, authorizeForwardToken), "forward.test", "2026-07-28")
+		result := startForward(t, session, args, f.fetchedBody,
+			"forward did not read its source", "forward after the source closed", "missing tool result after the source closed")
+		f.mu.Lock()
+		source := f.conn
+		f.mu.Unlock()
+		_ = source.Close()
+		time.Sleep(300 * time.Millisecond)
+		requireForwardSetup(t, unix.Flock(int(lock.Fd()), unix.LOCK_UN))
+		requireToolError(t, result(), errUnavailable)
+		if closing.connections.Load() != 0 {
+			t.Fatal("a closed source session reached SMTP")
+		}
 	})
 
 	t.Run("Quota", func(t *testing.T) {

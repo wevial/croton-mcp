@@ -205,6 +205,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	t.Run("UnpairDuringDispatch/"+ScopeSeen, testUnpairDuringDispatch)
 	t.Run("ApproveDuringDispatch/"+ScopeSeen, testApproveDuringDispatch)
 	t.Run("ApproveDuringStoreWrite", testApproveDuringStoreWrite)
+	t.Run("ApproveWithoutStore", testApproveWithoutStore)
 }
 
 func testUnpairDuringDispatch(t *testing.T) {
@@ -346,6 +347,29 @@ func testApproveDuringStoreWrite(t *testing.T) {
 	}
 	if _, err := a.inspect(); err != nil {
 		t.Fatal("approval committed after its cutoff")
+	}
+}
+
+func testApproveWithoutStore(t *testing.T) {
+	dir := privateDir(t)
+	a := openTest(t, dir, Defaults())
+	details := reviewedRequest(t, a)
+	stop, err := a.ListenOwner(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+
+	// A store that cannot confirm the write leaves the outcome unknown.
+	if err := a.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	err = Terminal(t.Context(), dir, "approve", struct {
+		io.Reader
+		io.Writer
+	}{strings.NewReader(details.Code + "\n"), io.Discard})
+	if !errors.Is(err, errApprovalUnknown) {
+		t.Fatalf("terminal reported an unconfirmed approval as %v", err)
 	}
 }
 

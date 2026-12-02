@@ -171,12 +171,14 @@ Bridge refuses the envelope first, the call returns `not_submitted` instead.
 Either way Bridge never receives a complete message, but the slot stays
 spent. No check waits for the quota lock or an SMTP reply. The final dot
 write runs under the owner guard, so a Bridge that stops reading can delay
-`unpair` until that write completes or fails. A terminal approval still
-waiting one second after the code is entered is refused and records
-nothing; run `croton-mcp approve` again. If the terminal gets no reply, it
-reports the outcome as unknown, because the approval may have been recorded.
-Run `croton-mcp clients`, and `croton-mcp unpair` any client you did not mean
-to approve.
+`unpair` until that write completes or fails. A terminal approval that has
+not started writing to the owner store one second after the code is entered
+is refused and records nothing. Once it has started, it can still commit
+later. Only when the terminal reports a refusal, run `croton-mcp approve`
+again. If the terminal gets no reply, or the store cannot confirm the write,
+it reports the outcome as unknown because the approval may have been
+recorded. Run `croton-mcp clients`, and `croton-mcp unpair` any client you
+did not mean to approve.
 
 Each call spends one slot of the rolling daily quota that stdio
 `send_forward` uses for the same Bridge login and `forward.stateDir`. It
@@ -190,6 +192,8 @@ Waiting for the quota directory and database locks ends with `unavailable`
 at whichever comes first: five seconds, that deadline or cancellation of
 the call. That call reserves no slot. Once the slot is reserved, expiry or
 cancellation does not release it, even if Croton never connects to SMTP.
+A Bridge session that closes while the call waits for the quota returns
+`unavailable` before SMTP, and its slot stays spent.
 The result's `outcome` is `accepted`, `not_submitted` or `unknown`, as for
 stdio. Croton never resends after `unknown`. For setup, see
 [Forward from a remote connector](INSTALL.md#forward-from-a-remote-connector).

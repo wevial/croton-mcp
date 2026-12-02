@@ -42,6 +42,7 @@ type reply struct {
 	Review        *review       `json:",omitempty"`
 	Client        *pairedClient `json:",omitempty"`
 	UnknownClient bool          `json:",omitempty"`
+	Unknown       bool          `json:",omitempty"` // the store could not confirm whether an approval committed
 }
 
 // ListenOwner runs only while the caller holds the exclusive database lock.
@@ -132,8 +133,10 @@ func (a *Authority) handleOwner(conn *net.UnixConn) {
 		// The terminal stops waiting a second after its cutoff, so an approval
 		// still waiting on a write submission at the cutoff commits nothing.
 		ctx, cancel := context.WithDeadline(context.Background(), time.UnixMilli(cutoff))
-		out.OK = a.approve(ctx, fields[0], fields[1], false) == nil
+		err = a.approve(ctx, fields[0], fields[1], false)
 		cancel()
+		out.OK = err == nil
+		out.Unknown = errors.Is(err, errState)
 
 		// A commit just before the cutoff still gets its reply out.
 		if conn.SetDeadline(time.Now().Add(time.Second)) != nil {
@@ -232,9 +235,10 @@ func Terminal(ctx context.Context, dir, command string, tty io.ReadWriter) error
 	}
 	defer conn.Close()
 
-	// Only a reply that arrives can report a refusal; a lost one may follow a commit.
+	// Only a reply that arrives can report a refusal. A lost reply or a store
+	// failure may follow a commit.
 	var result reply
-	if json.NewDecoder(io.LimitReader(conn, maxOwnerReplyBytes)).Decode(&result) != nil {
+	if json.NewDecoder(io.LimitReader(conn, maxOwnerReplyBytes)).Decode(&result) != nil || result.Unknown {
 		return errApprovalUnknown
 	}
 	if !result.OK {

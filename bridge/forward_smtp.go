@@ -77,6 +77,12 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 	if err := reserve(); err != nil {
 		return "", err
 	}
+	// The source session can close while the reservation waits for its lock.
+	select {
+	case <-closed:
+		return "", errorCode(CodeAuthentication)
+	default:
+	}
 
 	dial := net.Dialer{Timeout: time.Duration(imap.ConnectTimeoutMs) * time.Millisecond}
 	raw, err := dial.DialContext(ctx, "tcp", endpoint.String())
