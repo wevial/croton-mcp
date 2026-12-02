@@ -284,7 +284,7 @@ func (store *ForwardPreviews) send(ctx context.Context, cfg bridge.ForwardConfig
 		return result
 	}
 
-	outcome, err := store.adapter.SubmitForward(ctx, cfg, pending.Preview.From, pending.Preview.To, pending.message, pending.connectionClosed, func() error {
+	outcome, err := store.adapter.SubmitForward(ctx, cfg, pending.Preview.From, pending.Preview.To, pending.message, pending.connectionClosed, func(ctx context.Context) error {
 		return store.reserve(ctx, cfg, pending, confirmedVersion != nil)
 	})
 	if err == nil && outcome == "accepted" && confirmedVersion != nil {
@@ -292,12 +292,12 @@ func (store *ForwardPreviews) send(ctx context.Context, cfg bridge.ForwardConfig
 		_ = forwardpolicy.Learn(cfg, pending.Preview.From, pending.Preview.To, *confirmedVersion)
 	}
 
-	return forwardSubmitted(outcome, err, audit)
+	return submitted(sendForwardTool, outcome, err, audit)
 }
 
-// forwardSubmitted reports one submission outcome, or a refusal before SMTP,
-// and audits only static codes.
-func forwardSubmitted(outcome string, err error, audit *Auditor) *mcp.CallToolResult {
+// submitted reports one submission outcome, or a refusal before SMTP, and
+// audits only static codes.
+func submitted(tool, outcome string, err error, audit *Auditor) *mcp.CallToolResult {
 	if err != nil {
 		code := errUnavailable
 		switch {
@@ -307,11 +307,11 @@ func forwardSubmitted(outcome string, err error, audit *Auditor) *mcp.CallToolRe
 			code = errAccessDenied
 		}
 
-		audit.ToolCall(sendForwardTool, "refused", code, false)
+		audit.ToolCall(tool, "refused", code, false)
 		return errorResult(code)
 	}
 
-	audit.ToolCall(sendForwardTool, outcome, "", false)
+	audit.ToolCall(tool, outcome, "", false)
 	encoded, _ := json.Marshal(map[string]string{"outcome": outcome})
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(encoded)}}}
 }
@@ -341,9 +341,15 @@ func (options Options) sendRemoteForward(ctx context.Context, args json.RawMessa
 		options.Audit.ToolCall(sendForwardTool, "error", errUnavailable, false)
 		return errorResult(errUnavailable)
 	}
-	cfg := *options.smtp
 
 	preview, connectionClosed, code := renderForward(ctx, mail, args)
+	return submitOnce(ctx, sendForwardTool, mail, *options.smtp, preview, connectionClosed, code, options.Audit)
+}
+
+// submitOnce freezes the MIME unless code already refused the call, then
+// spends a slot of the quota both transports share and submits once on the
+// session that closed tracks.
+func submitOnce(ctx context.Context, tool string, mail *bridge.Adapter, cfg bridge.ForwardConfig, preview forwardPreview, closed <-chan struct{}, code string, audit *Auditor) *mcp.CallToolResult {
 	var message string
 	if code == "" {
 		message = serializeForward(preview, time.Now())
@@ -352,14 +358,14 @@ func (options Options) sendRemoteForward(ctx context.Context, args json.RawMessa
 		}
 	}
 	if code != "" {
-		options.Audit.ToolCall(sendForwardTool, "error", code, false)
+		audit.ToolCall(tool, "error", code, false)
 		return errorResult(code)
 	}
 
-	outcome, err := mail.SubmitForward(ctx, cfg, preview.From, preview.To, message, connectionClosed, func() error {
+	outcome, err := mail.SubmitForward(ctx, cfg, preview.From, preview.To, message, closed, func(ctx context.Context) error {
 		return forwardpolicy.ReserveQuota(ctx, cfg, preview.From)
 	})
-	return forwardSubmitted(outcome, err, options.Audit)
+	return submitted(tool, outcome, err, audit)
 }
 
 // The SDK handles legacy form round trips. Each challenge belongs to one preview, session and form.
@@ -461,10 +467,11 @@ func serializeForward(preview forwardPreview, now time.Time) string {
 	var wire strings.Builder
 	fmt.Fprintf(&wire, "From: %s\r\nTo: %s\r\nDate: %s\r\nMessage-ID: <%s@croton.invalid>\r\nSubject: ",
 		preview.From, preview.To, now.Format(time.RFC1123Z), rand.Text())
-	// RFC 2047 words let even an unbroken ASCII subject fold within the 998-octet limit.
+	// RFC 2047 words let even an unbroken ASCII subject fold. Each 39-byte
+	// word is 64 characters, so even the first line stays within 76.
 	subject := preview.Subject
 	for len(subject) > 0 {
-		end := min(45, len(subject))
+		end := min(39, len(subject))
 		for end < len(subject) && !utf8.RuneStart(subject[end]) {
 			end--
 		}

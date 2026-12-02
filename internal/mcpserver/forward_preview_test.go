@@ -66,6 +66,7 @@ type forwardFixture struct {
 	store                   *ForwardPreviews
 	client                  *mcp.ClientSession
 	id                      string
+	config                  bridge.Config
 }
 
 func newForwardFixture(t *testing.T, bounds bridge.BoundsPatch) *forwardFixture {
@@ -91,6 +92,7 @@ func newForwardFixture(t *testing.T, bounds bridge.BoundsPatch) *forwardFixture 
 		Port: listener.Addr().(*net.TCPAddr).Port, TLSMode: bridge.TLSModeImplicit,
 		TLS: bridge.TLSConfig{SPKISHA256: fmt.Sprintf("%x", pin)}, CredentialCommand: []string{cat, file},
 	}}
+	f.config = config
 	go func() {
 		for {
 			conn, err := listener.Accept()

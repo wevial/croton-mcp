@@ -39,12 +39,12 @@ type Options struct {
 	trasher  Trasher
 	// Forward enables inline preview only in the local stdio session.
 	Forward *ForwardPreviews
-	// smtp registers the remote send_forward. Only NewHTTP sets it, and Mail
-	// then also reads and submits forwards.
+	// smtp registers the remote send_forward and send_mail. Only NewHTTP sets
+	// it, and Mail then also reads and submits forwards and composed mail.
 	smtp  *bridge.ForwardConfig
 	Audit *Auditor
 	// Writes is the owner's writes.enabled switch. Without it, neither Triage
-	// nor a configured send_forward is listed or callable.
+	// nor a configured send_forward or send_mail is listed or callable.
 	Writes bool
 	// WriteScopes is the owner's writes.scopes list, loaded at startup. It
 	// narrows the stdio writers that Writes allows; nil allows all of them.
@@ -61,6 +61,7 @@ var localWriteScopes = map[string]string{
 	archiveMailTool: bridge.WriteScopeArchive,
 	trashMailTool:   bridge.WriteScopeTrash,
 	sendForwardTool: bridge.WriteScopeForward,
+	sendMailTool:    bridge.WriteScopeSend,
 }
 
 // localWrite reports whether the launched configuration grants a stdio writer.
@@ -101,9 +102,17 @@ func New(options Options) *Server {
 	registerTools(sdkServer, options)
 	if options.Forward != nil {
 		registerForward(sdkServer, options)
+		// Unlike stdio send_forward, send_mail never stops startup over its SMTP
+		// settings: preview-only configurations need not complete them.
+		if cfg := options.Forward.Submission; cfg.SMTPConfigured() && options.localWrite(sendMailTool) &&
+			options.Forward.adapter.ValidateSubmission(cfg) == nil {
+			registerSendMail(sdkServer, options, options.Forward.adapter, cfg)
+		}
 	}
 	if options.smtp != nil {
 		registerRemoteForward(sdkServer, options)
+		mail, _ := options.Mail.(*bridge.Adapter)
+		registerSendMail(sdkServer, options, mail, *options.smtp)
 	}
 
 	return &Server{sdk: sdkServer}

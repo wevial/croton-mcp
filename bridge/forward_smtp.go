@@ -16,9 +16,41 @@ import (
 
 const forwardNotSubmitted = "not_submitted"
 
-// SubmitForward spends the reservation while holding the preview's Bridge
-// session, then submits the stored envelope and MIME in one SMTP transaction.
-func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, login, to, message string, closed <-chan struct{}, reserve func() error) (string, error) {
+// Sender returns the login authenticated on the current Bridge session and
+// that session's lifetime. A session Bridge already closed is reopened first.
+// SubmitForward refuses a message composed for them once either has changed.
+func (adapter *Adapter) Sender(ctx context.Context) (string, <-chan struct{}, error) {
+	var login string
+	var closed <-chan struct{}
+	err := adapter.execute(ctx, func(context.Context, bridgeSession) error {
+		if !sessionOpen(adapter.connectionClosed) {
+			return errorCode(CodeBridgeUnreachable)
+		}
+		login, closed = adapter.login, adapter.connectionClosed
+		return nil
+	})
+	return login, closed, err
+}
+
+// ValidateSubmission checks SMTP settings against the validated IMAP host.
+func (adapter *Adapter) ValidateSubmission(cfg ForwardConfig) error {
+	return cfg.ValidateSMTP(adapter.config.IMAP.Host)
+}
+
+func sessionOpen(closed <-chan struct{}) bool {
+	select {
+	case <-closed:
+		return false
+	default:
+		return true
+	}
+}
+
+// SubmitForward spends the reservation while holding the source Bridge
+// session, then submits the frozen envelope and MIME in one SMTP transaction.
+// Both forwards and composed messages use it. reserve receives the Bridge
+// operation context, so its lock wait ends by the command deadline.
+func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, login, to, message string, closed <-chan struct{}, reserve func(context.Context) error) (string, error) {
 	if closed == nil || reserve == nil || !ValidForwardMailbox(login) || !ValidForwardMailbox(to) ||
 		len(message) > MaxForwardMIMEBytes || !strings.HasSuffix(message, "\r\n") {
 		return "", errorCode(CodeInvalidRequest)
@@ -74,14 +106,13 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 	if !dispatchWrite(ctx, func() {}) {
 		return "", errorCode(CodeAccessDenied)
 	}
-	if err := reserve(); err != nil {
+	if err := reserve(ctx); err != nil {
 		return "", err
 	}
-	// The source session can close while the reservation waits for its lock.
-	select {
-	case <-closed:
+	// The source session can close while the reservation waits for its lock,
+	// and later during SMTP until the final dot.
+	if !sessionOpen(closed) {
 		return "", errorCode(CodeAuthentication)
-	default:
 	}
 
 	dial := net.Dialer{Timeout: time.Duration(imap.ConnectTimeoutMs) * time.Millisecond}
@@ -109,9 +140,17 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 	if !dispatchWrite(ctx, func() {}) {
 		return "", errorCode(CodeAccessDenied)
 	}
+	if !sessionOpen(closed) {
+		return "", errorCode(CodeAuthentication)
+	}
 	if smtp.command("MAIL FROM:<"+login+">", 250) == nil ||
-		smtp.command("RCPT TO:<"+to+">", 250, 251, 252) == nil ||
-		smtp.command("DATA", 354) == nil {
+		smtp.command("RCPT TO:<"+to+">", 250, 251, 252) == nil {
+		return forwardNotSubmitted, nil
+	}
+	if !sessionOpen(closed) {
+		return "", errorCode(CodeAuthentication)
+	}
+	if smtp.command("DATA", 354) == nil {
 		return forwardNotSubmitted, nil
 	}
 
@@ -120,9 +159,19 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 	if _, err := io.WriteString(data, message); err != nil || buffered.Flush() != nil {
 		return OutcomeUnknown, nil
 	}
+	// The guard can wait for the owner's authority, so check the source
+	// session again inside it, immediately before the dot.
 	var dotErr error
-	if !dispatchWrite(ctx, func() { dotErr = data.Close() }) {
+	live := true
+	if !dispatchWrite(ctx, func() {
+		if live = sessionOpen(closed); live {
+			dotErr = data.Close()
+		}
+	}) {
 		return "", errorCode(CodeAccessDenied)
+	}
+	if !live {
+		return "", errorCode(CodeAuthentication)
 	}
 	if dotErr != nil || smtp.reply(250) == nil {
 		return OutcomeUnknown, nil
