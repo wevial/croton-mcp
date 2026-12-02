@@ -1,6 +1,7 @@
 package owneroauth
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
@@ -278,11 +279,13 @@ func (w *window) details() review {
 	}
 }
 
-func (a *Authority) approve(id, comparison string, tailnet bool) error {
+// approve commits nothing once ctx ends, because a caller that stopped waiting
+// while a write submission held the lock reports the approval as refused.
+func (a *Authority) approve(ctx context.Context, id, comparison string, tailnet bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	if !a.openWindow() || a.window.review == nil || !matches(a.window.review.requestID, id) || !matches(a.window.review.comparison, comparison) {
+	if ctx.Err() != nil || !a.openWindow() || a.window.review == nil || !matches(a.window.review.requestID, id) || !matches(a.window.review.comparison, comparison) {
 		return errDenied
 	}
 	if tailnet && !slices.Equal(a.window.review.Scopes, oauth2.Arguments{ScopeRead}) {

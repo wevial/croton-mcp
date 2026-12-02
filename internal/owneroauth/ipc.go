@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -117,8 +118,24 @@ func (a *Authority) handleOwner(conn *net.UnixConn) {
 			return
 		}
 	case command == "approve":
-		id, code, _ := strings.Cut(arg, " ")
-		out.OK = a.approve(id, code, false) == nil
+		fields := strings.Fields(arg)
+		if len(fields) != 3 {
+			break
+		}
+		cutoff, err := strconv.ParseInt(fields[2], 10, 64)
+		if err != nil {
+			break
+		}
+		// The terminal stops waiting a second after its cutoff, so an approval
+		// still waiting on a write submission at the cutoff commits nothing.
+		ctx, cancel := context.WithDeadline(context.Background(), time.UnixMilli(cutoff))
+		out.OK = a.approve(ctx, fields[0], fields[1], false) == nil
+		cancel()
+
+		// A commit just before the cutoff still gets its reply out.
+		if conn.SetDeadline(time.Now().Add(time.Second)) != nil {
+			return
+		}
 	}
 	_ = encoder.Encode(out)
 }
@@ -204,6 +221,8 @@ func Terminal(ctx context.Context, dir, command string, tty io.ReadWriter) error
 		return errDenied
 	}
 
-	_, err = ownerRequest(ctx, dir, "approve "+r.RequestID+" "+r.Code)
+	// The owner socket waits two seconds from after this point.
+	cutoff := time.Now().Add(time.Second).UnixMilli()
+	_, err = ownerRequest(ctx, dir, "approve "+r.RequestID+" "+r.Code+" "+strconv.FormatInt(cutoff, 10))
 	return err
 }

@@ -201,6 +201,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash)
 
 	t.Run("UnpairDuringDispatch/"+ScopeSeen, testUnpairDuringDispatch)
+	t.Run("ApproveDuringDispatch/"+ScopeSeen, testApproveDuringDispatch)
 }
 
 func testUnpairDuringDispatch(t *testing.T) {
@@ -251,5 +252,77 @@ func testUnpairDuringDispatch(t *testing.T) {
 	}
 	if a.DispatchWrite(ScopeSeen, token, func() { t.Fatal("revoked bearer reached submission") }) {
 		t.Fatal("dispatch admitted after unpair")
+	}
+}
+
+func testApproveDuringDispatch(t *testing.T) {
+	settings := Defaults()
+	settings.RemoteWrites = true
+	dir := privateDir(t)
+	a := openTest(t, dir, settings)
+	const token = "seen.test"
+	err := a.db.Update(func(tx *bolt.Tx) error {
+		return put(tx, "access", token, access{
+			BearerAccess: BearerAccess{Client: secret(), Scopes: []string{ScopeSeen}},
+			Resource:     issuer + "/mcp", Expires: time.Now().Add(time.Hour),
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	owner, err := a.claim(startWindow(t, a).Fragment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := a.authorize(authorizationQuery(registerClient(t, a, registration{Redirects: []string{nativeRedirect}}), nativeRedirect))
+	if err != nil {
+		t.Fatal(err)
+	}
+	details, err := a.signin(owner, req.browser, req.requestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stop, err := a.ListenOwner(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+
+	// The code arrives without its newline once the terminal has inspected
+	// the request, so the approval is sent only while the submission runs.
+	typed, typing := io.Pipe()
+	approved := make(chan error, 1)
+	go func() {
+		approved <- Terminal(t.Context(), dir, "approve", struct {
+			io.Reader
+			io.Writer
+		}{typed, io.Discard})
+	}()
+	if _, err := io.WriteString(typing, details.Code); err != nil {
+		t.Fatal(err)
+	}
+
+	admitted := a.DispatchWrite(ScopeSeen, token, func() {
+		if _, err := io.WriteString(typing, "\n"); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-approved:
+			if err == nil {
+				t.Fatal("terminal approval completed during the write submission")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("terminal kept waiting on the write submission")
+		}
+	})
+	if !admitted {
+		t.Fatal("valid write dispatch refused")
+	}
+
+	// The listener is serial, so this inspection follows the late approval.
+	if _, err := ownerRequest(t.Context(), dir, "inspect"); err != nil {
+		t.Fatal("approval committed after the terminal reported it refused")
 	}
 }

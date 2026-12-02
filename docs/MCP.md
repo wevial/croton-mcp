@@ -169,7 +169,9 @@ Bridge refuses the envelope first, the call returns `not_submitted` instead.
 Either way Bridge never receives a complete message, but the slot stays
 spent. No check waits for the quota lock or an SMTP reply. The final dot
 write runs under the owner guard, so a Bridge that stops reading can delay
-`unpair` or a terminal approval until that write completes or fails.
+`unpair` until that write completes or fails. A terminal approval still
+waiting one second after the code is entered is refused and records
+nothing; run `croton-mcp approve` again.
 
 Each call spends one slot of the rolling daily quota that stdio
 `send_forward` uses for the same Bridge login and `forward.stateDir`. It
