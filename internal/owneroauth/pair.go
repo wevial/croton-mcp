@@ -68,7 +68,6 @@ type window struct {
 	expires, handoffExpires time.Time
 	handoff, owner          string
 	clients                 map[string]registration
-	order                   []string // client IDs, oldest first
 	requests                map[string]*authorization
 	review                  *authorization
 }
@@ -176,8 +175,8 @@ func (a *Authority) register(c registration) (string, error) {
 
 	terminal := a.openWindow()
 	a.pruneUnattended()
-	// Without tailnet approval, a full window refuses.
-	if terminal && a.settings.Tailnet.Origin == "" && len(a.window.clients) >= a.settings.PendingLimit {
+	// A full window keeps what it holds, so a later registration cannot replace the owner's.
+	if terminal && len(a.window.clients) >= a.settings.PendingLimit {
 		return "", errDenied
 	}
 	if !terminal && (a.settings.Tailnet.Origin == "" || len(a.unattended) >= unattendedLimit) {
@@ -201,30 +200,11 @@ func (a *Authority) register(c registration) (string, error) {
 
 	id := secret()
 	if terminal {
-		if len(a.window.clients) >= a.settings.PendingLimit && !a.window.evict() {
-			return "", errDenied
-		}
 		a.window.clients[id] = c
-		a.window.order = append(a.window.order, id)
 	} else {
 		a.unattended[id] = &unattended{registration: c, expires: a.settings.Now().Add(unattendedLifetime)}
 	}
 	return id, nil
-}
-
-// evict frees the slot of the oldest registration the paired browser has not
-// signed in to, so registrations sent before the owner's cannot keep it out.
-// Caller holds mu.
-func (w *window) evict() bool {
-	for i, id := range w.order {
-		if w.review == nil || w.review.Client != id {
-			w.order = slices.Delete(w.order, i, i+1)
-			delete(w.clients, id)
-			delete(w.requests, id)
-			return true
-		}
-	}
-	return false
 }
 
 func (client registration) matchesRedirect(raw string) bool {

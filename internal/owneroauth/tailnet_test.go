@@ -202,6 +202,14 @@ func (f *tailnetFixture) unattendedSignIn(t *testing.T) *tailnetPending {
 // and keeps the values the approval page's finish form carries.
 func (f *tailnetFixture) reachApproval(t *testing.T, owner, scope string) *tailnetPending {
 	t.Helper()
+	p := f.authorize(t, scope)
+	f.signInRequest(t, p, owner)
+	return p
+}
+
+// authorize registers a client through DCR and starts its authorization request.
+func (f *tailnetFixture) authorize(t *testing.T, scope string) *tailnetPending {
+	t.Helper()
 	status, id := publicRegister(f.a)
 	if status != http.StatusCreated {
 		t.Fatalf("register returned %d", status)
@@ -217,21 +225,28 @@ func (f *tailnetFixture) reachApproval(t *testing.T, owner, scope string) *tailn
 	}
 	p.cookies = authorize.Result().Cookies()
 
-	rendered := regexp.MustCompile(`name="request" value="([A-Za-z0-9_-]+)"`)
-	started := rendered.FindStringSubmatch(authorize.Body.String())
+	started := renderedRequest.FindStringSubmatch(authorize.Body.String())
 	if started == nil {
 		t.Fatal("sign-in form carries no request")
 	}
-	signin := publicRequest(f.a, "POST", "/owner/signin", url.Values{"owner": {owner}, "request": {started[1]}}, p.cookies, nil)
+	p.request = started[1]
+	return p
+}
+
+var renderedRequest = regexp.MustCompile(`name="request" value="([A-Za-z0-9_-]+)"`)
+
+// signInRequest posts the owner proof from the browser that started the request.
+func (f *tailnetFixture) signInRequest(t *testing.T, p *tailnetPending, owner string) {
+	t.Helper()
+	signin := publicRequest(f.a, "POST", "/owner/signin", url.Values{"owner": {owner}, "request": {p.request}}, p.cookies, nil)
 	body := signin.Body.String()
 	comparison := regexp.MustCompile(`<strong>([A-Z0-9_-]+)</strong>`).FindStringSubmatch(body)
 	proof := regexp.MustCompile(`name="owner" value="([A-Za-z0-9_-]+)"`).FindStringSubmatch(body)
-	request := rendered.FindStringSubmatch(body)
+	request := renderedRequest.FindStringSubmatch(body)
 	if signin.Code != http.StatusOK || comparison == nil || proof == nil || request == nil {
 		t.Fatal("public browser did not reach approval")
 	}
 	p.comparison, p.owner, p.request, p.approvePage = comparison[1], proof[1], request[1], body
-	return p
 }
 
 func (f *tailnetFixture) finish(t *testing.T, p *tailnetPending, form url.Values, cookies []*http.Cookie, status int) *url.URL {
@@ -636,23 +651,24 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 			t.Fatal("terminal denial page does not send the owner to the terminal")
 		}
 
-		// Anonymous registrations and requests sent while the owner opens the
-		// link, or after the owner signs in, cannot hold the window's slots.
-		flood := func() {
-			for range settings.PendingLimit {
-				status, id := publicRegister(f.a)
-				if status != http.StatusCreated {
-					t.Fatalf("window registration returned %d", status)
-				}
-				if w := publicRequest(f.a, "GET", "/authorize?"+authorizationQuery(id, nativeRedirect).Encode(), nil, nil, nil); w.Code != http.StatusOK {
-					t.Fatalf("window authorization returned %d", w.Code)
-				}
+		// Registrations and requests sent after the owner's, before its
+		// browser signs in, fill the window and are then refused. None
+		// replaces the owner's registration or request.
+		owner := pairBrowser(t, f.a, startWindow(t, f.a))
+		p = f.authorize(t, "")
+		for range settings.PendingLimit - 1 {
+			status, id := publicRegister(f.a)
+			if status != http.StatusCreated {
+				t.Fatalf("window registration returned %d", status)
+			}
+			if w := publicRequest(f.a, "GET", "/authorize?"+authorizationQuery(id, nativeRedirect).Encode(), nil, nil, nil); w.Code != http.StatusOK {
+				t.Fatalf("window authorization returned %d", w.Code)
 			}
 		}
-		link := startWindow(t, f.a)
-		flood()
-		p = f.reachApproval(t, pairBrowser(t, f.a, link), "")
-		flood()
+		if status, _ := publicRegister(f.a); status != http.StatusForbidden {
+			t.Fatal("registration beyond the window's slots")
+		}
+		f.signInRequest(t, p, owner)
 		if err := Terminal(t.Context(), filepath.Dir(f.a.db.Path()), "approve", bytes.NewBufferString(p.comparison+"\n")); err != nil {
 			t.Fatal(err)
 		}
