@@ -36,12 +36,20 @@ type Trasher interface {
 	Trash(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) ([]bridge.TriageResult, error)
 }
 
+// Restorer natively moves exact UIDs out of the one selectable mailbox a
+// fresh listing marks \Trash, only to INBOX or an ordinary Folders/ folder the
+// caller names. It never infers the original folder.
+type Restorer interface {
+	RestoreFromTrash(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string) ([]bridge.TriageResult, error)
+}
+
 // Triage is the opt-in Seen, Flagged and native-move surface for stdio.
 type Triage interface {
 	SeenWriter
 	Starrer
 	Archiver
 	Trasher
+	Restorer
 	Move(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string) ([]bridge.TriageResult, error)
 }
 
@@ -83,13 +91,14 @@ type triageTool struct {
 }
 
 const (
-	markReadTool    = "mark_read"
-	markUnreadTool  = "mark_unread"
-	starMailTool    = "star_mail"
-	unstarMailTool  = "unstar_mail"
-	moveMailTool    = "move_mail"
-	archiveMailTool = "archive_mail"
-	trashMailTool   = "trash_mail"
+	markReadTool         = "mark_read"
+	markUnreadTool       = "mark_unread"
+	starMailTool         = "star_mail"
+	unstarMailTool       = "unstar_mail"
+	moveMailTool         = "move_mail"
+	archiveMailTool      = "archive_mail"
+	trashMailTool        = "trash_mail"
+	restoreFromTrashTool = "restore_from_trash"
 )
 
 func seenToolDefinitions() []triageTool {
@@ -151,6 +160,7 @@ func moveToolDefinitions() []triageTool {
 		},
 		archiveToolDefinition(),
 		trashToolDefinition(),
+		restoreToolDefinition(),
 	}
 }
 
@@ -177,6 +187,21 @@ func trashToolDefinition() triageTool {
 			description: "Natively move the given UIDs of one mailbox generation to the one selectable mailbox the server marks with the \\Trash attribute. Never deletes permanently. Call only for an exact payload the user approved.",
 			schema:      triageSchema(false),
 			run:         runTrashMail,
+		},
+		destructive: true,
+	}
+}
+
+// restoreToolDefinition is restore_from_trash on both transports. Its source
+// must be the \Trash mailbox and its destination an ordinary folder the
+// caller names; it never guesses where a message was before.
+func restoreToolDefinition() triageTool {
+	return triageTool{
+		toolDefinition: toolDefinition{
+			name:        restoreFromTrashTool,
+			description: "Natively move the given UIDs of one generation of the one selectable mailbox the server marks with the \\Trash attribute to one exact existing destination: INBOX or a Folders/ folder without a system role. Never infers the original folder and never restores labels. Call only for an exact payload the user approved.",
+			schema:      triageSchema(true),
+			run:         runRestoreFromTrash,
 		},
 		destructive: true,
 	}
@@ -253,6 +278,14 @@ func runMoveToFolder(ctx context.Context, deps Options, arguments json.RawMessag
 	var move exactMove
 	if deps.folders != nil {
 		move = deps.folders.MoveToFolder
+	}
+	return runExactMove(ctx, arguments, move)
+}
+
+func runRestoreFromTrash(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
+	var move exactMove
+	if deps.restorer != nil {
+		move = deps.restorer.RestoreFromTrash
 	}
 	return runExactMove(ctx, arguments, move)
 }

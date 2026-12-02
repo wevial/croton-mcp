@@ -31,14 +31,15 @@ type Mail interface {
 type Options struct {
 	Mail Mail
 	// Triage registers the mark_read, mark_unread, star_mail, unstar_mail,
-	// move_mail, archive_mail and trash_mail tools when non-nil and Writes is
-	// set.
+	// move_mail, archive_mail, trash_mail and restore_from_trash tools when
+	// non-nil and Writes is set.
 	Triage   Triage
 	seen     SeenWriter
 	starrer  Starrer
 	folders  FolderMover
 	archiver Archiver
 	trasher  Trasher
+	restorer Restorer
 	// Forward enables inline preview only in the local stdio session.
 	Forward *ForwardPreviews
 	// smtp registers the remote send_forward, send_mail and reply_mail. Only
@@ -61,17 +62,18 @@ type Options struct {
 // Discovery and dispatch both follow it: a writer it does not grant is never
 // registered, so the SDK refuses a call by name before any handler runs.
 var localWriteScopes = map[string]string{
-	markReadTool:    bridge.WriteScopeSeen,
-	markUnreadTool:  bridge.WriteScopeSeen,
-	starMailTool:    bridge.WriteScopeStar,
-	unstarMailTool:  bridge.WriteScopeStar,
-	moveMailTool:    bridge.WriteScopeMove,
-	archiveMailTool: bridge.WriteScopeArchive,
-	trashMailTool:   bridge.WriteScopeTrash,
-	sendForwardTool: bridge.WriteScopeForward,
-	sendMailTool:    bridge.WriteScopeSend,
-	replyMailTool:   bridge.WriteScopeReply,
-	createDraftTool: bridge.WriteScopeDraft,
+	markReadTool:         bridge.WriteScopeSeen,
+	markUnreadTool:       bridge.WriteScopeSeen,
+	starMailTool:         bridge.WriteScopeStar,
+	unstarMailTool:       bridge.WriteScopeStar,
+	moveMailTool:         bridge.WriteScopeMove,
+	archiveMailTool:      bridge.WriteScopeArchive,
+	trashMailTool:        bridge.WriteScopeTrash,
+	restoreFromTrashTool: bridge.WriteScopeRestore,
+	sendForwardTool:      bridge.WriteScopeForward,
+	sendMailTool:         bridge.WriteScopeSend,
+	replyMailTool:        bridge.WriteScopeReply,
+	createDraftTool:      bridge.WriteScopeDraft,
 }
 
 // localWrite reports whether the launched configuration grants a stdio writer.
@@ -91,7 +93,7 @@ func New(options Options) *Server {
 		options.Triage = nil
 	}
 	if options.Triage != nil {
-		options.seen, options.starrer = options.Triage, options.Triage
+		options.seen, options.starrer, options.restorer = options.Triage, options.Triage, options.Triage
 	}
 	description := "Read-only MCP access to Proton Mail through Proton Mail Bridge"
 	if options.seen != nil {

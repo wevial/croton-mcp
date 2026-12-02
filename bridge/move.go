@@ -31,6 +31,21 @@ func (adapter *Adapter) MoveToFolder(ctx context.Context, mailbox string, uidVal
 	return adapter.moveToName(ctx, mailbox, uidValidity, uids, destination, resolveOrdinaryDestination)
 }
 
+// RestoreFromTrash is MoveToFolder from a source that each fresh listing on
+// the writing session shows is the one selectable mailbox marked \Trash. A
+// name alone never identifies Trash, and the original folder is never
+// inferred: the caller names the ordinary destination.
+func (adapter *Adapter) RestoreFromTrash(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string) ([]TriageResult, error) {
+	return adapter.moveToName(ctx, mailbox, uidValidity, uids, destination, func(listing []listedMailbox, destination string) (string, bool) {
+		trash, ok := resolveAttributeDestination(listing, `\Trash`)
+		if !ok || !mailboxIdentityMatches(mailbox, trash) {
+			return "", false
+		}
+
+		return resolveOrdinaryDestination(listing, destination)
+	})
+}
+
 func (adapter *Adapter) moveToName(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string, resolve func([]listedMailbox, string) (string, bool)) ([]TriageResult, error) {
 	if err := validateTriageRequest(mailbox, uidValidity, uids); err != nil {
 		return nil, err
