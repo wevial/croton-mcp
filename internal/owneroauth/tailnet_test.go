@@ -592,8 +592,10 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		f.offset.Add(int64(2*time.Minute + 45*time.Second))
 		f.approve(t, p, "approve", http.StatusOK)
 		f.offset.Add(int64(30 * time.Second))
-		if w := publicRequest(f.a, "POST", "/owner/finish", p.finishForm(), p.cookies, nil); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "start sign-in again from your MCP client") {
-			t.Fatal("expired handoff page offers no browser retry")
+		if w := publicRequest(f.a, "POST", "/owner/finish", p.finishForm(), p.cookies, nil); w.Code != http.StatusForbidden ||
+			!strings.Contains(w.Body.String(), "no terminal window open, you can instead start sign-in again from your MCP client") ||
+			!strings.Contains(w.Body.String(), "While a terminal window is open, start sign-in again in the browser you paired with it") {
+			t.Fatal("expired handoff page does not qualify the browser retry")
 		}
 		if pairedCount(t, f.a) != 1 {
 			t.Fatal("completed a registration after its lifetime")
