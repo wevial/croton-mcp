@@ -144,9 +144,9 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 	if !sessionOpen(closed) {
 		return "", errorCode(CodeAuthentication)
 	}
-	// The envelope gets its own reply budget, so ten recipients fit beside a
-	// long EHLO.
-	smtp.budget = startTLSResponseBudget{}
+	// Each recipient after the first adds one reply line to the budget, so a
+	// To-only envelope keeps the bound it always had.
+	smtp.budget.count -= len(recipients) - 1
 	if smtp.command("MAIL FROM:<"+login+">", 250) == nil {
 		return forwardNotSubmitted, nil
 	}
@@ -190,8 +190,7 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 	return "accepted", nil
 }
 
-// Replies share one line, count and byte budget from greeting to
-// authentication, and another from the envelope to acceptance.
+// Replies share one line, count and byte budget from greeting to acceptance.
 type smtpSession struct {
 	conn   net.Conn
 	reader *bufio.Reader

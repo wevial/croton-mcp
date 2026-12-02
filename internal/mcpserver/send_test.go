@@ -428,12 +428,11 @@ func TestMailRecipientRoles(t *testing.T) {
 			if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != envelope {
 				t.Fatalf("%s SMTP envelope differs from the explicit To, Cc and Bcc", tool)
 			}
-			header, _, _ := strings.Cut(got.message, "\r\n\r\n")
-			if strings.Contains(got.message, "blind.test") || strings.Contains(strings.ToLower(header), "bcc") {
-				t.Fatalf("%s MIME reveals a Bcc recipient", tool)
-			}
 			msg, err := mail.ReadMessage(strings.NewReader(got.message))
 			requireForwardSetup(t, err)
+			if _, ok := msg.Header["Bcc"]; ok || strings.Contains(got.message, "blind.test") {
+				t.Fatalf("%s MIME reveals a Bcc recipient", tool)
+			}
 			visible, err := msg.Header.AddressList("Cc")
 			requireForwardSetup(t, err)
 			var gotCC []string
@@ -466,6 +465,17 @@ func TestMailRecipientRoles(t *testing.T) {
 				}
 			}
 		}
+
+		// A To-only call keeps the SMTP reply budget it had, so a Bridge
+		// that spent it by authentication still gets no MAIL accepted.
+		full := newSMTPPeer(t, "", fullBudget)
+		session = seenClient(t, forwardEndpoint(t, f, full.config, nil, authorizeRolesToken), "roles.test", "2026-07-28")
+		for _, tool := range tools {
+			requireRemoteOutcome(t, callTool(t, session, tool, rolesArgs(f, tool, []string{}, []string{})), "not_submitted")
+		}
+		if full.auth.Load() != 2 || full.mail.Load() != 2 || full.rcpt.Load() != 0 {
+			t.Fatal("a To-only call exceeded the SMTP reply budget")
+		}
 	})
 
 	t.Run("Refused", func(t *testing.T) {
@@ -477,6 +487,7 @@ func TestMailRecipientRoles(t *testing.T) {
 			cc, bcc any
 			want    string
 		}{
+			{[]any{nil}, nil, errInvalidArgument},
 			{[]string{"Reviewer <second@copy.test>"}, nil, errInvalidArgument},
 			{nil, []string{"one@blind.test\r\nCc: trap@sender.test"}, errInvalidArgument},
 			// Duplicates under the canonical rules, across roles.
@@ -512,4 +523,29 @@ func TestMailRecipientRoles(t *testing.T) {
 		}
 	})
 
+	t.Run("Unknown", func(t *testing.T) {
+		f := plainForwardFixture(t)
+		lost := newSMTPPeer(t, "", "lost final reply")
+		var audit bytes.Buffer
+		session := seenClient(t, forwardEndpoint(t, f, lost.config, NewAuditor(&audit), authorizeRolesToken), "roles.test", "2026-07-28")
+		for i, tool := range tools {
+			requireRemoteOutcome(t, callTool(t, session, tool, rolesArgs(f, tool, cc, bcc)), "unknown")
+			if got := <-lost.deliveries; got.to != envelope {
+				t.Fatalf("%s submitted a different envelope", tool)
+			}
+			if n := int32(i + 1); lost.connections.Load() != n || lost.data.Load() != n {
+				t.Fatalf("%s resent after an unknown outcome", tool)
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+		if lost.connections.Load() != 2 || len(lost.deliveries) != 0 {
+			t.Fatal("an unknown outcome was resent")
+		}
+		// Diagnostics carry no recipient.
+		const event = `{"event":"tool_call","tool":"send_mail","outcome":"unknown"}` + "\n" +
+			`{"event":"tool_call","tool":"reply_mail","outcome":"unknown"}` + "\n"
+		if audit.String() != event {
+			t.Fatalf("unexpected audit fields: %s", audit.String())
+		}
+	})
 }

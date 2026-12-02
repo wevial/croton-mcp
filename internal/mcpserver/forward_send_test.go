@@ -52,6 +52,8 @@ const (
 	holdGreeting   = "hold greeting"
 	holdRcpt       = "hold rcpt"
 	refuseRcpt2    = "second rcpt refused"
+	// fullBudget spends the whole SMTP reply line budget by authentication.
+	fullBudget = "full budget"
 )
 
 func requireForwardSetup(t *testing.T, err error) {
@@ -156,6 +158,10 @@ func (p *smtpPeer) serve(conn net.Conn, policy *tls.Config, mode, fault string) 
 			reply := "250-bridge.test\r\n250 AUTH PLAIN\r\n"
 			if !secure && fault != "no upgrade" {
 				reply = "250-bridge.test\r\n250-AUTH PLAIN\r\n250 STARTTLS\r\n"
+			}
+			// Greeting, three EHLO lines, STARTTLS, these 26 and AUTH make 32.
+			if secure && fault == fullBudget {
+				reply = "250-bridge.test\r\n" + strings.Repeat("250-X-FILLER\r\n", 24) + "250 AUTH PLAIN\r\n"
 			}
 			io.WriteString(conn, reply)
 		case !secure && line == "STARTTLS\r\n":
