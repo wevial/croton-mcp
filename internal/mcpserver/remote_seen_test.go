@@ -72,7 +72,7 @@ func requireWrites(t *testing.T, server *testkit.Server, write string, want ...s
 	t.Helper()
 
 	reads := []string{"CAPABILITY", "LOGIN", "SELECT", "UID SEARCH", "NOOP"}
-	label := "Seen STORE"
+	label := "STORE"
 	if write == "UID MOVE" {
 		reads = append(reads, "LIST")
 		label = "MOVE"
@@ -133,7 +133,8 @@ func requireCatalog(t *testing.T, session *mcp.ClientSession, want ...string) {
 var (
 	readTools      = []string{"get_message", "get_thread", "list_attachments", "list_folders", "search_mail", "select_digest_candidates"}
 	seenTools      = []string{"mark_read", "mark_unread"}
-	triageTools    = []string{"archive_mail", "mark_read", "mark_unread", "move_mail", "trash_mail"}
+	starTools      = []string{"star_mail", "unstar_mail"}
+	triageTools    = slices.Concat([]string{"archive_mail", "mark_read", "mark_unread", "move_mail", "trash_mail"}, starTools)
 	mailWriteTools = append(slices.Clone(triageTools), sendForwardTool, sendMailTool, replyMailTool, createDraftTool)
 	stdioReads     = append(slices.Clone(readTools), "prepare_forward")
 )
@@ -374,7 +375,7 @@ func TestLocalWriteScopes(t *testing.T) {
 		want   []string
 	}{
 		{"empty", true, bridge.WriteScopes{}, nil},
-		{"off with every scope", false, bridge.WriteScopes{"mail.seen", "mail.move", "mail.archive", "mail.trash", "mail.forward", "mail.send", "mail.reply", "mail.draft"}, nil},
+		{"off with every scope", false, bridge.WriteScopes{"mail.seen", "mail.move", "mail.archive", "mail.trash", "mail.forward", "mail.send", "mail.reply", "mail.draft", "mail.star"}, nil},
 		{"mail.seen", true, bridge.WriteScopes{"mail.seen"}, seenTools},
 		{"mail.move", true, bridge.WriteScopes{"mail.move"}, []string{"move_mail"}},
 		{"mail.archive", true, bridge.WriteScopes{"mail.archive"}, []string{"archive_mail"}},
