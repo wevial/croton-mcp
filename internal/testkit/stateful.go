@@ -721,8 +721,8 @@ func uidInRanges(uid uint32, ranges []uidRange) bool {
 	return false
 }
 
-// statefulSearch supports ALL, SEEN, UNSEEN, HEADER, LARGER, SMALLER and UID
-// sets combined by AND. LARGER and SMALLER compare RFC822.SIZE.
+// statefulSearch supports ALL, SEEN, UNSEEN, LARGER, SMALLER and UID sets
+// combined by AND. LARGER and SMALLER compare RFC822.SIZE.
 func statefulSearch(mailbox *statefulMailbox, tag string, arguments []imapToken) []string {
 	if len(arguments) == 0 {
 		return []string{tagged(tag, "BAD missing search criteria")}
@@ -737,16 +737,6 @@ func statefulSearch(mailbox *statefulMailbox, tag string, arguments []imapToken)
 		}
 
 		switch strings.ToUpper(argument.value) {
-		case "HEADER":
-			if index+2 >= len(arguments) || arguments[index+1].isList || arguments[index+2].isList {
-				return []string{tagged(tag, "BAD HEADER search key requires a field and a value")}
-			}
-
-			field, value := arguments[index+1].value, strings.ToLower(arguments[index+2].value)
-			index += 2
-			criteria = append(criteria, func(message *statefulMessage) bool {
-				return strings.Contains(strings.ToLower(headerValue(message.body, field)), value)
-			})
 		case "LARGER", "SMALLER":
 			if index+1 >= len(arguments) || arguments[index+1].isList || arguments[index+1].quoted {
 				return []string{tagged(tag, "BAD size search key requires a number")}
@@ -800,19 +790,6 @@ func statefulSearch(mailbox *statefulMailbox, tag string, arguments []imapToken)
 }
 
 var bodyPeekItem = regexp.MustCompile(`^BODY\.PEEK\[(|HEADER|TEXT)\](?:<([0-9]+)\.([0-9]+)>)?$`)
-
-// headerValue returns the first unfolded field value of body's header, as
-// Gluon matches SEARCH HEADER.
-func headerValue(body, field string) string {
-	header, _, _ := strings.Cut(body, "\r\n\r\n")
-	for line := range strings.SplitSeq(header, "\r\n") {
-		name, value, found := strings.Cut(line, ":")
-		if found && strings.EqualFold(strings.TrimSpace(name), field) {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
-}
 
 // statefulFetch supports UID, FLAGS, RFC822.SIZE, INTERNALDATE and
 // BODY.PEEK of the whole message, HEADER or TEXT with an optional partial.
