@@ -159,7 +159,7 @@ func (a *Authority) serve(w http.ResponseWriter, r *http.Request, route func(htt
 		path := r.URL.EscapedPath()
 		base := a.settings.BasePath
 		if path == base+"/authorize" || strings.HasPrefix(path, base+"/owner/") {
-			renderPage(w, http.StatusForbidden, refusedPage, pageData{})
+			renderPage(w, http.StatusForbidden, refusedPage, pageData{TailnetOnly: a.settings.Tailnet.Origin != ""})
 			return
 		}
 

@@ -11,7 +11,7 @@ type pageData struct {
 	Title, Nonce           string
 	PairedOwner, FormOwner string // Keep the approval form's proof out of data-owner.
 	TailnetApprove         string // private approval URL when the owner opted in
-	TailnetOnly            bool   // no terminal window holds the request
+	TailnetOnly            bool   // sign-in can complete without a terminal window
 	Reviews                []review
 }
 
@@ -161,8 +161,10 @@ var privateDeniedPage = page("Request denied", `
 {{end}}`)
 
 var refusedPage = page("Sign-in was refused", `
-<p>If an approval is pending, it blocks new pairing. Wait for its code to expire before retrying.</p>
-<p>Run <code>croton-mcp pair</code> again in your terminal and open the new link.</p>`)
+<p>If a terminal approval is pending, it blocks new pairing. Wait for its code to expire before retrying.</p>
+<p>Run <code>croton-mcp pair</code> again in your terminal and open the new link.</p>
+{{if .TailnetOnly}}<p>With tailnet approval, you can instead start sign-in again from your MCP client.</p>
+{{end}}`)
 
 func renderPage(w http.ResponseWriter, status int, tmpl *template.Template, data pageData) {
 	data.Title = tmpl.Name()

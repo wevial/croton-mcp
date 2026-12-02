@@ -429,7 +429,8 @@ func (a *Authority) finish(owner, browser string) (string, error) {
 		pending := tx.Bucket([]byte("deliveries"))
 		key := digest(a.issuer)
 		if u != nil {
-			if !matches(u.request.browser, browser) {
+			// Another write may have held the store past the deadline.
+			if !a.settings.Now().Before(u.expires) || !matches(u.request.browser, browser) {
 				return errDenied
 			}
 			if err := prune(tx, a.settings.Now()); err != nil {

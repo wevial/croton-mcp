@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -571,9 +572,32 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		f.offset.Add(int64(2*time.Minute + 45*time.Second))
 		f.approve(t, p, "approve", http.StatusOK)
 		f.offset.Add(int64(30 * time.Second))
-		f.finish(t, p, p.finishForm(), p.cookies, http.StatusForbidden)
+		if w := publicRequest(f.a, "POST", "/owner/finish", p.finishForm(), p.cookies, nil); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "start sign-in again from your MCP client") {
+			t.Fatal("expired handoff page offers no browser retry")
+		}
 		if pairedCount(t, f.a) != 1 {
 			t.Fatal("completed a registration after its lifetime")
+		}
+
+		// A handoff that waits on another write past the deadline records nothing.
+		p = f.unattendedSignIn(t)
+		f.approve(t, p, "approve", http.StatusOK)
+		held, release := make(chan struct{}), make(chan struct{})
+		go f.a.db.Update(func(*bolt.Tx) error { close(held); <-release; return nil })
+		<-held
+		done := make(chan int)
+		go func() {
+			done <- publicRequest(f.a, "POST", "/owner/finish", p.finishForm(), p.cookies, nil).Code
+		}()
+		for f.a.mu.TryLock() {
+			f.a.mu.Unlock()
+			runtime.Gosched()
+		}
+		time.Sleep(50 * time.Millisecond) // let the handoff reach the store
+		f.offset.Add(int64(3 * time.Minute))
+		close(release)
+		if <-done != http.StatusForbidden || pairedCount(t, f.a) != 1 {
+			t.Fatal("handoff completed after its deadline")
 		}
 
 		// A handoff sweeps codes that expired without an exchange.
