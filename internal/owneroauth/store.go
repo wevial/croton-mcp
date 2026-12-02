@@ -30,7 +30,7 @@ var (
 
 type Settings struct {
 	RemoteWrites       bool   // owner config permits terminal grants of mail.seen and mail.move
-	RemoteArchive      bool   // owner config explicitly enabled writes, also permitting mail.archive
+	ExplicitWrites     bool   // owner config explicitly enabled writes, also permitting mail.archive and mail.trash
 	RemoteForward      bool   // with RemoteWrites, owner config names Bridge SMTP for mail.forward
 	BasePath           string // validated serve prefix, empty at the host root
 	BehindHTTPSProxy   bool   // owner configured an HTTPS origin for the loopback listener
@@ -151,18 +151,19 @@ const (
 	ScopeSeen    = "mail.seen"
 	ScopeMove    = "mail.move"
 	ScopeArchive = "mail.archive"
+	ScopeTrash   = "mail.trash"
 	ScopeForward = "mail.forward"
 )
 
 // writeScopes each admit exactly the HTTP writers mapped to them.
-var writeScopes = []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeForward}
+var writeScopes = []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward}
 
 // SetWrites applies the owner's writes.enabled. Omitted or true permits the
-// Seen and Move scopes. Remote archive is default-off: only an explicit true
-// also permits mail.archive.
+// Seen and Move scopes. Remote Archive and Trash are default-off: only an
+// explicit true also permits mail.archive and mail.trash.
 func (s *Settings) SetWrites(writes bridge.WritesConfig) {
 	s.RemoteWrites = writes.On()
-	s.RemoteArchive = writes.Enabled != nil && *writes.Enabled
+	s.ExplicitWrites = writes.Enabled != nil && *writes.Enabled
 }
 
 func (s Settings) supportedScopes() oauth2.Arguments {
@@ -170,8 +171,8 @@ func (s Settings) supportedScopes() oauth2.Arguments {
 		return oauth2.Arguments{ScopeRead}
 	}
 	scopes := oauth2.Arguments{ScopeRead, ScopeSeen, ScopeMove}
-	if s.RemoteArchive {
-		scopes = append(scopes, ScopeArchive)
+	if s.ExplicitWrites {
+		scopes = append(scopes, ScopeArchive, ScopeTrash)
 	}
 	if s.RemoteForward {
 		scopes = append(scopes, ScopeForward)

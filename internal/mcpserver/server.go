@@ -36,6 +36,7 @@ type Options struct {
 	seen     SeenWriter
 	folders  FolderMover
 	archiver Archiver
+	trasher  Trasher
 	// Forward enables inline preview only in the local stdio session.
 	Forward *ForwardPreviews
 	// smtp registers the remote send_forward. Only NewHTTP sets it, and Mail
