@@ -31,7 +31,7 @@ var (
 type Settings struct {
 	RemoteWrites       bool   // owner config permits terminal grants of mail.seen, mail.move, mail.draft, mail.star and mail.restore
 	ExplicitWrites     bool   // owner config explicitly enabled writes, also permitting mail.archive and mail.trash
-	RemoteForward      bool   // with RemoteWrites, owner config names Bridge SMTP for mail.forward, mail.send, mail.reply and mail.reply_all
+	RemoteForward      bool   // with RemoteWrites, owner config names Bridge SMTP for mail.forward, mail.send, mail.reply, mail.reply_all and mail.draft_send
 	BasePath           string // validated serve prefix, empty at the host root
 	BehindHTTPSProxy   bool   // owner configured an HTTPS origin for the loopback listener
 	PairingWindow      time.Duration
@@ -149,22 +149,23 @@ func digest(s string) []byte {
 }
 
 const (
-	ScopeRead     = "mail.read"
-	ScopeSeen     = "mail.seen"
-	ScopeMove     = "mail.move"
-	ScopeArchive  = "mail.archive"
-	ScopeTrash    = "mail.trash"
-	ScopeForward  = "mail.forward"
-	ScopeSend     = "mail.send"
-	ScopeReply    = "mail.reply"
-	ScopeDraft    = "mail.draft"
-	ScopeStar     = "mail.star"
-	ScopeRestore  = "mail.restore"
-	ScopeReplyAll = "mail.reply_all"
+	ScopeRead      = "mail.read"
+	ScopeSeen      = "mail.seen"
+	ScopeMove      = "mail.move"
+	ScopeArchive   = "mail.archive"
+	ScopeTrash     = "mail.trash"
+	ScopeForward   = "mail.forward"
+	ScopeSend      = "mail.send"
+	ScopeReply     = "mail.reply"
+	ScopeDraft     = "mail.draft"
+	ScopeStar      = "mail.star"
+	ScopeRestore   = "mail.restore"
+	ScopeReplyAll  = "mail.reply_all"
+	ScopeDraftSend = "mail.draft_send"
 )
 
 // writeScopes each admit exactly the HTTP writers mapped to them.
-var writeScopes = []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward, ScopeSend, ScopeReply, ScopeDraft, ScopeStar, ScopeRestore, ScopeReplyAll}
+var writeScopes = []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward, ScopeSend, ScopeReply, ScopeDraft, ScopeStar, ScopeRestore, ScopeReplyAll, ScopeDraftSend}
 
 // SetWrites applies the owner's writes.enabled. Omitted or true permits the
 // Seen, Move, Draft, Star and Restore scopes. Remote Archive and Trash are
@@ -185,7 +186,7 @@ func (s Settings) Scopes() oauth2.Arguments {
 		scopes = append(scopes, ScopeArchive, ScopeTrash)
 	}
 	if s.RemoteForward {
-		scopes = append(scopes, ScopeForward, ScopeSend, ScopeReply, ScopeReplyAll)
+		scopes = append(scopes, ScopeForward, ScopeSend, ScopeReply, ScopeReplyAll, ScopeDraftSend)
 	}
 	return scopes
 }
