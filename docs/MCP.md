@@ -14,9 +14,9 @@ registration steps are in [INSTALL.md](INSTALL.md).
 - No resources, prompts, Roots, Sampling or MCP Logging.
 - Each inbound frame must be one strictly decoded JSON object of at most
   64 KiB before the SDK sees it.
-- Tool arguments are capped at 24 KiB except for `prepare_forward` and
-  `send_forward`, which may use the space available in the 64 KiB stdio
-  request frame or HTTP request body.
+- Tool arguments are capped at 24 KiB except for `prepare_forward`,
+  `send_forward` and `send_mail`, which may use the space available in the
+  64 KiB stdio request frame or HTTP request body.
   Every tool requires one strictly decoded arguments object with no unknown,
   null, duplicate or case-folded-alias fields and no trailing values.
   Schemas are closed (`additionalProperties: false`) and publish `maxLength`
@@ -84,7 +84,8 @@ Archive and Trash are off unless the config explicitly sets
 `"writes": {"enabled": true}`; only then can a client also request
 `mail.archive` for `archive_mail` and `mail.trash` for `trash_mail`. When the
 configuration also names `forward.smtpPort`, `mail.forward` grants
-`send_forward` (see [Remote `send_forward`](#remote-send_forward)). A request for
+`send_forward` (see [Remote `send_forward`](#remote-send_forward)) and
+`mail.send` grants `send_mail` (see [`send_mail`](#send_mail)). A request for
 only write scopes grants just those tools. Unknown or disabled authorization
 scopes return `invalid_scope`.
 
@@ -119,8 +120,9 @@ reaches it.
 
 The client owns tool approval, including **Always allow**. Each triage write
 call takes the exact mailbox, UIDVALIDITY and UIDs described under **Triage
-writes**. `send_forward` takes the arguments under
-[Remote `send_forward`](#remote-send_forward) instead. For a triage write, the
+writes**. `send_forward` and `send_mail` take the arguments under
+[Remote `send_forward`](#remote-send_forward) and [`send_mail`](#send_mail)
+instead. For a triage write, the
 server checks the bearer at tool dispatch and again after confirming each
 UID is present (and, for a move, archive or trash, its destination),
 immediately before issuing its STORE or MOVE. Unpairing blocks new calls and
@@ -134,12 +136,12 @@ in flight. An IMAP write already issued may have applied even if its
 reply was lost. Croton reports that UID as unknown and never replays it.
 
 The switch changes availability, not authorization: a bearer still needs the
-exact `mail.seen`, `mail.move`, `mail.archive`, `mail.trash` or `mail.forward`
-scope, and no existing grant gains it. Restarting the listener with
+exact `mail.seen`, `mail.move`, `mail.archive`, `mail.trash`, `mail.forward`
+or `mail.send` scope, and no existing grant gains it. Restarting the listener with
 `"writes": {"enabled": false}` removes every HTTP writer, and restarting it with
 `writes.enabled` omitted removes `archive_mail` and `trash_mail`, including for
 previously issued tokens, which keep their other scopes. Removing
-`forward.smtpPort` removes `send_forward` the same way. The same setting
+`forward.smtpPort` removes `send_forward` and `send_mail` the same way. The same setting
 controls stdio writes.
 
 ### Remote `send_forward`
@@ -433,6 +435,53 @@ showing the form, Croton checks the budget again. On a continuation, reuse
 the encoded `arguments` and `_meta`, echo `requestState` and include the
 requested confirmation in `inputResponses`. For configuration and submission
 outcomes, see [Send one approved forward through local Bridge](INSTALL.md#send-one-approved-forward-through-local-bridge).
+
+### `send_mail`
+
+`send_mail` sends one new plain-text message in a single call over stdio or
+HTTP. It needs writes on, `mail.send` granted by the stdio `writes.scopes`
+list or the HTTP grant, and Bridge SMTP settings: `forward.smtpPort`,
+`forward.stateDir` and the optional SMTP TLS fields, as for remote
+`send_forward`. `forward.enabled` does not affect it. With writes on and
+`mail.send` granted, stdio validates these settings at startup whenever
+`smtpPort` is named. Otherwise the catalog omits `send_mail` and a call by
+name is refused before Bridge: stdio returns an unknown tool error and HTTP
+returns `access_denied`, or an unknown tool error without SMTP settings.
+
+| Argument | Rule |
+| --- | --- |
+| `to` (required) | one bare mailbox address, as for `prepare_forward` |
+| `subject` (required) | 1 to 512 bytes of UTF-8 with no control characters |
+| `text` (required) | 1 to 16 384 bytes of UTF-8; tabs and newlines are the only control characters, and CRLF is read as a newline |
+
+A malformed or display-name address, a list, a line break in `to` or
+`subject`, or any other refused character returns `invalid_argument`. An
+oversize `subject` or `text` returns `bounds_exceeded`. Each refusal happens
+before any Bridge connection. There is no CC, BCC, HTML, attachment, reply
+or draft input. Only the caller supplies the recipient. Croton never takes
+one from mail.
+
+From and the SMTP envelope sender are the login authenticated on the
+current Bridge session. Within the call, Croton fixes the envelope and the
+MIME: From, To, Date, a fresh `Message-ID`, the subject as UTF-8 encoded
+words and the text as quoted-printable `text/plain; charset=UTF-8`. It then
+submits them once, for that one recipient, on the same Bridge session. If
+the session closes or the credential helper reports another login before
+submission, the call returns `unavailable` and nothing reaches SMTP.
+
+The tool is annotated as a destructive, non-idempotent, open-world write.
+Croton sends no form and keeps no handle, so the client's approval prompt is
+the only one, including **Always allow**. Two identical calls send two
+messages. Over HTTP, the bearer checks, the shared write slot and their
+outcomes are those of [Remote `send_forward`](#remote-send_forward).
+
+Each call spends one slot of the same rolling daily quota as `send_forward`
+on both transports, for the same Bridge login and `forward.stateDir`, under
+the rules described there. Forwards and composed messages count together. A
+full quota returns `quota_reached` before SMTP. The result's `outcome` is
+`accepted`, `not_submitted` or `unknown`. Bridge acceptance is not delivery.
+After `unknown`, the slot stays spent and Croton never resends; check Sent
+yourself.
 
 ### `list_attachments`
 

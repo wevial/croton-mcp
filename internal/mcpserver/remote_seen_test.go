@@ -134,7 +134,7 @@ var (
 	readTools      = []string{"get_message", "get_thread", "list_attachments", "list_folders", "search_mail", "select_digest_candidates"}
 	seenTools      = []string{"mark_read", "mark_unread"}
 	triageTools    = []string{"archive_mail", "mark_read", "mark_unread", "move_mail", "trash_mail"}
-	mailWriteTools = append(slices.Clone(triageTools), sendForwardTool)
+	mailWriteTools = append(slices.Clone(triageTools), sendForwardTool, sendMailTool)
 	stdioReads     = append(slices.Clone(readTools), "prepare_forward")
 )
 
@@ -155,6 +155,8 @@ func writerArgs(name string) map[string]any {
 		return triageArgs([]uint32{101}, "Folders/Existing")
 	case sendForwardTool:
 		return map[string]any{"handle": "h", "preview": map[string]any{}}
+	case sendMailTool:
+		return map[string]any{"to": forwardTo, "subject": "s", "text": "t"}
 	}
 	return triageArgs([]uint32{101}, "")
 }
@@ -176,7 +178,7 @@ func TestMailWritesSwitch(t *testing.T) {
 		if session.InitializeResult().ServerInfo.Description != "Scoped MCP access to Proton Mail through Proton Mail Bridge" {
 			t.Fatal("stdio writers described as read-only")
 		}
-		requireCatalog(t, session, slices.Concat(stdioReads, triageTools, []string{sendForwardTool})...)
+		requireCatalog(t, session, slices.Concat(stdioReads, triageTools, []string{sendForwardTool, sendMailTool})...)
 		before := server.Snapshot()
 		uids := []uint32{101}
 		requireOutcomes(t, callTool(t, session, "mark_read", triageArgs(uids, "")), uids, "applied")
@@ -368,7 +370,7 @@ func TestLocalWriteScopes(t *testing.T) {
 		want   []string
 	}{
 		{"empty", true, bridge.WriteScopes{}, nil},
-		{"off with every scope", false, bridge.WriteScopes{"mail.seen", "mail.move", "mail.archive", "mail.trash", "mail.forward"}, nil},
+		{"off with every scope", false, bridge.WriteScopes{"mail.seen", "mail.move", "mail.archive", "mail.trash", "mail.forward", "mail.send"}, nil},
 		{"mail.seen", true, bridge.WriteScopes{"mail.seen"}, seenTools},
 		{"mail.move", true, bridge.WriteScopes{"mail.move"}, []string{"move_mail"}},
 		{"mail.archive", true, bridge.WriteScopes{"mail.archive"}, []string{"archive_mail"}},

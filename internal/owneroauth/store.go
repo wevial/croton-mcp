@@ -31,7 +31,7 @@ var (
 type Settings struct {
 	RemoteWrites       bool   // owner config permits terminal grants of mail.seen and mail.move
 	ExplicitWrites     bool   // owner config explicitly enabled writes, also permitting mail.archive and mail.trash
-	RemoteForward      bool   // with RemoteWrites, owner config names Bridge SMTP for mail.forward
+	RemoteForward      bool   // with RemoteWrites, owner config names Bridge SMTP for mail.forward and mail.send
 	BasePath           string // validated serve prefix, empty at the host root
 	BehindHTTPSProxy   bool   // owner configured an HTTPS origin for the loopback listener
 	PairingWindow      time.Duration
@@ -155,10 +155,11 @@ const (
 	ScopeArchive = "mail.archive"
 	ScopeTrash   = "mail.trash"
 	ScopeForward = "mail.forward"
+	ScopeSend    = "mail.send"
 )
 
 // writeScopes each admit exactly the HTTP writers mapped to them.
-var writeScopes = []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward}
+var writeScopes = []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward, ScopeSend}
 
 // SetWrites applies the owner's writes.enabled. Omitted or true permits the
 // Seen and Move scopes. Remote Archive and Trash are default-off: only an
@@ -177,7 +178,7 @@ func (s Settings) supportedScopes() oauth2.Arguments {
 		scopes = append(scopes, ScopeArchive, ScopeTrash)
 	}
 	if s.RemoteForward {
-		scopes = append(scopes, ScopeForward)
+		scopes = append(scopes, ScopeForward, ScopeSend)
 	}
 	return scopes
 }
@@ -349,7 +350,7 @@ func (a *Authority) redeem(form url.Values) (tokenPair, error) {
 }
 
 // DispatchWrite holds off unpair and token rotation until send has issued one
-// STORE or MOVE, or sent one forward's final dot, under a write scope. The
+// STORE or MOVE, or sent one message's final dot, under a write scope. The
 // caller waits for the Bridge reply after this returns.
 func (a *Authority) DispatchWrite(scope, token string, send func()) bool {
 	a.mu.Lock()

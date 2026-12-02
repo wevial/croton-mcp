@@ -16,8 +16,22 @@ import (
 
 const forwardNotSubmitted = "not_submitted"
 
-// SubmitForward spends the reservation while holding the preview's Bridge
-// session, then submits the stored envelope and MIME in one SMTP transaction.
+// Sender returns the login authenticated on the current Bridge session and
+// that session's lifetime. SubmitForward refuses a message composed for them
+// once either has changed.
+func (adapter *Adapter) Sender(ctx context.Context) (string, <-chan struct{}, error) {
+	var login string
+	var closed <-chan struct{}
+	err := adapter.execute(ctx, func(context.Context, bridgeSession) error {
+		login, closed = adapter.login, adapter.connectionClosed
+		return nil
+	})
+	return login, closed, err
+}
+
+// SubmitForward spends the reservation while holding the source Bridge
+// session, then submits the frozen envelope and MIME in one SMTP transaction.
+// Both forwards and composed messages use it.
 func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, login, to, message string, closed <-chan struct{}, reserve func() error) (string, error) {
 	if closed == nil || reserve == nil || !ValidForwardMailbox(login) || !ValidForwardMailbox(to) ||
 		len(message) > MaxForwardMIMEBytes || !strings.HasSuffix(message, "\r\n") {

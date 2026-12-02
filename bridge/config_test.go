@@ -146,6 +146,7 @@ func TestValidateConfigChecksSMTPOnlyWhereUsed(t *testing.T) {
 			CredentialCommand: credentialHelper(t, "valid"),
 			TLS:               bridge.TLSConfig{SPKISHA256: strings.Repeat("a", 64)},
 		},
+		Writes:  bridge.WritesConfig{Scopes: &bridge.WriteScopes{bridge.WriteScopeForward}},
 		Forward: bridge.ForwardConfig{SMTPPort: 1025},
 	}
 	validated, err := bridge.ValidateConfig(config)
@@ -156,6 +157,13 @@ func TestValidateConfigChecksSMTPOnlyWhereUsed(t *testing.T) {
 		t.Fatal("SMTP use accepted settings without a state directory")
 	}
 
+	// Writes on with mail.send, the default, offers stdio send_mail.
+	config.Writes.Scopes = nil
+	if _, err := bridge.ValidateConfig(config); bridge.CodeOf(err) != bridge.CodeInvalidConfig {
+		t.Fatal("stdio send_mail accepted settings without a state directory", err)
+	}
+
+	config.Writes.Scopes = &bridge.WriteScopes{}
 	config.Forward.Enabled = true
 	if _, err := bridge.ValidateConfig(config); bridge.CodeOf(err) != bridge.CodeInvalidConfig {
 		t.Fatal("stdio submission accepted settings without a state directory", err)

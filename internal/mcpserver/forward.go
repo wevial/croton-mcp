@@ -292,12 +292,12 @@ func (store *ForwardPreviews) send(ctx context.Context, cfg bridge.ForwardConfig
 		_ = forwardpolicy.Learn(cfg, pending.Preview.From, pending.Preview.To, *confirmedVersion)
 	}
 
-	return forwardSubmitted(outcome, err, audit)
+	return submitted(sendForwardTool, outcome, err, audit)
 }
 
-// forwardSubmitted reports one submission outcome, or a refusal before SMTP,
-// and audits only static codes.
-func forwardSubmitted(outcome string, err error, audit *Auditor) *mcp.CallToolResult {
+// submitted reports one submission outcome, or a refusal before SMTP, and
+// audits only static codes.
+func submitted(tool, outcome string, err error, audit *Auditor) *mcp.CallToolResult {
 	if err != nil {
 		code := errUnavailable
 		switch {
@@ -307,11 +307,11 @@ func forwardSubmitted(outcome string, err error, audit *Auditor) *mcp.CallToolRe
 			code = errAccessDenied
 		}
 
-		audit.ToolCall(sendForwardTool, "refused", code, false)
+		audit.ToolCall(tool, "refused", code, false)
 		return errorResult(code)
 	}
 
-	audit.ToolCall(sendForwardTool, outcome, "", false)
+	audit.ToolCall(tool, outcome, "", false)
 	encoded, _ := json.Marshal(map[string]string{"outcome": outcome})
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(encoded)}}}
 }
@@ -359,7 +359,7 @@ func (options Options) sendRemoteForward(ctx context.Context, args json.RawMessa
 	outcome, err := mail.SubmitForward(ctx, cfg, preview.From, preview.To, message, connectionClosed, func() error {
 		return forwardpolicy.ReserveQuota(ctx, cfg, preview.From)
 	})
-	return forwardSubmitted(outcome, err, options.Audit)
+	return submitted(sendForwardTool, outcome, err, options.Audit)
 }
 
 // The SDK handles legacy form round trips. Each challenge belongs to one preview, session and form.
