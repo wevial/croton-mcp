@@ -473,7 +473,6 @@ func (a *Authority) finish(owner, browser string) (string, error) {
 		return "", errState
 	}
 	if u != nil {
-		// Collection completes the registration and frees its slot.
 		delete(a.unattended, u.request.Client)
 	}
 
