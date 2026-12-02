@@ -33,9 +33,9 @@ type httpDispatch struct {
 // NewHTTP mounts a scoped SDK server and the owner's OAuth endpoints on
 // the exact configured origin. Only the Seen and Flagged writers, the
 // ordinary-folder move_mail, archive_mail, trash_mail, restore_from_trash,
-// create_draft over a Bridge adapter and, with forward SMTP settings,
-// send_forward, send_mail, reply_mail and reply_all_mail can be registered
-// over HTTP.
+// mark_spam, unmark_spam, create_draft over a Bridge adapter and, with forward
+// SMTP settings, send_forward, send_mail, reply_mail and reply_all_mail can be
+// registered over HTTP.
 func NewHTTP(origin, basePath string, scopes []string, public bool, mail Mail, dispatchWrite func(scope, token string, send func()) bool, forward *bridge.ForwardConfig, audit *Auditor, timeout time.Duration, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" || authorize == nil || oauth == nil || timeout <= 0 {
@@ -53,24 +53,26 @@ func NewHTTP(origin, basePath string, scopes []string, public bool, mail Mail, d
 	var archiver Archiver
 	var trasher Trasher
 	var restorer Restorer
+	var spammer Spammer
 	var smtp *bridge.ForwardConfig
 	var drafts *bridge.Adapter
 	if dispatchWrite != nil {
-		var seenOK, starOK, moveOK, archiveOK, trashOK, restoreOK bool
+		var seenOK, starOK, moveOK, archiveOK, trashOK, restoreOK, spamOK bool
 		seen, seenOK = mail.(SeenWriter)
 		starrer, starOK = mail.(Starrer)
 		folders, moveOK = mail.(FolderMover)
 		archiver, archiveOK = mail.(Archiver)
 		trasher, trashOK = mail.(Trasher)
 		restorer, restoreOK = mail.(Restorer)
+		spammer, spamOK = mail.(Spammer)
 		adapter, adapterOK := mail.(*bridge.Adapter)
-		if !seenOK || !starOK || !moveOK || !archiveOK || !trashOK || !restoreOK || forward != nil && !adapterOK {
+		if !seenOK || !starOK || !moveOK || !archiveOK || !trashOK || !restoreOK || !spamOK || forward != nil && !adapterOK {
 			return nil, errors.New("HTTP mail writers unavailable")
 		}
 		smtp, drafts = forward, adapter
 	}
 
-	server := New(Options{Mail: mail, seen: seen, starrer: starrer, folders: folders, archiver: archiver, trasher: trasher, restorer: restorer, smtp: smtp, drafts: drafts, Audit: audit})
+	server := New(Options{Mail: mail, seen: seen, starrer: starrer, folders: folders, archiver: archiver, trasher: trasher, restorer: restorer, spammer: spammer, smtp: smtp, drafts: drafts, Audit: audit})
 	server.sdk.AddReceivingMiddleware(scopedTools(dispatchWrite, authorize, audit))
 	// The SDK deliberately detaches legacy sessions from the POST context.
 	// Restore its deadline and shutdown signal for Bridge operations on every version.
@@ -190,6 +192,8 @@ var writeScopes = map[string]string{
 	archiveMailTool:      owneroauth.ScopeArchive,
 	trashMailTool:        owneroauth.ScopeTrash,
 	restoreFromTrashTool: owneroauth.ScopeRestore,
+	markSpamTool:         owneroauth.ScopeSpam,
+	unmarkSpamTool:       owneroauth.ScopeSpam,
 	sendForwardTool:      owneroauth.ScopeForward,
 	sendMailTool:         owneroauth.ScopeSend,
 	replyMailTool:        owneroauth.ScopeReply,

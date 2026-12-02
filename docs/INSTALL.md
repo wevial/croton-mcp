@@ -321,7 +321,8 @@ reconnecting to Bridge, or restarting the stdio session invalidates it.
 One owner setting, `writes.enabled` in the private configuration, controls
 mail writes over both stdio and HTTP. Omitted or true, stdio also lists
 `mark_read`, `mark_unread`, `star_mail`, `unstar_mail`, `move_mail`,
-`archive_mail`, `trash_mail` and `restore_from_trash` (see
+`archive_mail`, `trash_mail`, `restore_from_trash`, `mark_spam` and
+`unmark_spam` (see
 [MCP.md](MCP.md#triage-writes)), plus `send_forward` when forwarding is
 configured, `send_mail`, `reply_mail` and `reply_all_mail` when
 `forward.smtpPort` and `forward.stateDir` are valid (see [MCP.md](MCP.md#send_mail)), and
@@ -330,6 +331,7 @@ configured, `send_mail`, `reply_mail` and `reply_all_mail` when
 `mark_read` and `mark_unread`, one paired with `mail.star` lists
 `star_mail` and `unstar_mail`, one paired with `mail.move` lists
 `move_mail`, one paired with `mail.restore` lists `restore_from_trash`, one
+paired with `mail.spam` lists `mark_spam` and `unmark_spam`, one
 paired with `mail.draft` lists `create_draft`, and one
 paired with `mail.forward`,
 `mail.send`, `mail.reply` or `mail.reply_all` lists `send_forward`,
@@ -371,6 +373,7 @@ To narrow stdio writes, add a `scopes` list to the same section:
 | `mail.archive` | `archive_mail` |
 | `mail.trash` | `trash_mail` |
 | `mail.restore` | `restore_from_trash` |
+| `mail.spam` | `mark_spam`, `unmark_spam` |
 | `mail.forward` | `send_forward` |
 | `mail.send` | `send_mail` |
 | `mail.reply` | `reply_mail` |
