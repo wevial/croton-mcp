@@ -71,25 +71,35 @@ func sendMail(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConfi
 // text come only from the arguments, never from mail.
 func composeMail(args json.RawMessage) (forwardPreview, string) {
 	var in sendMailInput
-	if !strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) || !bridge.ValidForwardMailbox(in.To) ||
-		in.Subject == "" || in.Text == "" {
+	if !strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) || !bridge.ValidForwardMailbox(in.To) {
 		return forwardPreview{}, errInvalidArgument
 	}
-	if len(in.Subject) > maxSendSubjectBytes || len(in.Text) > maxSendTextBytes {
+	message, code := authoredMessage(args, in.Subject, in.Text)
+	message.To = in.To
+	return message, code
+}
+
+// authoredMessage checks one nonempty caller-authored subject and text from
+// args and returns them without an address.
+func authoredMessage(args json.RawMessage, subject, text string) (forwardPreview, string) {
+	if subject == "" || text == "" {
+		return forwardPreview{}, errInvalidArgument
+	}
+	if len(subject) > maxSendSubjectBytes || len(text) > maxSendTextBytes {
 		return forwardPreview{}, errBoundsExceeded
 	}
 	// Encoded words carry every other character intact. Only a line break
 	// could start a header.
-	if strings.ContainsAny(in.Subject, "\r\n") ||
-		strings.ContainsRune(in.Subject, utf8.RuneError) && !jsontext.Value(args).IsValid() {
+	if strings.ContainsAny(subject, "\r\n") ||
+		strings.ContainsRune(subject, utf8.RuneError) && !jsontext.Value(args).IsValid() {
 		return forwardPreview{}, errInvalidArgument
 	}
-	text, code := authoredText(args, in.Text)
+	body, code := authoredText(args, text)
 	if code != "" {
 		return forwardPreview{}, code
 	}
 
-	return forwardPreview{To: in.To, Subject: in.Subject, Body: text}, ""
+	return forwardPreview{Subject: subject, Body: body}, ""
 }
 
 // authoredText checks one nonempty caller-authored body from args and returns

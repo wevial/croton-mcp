@@ -67,6 +67,12 @@ type forwardFixture struct {
 	client                  *mcp.ClientSession
 	id                      string
 	config                  bridge.Config
+
+	// listing answers LIST "" "*". Each APPEND literal is kept in appended
+	// and answered by appendReply: a tagged OK when empty, "NO", or "drop"
+	// to close the connection without a reply.
+	listing, appendReply string
+	appended             []string
 }
 
 func newForwardFixture(t *testing.T, bounds bridge.BoundsPatch) *forwardFixture {
@@ -183,6 +189,12 @@ func (f *forwardFixture) serve(conn net.Conn) {
 			return
 		}
 		tag, command, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if strings.HasPrefix(command, "APPEND ") && authenticated {
+			if !f.append(conn, reader, tag, command) {
+				return
+			}
+			continue
+		}
 		var response string
 		switch {
 		case command == "CAPABILITY":
@@ -207,6 +219,47 @@ func (f *forwardFixture) serve(conn net.Conn) {
 	}
 }
 
+var appendLiteral = regexp.MustCompile(`\{([0-9]+)(\+?)\}$`)
+
+// append reads one APPEND literal and its line end, records them and
+// answers. It reports whether the connection stays open.
+func (f *forwardFixture) append(conn net.Conn, reader *bufio.Reader, tag, command string) bool {
+	match := appendLiteral.FindStringSubmatch(command)
+	if match == nil {
+		return false
+	}
+	if match[2] == "" {
+		fmt.Fprint(conn, "+ ready\r\n")
+	}
+	size, _ := strconv.Atoi(match[1])
+	literal := make([]byte, size)
+	if _, err := io.ReadFull(reader, literal); err != nil {
+		return false
+	}
+	// Like a lenient server, accept a bare LF after the literal, so a short
+	// literal completed by a line end would be stored.
+	end, err := reader.ReadString('\n')
+	if err != nil || strings.TrimSuffix(end, "\r\n") != "" && end != "\n" {
+		return false
+	}
+
+	f.mu.Lock()
+	f.commands = append(f.commands, command)
+	f.appended = append(f.appended, string(literal))
+	reply, generation := f.appendReply, f.generation
+	f.mu.Unlock()
+	switch reply {
+	case "drop":
+		return false
+	case "NO":
+		_, err = fmt.Fprintf(conn, "%s NO [TRYCREATE] refused\r\n", tag)
+	default:
+		// Bridge's UIDPLUS data must not become a reported ID.
+		_, err = fmt.Fprintf(conn, "%s OK [APPENDUID %d 9] done\r\n", tag, generation)
+	}
+	return err == nil
+}
+
 func (f *forwardFixture) reply(command string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -214,6 +267,8 @@ func (f *forwardFixture) reply(command string) string {
 	switch {
 	case command == "NOOP":
 		return ""
+	case command == `LIST "" "*"`:
+		return f.listing
 	case strings.HasPrefix(command, "EXAMINE "):
 		return fmt.Sprintf("* 1 EXISTS\r\n* OK [UIDVALIDITY %d] generation\r\n* OK [UIDNEXT 2] next\r\n", f.generation)
 	case strings.HasPrefix(command, "UID SEARCH "):

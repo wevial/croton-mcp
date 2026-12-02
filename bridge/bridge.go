@@ -9,9 +9,9 @@ import (
 
 type sessionFactory func(context.Context) (bridgeSession, error)
 
-// Adapter serializes a single authenticated IMAP session. Its only writes are
-// the opt-in, Seen-only SetSeen and native Move; every other operation is
-// read-only.
+// Adapter serializes a single authenticated IMAP session. Its only IMAP
+// writes are the opt-in, Seen-only SetSeen, native Move and the \Drafts
+// AppendDraft; every other IMAP operation is read-only.
 type Adapter struct {
 	config  ValidatedConfig
 	factory sessionFactory

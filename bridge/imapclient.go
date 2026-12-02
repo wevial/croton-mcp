@@ -37,10 +37,11 @@ const (
 var errIMAPInputLimit = errors.New("IMAP response exceeds input budget")
 
 // bridgeSession intentionally exposes only Croton-owned operations. The
-// concrete go-imap client never escapes this file. SelectSource, StoreSeen
-// and MoveUID are the only mutating surfaces: a read-write selection of the
-// source mailbox, a single-UID Seen-only incremental STORE and a single-UID
-// native MOVE, reached only from the opt-in triage path.
+// concrete go-imap client never escapes this file. SelectSource, StoreSeen,
+// MoveUID and AppendDraft are the only mutating surfaces: a read-write
+// selection of the source mailbox, a single-UID Seen-only incremental STORE
+// and a single-UID native MOVE, reached only from the opt-in triage path, and
+// one \Draft APPEND, reached only from AppendDraft.
 type bridgeSession interface {
 	Authenticate(context.Context, Credentials) error
 	List(context.Context, int) ([]Folder, error)
@@ -57,6 +58,7 @@ type bridgeSession interface {
 	StoreSeen(context.Context, uint32, bool) error
 	SupportsMove() bool
 	MoveUID(context.Context, uint32, string) error
+	AppendDraft(context.Context, string, string) (bool, error)
 	Logout(context.Context) error
 	Abort() error
 }
@@ -344,6 +346,60 @@ func (session *imapSession) dispatchMove(ctx context.Context, uid uint32, destin
 	}
 
 	return err
+}
+
+// AppendDraft sends exactly one APPEND of message to mailbox with the single
+// flag \Draft and no date. The literal stays one byte short until the final
+// write, which a remote call submits through its guard, so nothing earlier
+// can store a message. Any failure closes the connection first, so a short
+// literal can never be completed by a later line end. It reports whether the
+// final write began.
+func (session *imapSession) AppendDraft(ctx context.Context, mailbox, message string) (bool, error) {
+	if mailbox == "" || message == "" {
+		return false, errorCode(CodeIMAPProtocol)
+	}
+
+	final := false
+	err := session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
+		cmd := session.client.Append(mailbox, int64(len(message)), &imap.AppendOptions{Flags: []imap.Flag{imap.FlagDraft}})
+		// Close releases the encoder with a line end, so the connection must
+		// already be closed whenever the literal may be short.
+		abort := func() {
+			_ = session.conn.Close()
+			_ = cmd.Close()
+		}
+		last := len(message) - 1
+		if _, err := io.WriteString(cmd, message[:last]); err != nil {
+			abort()
+			// A tagged NO or BAD before the continuation is a definite refusal.
+			if _, tagged := cmd.Wait(); tagged != nil {
+				var imapError *imap.Error
+				if errors.As(tagged, &imapError) {
+					return tagged
+				}
+			}
+			return err
+		}
+
+		var finalErr error
+		if !dispatchWrite(ctx, func() {
+			final = true
+			if _, finalErr = io.WriteString(cmd, message[last:]); finalErr == nil {
+				finalErr = cmd.Close()
+			}
+		}) {
+			abort()
+			return errorCode(CodeAccessDenied)
+		}
+		if finalErr != nil {
+			abort()
+		}
+
+		_, err := cmd.Wait()
+		return err
+	})
+
+	return final, err
 }
 
 // UIDSearchWindow decodes at most limit unique UIDs, which must not exceed the
