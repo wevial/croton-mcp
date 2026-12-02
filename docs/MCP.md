@@ -738,12 +738,17 @@ appear. `outcome` is `ok` or `error`, except for sends and drafts. A triage
 call that returns per-UID rows logs `ok`; its UIDs and row outcomes are not
 logged.
 
-A send or `create_draft` call rejected before Bridge, for an argument, bound
-or admission failure, logs `error` with its code. Stdio `send_forward` is the
-exception: its approval step checks the submitted arguments against the
-prepared preview, and any failure there, including `invalid_argument`,
+A send or `create_draft` call rejected before Bridge, for an argument or bound
+failure, logs `error` with its code. Stdio `send_forward` is the exception:
+its approval step checks the submitted arguments against the prepared
+preview, and any failure there, including `invalid_argument`,
 `bounds_exceeded`, `unsupported` and `unavailable`, logs `refused` without a
 code. The tool response still carries the code.
+
+An HTTP write call refused at admission logs `error` with its code,
+`access_denied` or `busy`. A stdio call to a tool that write policy leaves
+unregistered gets an unknown tool error from the SDK before Croton's handler
+runs, so it writes no audit line.
 
 For a send, once the MIME is fixed, a failure that Croton detects before the
 final dot logs `refused` with its code, such as a changed login, a closed
