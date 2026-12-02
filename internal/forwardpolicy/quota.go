@@ -86,7 +86,8 @@ func Reserve(cfg bridge.ForwardConfig, login, recipient string, confirmed bool) 
 // ReserveQuota spends one slot of the same rolling quota for a call the
 // client approved. It never reads, seeds or learns remembered recipients, and
 // a login without a stored policy uses the configured or default limit. Both
-// lock waits end when ctx ends, and an ended call commits no slot.
+// lock waits end when ctx ends, and a call that ends while waiting commits no
+// slot. A reserved slot stays spent if ctx ends later.
 func ReserveQuota(ctx context.Context, cfg bridge.ForwardConfig, login string) error {
 	return withPolicy(ctx, cfg, login, true, func(policy *Policy, policies *bolt.Bucket) error {
 		if ctx.Err() != nil {
