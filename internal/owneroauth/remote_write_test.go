@@ -79,7 +79,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 		requireInvalidScope(get("/authorize?" + query.Encode()))
 	}
 	query.Set("scope", "mail.read mail.seen mail.move mail.archive mail.trash")
-	req, err := a.authorize(query)
+	req, err := a.authorize(query, "")
 	if err != nil {
 		t.Fatal(err)
 	}

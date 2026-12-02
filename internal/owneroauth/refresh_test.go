@@ -119,7 +119,7 @@ func TestOwnerOAuthRefreshRegistration(t *testing.T) {
 				}
 				query := authorizationQuery(registered.Client, nativeRedirect)
 				query.Set("resource", origin+"/mcp")
-				req, err := a.authorize(query)
+				req, err := a.authorize(query, "")
 				if err != nil || req.Refresh != slices.Contains(grants, "refresh_token") {
 					t.Fatal("grant did not inherit registered refresh permission")
 				}

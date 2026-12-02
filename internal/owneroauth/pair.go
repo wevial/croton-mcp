@@ -47,6 +47,7 @@ type authorization struct {
 	grant
 	state, requestID, browser, comparison string
 	owner                                 string // finish proof for an unattended request
+	owned                                 bool   // started by the paired browser
 }
 
 // The unattended lane has fixed bounds, independent of the terminal settings.
@@ -68,6 +69,7 @@ type window struct {
 	expires, handoffExpires time.Time
 	handoff, owner          string
 	clients                 map[string]registration
+	order                   []string // client IDs, oldest first
 	requests                map[string]*authorization
 	review                  *authorization
 }
@@ -175,8 +177,8 @@ func (a *Authority) register(c registration) (string, error) {
 
 	terminal := a.openWindow()
 	a.pruneUnattended()
-	// A full window keeps what it holds, so a later registration cannot replace the owner's.
-	if terminal && len(a.window.clients) >= a.settings.PendingLimit {
+	// Without tailnet approval, a full window refuses.
+	if terminal && a.settings.Tailnet.Origin == "" && len(a.window.clients) >= a.settings.PendingLimit {
 		return "", errDenied
 	}
 	if !terminal && (a.settings.Tailnet.Origin == "" || len(a.unattended) >= unattendedLimit) {
@@ -200,11 +202,31 @@ func (a *Authority) register(c registration) (string, error) {
 
 	id := secret()
 	if terminal {
+		if len(a.window.clients) >= a.settings.PendingLimit && !a.window.evict() {
+			return "", errDenied
+		}
 		a.window.clients[id] = c
+		a.window.order = append(a.window.order, id)
 	} else {
 		a.unattended[id] = &unattended{registration: c, expires: a.settings.Now().Add(unattendedLifetime)}
 	}
 	return id, nil
+}
+
+// evict frees the slot of the oldest registration that the paired browser has
+// not started authorization for. Registrations from others, sent before or
+// after the owner's, therefore cannot keep the owner's out or replace it once
+// the owner's browser opens it. Caller holds mu.
+func (w *window) evict() bool {
+	for i, id := range w.order {
+		if r := w.requests[id]; r == nil || !r.owned {
+			w.order = slices.Delete(w.order, i, i+1)
+			delete(w.clients, id)
+			delete(w.requests, id)
+			return true
+		}
+	}
+	return false
 }
 
 func (client registration) matchesRedirect(raw string) bool {
@@ -232,7 +254,8 @@ func (client registration) matchesRedirect(raw string) bool {
 	return false
 }
 
-func (a *Authority) authorize(q url.Values) (*authorization, error) {
+// owner is the proof the paired browser carries in its owner cookie, if any.
+func (a *Authority) authorize(q url.Values, owner string) (*authorization, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
@@ -284,6 +307,7 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 		request.owner = secret()
 		u.request = request
 	} else {
+		request.owned = matches(a.window.owner, owner)
 		a.window.requests[clientID] = request
 	}
 	return request, nil

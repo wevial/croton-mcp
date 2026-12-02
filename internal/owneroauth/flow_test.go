@@ -261,12 +261,12 @@ func TestOwnerOAuthCodeRedirectAndPKCE(t *testing.T) {
 		q := authorizationQuery(id, test.requested)
 		for _, bad := range []string{"plain", "", "s256"} {
 			q.Set("code_challenge_method", bad)
-			if _, err := a.authorize(q); err == nil {
+			if _, err := a.authorize(q, ""); err == nil {
 				t.Fatal("non-S256 accepted")
 			}
 		}
 		q.Set("code_challenge_method", "S256")
-		if _, err := a.authorize(q); (err == nil) != test.ok {
+		if _, err := a.authorize(q, ""); (err == nil) != test.ok {
 			t.Fatalf("redirect mismatch for %s to %s", test.registered, test.requested)
 		}
 	}
@@ -284,12 +284,12 @@ func approveRequest(t *testing.T, a *Authority, grants ...string) (string, *auth
 	}
 	id := registerClient(t, a, registration{Name: "App\x1b[2J\n.test", Redirects: []string{nativeRedirect}, Grants: grants})
 	q := authorizationQuery(id, "http://127.0.0.1:9876/callback?source=test")
-	req, err := a.authorize(q)
+	req, err := a.authorize(q, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	q.Set("code_challenge", strings.Repeat("A", 43))
-	if _, err := a.authorize(q); err == nil {
+	if _, err := a.authorize(q, ""); err == nil {
 		t.Fatal("replaced pending request")
 	}
 
@@ -307,7 +307,7 @@ func approveRequest(t *testing.T, a *Authority, grants ...string) (string, *auth
 		t.Fatal(err)
 	}
 	other := registerClient(t, a, registration{Redirects: []string{nativeRedirect}})
-	second, err := a.authorize(authorizationQuery(other, nativeRedirect))
+	second, err := a.authorize(authorizationQuery(other, nativeRedirect), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -622,7 +622,7 @@ func TestOwnerOAuthCodeConfiguredLifetimes(t *testing.T) {
 	}
 	c := registration{Redirects: []string{nativeRedirect}}
 	client := registerClient(t, a, c)
-	req, err := a.authorize(authorizationQuery(client, nativeRedirect))
+	req, err := a.authorize(authorizationQuery(client, nativeRedirect), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -640,7 +640,7 @@ func TestOwnerOAuthCodeConfiguredLifetimes(t *testing.T) {
 	if _, err := a.claim(link.Fragment); err == nil {
 		t.Fatal("configured handoff expiry")
 	}
-	if _, err := a.authorize(authorizationQuery(client, nativeRedirect)); err == nil {
+	if _, err := a.authorize(authorizationQuery(client, nativeRedirect), ""); err == nil {
 		t.Fatal("unapproved client carried into next window")
 	}
 

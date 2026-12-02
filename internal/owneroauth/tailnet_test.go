@@ -176,18 +176,20 @@ func (p *tailnetPending) finishForm() url.Values {
 // signIn pairs the public browser and reaches the approval page in it.
 func (f *tailnetFixture) signIn(t *testing.T, scope string) *tailnetPending {
 	t.Helper()
-	return f.reachApproval(t, pairBrowser(t, f.a, startWindow(t, f.a)), scope)
+	owner, _ := pairBrowser(t, f.a, startWindow(t, f.a))
+	return f.reachApproval(t, owner, scope)
 }
 
-// pairBrowser claims the terminal link and returns the owner proof.
-func pairBrowser(t *testing.T, a *Authority, link *url.URL) string {
+// pairBrowser claims the terminal link and returns the owner proof and the
+// cookies the browser keeps.
+func pairBrowser(t *testing.T, a *Authority, link *url.URL) (string, []*http.Cookie) {
 	t.Helper()
 	paired := publicRequest(a, "POST", link.Path, url.Values{"handoff": {link.Fragment}}, nil, nil)
 	proof := regexp.MustCompile(`data-owner="([A-Za-z0-9_-]+)"`).FindStringSubmatch(paired.Body.String())
 	if proof == nil {
 		t.Fatal("missing owner proof")
 	}
-	return proof[1]
+	return proof[1], paired.Result().Cookies()
 }
 
 // unattendedSignIn starts sign-in on the public issuer without a terminal
@@ -202,13 +204,14 @@ func (f *tailnetFixture) unattendedSignIn(t *testing.T) *tailnetPending {
 // and keeps the values the approval page's finish form carries.
 func (f *tailnetFixture) reachApproval(t *testing.T, owner, scope string) *tailnetPending {
 	t.Helper()
-	p := f.authorize(t, scope)
+	p := f.authorize(t, scope, nil)
 	f.signInRequest(t, p, owner)
 	return p
 }
 
-// authorize registers a client through DCR and starts its authorization request.
-func (f *tailnetFixture) authorize(t *testing.T, scope string) *tailnetPending {
+// authorize registers a client through DCR and starts its authorization
+// request in a browser holding the given cookies.
+func (f *tailnetFixture) authorize(t *testing.T, scope string, browser []*http.Cookie) *tailnetPending {
 	t.Helper()
 	status, id := publicRegister(f.a)
 	if status != http.StatusCreated {
@@ -219,7 +222,7 @@ func (f *tailnetFixture) authorize(t *testing.T, scope string) *tailnetPending {
 	if scope != "" {
 		q.Set("scope", scope)
 	}
-	authorize := publicRequest(f.a, "GET", "/authorize?"+q.Encode(), nil, nil, nil)
+	authorize := publicRequest(f.a, "GET", "/authorize?"+q.Encode(), nil, browser, nil)
 	if authorize.Code != http.StatusOK {
 		t.Fatalf("authorize returned %d", authorize.Code)
 	}
@@ -651,23 +654,28 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 			t.Fatal("terminal denial page does not send the owner to the terminal")
 		}
 
-		// Registrations and requests sent after the owner's, before its
-		// browser signs in, fill the window and are then refused. None
-		// replaces the owner's registration or request.
-		owner := pairBrowser(t, f.a, startWindow(t, f.a))
-		p = f.authorize(t, "")
-		for range settings.PendingLimit - 1 {
-			status, id := publicRegister(f.a)
-			if status != http.StatusCreated {
-				t.Fatalf("window registration returned %d", status)
-			}
-			if w := publicRequest(f.a, "GET", "/authorize?"+authorizationQuery(id, nativeRedirect).Encode(), nil, nil, nil); w.Code != http.StatusOK {
-				t.Fatalf("window authorization returned %d", w.Code)
+		// Anonymous registrations and requests sent after the owner claims the
+		// window, before its connector registers, cannot keep it out. Those
+		// sent after the paired browser starts its request, even with a wrong
+		// owner cookie, cannot replace it.
+		owner, paired := pairBrowser(t, f.a, startWindow(t, f.a))
+		if len(paired) != 1 || paired[0].Name != ownerCookie || paired[0].Path != "/authorize" || !paired[0].HttpOnly || !paired[0].Secure || paired[0].SameSite != http.SameSiteLaxMode {
+			t.Fatal("claim did not set the owner cookie")
+		}
+		flood := func(browser []*http.Cookie) {
+			for range settings.PendingLimit {
+				status, id := publicRegister(f.a)
+				if status != http.StatusCreated {
+					t.Fatalf("window registration returned %d", status)
+				}
+				if w := publicRequest(f.a, "GET", "/authorize?"+authorizationQuery(id, nativeRedirect).Encode(), nil, browser, nil); w.Code != http.StatusOK {
+					t.Fatalf("window authorization returned %d", w.Code)
+				}
 			}
 		}
-		if status, _ := publicRegister(f.a); status != http.StatusForbidden {
-			t.Fatal("registration beyond the window's slots")
-		}
+		flood(nil)
+		p = f.authorize(t, "", paired)
+		flood([]*http.Cookie{{Name: ownerCookie, Value: "other"}})
 		f.signInRequest(t, p, owner)
 		if err := Terminal(t.Context(), filepath.Dir(f.a.db.Path()), "approve", bytes.NewBufferString(p.comparison+"\n")); err != nil {
 			t.Fatal(err)
