@@ -201,8 +201,9 @@ func TestReplyAllMail(t *testing.T) {
 			// not a comment. An empty group names no one.
 			{"From: (Automated messages) <source@sender.test> (bot)\r\nTo: undisclosed-recipients:;\r\nSubject: Status\r\nMessage-ID: " + replyParent + "\r\n\r\n", "source@sender.test", []string{}},
 			{"From: (Automated messages) <source@sender.test>\r\nTo: \"Team (all)\" <team@copy.test>, (list) third (copy) @copy.test\r\nSubject: Status\r\nMessage-ID: " + replyParent + "\r\n\r\n", "source@sender.test", []string{"team@copy.test", "third@copy.test"}},
-			// A From with several authors may stand when Reply-To supplies To.
-			{"From: source@sender.test, other@sender.test\r\nSender: source@sender.test\r\nReply-To: replies@sender.test\r\nTo: owner@bridge.test\r\nSubject: Status\r\nMessage-ID: " + replyParent + "\r\n\r\n", replyAllTo, []string{}},
+			// A From with several authors may stand, with its Sender, when
+			// Reply-To supplies To. A comment may hold valid UTF-8.
+			{"From: source@sender.test, other@sender.test\r\nSender: source@sender.test\r\nReply-To: (réponses) replies@sender.test\r\nTo: owner@bridge.test\r\nSubject: Status\r\nMessage-ID: " + replyParent + "\r\n\r\n", replyAllTo, []string{}},
 		}
 		for _, tc := range cases {
 			f.setHeader(tc.header)
@@ -391,7 +392,27 @@ func TestReplyAllMail(t *testing.T) {
 			f.setHeader(header)
 			requireToolError(t, callTool(t, session, replyAllMailTool, replies), errUnsupported)
 		}
-		f.requireHeaderPeek(t, len(headers)+len(blank)+len(lines)+len(split))
+		// From without exactly one mailbox needs one valid Sender, which is
+		// checked whenever present, and no routing field may hold invalid
+		// UTF-8, even in a comment that is otherwise discarded.
+		const authors = "From: source@sender.test, other@sender.test\r\n"
+		const tail = reply + "To: owner@bridge.test\r\n" + rest
+		originators := []string{
+			authors + tail,
+			authors + "Sender: \r\n" + tail,
+			authors + "Sender: not an address\r\n" + tail,
+			authors + "Sender: source@sender.test, other@sender.test\r\n" + tail,
+			authors + "Sender: source@sender.test\r\nSender: source@sender.test\r\n" + tail,
+			"From: Authors:;\r\n" + tail,
+			from + "Sender: not an address\r\n" + tail,
+			from + "Reply-To: (caf\xe9) replies@sender.test\r\nTo: owner@bridge.test\r\n" + rest,
+			from + reply + "To: owner@bridge.test (caf\xe9)\r\n" + rest,
+		}
+		for _, header := range originators {
+			f.setHeader(header)
+			requireToolError(t, callTool(t, session, replyAllMailTool, replies), errUnsupported)
+		}
+		f.requireHeaderPeek(t, len(headers)+len(blank)+len(lines)+len(split)+len(originators))
 		if p.connections.Load() != 0 {
 			t.Fatal("a refused envelope reached SMTP")
 		}

@@ -609,7 +609,11 @@ expected envelope:
 appear at most once. Fields count under any case and the obsolete spelling
 with whitespace before the colon. A routing field that is present may not be
 blank. When `From` supplies To it must hold one mailbox; when `Reply-To`
-does, `From` must still be a valid list but may name several authors. Every
+does, `From` must still be a valid list but may name several authors.
+A `From` without exactly one mailbox needs a `Sender` field. `Sender` may
+appear at most once and, when present, must hold one valid mailbox. It is
+never a recipient. Every routing field must be valid UTF-8, comments
+included. Every
 header line must start a field, with a printable ASCII name and a colon, or
 continue one, so no line is skipped. Folded fields are unfolded and
 comments count as whitespace. Whitespace may sit between tokens, including
@@ -620,8 +624,9 @@ Group members count as mailboxes, so an empty group such as
 accept. Addresses compare as in `send_mail`: domains without case, IPv6
 literals by value, and local parts exactly. Only the exact login is
 removed. Croton infers no alias, so `owner+tag@` or another address of
-the account stays. `Bcc`, `Sender`, `Mail-Followup-To`, `List-*` and other
-fields are never read. A missing `From`, a repeated or blank routing
+the account stays. `Bcc`, `Mail-Followup-To`, `List-*` and other
+fields are never read. A missing `From`, a missing or invalid `Sender`
+where one is required or present, invalid UTF-8, a repeated or blank routing
 field, a header line that is neither a field nor a continuation, a malformed
 address, a To source without exactly one mailbox, or a To that is the login
 returns `unsupported`.

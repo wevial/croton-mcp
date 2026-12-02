@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // ReplyParent is the threading context of one selected message and the
@@ -115,7 +116,8 @@ var replyAllParser = mail.AddressParser{WordDecoder: &mime.WordDecoder{
 // appear once; Reply-To, To and Cc at most once, and none of the four may be
 // blank. To is the one mailbox of Reply-To when present, otherwise of From,
 // and must not be login. A From that does not supply To may name several
-// authors (RFC 6854). Cc is every mailbox of the original To then Cc without To or login,
+// authors (RFC 6854), but then Sender must name the one mailbox that sent it
+// (RFC 5322 section 3.6.2). Sender is validated but never a recipient. Cc is every mailbox of the original To then Cc without To or login,
 // first occurrence kept. Every mailbox must be a valid bare address and is
 // returned in canonical form. Aliases of login are not inferred, and Bcc and
 // list headers are never read.
@@ -125,7 +127,7 @@ func replyAllEnvelope(header []byte, login string) (string, []string, bool) {
 		return "", nil, false
 	}
 	routing := make(map[string][]string, 4)
-	for _, name := range []string{"From", "Reply-To", "To", "Cc"} {
+	for _, name := range []string{"From", "Sender", "Reply-To", "To", "Cc"} {
 		values := rawHeaderFields(header, name)
 		if len(values) > 1 {
 			return "", nil, false
@@ -136,7 +138,11 @@ func replyAllEnvelope(header []byte, login string) (string, []string, bool) {
 			}
 		}
 	}
-	if _, ok := routing["From"]; !ok {
+	from, ok := routing["From"]
+	if !ok {
+		return "", nil, false
+	}
+	if sender, ok := routing["Sender"]; ok && len(sender) != 1 || !ok && len(from) != 1 {
 		return "", nil, false
 	}
 	primary, ok := routing["Reply-To"]
@@ -159,8 +165,13 @@ func replyAllEnvelope(header []byte, login string) (string, []string, bool) {
 }
 
 // replyAllMailboxes returns the canonical mailboxes of one unfolded address
-// list, flattening groups. A blank value is refused; an empty group holds none.
+// list, flattening groups. A blank value or invalid UTF-8 is refused; an empty
+// group holds none.
 func replyAllMailboxes(value string) ([]string, bool) {
+	// Comments are discarded unparsed, so check the whole field (RFC 6532).
+	if !utf8.ValidString(value) {
+		return nil, false
+	}
 	value, ok := stripAddressCFWS(value)
 	if !ok {
 		return nil, false
@@ -272,10 +283,17 @@ func wellFormedFields(header []byte) bool {
 
 // rawHeaderFields returns the unfolded value of every field in a complete
 // header named name in any case, including the obsolete form with
-// whitespace before the colon (RFC 5322 section 4.5.4).
+// whitespace before the colon (RFC 5322 section 4.5.4). Each field is
+// unfolded into one growing buffer, so the work stays linear in the header.
 func rawHeaderFields(header []byte, name string) []string {
 	var values []string
+	var unfolded []byte
 	current := false
+	flush := func() {
+		if current {
+			values = append(values, string(unfolded))
+		}
+	}
 	for raw := range bytes.Lines(header) {
 		line := bytes.TrimSuffix(bytes.TrimSuffix(raw, []byte{'\n'}), []byte{'\r'})
 		if len(line) == 0 {
@@ -283,17 +301,17 @@ func rawHeaderFields(header []byte, name string) []string {
 		}
 		if line[0] == ' ' || line[0] == '\t' {
 			if current {
-				values[len(values)-1] += string(line)
+				unfolded = append(unfolded, line...)
 			}
 			continue
 		}
 
+		flush()
 		field, value, found := bytes.Cut(line, []byte{':'})
 		current = found && strings.EqualFold(string(bytes.TrimRight(field, " \t")), name)
-		if current {
-			values = append(values, string(value))
-		}
+		unfolded = append(unfolded[:0], value...)
 	}
+	flush()
 	return values
 }
 
