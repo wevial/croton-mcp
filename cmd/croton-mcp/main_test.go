@@ -172,8 +172,8 @@ func TestHTTPTransportDefaultStdioCatalogAndAudit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list tools over stdio: %v", err)
 	}
-	if len(listed.Tools) != 15 {
-		t.Fatalf("tools = %d, want 15", len(listed.Tools))
+	if len(listed.Tools) != 16 {
+		t.Fatalf("tools = %d, want 16", len(listed.Tools))
 	}
 
 	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "list_folders", Arguments: map[string]any{}})
