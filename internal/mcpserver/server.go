@@ -57,6 +57,11 @@ type Options struct {
 	// WriteScopes is the owner's writes.scopes list, loaded at startup. It
 	// narrows the stdio writers that Writes allows; nil allows all of them.
 	WriteScopes *bridge.WriteScopes
+	// ExportDir is the owner's attachments.exportDir. Stdio lists
+	// save_attachment only when it is set and Writes and WriteScopes allow it.
+	ExportDir string
+	// attachments registers save_attachment. NewHTTP sets it with ExportDir.
+	attachments AttachmentReader
 }
 
 // localWriteScopes maps each stdio writer to the owner scope that grants it.
@@ -78,6 +83,7 @@ var localWriteScopes = map[string]string{
 	replyMailTool:        bridge.WriteScopeReply,
 	replyAllMailTool:     bridge.WriteScopeReplyAll,
 	createDraftTool:      bridge.WriteScopeDraft,
+	saveAttachmentTool:   bridge.WriteScopeExport,
 }
 
 // localWrite reports whether the launched configuration grants a stdio writer.
@@ -98,6 +104,9 @@ func New(options Options) *Server {
 	}
 	if options.Triage != nil {
 		options.seen, options.starrer, options.restorer, options.spammer = options.Triage, options.Triage, options.Triage, options.Triage
+	}
+	if options.ExportDir != "" && options.localWrite(saveAttachmentTool) {
+		options.attachments, _ = options.Mail.(AttachmentReader)
 	}
 	description := "Read-only MCP access to Proton Mail through Proton Mail Bridge"
 	if options.seen != nil {
@@ -145,6 +154,9 @@ func New(options Options) *Server {
 	}
 	if options.drafts != nil {
 		registerCreateDraft(sdkServer, options, options.drafts)
+	}
+	if options.attachments != nil {
+		registerSaveAttachment(sdkServer, options)
 	}
 
 	return &Server{sdk: sdkServer}

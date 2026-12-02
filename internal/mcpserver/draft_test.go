@@ -474,7 +474,7 @@ func TestCreateDraft(t *testing.T) {
 			}
 			send()
 			return true
-		}, nil, nil, 10*time.Second, authorizeDraftToken, http.NotFoundHandler())
+		}, nil, "", nil, 10*time.Second, authorizeDraftToken, http.NotFoundHandler())
 		requireForwardSetup(t, err)
 		server.Config.Handler = handler
 		server.Start()
@@ -505,7 +505,7 @@ func TestCreateDraft(t *testing.T) {
 			}
 			send()
 			return true
-		}, nil, nil, 10*time.Second, authorizeDraftToken, http.NotFoundHandler())
+		}, nil, "", nil, 10*time.Second, authorizeDraftToken, http.NotFoundHandler())
 		requireForwardSetup(t, err)
 		closer.Config.Handler = handler
 		closer.Start()

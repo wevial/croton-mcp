@@ -1,0 +1,580 @@
+//go:build linux || darwin
+
+package mcpserver
+
+import (
+	"bytes"
+	"encoding/base64"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"authelia.com/provider/oauth2"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/wevial/croton-mcp/bridge"
+	"github.com/wevial/croton-mcp/internal/config"
+	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"golang.org/x/sys/unix"
+)
+
+// exportPayload is synthetic attachment content with NUL and 8-bit octets.
+func exportPayload(size int) []byte {
+	payload := make([]byte, size)
+	for index := range payload {
+		payload[index] = byte(index*7 + 3)
+	}
+	return payload
+}
+
+// wrappedBase64 encodes content in 76-character CRLF lines, as MIME does.
+func wrappedBase64(content []byte) string {
+	encoded := base64.StdEncoding.EncodeToString(content)
+	var lines []string
+	for len(encoded) > 76 {
+		lines, encoded = append(lines, encoded[:76]), encoded[76:]
+	}
+	return strings.Join(append(lines, encoded), "\r\n")
+}
+
+// leafStructure is one application/octet-stream leaf whose sender-chosen
+// name tries to leave the export directory.
+func leafStructure(encoding, disposition string, size int) string {
+	return fmt.Sprintf(`("application" "octet-stream" ("name" "../../report.bin") NIL NIL %q %d NIL (%q ("filename" "../../report.bin")) NIL NIL)`, encoding, size, disposition)
+}
+
+// setAttachment serves body as section 2, after a plain text section 1.
+func (f *forwardFixture) setAttachment(leaf, body string) {
+	f.set(multiStructure("mixed", plainStructure("Hello"), leaf), "2", body)
+	f.takeLog()
+}
+
+var exportTokens = map[string]owneroauth.BearerAccess{
+	"clientless.test": {Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeExport}},
+	"reader.test":     {Client: "r", Scopes: []string{owneroauth.ScopeRead}},
+	"others.test":     {Client: "o", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeSeen, owneroauth.ScopeStar, owneroauth.ScopeMove, owneroauth.ScopeArchive, owneroauth.ScopeTrash, owneroauth.ScopeRestore, owneroauth.ScopeSpam}},
+	"export.test":     {Client: "x", Scopes: []string{owneroauth.ScopeExport}},
+	"exportread.test": {Client: "y", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeExport}},
+}
+
+func authorizeExportToken(token string) (owneroauth.BearerAccess, bool) {
+	grant, ok := exportTokens[token]
+	return grant, ok
+}
+
+// exportEndpoint serves HTTP with an export directory. A false guard refuses
+// the write dispatch that publishes a file, as an unpair during the call would.
+func exportEndpoint(t *testing.T, mail Mail, writes bool, dir string, guard func() bool) *httptest.Server {
+	t.Helper()
+	s := httptest.NewUnstartedServer(nil)
+	var dispatchWrite func(string, string, func()) bool
+	if writes {
+		dispatchWrite = func(scope, token string, send func()) bool {
+			grant, ok := authorizeExportToken(token)
+			if !ok || grant.Client == "" || !grant.Scopes.Has(scope) || (guard != nil && !guard()) {
+				return false
+			}
+			send()
+			return true
+		}
+	}
+	handler, err := NewHTTP("http://"+s.Listener.Addr().String(), "", nil, false, mail, dispatchWrite, nil, dir, nil, 10*time.Second, authorizeExportToken, http.NotFoundHandler())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Config.Handler = handler
+	s.Start()
+	t.Cleanup(s.Close)
+	return s
+}
+
+// exportStdio serves stdio under writes and attachments loaded from an
+// owner configuration file.
+func exportStdio(t *testing.T, f *forwardFixture, owner string) *mcp.ClientSession {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "croton.json")
+	if err := os.WriteFile(path, []byte(owner), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return connectTestClient(t, Options{Mail: f.store.adapter, Triage: f.store.adapter, Writes: loaded.Writes.On(), WriteScopes: loaded.Writes.Scopes, ExportDir: loaded.Attachments.ExportDir})
+}
+
+func localExport(t *testing.T, f *forwardFixture, dir string) *mcp.ClientSession {
+	t.Helper()
+	return connectTestClient(t, Options{Mail: f.store.adapter, Triage: f.store.adapter, Writes: true, ExportDir: dir})
+}
+
+// newExportDir returns an empty owner-private directory on a path without
+// symlinks.
+func newExportDir(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "exports")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func listParts(t *testing.T, session *mcp.ClientSession, messageID string) []attachmentResult {
+	t.Helper()
+	var listed listAttachmentsResult
+	callJSON(t, session, "list_attachments", map[string]any{"messageId": messageID}, &listed)
+	return listed.Attachments
+}
+
+// listPart returns the part ID of the one listed attachment.
+func listPart(t *testing.T, session *mcp.ClientSession, messageID string) string {
+	t.Helper()
+	parts := listParts(t, session, messageID)
+	if len(parts) != 1 || parts[0].PartID == "" {
+		t.Fatalf("attachments = %+v, want one savable part", parts)
+	}
+	return parts[0].PartID
+}
+
+func saveArgs(partID string) map[string]any {
+	return map[string]any{"partId": partID}
+}
+
+var exportName = regexp.MustCompile(`^attachment-[0-9a-f]{32}$`)
+
+// requireSaved requires a result of exactly the generated basename and the
+// decoded size, naming no directory, and returns the basename.
+func requireSaved(t *testing.T, result *mcp.CallToolResult, dir string, size int) string {
+	t.Helper()
+	var fields map[string]any
+	decodeResult(t, result, &fields)
+	name, _ := fields["file"].(string)
+	if len(fields) != 2 || !exportName.MatchString(name) || fields["size"] != float64(size) {
+		t.Fatalf("save_attachment result = %s, want only a generated file and size %d", resultText(t, result), size)
+	}
+	if text := resultText(t, result); strings.Contains(text, dir) || strings.Contains(text, "report.bin") {
+		t.Fatalf("save_attachment result discloses a path: %s", text)
+	}
+	return name
+}
+
+// takeExports returns and removes every file in dir. Each must be a complete
+// mode-0600 regular file under a generated name.
+func takeExports(t *testing.T, dir string) map[string][]byte {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{}
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !exportName.MatchString(entry.Name()) || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+			t.Fatalf("export %q has mode %v", entry.Name(), info.Mode())
+		}
+		if files[entry.Name()], err = os.ReadFile(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return files
+}
+
+func requireNoExport(t *testing.T, dir, label string) {
+	t.Helper()
+	if files := takeExports(t, dir); len(files) != 0 {
+		t.Fatalf("%s published %d files", label, len(files))
+	}
+}
+
+func (f *forwardFixture) requireNoBridgeCommands(t *testing.T, label string) {
+	t.Helper()
+	if log, _ := f.takeLog(); len(log) != 0 {
+		t.Fatalf("%s sent Bridge commands %q", label, commandLines(log))
+	}
+}
+
+func requireSaveHints(t *testing.T, session *mcp.ClientSession) {
+	t.Helper()
+	list, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range list.Tools {
+		if tool.Name != saveAttachmentTool {
+			continue
+		}
+		hints := tool.Annotations
+		if hints.ReadOnlyHint || hints.DestructiveHint == nil || *hints.DestructiveHint || hints.IdempotentHint || hints.OpenWorldHint == nil || *hints.OpenWorldHint {
+			t.Fatalf("save_attachment hints = %+v, want a non-destructive, non-idempotent write", hints)
+		}
+	}
+}
+
+var structureRead = []string{"EXAMINE INBOX", "UID SEARCH UID 1", "UID FETCH 1 (UID BODYSTRUCTURE)"}
+
+func TestSaveAttachment(t *testing.T) {
+	t.Run("Access", func(t *testing.T) {
+		f := plainForwardFixture(t)
+		payload := exportPayload(600)
+		body := wrappedBase64(payload)
+		f.setAttachment(leafStructure("base64", "attachment", len(body)), body)
+		partID := listPart(t, f.client, f.id)
+		f.takeLog()
+		dir := newExportDir(t)
+
+		// The owner names an absolute, clean export directory.
+		for _, invalid := range []string{"exports", dir + "/", dir + "/../exports", "/"} {
+			cfg := f.config
+			cfg.Attachments.ExportDir = invalid
+			if _, err := bridge.ValidateConfig(cfg); bridge.CodeOf(err) != bridge.CodeInvalidConfig {
+				t.Fatalf("export directory %q validated: %v", invalid, err)
+			}
+		}
+
+		// HTTP advertises and keeps mail.attachment_export only while writes
+		// are on and the owner names an export directory.
+		settings := owneroauth.Defaults()
+		settings.SetWrites(bridge.WritesConfig{})
+		stored := oauth2.Arguments{owneroauth.ScopeRead, owneroauth.ScopeExport}
+		if slices.Contains(settings.Scopes(), owneroauth.ScopeExport) || slices.Contains(settings.EffectiveScopes(stored), owneroauth.ScopeExport) {
+			t.Fatal("mail.attachment_export enabled without an export directory")
+		}
+		settings.RemoteExport = true
+		if !slices.Contains(settings.Scopes(), owneroauth.ScopeExport) || !slices.Equal(settings.EffectiveScopes(stored), stored) {
+			t.Fatalf("scopes = %v, want mail.attachment_export", settings.Scopes())
+		}
+		off := false
+		settings.SetWrites(bridge.WritesConfig{Enabled: &off})
+		if !slices.Equal(settings.Scopes(), []string{owneroauth.ScopeRead}) {
+			t.Fatalf("scopes with writes off = %v", settings.Scopes())
+		}
+
+		// Stdio lists save_attachment only when the loaded owner
+		// configuration has writes on, grants mail.attachment_export and
+		// names an export directory.
+		attachments := `,"attachments":{"exportDir":"` + dir + `"}}`
+		save := []string{saveAttachmentTool}
+		for _, tc := range []struct {
+			name, owner string
+			want        []string
+		}{
+			{"writes off", `{"writes":{"enabled":false,"scopes":["mail.attachment_export"]}` + attachments, nil},
+			{"no export directory", `{"writes":{"scopes":["mail.attachment_export"]}}`, nil},
+			{"every other scope", `{"writes":{"scopes":["mail.seen","mail.star","mail.move","mail.archive","mail.trash","mail.restore","mail.spam"]}` + attachments, triageTools},
+			{"mail.attachment_export", `{"writes":{"scopes":["mail.attachment_export"]}` + attachments, save},
+			{"every scope", `{"writes":{}` + attachments, slices.Concat(triageTools, save)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				session := exportStdio(t, f, tc.owner)
+				requireCatalog(t, session, slices.Concat(readTools, tc.want)...)
+				requireSaveHints(t, session)
+				if !slices.Contains(tc.want, saveAttachmentTool) {
+					requireUnknownWriters(t, session, saveAttachmentTool)
+					f.requireNoBridgeCommands(t, "an unlisted save_attachment")
+					requireNoExport(t, dir, "an unlisted save_attachment")
+					return
+				}
+
+				requireSaved(t, callTool(t, session, saveAttachmentTool, saveArgs(partID)), dir, len(payload))
+				if files := takeExports(t, dir); len(files) != 1 {
+					t.Fatalf("save published %d files", len(files))
+				}
+				f.takeLog()
+			})
+		}
+
+		// HTTP lists and dispatches it only for an identified client's exact
+		// mail.attachment_export grant, with writes on and an export
+		// directory. A denied call reads nothing from Bridge and writes no
+		// file.
+		disabled := exportEndpoint(t, f.store.adapter, false, dir, nil)
+		unnamed := exportEndpoint(t, f.store.adapter, true, "", nil)
+		endpoint := exportEndpoint(t, f.store.adapter, true, dir, nil)
+		for _, tc := range []struct {
+			server         *httptest.Server
+			token, version string
+			want           []string
+		}{
+			{disabled, "export.test", "2026-07-28", nil},
+			{disabled, "exportread.test", "2025-11-25", readTools},
+			{endpoint, "clientless.test", "2026-07-28", readTools},
+			{endpoint, "reader.test", "2026-07-28", readTools},
+			{endpoint, "others.test", "2025-11-25", slices.Concat(readTools, triageTools)},
+			{endpoint, "export.test", "2025-11-25", save},
+			{endpoint, "exportread.test", "2026-07-28", slices.Concat(readTools, save)},
+		} {
+			session := seenClient(t, tc.server, tc.token, tc.version)
+			requireCatalog(t, session, tc.want...)
+			requireSaveHints(t, session)
+			if !slices.Contains(tc.want, saveAttachmentTool) {
+				requireToolError(t, callTool(t, session, saveAttachmentTool, saveArgs(partID)), errAccessDenied)
+			}
+		}
+		session := seenClient(t, unnamed, "exportread.test", "2026-07-28")
+		requireCatalog(t, session, readTools...)
+		requireUnknownWriters(t, session, saveAttachmentTool)
+		f.requireNoBridgeCommands(t, "a denied save_attachment")
+		requireNoExport(t, dir, "a denied save_attachment")
+
+		session = seenClient(t, endpoint, "export.test", "2026-07-28")
+		name := requireSaved(t, callTool(t, session, saveAttachmentTool, saveArgs(partID)), dir, len(payload))
+		if files := takeExports(t, dir); !bytes.Equal(files[name], payload) || len(files) != 1 {
+			t.Fatal("remote save did not publish the decoded attachment")
+		}
+	})
+
+	t.Run("Wire", func(t *testing.T) {
+		f := plainForwardFixture(t)
+		dir := newExportDir(t)
+		session := localExport(t, f, dir)
+		save := func(partID string) *mcp.CallToolResult {
+			t.Helper()
+			return callTool(t, session, saveAttachmentTool, saveArgs(partID))
+		}
+		requireCommands := func(label string, want ...string) {
+			t.Helper()
+			log, _ := f.takeLog()
+			if got := commandLines(log); !slices.Equal(got, want) {
+				t.Fatalf("%s sent %q, want %q", label, got, want)
+			}
+		}
+		peek := func(size int) string { return fmt.Sprintf("UID FETCH 1 (UID BODY.PEEK[2]<0.%d>)", size+1) }
+
+		// Only an attachment-disposition leaf in base64 or 7bit gets a part
+		// ID. Inline and quoted-printable leaves, an attached container and
+		// a nested message are listed without one.
+		container := `(("application" "octet-stream" NIL NIL NIL "base64" 8 NIL NIL NIL NIL) "mixed" ("boundary" "inner") ("attachment" ("filename" "all.zip")) NIL NIL)`
+		nested := `("message" "rfc822" NIL NIL NIL "7bit" 40 (NIL "Nested" NIL NIL NIL NIL NIL NIL NIL NIL) ("text" "plain" NIL NIL NIL "7bit" 5 1 NIL NIL NIL NIL) 3 NIL ("attachment" ("filename" "fwd.eml")) NIL NIL)`
+		f.set(multiStructure("mixed", plainStructure("Hello"), leafStructure("base64", "attachment", 8), leafStructure("base64", "inline", 8), leafStructure("quoted-printable", "attachment", 8), container, nested), "2", "AAAAAAAA")
+		parts := listParts(t, session, f.id)
+		if len(parts) != 5 || parts[0].PartID == "" || slices.ContainsFunc(parts[1:], func(part attachmentResult) bool { return part.PartID != "" }) {
+			t.Fatalf("attachments = %+v, want a part ID for the first only", parts)
+		}
+
+		// A base64 attachment is read with EXAMINE and one BODY.PEEK of
+		// exactly its section after a fresh BODYSTRUCTURE, so \Seen is
+		// unchanged.
+		payload := exportPayload(3000)
+		body := wrappedBase64(payload)
+		f.setAttachment(leafStructure("base64", "attachment", len(body)), body)
+		partID := listPart(t, session, f.id)
+		name := requireSaved(t, save(partID), dir, len(payload))
+		requireCommands("base64 save", slices.Concat(structureRead, structureRead, []string{peek(len(body))})...)
+		if files := takeExports(t, dir); !bytes.Equal(files[name], payload) || len(files) != 1 {
+			t.Fatal("base64 save did not publish the decoded attachment")
+		}
+
+		// A 7bit attachment is saved as received, as is a message whose root
+		// is the attachment, at section 1.
+		text := "synthetic,rows\r\n1,2\r\n"
+		f.setAttachment(leafStructure("7bit", "attachment", len(text)), text)
+		name = requireSaved(t, save(listPart(t, session, f.id)), dir, len(text))
+		if files := takeExports(t, dir); string(files[name]) != text || len(files) != 1 {
+			t.Fatal("7bit save did not publish the attachment")
+		}
+		f.set(leafStructure("base64", "attachment", len(body)), "1", body)
+		name = requireSaved(t, save(listPart(t, session, f.id)), dir, len(payload))
+		if files := takeExports(t, dir); !bytes.Equal(files[name], payload) || len(files) != 1 {
+			t.Fatal("root save did not publish the decoded attachment")
+		}
+
+		// The fresh BODYSTRUCTURE must still show a savable section.
+		f.setAttachment(leafStructure("base64", "attachment", len(body)), body)
+		partID = listPart(t, session, f.id)
+		f.setAttachment(leafStructure("base64", "inline", len(body)), body)
+		requireToolError(t, save(partID), errUnsupported)
+		requireCommands("an inline recheck", structureRead...)
+		requireNoExport(t, dir, "an inline recheck")
+
+		// A changed generation is stale after EXAMINE.
+		f.setAttachment(leafStructure("base64", "attachment", len(body)), body)
+		partID = listPart(t, session, f.id)
+		f.takeLog()
+		f.mu.Lock()
+		f.generation++
+		f.mu.Unlock()
+		requireToolError(t, save(partID), errStaleID)
+		requireCommands("a stale generation", "EXAMINE INBOX")
+		requireNoExport(t, dir, "a stale generation")
+		f.mu.Lock()
+		f.generation--
+		f.mu.Unlock()
+
+		// A part ID from before Bridge reopened as another login is stale
+		// before any Bridge command for it. A fresh selection saves.
+		f.login(t, "other@bridge.test")
+		f.mu.Lock()
+		conn := f.conn
+		f.mu.Unlock()
+		_ = conn.Close()
+		if _, err := f.store.adapter.GetMessageMetadata(t.Context(), f.id); err != nil {
+			t.Fatal(err)
+		}
+		f.takeLog()
+		requireToolError(t, save(partID), errStaleID)
+		requireCommands("a previous login")
+		requireNoExport(t, dir, "a previous login")
+		var found wireSearch
+		callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX"}, &found)
+		if len(found.Results) != 1 {
+			t.Fatal("expected a fresh selection after the login change")
+		}
+		f.id = found.Results[0].ID
+		requireSaved(t, save(listPart(t, session, f.id)), dir, len(payload))
+		takeExports(t, dir)
+
+		// An encoded section over 384 KiB is refused before it is read; one
+		// within it that decodes to over 256 KiB is refused after.
+		f.setAttachment(leafStructure("base64", "attachment", bridge.MaxAttachmentEncodedBytes+1), "")
+		requireToolError(t, save(listPart(t, session, f.id)), errBoundsExceeded)
+		requireCommands("an oversize section", slices.Concat(structureRead, structureRead)...)
+		requireNoExport(t, dir, "an oversize section")
+		large := wrappedBase64(exportPayload(bridge.MaxAttachmentBytes + 1))
+		if len(large) > bridge.MaxAttachmentEncodedBytes {
+			t.Fatal("oversize decoded fixture exceeds the encoded bound")
+		}
+		f.setAttachment(leafStructure("base64", "attachment", len(large)), large)
+		requireToolError(t, save(listPart(t, session, f.id)), errBoundsExceeded)
+		requireCommands("an oversize decode", slices.Concat(structureRead, structureRead, []string{peek(len(large))})...)
+		requireNoExport(t, dir, "an oversize decode")
+
+		// Malformed base64 and 8-bit or NUL octets in 7bit publish nothing.
+		for _, tc := range []struct{ encoding, body string }{
+			{"base64", "QUJD\r\n!!!!"},
+			{"base64", "QUJ"},
+			{"base64", "QUJD QUJD"},
+			{"7bit", "caf\xe9\r\n"},
+			{"7bit", "nul\x00\r\n"},
+		} {
+			f.setAttachment(leafStructure(tc.encoding, "attachment", len(tc.body)), tc.body)
+			requireToolError(t, save(listPart(t, session, f.id)), errUnsupported)
+			requireNoExport(t, dir, "malformed "+tc.encoding)
+		}
+
+		// Only an exact part ID is accepted; a message ID is not one.
+		f.takeLog()
+		for _, invalid := range []map[string]any{{}, {"partId": ""}, {"partId": partID, "path": "/tmp"}, {"partID": partID}} {
+			requireToolError(t, callTool(t, session, saveAttachmentTool, invalid), errInvalidArgument)
+		}
+		requireToolError(t, save(f.id), errStaleID)
+		f.requireNoBridgeCommands(t, "an invalid part ID")
+		requireNoExport(t, dir, "an invalid part ID")
+	})
+
+	t.Run("File", func(t *testing.T) {
+		f := plainForwardFixture(t)
+		payload := exportPayload(5000)
+		body := wrappedBase64(payload)
+		f.setAttachment(leafStructure("base64", "attachment", len(body)), body)
+		partID := listPart(t, f.client, f.id)
+		refuse := func(dir, code, label string) {
+			t.Helper()
+			f.takeLog()
+			requireToolError(t, callTool(t, localExport(t, f, dir), saveAttachmentTool, saveArgs(partID)), code)
+			f.requireNoBridgeCommands(t, label)
+		}
+
+		// Each save publishes one complete mode-0600 file under a new
+		// generated name and never replaces another.
+		dir := newExportDir(t)
+		session := localExport(t, f, dir)
+		first := requireSaved(t, callTool(t, session, saveAttachmentTool, saveArgs(partID)), dir, len(payload))
+		second := requireSaved(t, callTool(t, session, saveAttachmentTool, saveArgs(partID)), dir, len(payload))
+		files := takeExports(t, dir)
+		if first == second || len(files) != 2 || !bytes.Equal(files[first], payload) || !bytes.Equal(files[second], payload) {
+			t.Fatalf("saves published %v, want two distinct complete files", slices.Collect(maps.Keys(files)))
+		}
+
+		// A symlink anywhere in the path, a missing directory and one open
+		// to group or others are refused before any Bridge read.
+		target := newExportDir(t)
+		link := filepath.Join(filepath.Dir(target), "link")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		refuse(link, errUnavailable, "a symlinked export directory")
+		parent := filepath.Join(filepath.Dir(dir), "parent")
+		if err := os.Symlink(filepath.Dir(target), parent); err != nil {
+			t.Fatal(err)
+		}
+		refuse(filepath.Join(parent, "exports"), errUnavailable, "a symlinked parent")
+		requireNoExport(t, target, "a symlinked path")
+		refuse(filepath.Join(dir, "missing"), errUnavailable, "a missing export directory")
+		shared := newExportDir(t)
+		if err := os.Chmod(shared, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		refuse(shared, errUnavailable, "a shared export directory")
+		requireNoExport(t, shared, "a shared export directory")
+
+		// A directory holding 32 entries is full until the owner clears one.
+		full := newExportDir(t)
+		for index := range maxExportFiles {
+			if err := os.WriteFile(filepath.Join(full, fmt.Sprintf("owner-%02d", index)), []byte("kept"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		refuse(full, errBoundsExceeded, "a full export directory")
+		if err := os.Remove(filepath.Join(full, "owner-00")); err != nil {
+			t.Fatal(err)
+		}
+		requireSaved(t, callTool(t, localExport(t, f, full), saveAttachmentTool, saveArgs(partID)), full, len(payload))
+		entries, err := os.ReadDir(full)
+		if err != nil || len(entries) != maxExportFiles {
+			t.Fatalf("full directory holds %d entries: %v", len(entries), err)
+		}
+		for _, entry := range entries {
+			if exportName.MatchString(entry.Name()) {
+				continue
+			}
+			if kept, err := os.ReadFile(filepath.Join(full, entry.Name())); err != nil || string(kept) != "kept" {
+				t.Fatalf("owner file %s changed", entry.Name())
+			}
+		}
+
+		// Saves to one directory are serialized: one already holding its
+		// lock makes another busy.
+		locked := newExportDir(t)
+		held, err := os.Open(locked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := unix.Flock(int(held.Fd()), unix.LOCK_EX); err != nil {
+			t.Fatal(err)
+		}
+		refuse(locked, errBusy, "a locked export directory")
+		_ = held.Close()
+		requireNoExport(t, locked, "a locked export directory")
+
+		// A remote bearer refused at publish leaves no file, not even the
+		// temporary one.
+		denied := newExportDir(t)
+		remote := seenClient(t, exportEndpoint(t, f.store.adapter, true, denied, func() bool { return false }), "export.test", "2026-07-28")
+		requireToolError(t, callTool(t, remote, saveAttachmentTool, saveArgs(partID)), errAccessDenied)
+		if entries, err := os.ReadDir(denied); err != nil || len(entries) != 0 {
+			t.Fatalf("a refused publish left %d entries: %v", len(entries), err)
+		}
+	})
+}

@@ -95,7 +95,9 @@ configuration also names `forward.smtpPort`, `mail.forward` grants
 `mail.send` grants `send_mail` (see [`send_mail`](#send_mail)),
 `mail.reply` grants `reply_mail` (see [`reply_mail`](#reply_mail)) and
 `mail.reply_all` grants `reply_all_mail` (see
-[`reply_all_mail`](#reply_all_mail)). A request for
+[`reply_all_mail`](#reply_all_mail)). When it names
+`attachments.exportDir`, `mail.attachment_export` grants `save_attachment`
+(see [`save_attachment`](#save_attachment)). A request for
 only write scopes grants just those tools. Unknown or disabled authorization
 scopes return `invalid_scope`.
 
@@ -165,11 +167,12 @@ reply was lost. Croton reports that UID as unknown and never replays it.
 
 The switch changes availability, not authorization: a bearer still needs the
 exact `mail.seen`, `mail.star`, `mail.move`, `mail.archive`, `mail.trash`,
-`mail.restore`, `mail.spam`, `mail.forward`, `mail.send`, `mail.reply`, `mail.reply_all` or `mail.draft` scope, and no existing grant gains it. Restarting the listener with
+`mail.restore`, `mail.spam`, `mail.forward`, `mail.send`, `mail.reply`, `mail.reply_all`, `mail.draft` or `mail.attachment_export` scope, and no existing grant gains it. Restarting the listener with
 `"writes": {"enabled": false}` removes every HTTP writer, and restarting it with
 `writes.enabled` omitted removes `archive_mail` and `trash_mail`, including for
 previously issued tokens, which keep their other scopes. Removing
-`forward.smtpPort` removes `send_forward`, `send_mail`, `reply_mail` and `reply_all_mail` the same way. The same setting
+`forward.smtpPort` removes `send_forward`, `send_mail`, `reply_mail` and `reply_all_mail` the same way, and removing
+`attachments.exportDir` removes `save_attachment`. The same setting
 controls stdio writes.
 
 ### Remote `send_forward`
@@ -733,9 +736,72 @@ budget, and returns `id`, `mailbox`, `uidvalidity`, `uid`, `attachments` and
 `truncation` (keys `mimeParts`, `mimeDepth`, `attachments`, `output`). Each
 entry has `filename`, `contentType`, `disposition` and `hasDeclaredSize`;
 `declaredSize` is present only when the sender declared a valid size, and is
-that declaration, not a byte count. No bytes, part identifiers, headers or
-read state are returned. An empty list with an empty `truncation` means the
-structure declared no attachments; with any reason it is incomplete.
+that declaration, not a byte count. An entry that
+[`save_attachment`](#save_attachment) can save also has an opaque `partId`:
+a single-part entity with an `attachment` disposition, not a nested message,
+in `base64` or `7bit`. Inline parts, containers, nested messages and other
+encodings have none. A part ID that would exceed the message ID length bound
+is left out. No bytes, headers or read state are returned. An empty list with
+an empty `truncation` means the structure declared no attachments; with any
+reason it is incomplete.
+
+### `save_attachment`
+
+`save_attachment` saves one attachment as a new file in the owner's private
+export directory on the Croton host, over stdio or HTTP. It returns only the
+generated file name and the decoded size. It never returns attachment bytes,
+a path or a URL, and it never delivers the file to the client's device: the
+owner retrieves and clears exported files on the host. It needs writes on,
+`attachments.exportDir` in the private configuration (see
+[INSTALL.md](INSTALL.md#save-attachments-on-the-croton-host)) and
+`mail.attachment_export` granted by the stdio `writes.scopes` list or the
+HTTP grant. Otherwise the catalog omits `save_attachment` and a call by name
+is refused before Bridge: stdio returns an unknown tool error and HTTP
+returns `access_denied`.
+
+The only argument is `partId` (required), from `list_attachments`, at most
+1366 bytes. The field name is case-sensitive, and any other field, such as a
+path or file name, returns `invalid_argument`. A message ID is not a part ID
+and returns `stale_id`. The part ID binds the Bridge login, mailbox,
+UIDVALIDITY, UID and exact MIME section. One issued before the Bridge session
+reopened as another login returns `stale_id` before any Bridge command for
+it; a changed UIDVALIDITY or a missing UID returns `stale_id` after
+`EXAMINE`.
+
+Before any Bridge read, Croton opens the export directory one path component
+at a time without following symlinks. A missing directory, a symlink anywhere
+in the path, or a directory not owned by the server's user or open to group
+or others returns `unavailable`. Croton then takes an exclusive lock on the
+directory, so saves from every Croton process are serialized, and a call that
+finds it held returns `busy`. A directory that already holds 32 entries,
+including files the owner has not cleared, returns `bounds_exceeded`.
+
+Croton confirms the generation and UID with `EXAMINE`, reads a fresh extended
+`BODYSTRUCTURE` within the `bounds.maxMimeParts` and depth limits, and requires
+the same section to be savable still; otherwise the call returns
+`unsupported`. A section declared over 384 KiB returns `bounds_exceeded`
+before it is read. Otherwise one `BODY.PEEK` partial fetch reads exactly that
+section, so the message's Seen state is unchanged. Base64 must decode
+strictly, ignoring only line breaks, and 7bit must contain no NUL or 8-bit
+octet; otherwise the call returns `unsupported`. Decoded content over
+256 KiB returns `bounds_exceeded`, and a section that differs from its
+declared size returns `unavailable`.
+
+The decoded bytes go to a hidden temporary file, created exclusively with
+mode `0600` and synced, which is then linked under a new name: `attachment-`
+followed by 32 lowercase hexadecimal digits, with no extension. The link
+never replaces an existing entry, and the temporary name is always removed,
+so a failed call leaves no file. Caller and sender names, including the
+attachment's file name, never become paths. Croton never opens, runs or
+unpacks a saved file.
+
+The tool is annotated as a non-destructive, non-idempotent write; two calls
+with the same `partId` save two files. Over HTTP, the call takes the shared
+write slot, and the bearer is checked at dispatch and again immediately
+before the file is published. A denial returns `access_denied` and leaves no
+file.
+
+The result is `{"file": "attachment-…", "size": <decoded bytes>}`.
 
 ### `get_thread`
 
@@ -877,7 +943,9 @@ Each IMAP step runs under `imap.commandTimeoutMs`, so a batch is bounded.
 Every failure is `{"error": {"code": ...}}` with `isError: true` and one code
 from `invalid_argument`, `not_found`, `stale_id`, `bounds_exceeded`,
 `timed_out`, `canceled`, `unavailable`, `unsupported` or `internal`. HTTP tool
-admission also uses `access_denied` and `busy`. Unknown
+admission also uses `access_denied` and `busy`, and `save_attachment` on
+either transport returns `busy` while another save holds the export
+directory. Unknown
 errors and handler panics collapse to `internal`; no error text, credential,
 endpoint or mailbox data reaches the client.
 

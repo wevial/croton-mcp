@@ -351,7 +351,7 @@ func TestReplyMail(t *testing.T) {
 			once.Do(func() { close(reached) })
 			send()
 			return true
-		}, &cfg, NewAuditor(&audit), 10*time.Second, authorizeReplyToken, http.NotFoundHandler())
+		}, &cfg, "", NewAuditor(&audit), 10*time.Second, authorizeReplyToken, http.NotFoundHandler())
 		requireForwardSetup(t, err)
 		server.Config.Handler = handler
 		server.Start()

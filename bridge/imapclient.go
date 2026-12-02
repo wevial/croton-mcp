@@ -305,7 +305,7 @@ func (session *imapSession) storeFlag(ctx context.Context, uid uint32, flag imap
 		send := func() {
 			cmd = session.client.Store(imap.UIDSetNum(imap.UID(uid)), store, nil)
 		}
-		if !dispatchWrite(ctx, send) {
+		if !DispatchWrite(ctx, send) {
 			return errorCode(CodeAccessDenied)
 		}
 
@@ -347,7 +347,7 @@ func (session *imapSession) dispatchMove(ctx context.Context, uid uint32, destin
 		send := func() {
 			cmd = session.client.Move(imap.UIDSetNum(imap.UID(uid)), destination)
 		}
-		if !dispatchWrite(ctx, send) {
+		if !DispatchWrite(ctx, send) {
 			return errorCode(CodeAccessDenied)
 		}
 
@@ -396,7 +396,7 @@ func (session *imapSession) AppendDraft(ctx context.Context, mailbox, message st
 		}
 
 		var finalErr error
-		if !dispatchWrite(ctx, func() {
+		if !DispatchWrite(ctx, func() {
 			final = true
 			if _, finalErr = io.WriteString(cmd, message[last:]); finalErr == nil {
 				finalErr = cmd.Close()

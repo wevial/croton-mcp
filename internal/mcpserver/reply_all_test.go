@@ -173,7 +173,7 @@ func TestReplyAllMail(t *testing.T) {
 					t.Fatalf("case %d: %s scopes %v, want %v", i, path, meta.Scopes, scopes)
 				}
 			}
-			handler, err := NewHTTP(origin, "", scopes, false, nil, nil, nil, nil, time.Second, a.Access, a)
+			handler, err := NewHTTP(origin, "", scopes, false, nil, nil, nil, "", nil, time.Second, a.Access, a)
 			requireForwardSetup(t, err)
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, origin+"/mcp", strings.NewReader("{}")))

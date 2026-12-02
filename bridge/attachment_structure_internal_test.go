@@ -119,10 +119,14 @@ func TestAttachmentStructureAdapter(t *testing.T) {
 		if err != nil {
 			t.Fatalf("current ID error = %v", err)
 		}
+		if len(result.Attachments) != 1 || result.Attachments[0].PartID == "" {
+			t.Fatalf("current ID result = %+v, want one savable part", result)
+		}
 		want := MessageAttachmentStructure{
 			ID: identifier, Mailbox: "INBOX", UIDValidity: 9001, UID: 102,
 			Attachments: []AttachmentStructureEntry{{
 				AttachmentMetadata: AttachmentMetadata{Filename: "report.pdf", ContentType: "application/octet-stream", Disposition: "attachment", DeclaredSize: 3000, HasDeclaredSize: true},
+				PartID:             result.Attachments[0].PartID,
 			}},
 		}
 		if !reflect.DeepEqual(result, want) {
@@ -254,6 +258,13 @@ func TestAttachmentStructureAdapter(t *testing.T) {
 			}
 			if result.UID != uid || result.Truncation.Any() || result.Attachments == nil {
 				t.Fatalf("%s result = %+v", testCase.name, result)
+			}
+			// Only base64 or 7bit leaves with an attachment disposition are savable.
+			for index := range result.Attachments {
+				if (result.Attachments[index].PartID != "") != (result.Attachments[index].Disposition == "attachment") {
+					t.Fatalf("%s part ID = %q", testCase.name, result.Attachments[index].PartID)
+				}
+				result.Attachments[index].PartID = ""
 			}
 			if !slices.Equal(result.Attachments, testCase.want) {
 				t.Fatalf("%s attachments = %+v, want %+v", testCase.name, result.Attachments, testCase.want)

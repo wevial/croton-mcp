@@ -26,11 +26,18 @@ const MaxOperationTimeout = time.Minute
 // CredentialCommand is an exception: it is an operator-controlled privileged
 // capability that executes the configured absolute argv verbatim.
 type Config struct {
-	IMAP    IMAPConfig    `json:"imap"`
-	Bounds  BoundsPatch   `json:"bounds"`
-	Audit   AuditConfig   `json:"audit"`
-	Writes  WritesConfig  `json:"writes"`
-	Forward ForwardConfig `json:"forward"`
+	IMAP        IMAPConfig        `json:"imap"`
+	Bounds      BoundsPatch       `json:"bounds"`
+	Audit       AuditConfig       `json:"audit"`
+	Writes      WritesConfig      `json:"writes"`
+	Forward     ForwardConfig     `json:"forward"`
+	Attachments AttachmentsConfig `json:"attachments"`
+}
+
+// AttachmentsConfig names the owner's private directory on the Croton host
+// that save_attachment writes into. Empty leaves save_attachment off.
+type AttachmentsConfig struct {
+	ExportDir string `json:"exportDir,omitempty"`
 }
 
 // IMAPConfig configures the local Proton Mail Bridge endpoint.
@@ -90,9 +97,10 @@ const (
 	WriteScopeRestore  = "mail.restore"
 	WriteScopeSpam     = "mail.spam"
 	WriteScopeReplyAll = "mail.reply_all"
+	WriteScopeExport   = "mail.attachment_export"
 )
 
-var writeScopes = []string{WriteScopeSeen, WriteScopeMove, WriteScopeArchive, WriteScopeTrash, WriteScopeForward, WriteScopeSend, WriteScopeReply, WriteScopeDraft, WriteScopeStar, WriteScopeRestore, WriteScopeSpam, WriteScopeReplyAll}
+var writeScopes = []string{WriteScopeSeen, WriteScopeMove, WriteScopeArchive, WriteScopeTrash, WriteScopeForward, WriteScopeSend, WriteScopeReply, WriteScopeDraft, WriteScopeStar, WriteScopeRestore, WriteScopeSpam, WriteScopeReplyAll, WriteScopeExport}
 
 // WriteScopes is the owner's list of local write actions. Nil grants every
 // supported action; an empty list grants none.
@@ -271,6 +279,10 @@ func ValidateConfig(input Config) (ValidatedConfig, error) {
 	}
 
 	if input.Writes.Scopes != nil && !input.Writes.Scopes.valid() {
+		return ValidatedConfig{}, errorCode(CodeInvalidConfig)
+	}
+
+	if dir := input.Attachments.ExportDir; dir != "" && (!filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == "/") {
 		return ValidatedConfig{}, errorCode(CodeInvalidConfig)
 	}
 

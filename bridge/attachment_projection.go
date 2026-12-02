@@ -13,7 +13,18 @@ type attachmentProjector struct {
 	limits      NormalizeLimits
 	parts       int
 	attachments []AttachmentStructureEntry
-	truncation  Truncation
+	// leaves holds, at each attachments index, the section ReadAttachment
+	// may save, or nil.
+	leaves     []*attachmentLeaf
+	truncation Truncation
+}
+
+// attachmentLeaf is one savable section: a single-part entity with an
+// explicit attachment disposition, not a nested message, in base64 or 7bit.
+type attachmentLeaf struct {
+	part     []int
+	encoding string
+	size     uint32
 }
 
 type projectedEntity struct {
@@ -26,20 +37,29 @@ type projectedEntity struct {
 
 // An empty attachment list is complete only when no truncation flag is set.
 func projectAttachmentStructure(structure bodyStructure, bounds Bounds) ([]AttachmentStructureEntry, Truncation, error) {
-	projector := attachmentProjector{
-		limits:      normalizedLimits(NormalizeLimits{MaxMIMEParts: bounds.MaxMimeParts, MaxAttachmentCount: bounds.MaxAttachmentCount}),
-		attachments: []AttachmentStructureEntry{},
-	}
-
-	if err := projector.visit(structure, 0); err != nil && !errors.Is(err, errMIMEPartsLimit) {
+	projector, err := projectAttachments(structure, bounds)
+	if err != nil {
 		return nil, Truncation{}, err
 	}
 
 	return projector.attachments, projector.truncation, nil
 }
 
+func projectAttachments(structure bodyStructure, bounds Bounds) (*attachmentProjector, error) {
+	projector := &attachmentProjector{
+		limits:      normalizedLimits(NormalizeLimits{MaxMIMEParts: bounds.MaxMimeParts, MaxAttachmentCount: bounds.MaxAttachmentCount}),
+		attachments: []AttachmentStructureEntry{},
+	}
+
+	if err := projector.visit(structure, nil); err != nil && !errors.Is(err, errMIMEPartsLimit) {
+		return nil, err
+	}
+
+	return projector, nil
+}
+
 // Count only actual nodes, including a node omitted at the depth limit.
-func (projector *attachmentProjector) visit(structure bodyStructure, depth int) error {
+func (projector *attachmentProjector) visit(structure bodyStructure, part []int) error {
 	if projector.parts >= projector.limits.MaxMIMEParts {
 		projector.truncation.MIMEParts = true
 
@@ -47,7 +67,7 @@ func (projector *attachmentProjector) visit(structure bodyStructure, depth int) 
 	}
 	projector.parts++
 
-	if depth > projector.limits.MaxMIMEDepth {
+	if len(part) > projector.limits.MaxMIMEDepth {
 		projector.truncation.MIMEDepth = true
 
 		return nil
@@ -62,13 +82,14 @@ func (projector *attachmentProjector) visit(structure bodyStructure, depth int) 
 	if entity.disposition == "attachment" || filename != "" {
 		if metadata, ok := boundedAttachment(len(projector.attachments), projector.limits, &projector.truncation, filename, entity.mediaType, entity.disposition, entity.dispositionParameters["size"]); ok {
 			projector.attachments = append(projector.attachments, AttachmentStructureEntry{AttachmentMetadata: metadata})
+			projector.leaves = append(projector.leaves, savableLeaf(structure, entity, part))
 		}
 
 		return nil
 	}
 
-	for _, child := range entity.children {
-		if err := projector.visit(child, depth+1); err != nil {
+	for index, child := range entity.children {
+		if err := projector.visit(child, append(slices.Clone(part), index+1)); err != nil {
 			return err
 		}
 	}
@@ -78,6 +99,25 @@ func (projector *attachmentProjector) visit(structure bodyStructure, depth int) 
 	}
 
 	return nil
+}
+
+// savableLeaf returns the section of an attachment entity that may be saved,
+// or nil for an inline or undisposed entity, a container, a nested message or
+// another transfer encoding. A non-multipart message's body is section 1.
+func savableLeaf(structure bodyStructure, entity projectedEntity, part []int) *attachmentLeaf {
+	leaf, ok := structure.(*singlePartStructure)
+	if !ok || entity.disposition != "attachment" || strings.HasPrefix(entity.mediaType, "message/") {
+		return nil
+	}
+	encoding := strings.ToLower(leaf.Encoding)
+	if encoding != "base64" && encoding != "7bit" {
+		return nil
+	}
+	if len(part) == 0 {
+		part = []int{1}
+	}
+
+	return &attachmentLeaf{part: part, encoding: encoding, size: leaf.Size}
 }
 
 func structureEntity(structure bodyStructure) (projectedEntity, error) {

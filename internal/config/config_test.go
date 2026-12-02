@@ -236,7 +236,7 @@ func TestMailWritesConfig(t *testing.T) {
 func TestLocalWriteScopesConfig(t *testing.T) {
 	t.Parallel()
 
-	every := []string{"mail.seen", "mail.move", "mail.archive", "mail.trash", "mail.forward", "mail.send", "mail.reply", "mail.draft", "mail.star", "mail.restore", "mail.spam", "mail.reply_all"}
+	every := []string{"mail.seen", "mail.move", "mail.archive", "mail.trash", "mail.forward", "mail.send", "mail.reply", "mail.draft", "mail.star", "mail.restore", "mail.spam", "mail.reply_all", "mail.attachment_export"}
 	for _, testCase := range []struct {
 		name, writes string
 		omitted      bool
@@ -245,7 +245,7 @@ func TestLocalWriteScopesConfig(t *testing.T) {
 		{"omitted", `{}`, true, every},
 		{"empty", `{"scopes":[]}`, false, nil},
 		{"one", `{"scopes":["mail.trash"]}`, false, []string{"mail.trash"}},
-		{"all", `{"enabled":true,"scopes":["mail.reply_all","mail.spam","mail.restore","mail.star","mail.draft","mail.reply","mail.send","mail.forward","mail.trash","mail.archive","mail.move","mail.seen"]}`, false, every},
+		{"all", `{"enabled":true,"scopes":["mail.attachment_export","mail.reply_all","mail.spam","mail.restore","mail.star","mail.draft","mail.reply","mail.send","mail.forward","mail.trash","mail.archive","mail.move","mail.seen"]}`, false, every},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()

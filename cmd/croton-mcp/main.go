@@ -207,7 +207,7 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 	}
 	defer func() { _ = adapter.Close() }()
 
-	options := mcpserver.Options{Mail: adapter, Triage: adapter, Forward: mcpserver.NewForwardPreviews(adapter), Audit: auditor, Writes: loaded.Writes.On(), WriteScopes: loaded.Writes.Scopes}
+	options := mcpserver.Options{Mail: adapter, Triage: adapter, Forward: mcpserver.NewForwardPreviews(adapter), Audit: auditor, Writes: loaded.Writes.On(), WriteScopes: loaded.Writes.Scopes, ExportDir: loaded.Attachments.ExportDir}
 	options.Forward.Submission = loaded.Forward
 
 	server := mcpserver.New(options)
@@ -286,6 +286,11 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 		}
 		forward = &cfg.Forward
 	}
+	settings.RemoteExport = settings.RemoteWrites && cfg.Attachments.ExportDir != ""
+	var exportDir string
+	if settings.RemoteExport {
+		exportDir = cfg.Attachments.ExportDir
+	}
 	authority, err := owneroauth.Open(dir, origin, settings)
 	if err != nil {
 		return err
@@ -302,7 +307,7 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 	if settings.RemoteWrites {
 		dispatchWrite = authority.DispatchWrite
 	}
-	handler, err := mcpserver.NewHTTP(origin, settings.BasePath, settings.Scopes(), publicOrigin != "", adapter, dispatchWrite, forward, auditor, time.Duration(validated.IMAP.CommandTimeoutMs)*time.Millisecond, authority.Access, authority)
+	handler, err := mcpserver.NewHTTP(origin, settings.BasePath, settings.Scopes(), publicOrigin != "", adapter, dispatchWrite, forward, exportDir, auditor, time.Duration(validated.IMAP.CommandTimeoutMs)*time.Millisecond, authority.Access, authority)
 	if err != nil {
 		return err
 	}
