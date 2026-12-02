@@ -390,8 +390,9 @@ Without a `start` parameter, the first child is the HTML root.
 Files and attached messages require explicit `text_only: true` consent.
 Their content is never fetched.
 
-The tool uses one read-only Bridge operation to check the mailbox generation,
-UID and extended BODYSTRUCTURE. Before fetching the selected plain section,
+An ID issued before the Bridge session reopened as another login returns
+`stale_id` before any Bridge read for it. The tool uses one read-only Bridge
+operation to check the mailbox generation, UID and extended BODYSTRUCTURE. Before fetching the selected plain section,
 it checks the original MIME declarations in the message header and the
 headers of inline parts. Ambiguous declarations, HTML-only, signed or flowed
 mail, primary nested messages and incomplete or undecodable text are refused.
@@ -521,8 +522,8 @@ The selected message supplies only threading context. Croton confirms its
 UIDVALIDITY and UID with `EXAMINE`, then reads only its root header with one
 bounded `BODY.PEEK[HEADER]`. It reads no body and changes no flags, so the
 message's Seen state is unchanged. A stale ID returns `stale_id`, as does an
-ID issued before the Bridge session reopened as another login. Other tools
-still accept such an ID. The header must be complete and within
+ID issued before the Bridge session reopened as another login. Forwards
+refuse such an ID too; other tools still accept it. The header must be complete and within
 `bounds.maxHeaderBytes` and the header count limit, or the call returns
 `bounds_exceeded` or `unavailable`. The whole header must contain exactly
 one `Message-ID` field, counting the obsolete spelling with whitespace
