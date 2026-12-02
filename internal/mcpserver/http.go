@@ -72,8 +72,7 @@ func NewHTTP(origin, basePath string, scopes []string, public bool, mail Mail, d
 		}
 		smtp, drafts = forward, adapter
 		if exportDir != "" {
-			var attachmentsOK bool
-			if attachments, attachmentsOK = mail.(AttachmentReader); !attachmentsOK {
+			if attachments, _ = mail.(AttachmentReader); attachments == nil {
 				return nil, errors.New("HTTP mail writers unavailable")
 			}
 		}
