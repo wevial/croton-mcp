@@ -22,10 +22,12 @@ const protonIDHeader = "X-Pm-Internal-Id"
 
 var protonMessageID = regexp.MustCompile(`^[A-Za-z0-9_=-]{1,256}$`)
 
-// maxLabelScanMessages bounds the label view the membership check searches.
-// Bridge reads the full literal of every message in it to match a header, so
-// a larger label is refused rather than scanned.
-const maxLabelScanMessages = 250
+// maxLabelCandidates bounds the label messages whose header the membership
+// check reads. Bridge reads the full literal of every message a HEADER search
+// covers, so the check narrows the label by exact size, which Bridge answers
+// from stored sizes, and reads only those headers. A label holding more
+// messages of that size is refused rather than read.
+const maxLabelCandidates = 50
 
 // ApplyLabel adds one exact existing label to the message an opaque ID
 // selects, with one UID COPY into that label's Labels/ view. It never sends a
@@ -35,7 +37,8 @@ const maxLabelScanMessages = 250
 // Every check runs read-only on the writing session: EXAMINE confirms the
 // ID's UIDVALIDITY, login and UID, one fresh LIST must show an INBOX or
 // ordinary Folders/ source and an exact selectable Labels/ entry, and the
-// label view is searched for the source's Proton ID. Bridge re-adds a label
+// label view's messages of the source's exact size are checked for its
+// Proton ID. Bridge re-adds a label
 // it already holds by first removing it through Proton, so a held label is
 // reported as OutcomeAlreadyLabelled without a COPY. Only then is the source
 // selected read-write, as Bridge requires for COPY, which clears its \Recent
@@ -114,12 +117,12 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifier, label string
 	return TriageResult{UID: id.UID, Outcome: OutcomeUnknown, Code: CodeOf(err)}, nil
 }
 
-// prepareLabelCopy reads the examined message's Proton ID and reports held
-// when the label view already holds a message with that ID. It fails with
-// CodeUnsupported when the view holds more than maxLabelScanMessages or the
-// ID is missing, repeated or malformed. Otherwise it selects the source
-// read-write and rechecks its generation and UID, so the COPY that follows
-// has the same source.
+// prepareLabelCopy reads the examined message's size and Proton ID and
+// reports held when a label message of that size has the same ID. It fails
+// with CodeUnsupported when the label holds more than maxLabelCandidates
+// messages of that size or a Proton ID it reads is missing, repeated or
+// malformed. Otherwise it selects the source read-write and rechecks its
+// generation and UID, so the COPY that follows has the same source.
 func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSession, id messageIDPayload, label string) (bool, error) {
 	operationContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
@@ -127,37 +130,58 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 		adapter.invalidate(session)
 		return mapIMAPError(operationContext, err)
 	}
+	protonIDOf := func(uid uint32) (string, error) {
+		raw, err := session.fetchMIMEHeader(operationContext, uid, nil, adapter.config.Bounds.MaxHeaderBytes)
+		if err != nil {
+			return "", abandon(err)
+		}
+		if headerTerminatorEnd(raw) != len(raw) {
+			return "", abandon(errorCode(CodeIMAPProtocol))
+		}
+		values := rawHeaderFields(raw, protonIDHeader)
+		if len(values) != 1 {
+			return "", errorCode(CodeUnsupported)
+		}
+		value := strings.Trim(values[0], " \t")
+		if !protonMessageID.MatchString(value) {
+			return "", errorCode(CodeUnsupported)
+		}
+		return value, nil
+	}
 
-	raw, err := session.fetchMIMEHeader(operationContext, id.UID, nil, adapter.config.Bounds.MaxHeaderBytes)
+	metadata, err := session.UIDFetchMetadata(operationContext, id.Mailbox, []uint32{id.UID}, adapter.config.Bounds.MaxHeaderBytes)
 	if err != nil {
 		return false, abandon(err)
 	}
-	if headerTerminatorEnd(raw) != len(raw) {
+	if len(metadata) != 1 || metadata[0].Size < 1 {
 		return false, abandon(errorCode(CodeIMAPProtocol))
 	}
-	values := rawHeaderFields(raw, protonIDHeader)
-	if len(values) != 1 {
-		return false, errorCode(CodeUnsupported)
-	}
-	protonID := strings.Trim(values[0], " \t")
-	if !protonMessageID.MatchString(protonID) {
-		return false, errorCode(CodeUnsupported)
+	protonID, err := protonIDOf(id.UID)
+	if err != nil {
+		return false, err
 	}
 
 	view, err := session.Examine(operationContext, label)
 	if err != nil {
 		return false, abandon(err)
 	}
-	if view.Messages > maxLabelScanMessages {
-		return false, errorCode(CodeUnsupported)
-	}
 	if view.Messages > 0 {
-		held, err := session.UIDSearchHeader(operationContext, protonIDHeader, protonID)
+		candidates, err := session.UIDSearchSize(operationContext, metadata[0].Size, maxLabelCandidates)
+		if CodeOf(err) == CodeBoundsExceeded {
+			adapter.invalidate(session)
+			return false, errorCode(CodeUnsupported)
+		}
 		if err != nil {
 			return false, abandon(err)
 		}
-		if held {
-			return true, nil
+		for _, uid := range candidates {
+			candidate, err := protonIDOf(uid)
+			if err != nil {
+				return false, err
+			}
+			if candidate == protonID {
+				return true, nil
+			}
 		}
 	}
 

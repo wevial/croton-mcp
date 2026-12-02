@@ -381,28 +381,67 @@ func TestApplyMailLabel(t *testing.T) {
 			requireState(t, server, before)
 		})
 
-		// A label too large to search within the bound is refused without
-		// searching it.
+		// A label over 250 messages is checked without a HEADER search, which
+		// makes Bridge read every literal: only its messages of the source's
+		// exact size have their header read. Labels/Big holds 251 others and
+		// one same-size decoy with another Proton ID, so INBOX 101 is applied
+		// and then reported already labelled. Labels/Crowded holds more
+		// same-size messages than the bound and is refused unread.
 		t.Run("Bounded", func(t *testing.T) {
 			seeds := labelSeeds()
+			body := seeds.Mailboxes[0].Messages[0].Body
 			big := testkit.MailboxSeed{Name: "Labels/Big", UIDValidity: 9010}
 			for uid := uint32(1); uid <= 251; uid++ {
 				big.Messages = append(big.Messages, testkit.MessageSeed{UID: uid, Body: fmt.Sprintf("X-Pm-Internal-Id: big-%d==\r\n\r\nsynthetic\r\n", uid)})
 			}
-			seeds.Mailboxes = append(seeds.Mailboxes, big)
+			big.Messages = append(big.Messages, testkit.MessageSeed{UID: 252, Body: strings.Replace(body, "synthetic-101==", "synthetic-901==", 1)})
+			crowded := testkit.MailboxSeed{Name: "Labels/Crowded", UIDValidity: 9011}
+			for uid := uint32(1); uid <= 51; uid++ {
+				crowded.Messages = append(crowded.Messages, testkit.MessageSeed{UID: uid, Body: strings.Replace(body, "synthetic-101==", fmt.Sprintf("synthetic-9%02d==", uid), 1)})
+			}
+			seeds.Mailboxes = append(seeds.Mailboxes, big, crowded)
 			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
 			session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeLabelToken), "label.test", "2026-07-28")
 			id := labelIDs(t, adapter, "INBOX")[101]
 			before := server.Snapshot()
 			mark := len(server.Commands())
+			// labelFetches counts the UID FETCH lines sent while label was
+			// open since mark, and fails on any HEADER search.
+			labelFetches := func(label string) (count int) {
+				open := ""
+				for _, recorded := range server.Commands()[mark:] {
+					command := testkit.ParseTranscriptCommand(recorded)
+					switch command.Verb {
+					case "SELECT", "EXAMINE":
+						open = command.Raw
+					case "UID SEARCH":
+						if strings.Contains(strings.ToUpper(command.Raw), "HEADER") {
+							t.Fatalf("searched a label by header: %s", command.Raw)
+						}
+					case "UID FETCH":
+						if strings.Contains(open, label) {
+							count++
+						}
+					}
+				}
+				return count
+			}
 
-			requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Big")), errUnsupported)
+			requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Crowded")), errUnsupported)
 			requireCopies(t, server, mark)
 			requireState(t, server, before)
-			for _, recorded := range server.Commands()[mark:] {
-				if strings.Contains(recorded.Raw, "HEADER X-Pm-Internal-Id") {
-					t.Fatalf("searched an unbounded label: %s", recorded.Raw)
-				}
+			if fetched := labelFetches("Labels/Crowded"); fetched != 0 {
+				t.Fatalf("read %d headers in a label over the bound", fetched)
+			}
+
+			requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Big")), "applied")
+			want := wantLabeled(before, "INBOX", "Labels/Big", 101)
+			requireState(t, server, want)
+			requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Big")), "already_labelled")
+			requireState(t, server, want)
+			requireCopies(t, server, mark, `UID COPY 101 "Labels/Big"`)
+			if fetched := labelFetches("Labels/Big"); fetched != 3 {
+				t.Fatalf("read %d label headers, want the decoy once and decoy and copy once", fetched)
 			}
 		})
 	})

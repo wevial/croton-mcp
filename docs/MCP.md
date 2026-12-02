@@ -974,14 +974,17 @@ On one session, under the shared write slot, every check is read-only:
    variant, a `Folders/` lookalike, the `Labels` root, and a nonselectable or
    role-carrying label fail with `unsupported`.
 4. Bridge re-adds a label the message already carries by first removing it
-   through Proton, which can leave it removed. So Croton reads the one
-   `X-Pm-Internal-Id` Bridge sets on the message, `EXAMINE`s the label and,
-   unless it is empty, searches it for that header. Bridge reads every
-   message in the label to answer, so a label holding more than 250 messages
-   is not searched. A message the label already holds gets no COPY and the
-   result is `{"outcome": "already_labelled"}`. A label over that bound, or a
-   message whose `X-Pm-Internal-Id` is missing, repeated or malformed, fails
-   with `unsupported`.
+   through Proton, which can leave it removed. So Croton reads the message's
+   `RFC822.SIZE` and the one `X-Pm-Internal-Id` Bridge sets on it,
+   `EXAMINE`s the label and, unless it is empty, searches it with `LARGER`
+   and `SMALLER` for messages of exactly that size, which Bridge answers
+   without reading any message. It never searches the label by header,
+   which would make Bridge read every message in it, and reads the
+   `X-Pm-Internal-Id` of at most 50 same-size messages, so a label of any
+   size is checked. A message the label already holds gets no COPY and the
+   result is `{"outcome": "already_labelled"}`. A label with more than 50
+   messages of that size, or an `X-Pm-Internal-Id` that is missing,
+   repeated or malformed, fails with `unsupported`.
 5. Only then is the source selected read-write, which Bridge requires for
    COPY and which clears Bridge's `\Recent` flags in that mailbox; a call
    that ends in steps 1 to 4 leaves them. The generation and UID are checked

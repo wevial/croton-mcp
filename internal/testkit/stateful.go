@@ -721,7 +721,8 @@ func uidInRanges(uid uint32, ranges []uidRange) bool {
 	return false
 }
 
-// statefulSearch supports ALL, SEEN, UNSEEN and UID sets combined by AND.
+// statefulSearch supports ALL, SEEN, UNSEEN, HEADER, LARGER, SMALLER and UID
+// sets combined by AND. LARGER and SMALLER compare RFC822.SIZE.
 func statefulSearch(mailbox *statefulMailbox, tag string, arguments []imapToken) []string {
 	if len(arguments) == 0 {
 		return []string{tagged(tag, "BAD missing search criteria")}
@@ -745,6 +746,22 @@ func statefulSearch(mailbox *statefulMailbox, tag string, arguments []imapToken)
 			index += 2
 			criteria = append(criteria, func(message *statefulMessage) bool {
 				return strings.Contains(strings.ToLower(headerValue(message.body, field)), value)
+			})
+		case "LARGER", "SMALLER":
+			if index+1 >= len(arguments) || arguments[index+1].isList || arguments[index+1].quoted {
+				return []string{tagged(tag, "BAD size search key requires a number")}
+			}
+			size, err := strconv.ParseUint(arguments[index+1].value, 10, 32)
+			if err != nil {
+				return []string{tagged(tag, "BAD malformed size")}
+			}
+			larger := strings.EqualFold(argument.value, "LARGER")
+			index++
+			criteria = append(criteria, func(message *statefulMessage) bool {
+				if larger {
+					return uint64(len(message.body)) > size
+				}
+				return uint64(len(message.body)) < size
 			})
 		case "ALL":
 		case "SEEN":
