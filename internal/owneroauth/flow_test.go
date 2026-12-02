@@ -158,11 +158,12 @@ func TestOwnerOAuthCodeWindow(t *testing.T) {
 		t.Fatal("closed sign-in")
 	}
 	link := startWindow(t, a)
+	oldest := registerClient(t, a, c)
 	for range 8 {
 		registerClient(t, a, c)
 	}
-	if _, err := a.register(c); err == nil {
-		t.Fatal("ninth registration")
+	if _, err := a.authorize(authorizationQuery(oldest, nativeRedirect)); err == nil || len(a.window.clients) != 8 {
+		t.Fatal("ninth registration did not replace the oldest")
 	}
 	now = now.Add(2 * time.Minute)
 	if _, err := a.claim(link.Fragment); err == nil {
@@ -621,13 +622,14 @@ func TestOwnerOAuthCodeConfiguredLifetimes(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := registration{Redirects: []string{nativeRedirect}}
+	first := registerClient(t, a, c)
 	client := registerClient(t, a, c)
 	req, err := a.authorize(authorizationQuery(client, nativeRedirect))
 	if err != nil {
 		t.Fatal(err)
 	}
 	registerClient(t, a, c)
-	if _, err := a.register(c); err == nil {
+	if _, err := a.authorize(authorizationQuery(first, nativeRedirect)); err == nil {
 		t.Fatal("configured registration limit")
 	}
 	now = now.Add(8 * time.Second)

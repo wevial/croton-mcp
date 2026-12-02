@@ -225,17 +225,21 @@ terminal window is open, Croton holds each automatic registration in memory
 for three minutes, with at most one sign-in for it, and refuses new ones while
 eight are waiting. `--pairing-window` and `--pending-limit` do not change these
 bounds. A full queue never takes the slots of a terminal window, so
-`croton-mcp pair` still works. Registrations that arrive while a terminal
-window is open use that window's slots, whoever sends them. When the public
+`croton-mcp pair` still works. While a terminal window is open, registrations
+use its `--pending-limit` slots. When they are full, a new registration
+replaces the oldest one that the paired browser has not signed in to, so
+registrations from others cannot keep yours out. When the public
 browser shows the comparison code, open the displayed private URL. Find the
 request with the client, redirect, resource and scopes you expect. Enter the
 code and select **Approve read access**, or **Deny** to drop the request (or
 close the terminal window). Then select **Continue after approval** in the
-public browser within `--code-lifetime` of approving (one minute by default)
-and before the request's three minutes end. Croton records the client only
-when that browser continues. Until then, or until either deadline passes,
-the request keeps its place in the queue. Restarting `serve` drops waiting
-requests and approvals that have not been continued.
+public browser within `--code-lifetime` of approving (one minute by default).
+A request made without a terminal window must also continue before its three
+minutes end. Croton records such a client only when that browser continues.
+Until then, or until either deadline passes, the request keeps its place in
+the queue, and restarting `serve` drops it with any approval. A request
+approved in a terminal window is recorded at approval, as with
+`croton-mcp approve`.
 Opening the page approves nothing. A request for `mail.seen`
 needs a terminal window and terminal approval even when remote writes are
 enabled.

@@ -176,14 +176,18 @@ func (p *tailnetPending) finishForm() url.Values {
 // signIn pairs the public browser and reaches the approval page in it.
 func (f *tailnetFixture) signIn(t *testing.T, scope string) *tailnetPending {
 	t.Helper()
-	a := f.a
-	link := startWindow(t, a)
+	return f.reachApproval(t, pairBrowser(t, f.a, startWindow(t, f.a)), scope)
+}
+
+// pairBrowser claims the terminal link and returns the owner proof.
+func pairBrowser(t *testing.T, a *Authority, link *url.URL) string {
+	t.Helper()
 	paired := publicRequest(a, "POST", link.Path, url.Values{"handoff": {link.Fragment}}, nil, nil)
 	proof := regexp.MustCompile(`data-owner="([A-Za-z0-9_-]+)"`).FindStringSubmatch(paired.Body.String())
 	if proof == nil {
 		t.Fatal("missing owner proof")
 	}
-	return f.reachApproval(t, proof[1], scope)
+	return proof[1]
 }
 
 // unattendedSignIn starts sign-in on the public issuer without a terminal
@@ -632,7 +636,24 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		if page := f.approve(t, p, "deny", http.StatusOK); !strings.Contains(page, "croton-mcp pair") {
 			t.Fatal("terminal denial page does not send the owner to the terminal")
 		}
-		p = f.signIn(t, "")
+
+		// Anonymous registrations and requests sent while the owner opens the
+		// link, or after the owner signs in, cannot hold the window's slots.
+		flood := func() {
+			for range settings.PendingLimit {
+				status, id := publicRegister(f.a)
+				if status != http.StatusCreated {
+					t.Fatalf("window registration returned %d", status)
+				}
+				if w := publicRequest(f.a, "GET", "/authorize?"+authorizationQuery(id, nativeRedirect).Encode(), nil, nil, nil); w.Code != http.StatusOK {
+					t.Fatalf("window authorization returned %d", w.Code)
+				}
+			}
+		}
+		link := startWindow(t, f.a)
+		flood()
+		p = f.reachApproval(t, pairBrowser(t, f.a, link), "")
+		flood()
 		if err := Terminal(t.Context(), filepath.Dir(f.a.db.Path()), "approve", bytes.NewBufferString(p.comparison+"\n")); err != nil {
 			t.Fatal(err)
 		}
