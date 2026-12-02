@@ -124,14 +124,9 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifier, label string
 	return TriageResult{UID: id.UID, Outcome: OutcomeUnknown, Code: CodeOf(err)}, nil
 }
 
-// prepareLabelCopy reads the examined message's size and Proton ID and
-// returns OutcomeAlreadyLabelled when one of the first maxLabelCandidates
-// label messages of that size has the same ID, and OutcomeLabelStateUnknown
-// when none does and the label holds more of that size. It fails with
-// CodeUnsupported when a Proton ID it reads is missing, repeated or
-// malformed. Otherwise, once a remote bearer is still authorized,
-// it selects the source read-write and rechecks its generation and UID, so
-// the COPY that follows has the same source.
+// prepareLabelCopy returns the membership outcome ApplyLabel reports without a
+// COPY. Otherwise it selects the source read-write and rechecks its generation
+// and UID, so the COPY that follows has the same source.
 func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSession, id messageIDPayload, label string) (string, error) {
 	operationContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
