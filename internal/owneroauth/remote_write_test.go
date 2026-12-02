@@ -48,7 +48,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 			t.Fatalf("expected invalid_scope (HTTP %d)", w.Code)
 		}
 	}
-	for _, disabled := range []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward, ScopeSend, ScopeReply, ScopeDraft, ScopeStar, ScopeRestore, ScopeRestore} {
+	for _, disabled := range []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward, ScopeSend, ScopeReply, ScopeDraft, ScopeStar, ScopeRestore} {
 		query.Set("scope", disabled)
 		requireInvalidScope(get("/authorize?" + query.Encode()))
 	}
@@ -168,7 +168,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	// Even with writes enabled, exchanging a default grant cannot add one.
 	readCode, readReq := approvedGrant(t, a, "authorization_code", "refresh_token")
 	readForm := codeForm(readCode, readReq)
-	for _, write := range []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward, ScopeSend, ScopeReply, ScopeDraft, ScopeStar, ScopeRestore, ScopeRestore} {
+	for _, write := range []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward, ScopeSend, ScopeReply, ScopeDraft, ScopeStar, ScopeRestore} {
 		readForm.Set("scope", write)
 		requireInvalidScope(PostToken(a, readForm))
 	}
