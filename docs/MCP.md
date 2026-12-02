@@ -741,9 +741,12 @@ logged.
 A send or `create_draft` call rejected before Bridge, for an argument, bound
 or admission failure, logs `error` with its code. One that Bridge or the
 approval check stops before the message is complete logs `refused`, with a
-code where one applies. For `create_draft`, that covers an access denial and
-a failure before the `APPEND` starts; an `APPEND` that fails otherwise before
-its final byte logs `not_saved`. Otherwise the line logs the result's `outcome`:
+code where one applies. For `create_draft`, that covers an access denial and,
+once From and the MIME are fixed, a failure before the `APPEND` starts, such
+as a changed login, a closed session or an unusable Drafts target. Looking up
+the login, including reopening a closed session, and fixing the MIME come
+earlier, so a failure there logs `error` with its code. An `APPEND` that fails
+otherwise before its final byte logs `not_saved`. Otherwise the line logs the result's `outcome`:
 `accepted`, `not_submitted` or `unknown` for a send, and `accepted`,
 `not_saved` or `unknown` for `create_draft`.
 
