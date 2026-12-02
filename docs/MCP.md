@@ -768,15 +768,17 @@ empty, over 512 bytes, not UTF-8, or contains a control character, `*` or `%`.
    and never restores labels.
 6. `mark_spam` needs the same fresh `LIST` to show that the source is exactly
    INBOX or a `Folders/` folder without `\Sent`, `\Drafts`, `\Junk`,
-   `\Archive` or `\Trash`, and maps the one mailbox carrying `\Junk` under
-   the `archive_mail` rules, so a mailbox only named Spam or Junk is never the
-   destination. The first UID's Junk mailbox is kept for the call: a later
-   `LIST` that maps `\Junk` elsewhere, shows several holders or none, or no
-   longer shows an ordinary source is `unsupported` for that UID and every
-   later one. `unmark_spam` needs the source to be the one selectable
-   `\Junk` holder under the `restore_from_trash` source rules and moves only
-   to INBOX. Neither tool takes a destination or falls back to another
-   mailbox, and `unmark_spam` never infers an earlier folder.
+   `\Archive` or `\Trash`. Its destination is the one selectable `\Junk`
+   holder, at any hierarchy level except under `Labels/`, that is not a
+   virtual view, `All Mail` or `Starred`; nonselectable holders are ignored,
+   and a mailbox only named Spam or Junk is never the destination. The first
+   UID's Junk mailbox is kept for the call: a later `LIST` that shows a
+   different holder, several selectable holders or none, or no longer shows
+   an ordinary source is `unsupported` for that UID and every later one.
+   `unmark_spam` needs the source to be that same `\Junk` holder, at any
+   hierarchy level, and moves only to INBOX. Neither tool takes a destination
+   or falls back to another mailbox, and `unmark_spam` never infers an
+   earlier folder.
 
 ### Result
 

@@ -244,6 +244,49 @@ func TestMailSpam(t *testing.T) {
 				})
 			}
 
+			// A nonselectable \Junk holder never makes the selectable one
+			// ambiguous, and a nested holder is both destination and source.
+			for _, tc := range []struct {
+				name, junk, source string
+				mailboxes          func([]testkit.MailboxSeed) []testkit.MailboxSeed
+			}{
+				{"NonselectableHolder", junkWire, "Indésirables", func(seeds []testkit.MailboxSeed) []testkit.MailboxSeed {
+					return append(seeds, testkit.MailboxSeed{Name: "OldJunk", Attributes: []string{`\Junk`, `\Noselect`}})
+				}},
+				{"Nested", "Mail/" + junkWire, "Mail/Indésirables", func(seeds []testkit.MailboxSeed) []testkit.MailboxSeed {
+					index := slices.IndexFunc(seeds, func(mailbox testkit.MailboxSeed) bool { return mailbox.Name == junkWire })
+					seeds[index].Name = "Mail/" + junkWire
+					return seeds
+				}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					seeds := spamSeeds()
+					seeds.Mailboxes = tc.mailboxes(seeds.Mailboxes)
+					server, session := spamSession(t, seeds)
+					before := server.Snapshot()
+
+					requireOutcomes(t, callTool(t, session, "mark_spam", triageArgs([]uint32{101}, "")), []uint32{101}, "applied")
+					want := wantMovedFrom(before, "INBOX", tc.junk, 101)
+					requireOutcomes(t, callTool(t, session, "unmark_spam", spamArgs(tc.source, 7200, 401)), []uint32{401}, "applied")
+					requireWrites(t, server, "UID MOVE", `UID MOVE 101 "`+tc.junk+`"`, `UID MOVE 401 INBOX`)
+					requireState(t, server, wantMovedFrom(want, tc.junk, "INBOX", 401))
+				})
+			}
+
+			// A Labels/ holder is never a destination, so it is never Junk
+			// for mark_spam.
+			t.Run("Label", func(t *testing.T) {
+				seeds := spamSeeds()
+				index := slices.IndexFunc(seeds.Mailboxes, func(mailbox testkit.MailboxSeed) bool { return mailbox.Name == junkWire })
+				seeds.Mailboxes[index].Name = "Labels/Spam"
+				server, session := spamSession(t, seeds)
+				before := server.Snapshot()
+
+				requireOutcomes(t, callTool(t, session, "mark_spam", triageArgs([]uint32{101, 102}, "")), []uint32{101, 102}, "refused:unsupported", "refused:unsupported")
+				requireWrites(t, server, "UID MOVE")
+				requireState(t, server, before)
+			})
+
 			// Each UID rechecks both roles on the writing session and keeps
 			// the first resolved Junk mailbox: once the role moves, that UID
 			// and every later one are refused.

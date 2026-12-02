@@ -40,10 +40,11 @@ func (adapter *Adapter) RestoreFromTrash(ctx context.Context, mailbox string, ui
 }
 
 // MarkSpam natively moves each UID from INBOX or an ordinary Folders/ source to
-// the one mailbox the fresh listing marks \Junk. The caller never names the
-// destination, and the first resolved Junk mailbox is kept for the batch: a
-// source that gains a role or a Junk role that moves or becomes ambiguous
-// refuses that UID and every later one. It changes no sender policy.
+// the one selectable mailbox the fresh listing marks \Junk, at any hierarchy
+// level outside Labels/. The caller never names the destination, and the first
+// resolved Junk mailbox is kept for the batch: a source that gains a role or a
+// Junk role that moves or becomes ambiguous refuses that UID and every later
+// one. It changes no sender policy.
 func (adapter *Adapter) MarkSpam(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) ([]TriageResult, error) {
 	if err := validateTriageRequest(mailbox, uidValidity, uids); err != nil {
 		return nil, err
@@ -54,13 +55,13 @@ func (adapter *Adapter) MarkSpam(ctx context.Context, mailbox string, uidValidit
 		if _, ok := resolveOrdinaryDestination(listing, mailbox); !ok {
 			return "", false
 		}
-		target, ok := resolveAttributeDestination(listing, `\Junk`)
-		if !ok || pinned != "" && target != pinned {
+		holder := roleHolder(listing, `\Junk`)
+		if holder == nil || strings.HasPrefix(holder.Name, "Labels/") || pinned != "" && holder.Name != pinned {
 			return "", false
 		}
-		pinned = target
+		pinned = holder.Name
 
-		return target, true
+		return holder.Name, true
 	})
 }
 
@@ -364,11 +365,18 @@ func resolveAttributeDestination(listing []listedMailbox, attribute string) (str
 }
 
 // isRoleSource reports whether mailbox is the one selectable mailbox listing
-// marks with the role attribute. Nonselectable holders are ignored and several
-// selectable ones are ambiguous. A source is not a move destination, so no
-// destination namespace rule applies, but a Bridge aggregate view never holds
-// a role.
+// marks with the role attribute. A source is not a move destination, so no
+// destination namespace rule applies.
 func isRoleSource(listing []listedMailbox, mailbox, attribute string) bool {
+	holder := roleHolder(listing, attribute)
+	return holder != nil && mailboxIdentityMatches(mailbox, holder.Name)
+}
+
+// roleHolder returns the one selectable mailbox listing marks with the role
+// attribute, at any hierarchy level. Nonselectable holders are ignored and
+// several selectable ones are ambiguous. A Bridge aggregate view never holds
+// a role.
+func roleHolder(listing []listedMailbox, attribute string) *listedMailbox {
 	var holder *listedMailbox
 	for index := range listing {
 		attributes := listing[index].Attributes
@@ -376,15 +384,15 @@ func isRoleSource(listing []listedMailbox, mailbox, attribute string) bool {
 			continue
 		}
 		if holder != nil {
-			return false
+			return nil
 		}
 		holder = &listing[index]
 	}
 	if holder == nil || hasAttribute(holder.Attributes, refusedDestinationAttributes) || strings.EqualFold(holder.Name, "All Mail") || strings.EqualFold(holder.Name, "Starred") {
-		return false
+		return nil
 	}
 
-	return mailboxIdentityMatches(mailbox, holder.Name)
+	return holder
 }
 
 func isHierarchyRoot(mailbox listedMailbox) bool {
