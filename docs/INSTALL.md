@@ -410,7 +410,8 @@ prompt-injected client could mark, move, archive or trash mail.
 machine that runs Croton, never to the client's device. Create the
 directory yourself, owned by the user that runs Croton and with mode `0700`,
 on a path with no symlinks, not append-only or immutable and, on macOS, with
-no ACL entries, then name it:
+no ACL entries. On Linux, saving also needs the `statx` system call (Linux
+4.11 or later, not blocked by a syscall filter). Then name it:
 
 ```sh
 umask 077 && mkdir -p /home/you/croton-exports

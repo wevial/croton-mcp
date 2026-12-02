@@ -390,20 +390,23 @@ func TestSaveAttachment(t *testing.T) {
 		// multipart entity without matching boundaries as a single part that
 		// keeps its multipart type, also listed without one, and an embedded
 		// message with a multipart body as multipart/rfc822, whose enclosed
-		// attachment is neither listed nor savable.
+		// attachment is neither listed nor savable. A multipart/digest child
+		// without its own Content-Type is an embedded message that Gluon
+		// reports as text/plain, so no digest child gets one.
 		container := `(("application" "octet-stream" NIL NIL NIL "base64" 8 NIL NIL NIL NIL) "mixed" ("boundary" "inner") ("attachment" ("filename" "all.zip")) NIL NIL)`
 		nested := `("message" "rfc822" NIL NIL NIL "7bit" 40 (NIL "Nested" NIL NIL NIL NIL NIL NIL NIL NIL) ("text" "plain" NIL NIL NIL "7bit" 5 1 NIL NIL NIL NIL) 3 NIL ("attachment" ("filename" "fwd.eml")) NIL NIL)`
 		unbounded := `("multipart" "mixed" ("boundary" "absent") NIL NIL "7bit" 8 NIL ("attachment" ("filename" "broken.zip")) NIL NIL)`
 		embedded := `(("text" "plain" ("charset" "utf-8") NIL NIL "7bit" 5 1 NIL NIL NIL NIL) ("application" "octet-stream" ("name" "inner.bin") NIL NIL "base64" 8 NIL ("attachment" ("filename" "inner.bin")) NIL NIL) "rfc822" NIL NIL NIL NIL)`
-		f.set(multiStructure("mixed", plainStructure("Hello"), leafStructure("base64", "attachment", 8), leafStructure("base64", "inline", 8), leafStructure("quoted-printable", "attachment", 8), container, nested, unbounded, embedded), "2", "AAAAAAAA")
+		digest := multiStructure("digest", `("text" "plain" NIL NIL NIL "7bit" 8 1 NIL ("attachment" ("filename" "digest.txt")) NIL NIL)`)
+		f.set(multiStructure("mixed", plainStructure("Hello"), leafStructure("base64", "attachment", 8), leafStructure("base64", "inline", 8), leafStructure("quoted-printable", "attachment", 8), container, nested, unbounded, embedded, digest), "2", "AAAAAAAA")
 		var listed listAttachmentsResult
 		callJSON(t, session, "list_attachments", map[string]any{"messageId": f.id}, &listed)
 		parts := listed.Attachments
-		if len(parts) != 6 || parts[0].PartID == "" || slices.ContainsFunc(parts[1:], func(part attachmentResult) bool { return part.PartID != "" }) {
+		if len(parts) != 7 || parts[0].PartID == "" || slices.ContainsFunc(parts[1:], func(part attachmentResult) bool { return part.PartID != "" }) {
 			t.Fatalf("attachments = %+v, want a part ID for the first only", parts)
 		}
-		if parts[5].Filename != "broken.zip" || parts[5].ContentType != "multipart/mixed" || !listed.Truncation.MIMEDepth {
-			t.Fatalf("attachments = %+v, truncation %+v, want broken.zip last and nested contents withheld", parts, listed.Truncation)
+		if parts[5].Filename != "broken.zip" || parts[5].ContentType != "multipart/mixed" || parts[6].Filename != "digest.txt" || !listed.Truncation.MIMEDepth {
+			t.Fatalf("attachments = %+v, truncation %+v, want broken.zip, then digest.txt last and nested contents withheld", parts, listed.Truncation)
 		}
 
 		// A base64 attachment is read with EXAMINE and one BODY.PEEK of
@@ -683,6 +686,16 @@ func TestSaveAttachment(t *testing.T) {
 			refuse(appendOnly, errUnavailable, "an append-only directory")
 			if entries, err := os.ReadDir(appendOnly); err != nil || len(entries) != 0 {
 				t.Fatalf("an append-only directory kept %d entries: %v", len(entries), err)
+			}
+		}
+		// Without statx, Linux cannot see those flags, so it refuses the
+		// directory too, before creating anything.
+		if restore, ok := failStatx(); ok {
+			unknown := newExportDir(t)
+			refuse(unknown, errUnavailable, "a directory without statx")
+			restore()
+			if entries, err := os.ReadDir(unknown); err != nil || len(entries) != 0 {
+				t.Fatalf("a directory without statx kept %d entries: %v", len(entries), err)
 			}
 		}
 

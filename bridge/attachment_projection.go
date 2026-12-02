@@ -51,7 +51,7 @@ func projectAttachments(structure bodyStructure, bounds Bounds) (*attachmentProj
 		attachments: []AttachmentStructureEntry{},
 	}
 
-	if err := projector.visit(structure, nil); err != nil && !errors.Is(err, errMIMEPartsLimit) {
+	if err := projector.visit(structure, nil, ""); err != nil && !errors.Is(err, errMIMEPartsLimit) {
 		return nil, err
 	}
 
@@ -59,7 +59,8 @@ func projectAttachments(structure bodyStructure, bounds Bounds) (*attachmentProj
 }
 
 // Count only actual nodes, including a node omitted at the depth limit.
-func (projector *attachmentProjector) visit(structure bodyStructure, part []int) error {
+// parent is the enclosing multipart media type, empty at the root.
+func (projector *attachmentProjector) visit(structure bodyStructure, part []int, parent string) error {
 	if projector.parts >= projector.limits.MaxMIMEParts {
 		projector.truncation.MIMEParts = true
 
@@ -82,7 +83,7 @@ func (projector *attachmentProjector) visit(structure bodyStructure, part []int)
 	if entity.disposition == "attachment" || filename != "" {
 		if metadata, ok := boundedAttachment(len(projector.attachments), projector.limits, &projector.truncation, filename, entity.mediaType, entity.disposition, entity.dispositionParameters["size"]); ok {
 			projector.attachments = append(projector.attachments, AttachmentStructureEntry{AttachmentMetadata: metadata})
-			projector.leaves = append(projector.leaves, savableLeaf(structure, entity, part))
+			projector.leaves = append(projector.leaves, savableLeaf(structure, entity, part, parent))
 		}
 
 		return nil
@@ -98,7 +99,7 @@ func (projector *attachmentProjector) visit(structure bodyStructure, part []int)
 	}
 
 	for index, child := range entity.children {
-		if err := projector.visit(child, append(slices.Clone(part), index+1)); err != nil {
+		if err := projector.visit(child, append(slices.Clone(part), index+1), entity.mediaType); err != nil {
 			return err
 		}
 	}
@@ -109,10 +110,12 @@ func (projector *attachmentProjector) visit(structure bodyStructure, part []int)
 // savableLeaf returns nil for an entity that is not an attachmentLeaf. Gluon
 // renders a multipart entity without matching boundaries as a single part
 // that keeps its multipart type, so a multipart type is never a leaf. A
-// non-multipart message's body is section 1.
-func savableLeaf(structure bodyStructure, entity projectedEntity, part []int) *attachmentLeaf {
+// non-multipart message's body is section 1. A multipart/digest child is
+// never a leaf: without its own Content-Type it is an embedded message, which
+// Gluon reports as text/plain, so its BODYSTRUCTURE type cannot be trusted.
+func savableLeaf(structure bodyStructure, entity projectedEntity, part []int, parent string) *attachmentLeaf {
 	leaf, ok := structure.(*singlePartStructure)
-	if !ok || entity.disposition != "attachment" || strings.HasPrefix(entity.mediaType, "message/") || strings.HasPrefix(entity.mediaType, "multipart/") {
+	if !ok || parent == "multipart/digest" || entity.disposition != "attachment" || strings.HasPrefix(entity.mediaType, "message/") || strings.HasPrefix(entity.mediaType, "multipart/") {
 		return nil
 	}
 	encoding := strings.ToLower(leaf.Encoding)
