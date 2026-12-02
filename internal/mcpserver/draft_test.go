@@ -468,7 +468,7 @@ func TestCreateDraft(t *testing.T) {
 		// incomplete, so Bridge stores nothing.
 		var dispatches atomic.Int32
 		server := httptest.NewUnstartedServer(nil)
-		handler, err := NewHTTP("http://"+server.Listener.Addr().String(), "", false, f.store.adapter, func(scope, token string, send func()) bool {
+		handler, err := NewHTTP("http://"+server.Listener.Addr().String(), "", nil, false, f.store.adapter, func(scope, token string, send func()) bool {
 			if grant, ok := authorizeDraftToken(token); !ok || !grant.Scopes.Has(scope) || dispatches.Add(1) > 1 {
 				return false
 			}
@@ -491,7 +491,7 @@ func TestCreateDraft(t *testing.T) {
 		requireForwardSetup(t, err)
 		f.takeLog()
 		closer := httptest.NewUnstartedServer(nil)
-		handler, err = NewHTTP("http://"+closer.Listener.Addr().String(), "", false, f.store.adapter, func(scope, token string, send func()) bool {
+		handler, err = NewHTTP("http://"+closer.Listener.Addr().String(), "", nil, false, f.store.adapter, func(scope, token string, send func()) bool {
 			if grant, ok := authorizeDraftToken(token); !ok || !grant.Scopes.Has(scope) {
 				return false
 			}

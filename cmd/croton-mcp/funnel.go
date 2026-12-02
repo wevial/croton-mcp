@@ -556,7 +556,7 @@ func (f *tailscaleFunnel) remove() error {
 
 var funnelProbeTransport http.RoundTripper = &http.Transport{DisableKeepAlives: true}
 
-func (f *tailscaleFunnel) serve(ctx context.Context, listener net.Listener, handler http.Handler) (err error) {
+func (f *tailscaleFunnel) serve(ctx context.Context, listener net.Listener, handler http.Handler, scopes []string) (err error) {
 	// Keep the protected listener bound until cleanup has inspected the route.
 	backend, stopBackend := context.WithCancel(context.WithoutCancel(ctx))
 	active, stopPublish := context.WithCancel(ctx)
@@ -586,8 +586,7 @@ func (f *tailscaleFunnel) serve(ctx context.Context, listener net.Listener, hand
 		return errors.New("protected loopback backend unavailable")
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get("WWW-Authenticate") !=
-		`Bearer resource_metadata="https://`+f.node.host+owneroauth.ResourceMetadataPath(f.basePath)+`"` {
+	if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get("WWW-Authenticate") != owneroauth.Challenge("https://"+f.node.host, f.basePath, scopes) {
 		return errors.New("protected loopback backend did not return the expected bearer challenge")
 	}
 

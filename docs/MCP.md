@@ -73,7 +73,10 @@ IP. The Bridge connection uses the TLS pin or anchor in the Croton configuration
    token, use the HTTPS listener and explicitly register for both
    `authorization_code` and `refresh_token`.
 
-The protected resource advertises `mail.read` for basic use. An omitted
+The protected resource metadata and the `401` challenge list every scope the
+configuration enables, the same `scopes_supported` list as the authorization
+server metadata, so a client that requests the advertised scopes asks for
+every enabled write. With writes off, they list only `mail.read`. An omitted
 authorization scope or a grant from before scope support allows the six read
 tools. Remote writes follow the owner’s `writes.enabled` setting, which
 is on unless the private config sets it to false (see
@@ -257,7 +260,7 @@ Revocation clears it immediately. After idle expiry, the family's next refresh
 attempt or the next approval clears it.
 
 A request without a valid bearer receives a `401` with the resource metadata
-URL. The default metadata path is `/.well-known/oauth-protected-resource/mcp`.
+URL and the enabled scopes. The default metadata path is `/.well-known/oauth-protected-resource/mcp`.
 The default issuer is the listener origin, and the resource is the full MCP endpoint URL.
 With `--base-path /croton`, the issuer is the origin plus `/croton` and the
 resource is the origin plus `/croton/mcp`. Both discovery documents stay at
