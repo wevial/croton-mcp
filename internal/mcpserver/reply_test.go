@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/tls"
 	"io"
 	"mime"
@@ -175,18 +176,20 @@ func TestReplyMail(t *testing.T) {
 			return strings.Replace(forwardHeader, "Message-ID: "+replyParent+"\r\n", field, 1)
 		}
 		var ids []string
-		cases := []struct{ header, want string }{
-			{forwardHeader, "Re: Original subject"},
+		cases := []struct{ header, want, parent string }{
+			{forwardHeader, "Re: Original subject", ""},
 			// CFWS may surround the ID, and the name may end in obsolete whitespace.
-			{withID("Message-ID: " + replyParent + "\r\n (comment)\r\n"), "Re: Original subject"},
-			{withID("Message-ID: (a (nested\\) comment))\t" + replyParent + " ( )\r\n"), "Re: Original subject"},
-			{withID("Message-ID : " + replyParent + "\r\n"), "Re: Original subject"},
+			{withID("Message-ID: " + replyParent + "\r\n (comment)\r\n"), "Re: Original subject", ""},
+			{withID("Message-ID: (a (nested\\) comment))\t" + replyParent + " ( )\r\n"), "Re: Original subject", ""},
+			{withID("Message-ID : " + replyParent + "\r\n"), "Re: Original subject", ""},
+			// A literal right side may itself hold '>'.
+			{withID("Message-ID: <left@[a>b]> (c>)\r\n"), "Re: Original subject", "<left@[a>b]>"},
 			// Fields the reply does not use are not decoded.
-			{strings.Replace(forwardHeader, "=?UTF-8?Q?Sender=2C_Original?=", "=?UTF-7?Q?Sender+ACE-?=", 1), "Re: Original subject"},
-			{withSubject("Subject: RE: re:Re:  Status\tready\r\n"), "Re: Status ready"},
-			{withSubject("Subject: =?UTF-8?Q?R=C3=A9sum=C3=A9?=\r\n"), "Re: Résumé"},
-			{withSubject(""), "Re:"},
-			{withSubject("Subject: " + longSubject + "\r\n"), strings.TrimSpace(longReply)},
+			{strings.Replace(forwardHeader, "=?UTF-8?Q?Sender=2C_Original?=", "=?UTF-7?Q?Sender+ACE-?=", 1), "Re: Original subject", ""},
+			{withSubject("Subject: RE: re:Re:  Status\tready\r\n"), "Re: Status ready", ""},
+			{withSubject("Subject: =?UTF-8?Q?R=C3=A9sum=C3=A9?=\r\n"), "Re: Résumé", ""},
+			{withSubject(""), "Re:", ""},
+			{withSubject("Subject: " + longSubject + "\r\n"), strings.TrimSpace(longReply), ""},
 		}
 		for _, tc := range cases {
 			f.setHeader(tc.header)
@@ -213,8 +216,9 @@ func TestReplyMail(t *testing.T) {
 				msg.Header.Get("Content-Type") != "text/plain; charset=UTF-8" {
 				t.Fatal("MIME header differs from the explicit envelope")
 			}
-			if len(msg.Header["In-Reply-To"]) != 1 || msg.Header.Get("In-Reply-To") != replyParent ||
-				len(msg.Header["References"]) != 1 || msg.Header.Get("References") != replyParent {
+			parent := cmp.Or(tc.parent, replyParent)
+			if len(msg.Header["In-Reply-To"]) != 1 || msg.Header.Get("In-Reply-To") != parent ||
+				len(msg.Header["References"]) != 1 || msg.Header.Get("References") != parent {
 				t.Fatal("thread links differ from the selected parent")
 			}
 			body, err := io.ReadAll(quotedprintable.NewReader(msg.Body))
@@ -222,7 +226,7 @@ func TestReplyMail(t *testing.T) {
 				t.Fatal("SMTP payload differs from the authored text")
 			}
 			id := msg.Header.Get("Message-ID")
-			if id == "" || id == replyParent || slices.Contains(ids, id) {
+			if id == "" || id == parent || slices.Contains(ids, id) {
 				t.Fatal("reply reused a Message-ID")
 			}
 			ids = append(ids, id)

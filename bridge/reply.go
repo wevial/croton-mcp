@@ -113,12 +113,22 @@ func rawHeaderFields(header []byte, name string) []string {
 // may surround it (RFC 5322 sections 3.2.2 and 3.6.4).
 func replyParentID(value string) (string, bool) {
 	rest, ok := skipCFWS(value)
-	end := strings.IndexByte(rest, '>')
-	if !ok || !strings.HasPrefix(rest, "<") || end < 0 {
+	if !ok || !strings.HasPrefix(rest, "<") {
 		return "", false
 	}
-	id := rest[:end+1]
-	tail, ok := skipCFWS(rest[end+1:])
+	// The left side cannot hold '@', but a literal right side may hold '>'.
+	start := 0
+	if at := strings.IndexByte(rest, '@'); at >= 0 && strings.HasPrefix(rest[at+1:], "[") {
+		if closing := strings.IndexByte(rest[at:], ']'); closing >= 0 {
+			start = at + closing
+		}
+	}
+	end := strings.IndexByte(rest[start:], '>')
+	if end < 0 {
+		return "", false
+	}
+	id := rest[:start+end+1]
+	tail, ok := skipCFWS(rest[start+end+1:])
 	return id, ok && tail == "" && len(id) <= maxReplyMessageIDBytes && replyMessageID.MatchString(id)
 }
 
