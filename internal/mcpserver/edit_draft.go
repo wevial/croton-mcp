@@ -15,10 +15,8 @@ const editDraftTool = "edit_draft"
 
 // Absent keys stay nil, as for create_draft.
 type editDraftInput struct {
-	MessageID string  `json:"messageId"`
-	To        *string `json:"to"`
-	Subject   *string `json:"subject"`
-	Text      *string `json:"text"`
+	MessageID string `json:"messageId"`
+	createDraftInput
 }
 
 type draftDisposition struct {
@@ -69,7 +67,7 @@ func editDraft(ctx context.Context, mail *bridge.Adapter, args json.RawMessage, 
 	}
 	var message forwardPreview
 	if exact && validMessageIdentifier(in.MessageID) {
-		message, code = draftMessage(args, createDraftInput{To: in.To, Subject: in.Subject, Text: in.Text})
+		message, code = draftMessage(args, in.createDraftInput)
 	}
 	var wire string
 	var closed <-chan struct{}

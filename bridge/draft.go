@@ -52,6 +52,12 @@ func (adapter *Adapter) AppendDraft(ctx context.Context, login, message string, 
 		return "", errorCode(CodeUnsupported)
 	}
 
+	return adapter.appendDraft(ctx, session, closed, target, message)
+}
+
+// appendDraft issues the one APPEND of message to target on session for
+// AppendDraft and EditDraft.
+func (adapter *Adapter) appendDraft(ctx context.Context, session bridgeSession, closed <-chan struct{}, target, message string) (string, error) {
 	appendContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
 	// A remote call starts the APPEND only while its bearer is authorized and
@@ -306,35 +312,17 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, messag
 		return DraftEdit{}, err
 	}
 
-	notAttempted := TriageResult{UID: id.UID, Outcome: OutcomeNotAttempted}
-	appendContext, cancel := adapter.operationContext(ctx)
-	live := true
-	if !dispatchWrite(appendContext, func() { live = sessionOpen(closed) }) {
-		cancel()
-		return DraftEdit{}, errorCode(CodeAccessDenied)
-	}
-	if !live {
-		cancel()
-		return DraftEdit{}, errorCode(CodeAuthentication)
-	}
-	final, err := session.AppendDraft(appendContext, drafts, message)
-	cancel()
+	outcome, err := adapter.appendDraft(ctx, session, closed, drafts, message)
 	if err != nil {
-		// Never reuse a session with an APPEND that failed or may be in
-		// flight, and never move the original after one.
-		adapter.invalidate(session)
-		switch {
-		case CodeOf(err) == CodeAccessDenied:
-			return DraftEdit{}, err
-		case !final:
-			return DraftEdit{Replacement: DraftNotSaved, Original: notAttempted}, nil
-		default:
-			return DraftEdit{Replacement: OutcomeUnknown, Original: notAttempted}, nil
-		}
+		return DraftEdit{}, err
+	}
+	edit := DraftEdit{Replacement: outcome, Original: TriageResult{UID: id.UID, Outcome: OutcomeNotAttempted}}
+	// Never move the original after an APPEND that failed or may be in flight.
+	if outcome != "accepted" {
+		return edit, nil
 	}
 
 	// Tagged OK is not sync. The replacement is saved whatever happens next.
-	edit := DraftEdit{Replacement: "accepted", Original: notAttempted}
 	if adapter.session != session || adapter.login != login || adapter.account != id.Account || !sessionOpen(closed) {
 		edit.Original.Code = CodeAuthentication
 		return edit, nil
