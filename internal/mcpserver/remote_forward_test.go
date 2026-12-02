@@ -114,8 +114,9 @@ func guardedEndpoint(t *testing.T, f *forwardFixture, cfg bridge.ForwardConfig, 
 }
 
 // startForward calls send_forward in the background and returns once reached
-// reports true. The returned function waits for the call's result.
-func startForward(t *testing.T, session *mcp.ClientSession, args map[string]any, reached func() bool) func() *mcp.CallToolResult {
+// reports true, failing with stuck otherwise. The returned function waits for
+// the call's result under label and fails with missing if there is none.
+func startForward(t *testing.T, session *mcp.ClientSession, args map[string]any, reached func() bool, stuck, label, missing string) func() *mcp.CallToolResult {
 	t.Helper()
 	done := make(chan *mcp.CallToolResult, 1)
 	go func() {
@@ -124,14 +125,14 @@ func startForward(t *testing.T, session *mcp.ClientSession, args map[string]any,
 	}()
 	for deadline := time.Now().Add(2 * time.Second); !reached(); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatal("forward did not reach the awaited step")
+			t.Fatal(stuck)
 		}
 	}
 	return func() *mcp.CallToolResult {
 		t.Helper()
-		result := waitFor(t, done, "forward result")
+		result := waitFor(t, done, label)
 		if result == nil {
-			t.Fatal("missing tool result")
+			t.Fatal(missing)
 		}
 		return result
 	}
@@ -279,7 +280,8 @@ func TestRemoteForward(t *testing.T) {
 			t.Fatalf("paired tools/list = %d %s", status, body)
 		}
 		session = seenClient(t, heldEndpoint, "forward.test", "2026-07-28")
-		result := startForward(t, session, args, func() bool { return held.connections.Load() != 0 })
+		result := startForward(t, session, args, func() bool { return held.connections.Load() != 0 },
+			"forward did not reach SMTP", "forward after unpair", "missing tool result after unpair")
 		unpaired.Store(true)
 		close(held.hold)
 		requireToolError(t, result(), errAccessDenied)
@@ -312,7 +314,8 @@ func TestRemoteForward(t *testing.T) {
 		unpaired.Store(false)
 		server, guard := guardedEndpoint(t, f, stalled.config, access)
 		session = seenClient(t, server, "forward.test", "2026-07-28")
-		result = startForward(t, session, args, func() bool { return stalled.rcpt.Load() != 0 })
+		result = startForward(t, session, args, func() bool { return stalled.rcpt.Load() != 0 },
+			"forward did not reach RCPT", "forward after unpair during RCPT", "missing tool result after unpair")
 		if guard.held.Load() {
 			t.Fatal("the write guard is held across an SMTP reply")
 		}
@@ -332,7 +335,8 @@ func TestRemoteForward(t *testing.T) {
 		f.set(plainStructure("Hello"), "1", "Hello")
 		server, guard = guardedEndpoint(t, f, contended.config, authorizeForwardToken)
 		session = seenClient(t, server, "forward.test", "2026-07-28")
-		result = startForward(t, session, args, f.fetchedBody)
+		result = startForward(t, session, args, f.fetchedBody,
+			"forward did not read its source", "forward after quota contention", "missing tool result after quota contention")
 		time.Sleep(300 * time.Millisecond)
 		requireForwardSetup(t, unix.Flock(int(lock.Fd()), unix.LOCK_UN))
 		requireRemoteOutcome(t, result(), "accepted")
