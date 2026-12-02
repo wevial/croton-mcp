@@ -421,8 +421,10 @@ func TestRemoteForward(t *testing.T) {
 		p := newSMTPPeer(t, "", "")
 		p.config.DailyLimit = new(4)
 		// The listener's configuration seeds recipients that stdio's does not,
-		// one of them unusable. A remote call never reads either.
+		// one of them unusable. A remote call never reads either. Distinct
+		// limits show whether the remote call stored a policy.
 		local := p.config
+		local.DailyLimit = new(3)
 		p.config.RememberedRecipients = []string{"seed@recipient.test", "not a mailbox"}
 		lost := newSMTPPeer(t, "", "lost final reply")
 		lost.config.StateDir = p.config.StateDir
@@ -433,9 +435,10 @@ func TestRemoteForward(t *testing.T) {
 		requireRemoteOutcome(t, callTool(t, remote, sendForwardTool, args), "accepted")
 		policy, err := forwardpolicy.Inspect(local, forwardLogin)
 		requireForwardSetup(t, err)
-		if len(policy.RememberedRecipients) != 0 || policy.DailyLimit != 4 {
-			t.Fatal("remote forward seeded or learned remembered recipients")
+		if len(policy.RememberedRecipients) != 0 || policy.DailyLimit != 3 {
+			t.Fatal("remote forward stored a policy or seeded or learned remembered recipients")
 		}
+		requireForwardSetup(t, forwardpolicy.SetLimit(local, forwardLogin, 4))
 
 		requireSendOutcome(t, f.store.send(t.Context(), local, confirmation(t, f, local, f.prepare(t, false)), nil), "accepted")
 		// With a stored policy, a remote forward to a recipient stdio never
