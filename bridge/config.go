@@ -85,22 +85,23 @@ func (cfg WritesConfig) On() bool {
 
 // Local write scopes use the HTTP scope identifiers for the same actions.
 const (
-	WriteScopeSeen     = "mail.seen"
-	WriteScopeMove     = "mail.move"
-	WriteScopeArchive  = "mail.archive"
-	WriteScopeTrash    = "mail.trash"
-	WriteScopeForward  = "mail.forward"
-	WriteScopeSend     = "mail.send"
-	WriteScopeReply    = "mail.reply"
-	WriteScopeDraft    = "mail.draft"
-	WriteScopeStar     = "mail.star"
-	WriteScopeRestore  = "mail.restore"
-	WriteScopeSpam     = "mail.spam"
-	WriteScopeReplyAll = "mail.reply_all"
-	WriteScopeExport   = "mail.attachment_export"
+	WriteScopeSeen      = "mail.seen"
+	WriteScopeMove      = "mail.move"
+	WriteScopeArchive   = "mail.archive"
+	WriteScopeTrash     = "mail.trash"
+	WriteScopeForward   = "mail.forward"
+	WriteScopeSend      = "mail.send"
+	WriteScopeReply     = "mail.reply"
+	WriteScopeDraft     = "mail.draft"
+	WriteScopeStar      = "mail.star"
+	WriteScopeRestore   = "mail.restore"
+	WriteScopeSpam      = "mail.spam"
+	WriteScopeReplyAll  = "mail.reply_all"
+	WriteScopeDraftSend = "mail.draft_send"
+	WriteScopeExport    = "mail.attachment_export"
 )
 
-var writeScopes = []string{WriteScopeSeen, WriteScopeMove, WriteScopeArchive, WriteScopeTrash, WriteScopeForward, WriteScopeSend, WriteScopeReply, WriteScopeDraft, WriteScopeStar, WriteScopeRestore, WriteScopeSpam, WriteScopeReplyAll, WriteScopeExport}
+var writeScopes = []string{WriteScopeSeen, WriteScopeMove, WriteScopeArchive, WriteScopeTrash, WriteScopeForward, WriteScopeSend, WriteScopeReply, WriteScopeDraft, WriteScopeStar, WriteScopeRestore, WriteScopeSpam, WriteScopeReplyAll, WriteScopeDraftSend, WriteScopeExport}
 
 // WriteScopes is the owner's list of local write actions. Nil grants every
 // supported action; an empty list grants none.
@@ -185,15 +186,16 @@ func ValidForwardRecipients(recipients []string) bool {
 }
 
 // SMTPConfigured reports whether the owner named a Bridge SMTP port. A remote
-// send_forward, and send_mail, reply_mail and reply_all_mail on either
-// transport, need it; stdio send_forward also needs Enabled.
+// send_forward, and send_mail, reply_mail, reply_all_mail and send_draft on
+// either transport, need it; stdio send_forward also needs Enabled.
 func (cfg ForwardConfig) SMTPConfigured() bool {
 	return cfg.SMTPPort != 0
 }
 
 // ValidateSMTP checks the submission settings on the validated IMAP host. It
 // runs only where those settings are used, so preview-only stdio ignores them
-// and omits send_mail, reply_mail and reply_all_mail unless they pass.
+// and omits send_mail, reply_mail, reply_all_mail and send_draft unless they
+// pass.
 func (cfg ForwardConfig) ValidateSMTP(host string) error {
 	if _, err := ParseLoopbackEndpoint(host, cfg.SMTPPort); err != nil {
 		return err

@@ -97,6 +97,10 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 		if err != nil {
 			return err
 		}
+		// The preview shows the text, so it keeps only line ends and tabs.
+		if strings.ContainsFunc(body, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }) {
+			return errorCode(CodeUnsupported)
+		}
 
 		source = ForwardSource{Login: adapter.login, ConnectionClosed: adapter.connectionClosed,
 			From: headers.From, Date: headers.Date, Subject: headers.Subject, Text: body, Omissions: plan.omissions}
@@ -308,10 +312,17 @@ func (plan *forwardSelection) readHeaders(ctx context.Context, session bridgeSes
 
 var forwardWordPrefix = regexp.MustCompile(`=\?([^?[:space:]]+)\?[^?[:space:]]*\?`)
 
-// The projection repairs invalid UTF-8. Account for literal U+FFFD in both
-// raw text and encoded words before accepting that character in the preview.
+// validForwardHeader is validDecodedHeader for a value the preview shows, so
+// the projection keeps no control but tab.
 func validForwardHeader(value, projected string) bool {
-	if !utf8.ValidString(value) || strings.ContainsFunc(projected, func(r rune) bool { return unicode.IsControl(r) && r != '\t' }) {
+	return !strings.ContainsFunc(projected, func(r rune) bool { return unicode.IsControl(r) && r != '\t' }) &&
+		validDecodedHeader(value, projected)
+}
+
+// The projection repairs invalid UTF-8. Account for literal U+FFFD in both
+// raw text and encoded words before accepting that character.
+func validDecodedHeader(value, projected string) bool {
+	if !utf8.ValidString(value) {
 		return false
 	}
 
@@ -505,8 +516,7 @@ func decodeForwardText(raw []byte, part *textSection) (string, error) {
 	}
 
 	body := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	if !utf8.ValidString(body) ||
-		strings.ContainsFunc(body, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }) {
+	if !utf8.ValidString(body) {
 		return "", errorCode(CodeUnsupported)
 	}
 	return body, nil
