@@ -56,20 +56,16 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifier, label string
 		return TriageResult{}, errorCode(refusal.Code)
 	}
 
-	return adapter.copyUID(ctx, session, id.UID, target)
-}
-
-// copyUID dispatches the one UID COPY. Nothing is sent when the write
-// dispatch or the guard refuses, so either is a request error.
-func (adapter *Adapter) copyUID(ctx context.Context, session bridgeSession, uid uint32, target string) (TriageResult, error) {
 	operationContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
 
-	err := session.CopyUID(operationContext, uid, target)
+	err = session.CopyUID(operationContext, id.UID, target)
 	if err == nil {
-		return TriageResult{UID: uid, Outcome: OutcomeApplied}, nil
+		return TriageResult{UID: id.UID, Outcome: OutcomeApplied}, nil
 	}
 
+	// Nothing is sent when the write dispatch or the guard refuses, so either
+	// is a request error.
 	if CodeOf(err) == CodeAccessDenied {
 		return TriageResult{}, err
 	}
@@ -82,13 +78,13 @@ func (adapter *Adapter) copyUID(ctx context.Context, session bridgeSession, uid 
 		return TriageResult{}, err
 	case CodeIMAPCommand:
 		// A tagged NO or BAD is a definite refusal.
-		return TriageResult{UID: uid, Outcome: OutcomeRefused, Code: CodeIMAPCommand}, nil
+		return TriageResult{UID: id.UID, Outcome: OutcomeRefused, Code: CodeIMAPCommand}, nil
 	}
 
 	// The COPY may or may not have applied. Drop the session so the in-flight
 	// command cannot complete later, and never replay it.
 	adapter.invalidate(session)
-	return TriageResult{UID: uid, Outcome: OutcomeUnknown, Code: CodeOf(err)}, nil
+	return TriageResult{UID: id.UID, Outcome: OutcomeUnknown, Code: CodeOf(err)}, nil
 }
 
 // resolveLabel accepts only the one listed, selectable, non-virtual mailbox
