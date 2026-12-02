@@ -15,7 +15,7 @@ registration steps are in [INSTALL.md](INSTALL.md).
 - Each inbound frame must be one strictly decoded JSON object of at most
   64 KiB before the SDK sees it.
 - Tool arguments are capped at 24 KiB except for `prepare_forward`,
-  `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail`, `send_draft` and `create_draft`, which may use the space
+  `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail`, `send_draft`, `create_draft` and `edit_draft`, which may use the space
   available in the 64 KiB stdio request frame or HTTP request body.
   Every tool requires one strictly decoded arguments object with no unknown,
   null, duplicate or case-folded-alias fields and no trailing values.
@@ -89,7 +89,9 @@ request `scope=mail.read mail.seen` during pairing for the six reads plus
 needs no SMTP settings. Remote
 Archive and Trash are off unless the config explicitly sets
 `"writes": {"enabled": true}`; only then can a client also request
-`mail.archive` for `archive_mail` and `mail.trash` for `trash_mail`. When the
+`mail.archive` for `archive_mail`, `mail.trash` for `trash_mail` and
+`mail.draft_edit` for `edit_draft` (see [`edit_draft`](#edit_draft)), which
+moves the draft it replaces to Trash and needs no SMTP settings. When the
 configuration also names `forward.smtpPort`, `mail.forward` grants
 `send_forward` (see [Remote `send_forward`](#remote-send_forward)),
 `mail.send` grants `send_mail` (see [`send_mail`](#send_mail)),
@@ -146,10 +148,11 @@ allow or block list and promise no provider training. See **Triage writes**.
 The client owns tool approval, including **Always allow**. Each triage write
 call takes the exact mailbox, UIDVALIDITY and UIDs described under **Triage
 writes**. `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail`,
-`send_draft` and `create_draft` take the arguments under
+`send_draft`, `create_draft` and `edit_draft` take the arguments under
 [Remote `send_forward`](#remote-send_forward), [`send_mail`](#send_mail),
 [`reply_mail`](#reply_mail), [`reply_all_mail`](#reply_all_mail),
-[`send_draft`](#send_draft) and [`create_draft`](#create_draft) instead. For a triage write, the
+[`send_draft`](#send_draft), [`create_draft`](#create_draft) and
+[`edit_draft`](#edit_draft) instead. For a triage write, the
 server checks the bearer at tool dispatch and again after confirming each
 UID is present (and, for a move, archive, trash, restore or spam move, its
 source and destination),
@@ -166,9 +169,9 @@ reply was lost. Croton reports that UID as unknown and never replays it.
 
 The switch changes availability, not authorization: a bearer still needs the
 exact `mail.seen`, `mail.star`, `mail.move`, `mail.archive`, `mail.trash`,
-`mail.restore`, `mail.spam`, `mail.forward`, `mail.send`, `mail.reply`, `mail.reply_all`, `mail.draft_send` or `mail.draft` scope, and no existing grant gains it. Restarting the listener with
+`mail.restore`, `mail.spam`, `mail.forward`, `mail.send`, `mail.reply`, `mail.reply_all`, `mail.draft_send`, `mail.draft` or `mail.draft_edit` scope, and no existing grant gains it. Restarting the listener with
 `"writes": {"enabled": false}` removes every HTTP writer, and restarting it with
-`writes.enabled` omitted removes `archive_mail` and `trash_mail`, including for
+`writes.enabled` omitted removes `archive_mail`, `trash_mail` and `edit_draft`, including for
 previously issued tokens, which keep their other scopes. Removing
 `forward.smtpPort` removes `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail` and `send_draft` the same way. The same setting
 controls stdio writes.
@@ -754,7 +757,7 @@ Malformed arguments return `invalid_argument` and an oversize `subject` or
 `text` returns `bounds_exceeded`, both before any Bridge connection. This
 includes a missing `subject` or `text`, an empty or null `to`, a list, and
 any other field such as `cc`, `mailbox` or `To`. Field names are case-sensitive. There is no CC, BCC, HTML, attachment or folder input, and no way
-to edit, replace or delete a draft. Only the caller supplies the
+to delete a draft; [`edit_draft`](#edit_draft) replaces one. Only the caller supplies the
 recipient. Croton never takes one from mail.
 
 From is the login authenticated on the current Bridge session. A session
@@ -791,6 +794,89 @@ can send even after storing the draft. Croton then drops the session and
 never appends again, deletes or cleans up; check Drafts yourself before
 retrying. Each Bridge
 command runs under `imap.commandTimeoutMs`.
+
+### `edit_draft`
+
+`edit_draft` replaces one selected plain-text draft in a single call over
+stdio or HTTP: it saves a complete replacement to Drafts, then moves the
+selected original to Trash. It is not an in-place or atomic edit, and it
+never sends. It needs writes on and `mail.draft_edit` granted by the stdio
+`writes.scopes` list or the HTTP grant; over HTTP, `mail.draft_edit` also
+needs `"writes": {"enabled": true}`, as `mail.trash` does. It needs no SMTP
+settings. Neither `mail.draft`, `mail.trash` nor any other scope grants it.
+Otherwise the catalog omits `edit_draft` and a call by name is refused
+before Bridge: stdio returns an unknown tool error and HTTP returns
+`access_denied`.
+
+| Argument | Rule |
+| --- | --- |
+| `messageId` (required) | the opaque ID of the draft to replace, from `search_mail` on the Drafts mailbox |
+| `subject` (required) | the replacement's subject, under the `create_draft` rules |
+| `text` (required) | the replacement's text, under the `create_draft` rules |
+| `to` (optional) | the replacement's one recipient, under the `create_draft` rules; omit it for an unaddressed draft |
+
+Malformed arguments, including any other field such as `cc`, `mailbox` or
+`MessageId`, return `invalid_argument`, and an oversize `subject` or `text`
+returns `bounds_exceeded`, both before any Bridge connection. The
+replacement is exactly these fields. Croton keeps nothing from the
+original: no recipient, Cc, subject, text, header, flag or MIME part.
+
+Within the call, Croton fixes the replacement's MIME as `create_draft` does,
+with From the login on the current Bridge session. Everything else happens
+on that one session. If the server does not advertise `MOVE`, the call
+returns `unsupported` before any command. An ID issued before the session
+reopened as another login returns `stale_id` before any command. Croton
+then sends one fresh `LIST`. The ID must name the one selectable mailbox
+that the listing marks `\Drafts`, under the `create_draft` target rules, and
+the listing must also show one selectable mailbox marked `\Trash`, other
+than Drafts, under the `trash_mail` rules. Otherwise the call returns
+`unsupported` before `SELECT`. Croton then selects Drafts, confirms the
+UIDVALIDITY and UID, and reads `BODYSTRUCTURE` and the root header with a
+bounded `BODY.PEEK`. A stale ID returns `stale_id`. The original must be one
+complete `text/plain` entity under the `send_draft` structure, header and
+size checks, but it may hold any recipients; a multipart original, a file
+or an attached message returns `unsupported` or `bounds_exceeded`. Each of
+these refusals writes nothing.
+
+Croton then issues one `APPEND` of the replacement to Drafts, with only the
+`\Draft` flag, exactly as `create_draft` does. Only after Bridge's tagged
+OK does it check again, on the same session, that the login and session
+are unchanged, that the original's UID is still present, and, from a fresh
+`LIST`, that the same Drafts and Trash mailboxes still hold their roles. It
+then issues one native `UID MOVE` of the original to that Trash mailbox.
+There is no COPY, STORE, EXPUNGE or DELETE, and Trash is never emptied. Mail
+in Trash may later be removed by the account's retention.
+
+The tool is annotated as a destructive, non-idempotent, closed-world write.
+Croton sends no form and keeps no handle, so the client's approval prompt is
+the only one, including **Always allow**. Over HTTP, the call takes the
+shared write slot, and the bearer is checked at dispatch, before the
+`APPEND` starts, before its final byte and again before the `MOVE`. A denial
+before the `APPEND` completes returns `access_denied` and stores nothing.
+
+The result reports the two writes separately:
+`{"replacement": {"outcome"}, "original": {"outcome", "code"}}`.
+`replacement.outcome` is that of `create_draft`: `accepted`, `not_saved` or
+`unknown`, and `accepted` is Bridge's acknowledgment only, not sync.
+`original` uses the triage result vocabulary:
+
+- `applied`: the `MOVE` returned OK, so the original is in Trash.
+- `not_attempted`: no `MOVE` was sent. This is always the case unless the
+  replacement is `accepted`. After `accepted`, the code says why: a bearer
+  denial (`access_denied`), a session that closed (`unavailable`) or a
+  recheck that failed, for example `unavailable` or `timed_out`.
+- `refused`: the original is gone (`not_found`), a role changed or `MOVE`
+  is no longer advertised (`unsupported`), or Bridge refused the `MOVE`
+  (`unavailable`). The original stays where it was.
+- `unknown`: the `MOVE` was sent but its reply was lost or late. The
+  original may be in Drafts or in Trash.
+
+Croton never repeats the `APPEND` or the `MOVE`, never deletes either
+message and never compensates. A lost `APPEND` completion leaves the
+original untouched, but the replacement may also have been saved. After
+any outcome other than `accepted` with `applied`, check Drafts and Trash
+before retrying: a retry appends another replacement. Each Bridge command
+runs under `imap.commandTimeoutMs`.
 
 ### `list_attachments`
 
@@ -980,6 +1066,9 @@ or an unusable Drafts target, log `refused` with its code. Looking up the
 login, including reopening a closed session, and fixing the MIME come
 earlier, so a failure there logs `error` with its code. An `APPEND` that fails
 otherwise before its final byte logs `not_saved`.
+
+`edit_draft` logs as `create_draft` does. Its line logs the replacement's
+outcome only; the original's outcome is not logged.
 
 Otherwise the line logs the result's `outcome`: `accepted`, `not_submitted`
 or `unknown` for a send, and `accepted`, `not_saved` or `unknown` for

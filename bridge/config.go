@@ -91,9 +91,10 @@ const (
 	WriteScopeSpam      = "mail.spam"
 	WriteScopeReplyAll  = "mail.reply_all"
 	WriteScopeDraftSend = "mail.draft_send"
+	WriteScopeDraftEdit = "mail.draft_edit"
 )
 
-var writeScopes = []string{WriteScopeSeen, WriteScopeMove, WriteScopeArchive, WriteScopeTrash, WriteScopeForward, WriteScopeSend, WriteScopeReply, WriteScopeDraft, WriteScopeStar, WriteScopeRestore, WriteScopeSpam, WriteScopeReplyAll, WriteScopeDraftSend}
+var writeScopes = []string{WriteScopeSeen, WriteScopeMove, WriteScopeArchive, WriteScopeTrash, WriteScopeForward, WriteScopeSend, WriteScopeReply, WriteScopeDraft, WriteScopeStar, WriteScopeRestore, WriteScopeSpam, WriteScopeReplyAll, WriteScopeDraftSend, WriteScopeDraftEdit}
 
 // WriteScopes is the owner's list of local write actions. Nil grants every
 // supported action; an empty list grants none.

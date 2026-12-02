@@ -47,12 +47,13 @@ type Options struct {
 	// reply_all_mail and send_draft. Only NewHTTP sets it, and Mail then also
 	// reads and submits forwards, composed mail, replies and drafts.
 	smtp *bridge.ForwardConfig
-	// drafts registers the remote create_draft. Only NewHTTP sets it.
+	// drafts registers the remote create_draft and edit_draft. Only NewHTTP
+	// sets it.
 	drafts *bridge.Adapter
 	Audit  *Auditor
 	// Writes is the owner's writes.enabled switch. Without it, neither Triage,
-	// create_draft nor a configured send_forward, send_mail, reply_mail,
-	// reply_all_mail or send_draft is listed or callable.
+	// create_draft, edit_draft nor a configured send_forward, send_mail,
+	// reply_mail, reply_all_mail or send_draft is listed or callable.
 	Writes bool
 	// WriteScopes is the owner's writes.scopes list, loaded at startup. It
 	// narrows the stdio writers that Writes allows; nil allows all of them.
@@ -79,6 +80,7 @@ var localWriteScopes = map[string]string{
 	replyAllMailTool:     bridge.WriteScopeReplyAll,
 	createDraftTool:      bridge.WriteScopeDraft,
 	sendDraftTool:        bridge.WriteScopeDraftSend,
+	editDraftTool:        bridge.WriteScopeDraftEdit,
 }
 
 // localWrite reports whether the launched configuration grants a stdio writer.
@@ -122,6 +124,9 @@ func New(options Options) *Server {
 		if options.localWrite(createDraftTool) {
 			registerCreateDraft(sdkServer, options, options.Forward.adapter)
 		}
+		if options.localWrite(editDraftTool) {
+			registerEditDraft(sdkServer, options, options.Forward.adapter)
+		}
 		// Unlike stdio send_forward, the composed sends never stop startup
 		// over their SMTP settings: preview-only configurations need not
 		// complete them.
@@ -150,6 +155,7 @@ func New(options Options) *Server {
 	}
 	if options.drafts != nil {
 		registerCreateDraft(sdkServer, options, options.drafts)
+		registerEditDraft(sdkServer, options, options.drafts)
 	}
 
 	return &Server{sdk: sdkServer}

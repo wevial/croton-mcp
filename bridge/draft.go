@@ -121,43 +121,12 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 			return err
 		}
 
-		structure, err := session.fetchUIDStructure(ctx, id.UID)
+		plain, err := readPlainDraft(ctx, session, id.UID, bounds)
 		if err != nil {
 			return err
 		}
-		if _, single := structure.(*singlePartStructure); !single {
-			return errorCode(CodeUnsupported)
-		}
-		plan := forwardSelection{remaining: bounds.MaxMimeParts}
-		if err := plan.visit(structure, nil, ""); err != nil {
-			return err
-		}
-		section := plan.section
-		if section == nil {
-			return errorCode(CodeUnsupported)
-		}
-		// Reserve one octet in both read budgets to detect an underdeclared
-		// section. The root header and the body share the source MIME budget.
-		if uint64(section.size) >= uint64(min(bounds.MaxBodyBytes, MaxForwardMIMEBytes)) {
-			return errPreflightBounds
-		}
+		raw, message, section, limit := plain.raw, plain.message, plain.section, plain.limit
 		probe := int(section.size) + 1
-
-		limit := min(bounds.MaxHeaderBytes, MaxForwardMIMEBytes-probe)
-		raw, err := session.fetchMIMEHeader(ctx, id.UID, nil, limit)
-		if err != nil {
-			return err
-		}
-		if headerTerminatorEnd(raw) != len(raw) {
-			return errorCode(CodeIMAPProtocol)
-		}
-		if _, truncated := boundedHeaderCount(raw, defaultMaxHeaderCount); truncated {
-			return errorCode(CodeBoundsExceeded)
-		}
-		message, err := mail.ReadMessage(bytes.NewReader(raw))
-		if err != nil || !wellFormedFields(raw) || !(inlineEntity{mediaType: "text/plain"}).validHeader(message.Header, section) {
-			return errorCode(CodeUnsupported)
-		}
 
 		to := rawHeaderFields(raw, "To")
 		if len(to) != 1 || len(rawHeaderFields(raw, "Cc")) != 0 || len(rawHeaderFields(raw, "Bcc")) != 0 {
@@ -215,4 +184,214 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 	})
 
 	return draft, err
+}
+
+// plainDraft is the checked structure and complete root header of one
+// selected draft, and the header budget it was read under.
+type plainDraft struct {
+	raw     []byte
+	message *mail.Message
+	section *textSection
+	limit   int
+}
+
+// readPlainDraft reads, by PEEK, the structure and root header of the draft
+// at uid in the selected mailbox. The draft must be one complete text/plain
+// entity with no file or attached message, under the prepare_forward charset,
+// transfer-encoding and declaration checks, and a complete root header whose
+// every line is a field or continuation. The root header and the declared body
+// share the source MIME budget.
+func readPlainDraft(ctx context.Context, session bridgeSession, uid uint32, bounds Bounds) (plainDraft, error) {
+	structure, err := session.fetchUIDStructure(ctx, uid)
+	if err != nil {
+		return plainDraft{}, err
+	}
+	if _, single := structure.(*singlePartStructure); !single {
+		return plainDraft{}, errorCode(CodeUnsupported)
+	}
+	plan := forwardSelection{remaining: bounds.MaxMimeParts}
+	if err := plan.visit(structure, nil, ""); err != nil {
+		return plainDraft{}, err
+	}
+	section := plan.section
+	if section == nil {
+		return plainDraft{}, errorCode(CodeUnsupported)
+	}
+	// Reserve one octet in both read budgets to detect an underdeclared
+	// section.
+	if uint64(section.size) >= uint64(min(bounds.MaxBodyBytes, MaxForwardMIMEBytes)) {
+		return plainDraft{}, errPreflightBounds
+	}
+
+	limit := min(bounds.MaxHeaderBytes, MaxForwardMIMEBytes-int(section.size)-1)
+	raw, err := session.fetchMIMEHeader(ctx, uid, nil, limit)
+	if err != nil {
+		return plainDraft{}, err
+	}
+	if headerTerminatorEnd(raw) != len(raw) {
+		return plainDraft{}, errorCode(CodeIMAPProtocol)
+	}
+	if _, truncated := boundedHeaderCount(raw, defaultMaxHeaderCount); truncated {
+		return plainDraft{}, errorCode(CodeBoundsExceeded)
+	}
+	message, err := mail.ReadMessage(bytes.NewReader(raw))
+	if err != nil || !wellFormedFields(raw) || !(inlineEntity{mediaType: "text/plain"}).validHeader(message.Header, section) {
+		return plainDraft{}, errorCode(CodeUnsupported)
+	}
+
+	return plainDraft{raw: raw, message: message, section: section, limit: limit}, nil
+}
+
+// DraftEdit reports the two writes of one EditDraft separately. Replacement
+// is the AppendDraft outcome. Original is the single MOVE of the selected
+// draft to Trash, under the per-UID triage vocabulary; it is
+// OutcomeNotAttempted whenever the replacement was not accepted.
+type DraftEdit struct {
+	Replacement string
+	Original    TriageResult
+}
+
+// EditDraft saves message as a complete replacement of one selected draft,
+// then moves that draft to Trash. It is not an in-place or atomic edit, and it
+// never deletes, expunges or stores a flag on the original.
+//
+// login and closed are those that Sender returned when the message was
+// composed, and the ID must have been issued for the same account. On that
+// one session a fresh LIST must show a unique selectable \Drafts holder
+// holding the ID's mailbox and a different unique \Trash holder, under the
+// rules of resolveAttributeDestination, and the server must advertise native
+// MOVE. SELECT then confirms the UIDVALIDITY and UID, and the original must be
+// a complete plain-text draft under readPlainDraft. Any failure so far is
+// returned and nothing is written.
+//
+// The single APPEND follows AppendDraft. Only after its tagged OK does
+// EditDraft recheck the session, login and account, the source UID and both
+// roles from a fresh LIST, then issue one native UID MOVE to the same Trash
+// mailbox through the write guard. Neither command is ever repeated, and a
+// lost APPEND completion leaves the original untouched.
+func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, message string, closed <-chan struct{}) (DraftEdit, error) {
+	if closed == nil || !ValidForwardMailbox(login) || message == "" ||
+		len(message) > MaxForwardMIMEBytes || !strings.HasSuffix(message, "\r\n") {
+		return DraftEdit{}, errorCode(CodeInvalidRequest)
+	}
+	id, err := adapter.decodeMessageID(identifier)
+	if err != nil {
+		return DraftEdit{}, err
+	}
+
+	if err := adapter.acquire(ctx); err != nil {
+		return DraftEdit{}, err
+	}
+	defer func() { adapter.gate <- struct{}{} }()
+
+	session := adapter.session
+	if adapter.closed || session == nil || adapter.connectionClosed != closed || adapter.login != login || !sessionOpen(closed) {
+		return DraftEdit{}, errorCode(CodeAuthentication)
+	}
+	if id.Account != adapter.account {
+		return DraftEdit{}, errorCode(CodeStaleMessageID)
+	}
+
+	readContext, cancel := adapter.operationContext(ctx)
+	drafts, trash, err := adapter.selectEditedDraft(readContext, session, id)
+	if err == errPreflightBounds {
+		err = errorCode(CodeBoundsExceeded)
+	}
+	err = mapIMAPError(readContext, err)
+	cancel()
+	if err != nil {
+		if adapter.invalidatesSession(err) {
+			adapter.invalidate(session)
+		}
+		return DraftEdit{}, err
+	}
+
+	notAttempted := TriageResult{UID: id.UID, Outcome: OutcomeNotAttempted}
+	appendContext, cancel := adapter.operationContext(ctx)
+	live := true
+	if !dispatchWrite(appendContext, func() { live = sessionOpen(closed) }) {
+		cancel()
+		return DraftEdit{}, errorCode(CodeAccessDenied)
+	}
+	if !live {
+		cancel()
+		return DraftEdit{}, errorCode(CodeAuthentication)
+	}
+	final, err := session.AppendDraft(appendContext, drafts, message)
+	cancel()
+	if err != nil {
+		// Never reuse a session with an APPEND that failed or may be in
+		// flight, and never move the original after one.
+		adapter.invalidate(session)
+		switch {
+		case CodeOf(err) == CodeAccessDenied:
+			return DraftEdit{}, err
+		case !final:
+			return DraftEdit{Replacement: DraftNotSaved, Original: notAttempted}, nil
+		default:
+			return DraftEdit{Replacement: OutcomeUnknown, Original: notAttempted}, nil
+		}
+	}
+
+	// Tagged OK is not sync. The replacement is saved whatever happens next.
+	edit := DraftEdit{Replacement: "accepted", Original: notAttempted}
+	if adapter.session != session || adapter.login != login || adapter.account != id.Account || !sessionOpen(closed) {
+		edit.Original.Code = CodeAuthentication
+		return edit, nil
+	}
+	edit.Original, _ = adapter.moveUID(ctx, session, id.UID, func(listing []listedMailbox) (string, bool) {
+		target, ok := draftEditRoles(listing, id.Mailbox)
+		return target, ok && target == trash
+	})
+	return edit, nil
+}
+
+// selectEditedDraft checks the roles and selects the draft's mailbox
+// read-write on session, then confirms the UID and reads the original as
+// readPlainDraft does. It returns the Drafts and Trash mailbox names.
+func (adapter *Adapter) selectEditedDraft(ctx context.Context, session bridgeSession, id messageIDPayload) (string, string, error) {
+	if !session.SupportsMove() {
+		return "", "", errorCode(CodeUnsupported)
+	}
+	listing, err := session.ListMailboxes(ctx, "*", adapter.config.Bounds.MaxFolderResults)
+	if err != nil {
+		return "", "", err
+	}
+	trash, ok := draftEditRoles(listing, id.Mailbox)
+	if !ok {
+		return "", "", errorCode(CodeUnsupported)
+	}
+	drafts, _ := resolveAttributeDestination(listing, `\Drafts`)
+
+	snapshot, err := session.SelectSource(ctx, drafts)
+	if err != nil {
+		return "", "", err
+	}
+	if snapshot.UIDValidity != id.UIDValidity {
+		return "", "", errorCode(CodeStaleMessageID)
+	}
+	if err := requireMessageUID(ctx, session, id.UID); err != nil {
+		return "", "", err
+	}
+	if _, err := readPlainDraft(ctx, session, id.UID, adapter.config.Bounds); err != nil {
+		return "", "", err
+	}
+
+	return drafts, trash, nil
+}
+
+// draftEditRoles returns the Trash mailbox when listing shows that mailbox is
+// the one \Drafts holder and a different mailbox is the one \Trash holder,
+// each under the rules of resolveAttributeDestination.
+func draftEditRoles(listing []listedMailbox, mailbox string) (string, bool) {
+	drafts, ok := resolveAttributeDestination(listing, `\Drafts`)
+	if !ok || !mailboxIdentityMatches(mailbox, drafts) {
+		return "", false
+	}
+	trash, ok := resolveAttributeDestination(listing, `\Trash`)
+	if !ok || mailboxIdentityMatches(drafts, trash) {
+		return "", false
+	}
+
+	return trash, true
 }

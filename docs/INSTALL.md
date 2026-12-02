@@ -326,8 +326,8 @@ mail writes over both stdio and HTTP. Omitted or true, stdio also lists
 [MCP.md](MCP.md#triage-writes)), plus `send_forward` when forwarding is
 configured, `send_mail`, `reply_mail`, `reply_all_mail` and `send_draft`
 when `forward.smtpPort` and `forward.stateDir` are valid (see [MCP.md](MCP.md#send_mail)), and
-`create_draft`, which needs no SMTP settings (see
-[MCP.md](MCP.md#create_draft)). An HTTP client paired with `mail.seen` lists
+`create_draft` and `edit_draft`, which need no SMTP settings (see
+[MCP.md](MCP.md#create_draft) and [MCP.md](MCP.md#edit_draft)). An HTTP client paired with `mail.seen` lists
 `mark_read` and `mark_unread`, one paired with `mail.star` lists
 `star_mail` and `unstar_mail`, one paired with `mail.move` lists
 `move_mail`, one paired with `mail.restore` lists `restore_from_trash`, one
@@ -338,14 +338,17 @@ paired with `mail.forward`,
 `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail` or `send_draft`
 when forward SMTP settings are configured (see [MCP.md](MCP.md#terminal-paired-loopback-http)).
 
-Remote Archive and Trash stay off unless you opt in explicitly:
+Remote Archive, Trash and draft editing stay off unless you opt in
+explicitly:
 
 ```json
 "writes": {"enabled": true}
 ```
 
-Only then can an HTTP client pair with `mail.archive` to list `archive_mail`
-or with `mail.trash` to list `trash_mail`. Stdio is unaffected.
+Only then can an HTTP client pair with `mail.archive` to list `archive_mail`,
+with `mail.trash` to list `trash_mail` or with `mail.draft_edit` to list
+`edit_draft`, which moves the draft it replaces to Trash. Stdio is
+unaffected.
 
 To make both transports read-only, set:
 
@@ -381,6 +384,7 @@ To narrow stdio writes, add a `scopes` list to the same section:
 | `mail.reply_all` | `reply_all_mail` |
 | `mail.draft_send` | `send_draft` |
 | `mail.draft` | `create_draft` |
+| `mail.draft_edit` | `edit_draft` |
 
 Omitting `scopes` allows every supported local write; an empty list allows
 none. A nonempty list allows only the writers it names; the others are

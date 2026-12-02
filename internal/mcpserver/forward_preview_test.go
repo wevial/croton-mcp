@@ -80,6 +80,14 @@ type forwardFixture struct {
 	log                  []sessionCommand
 	ended                []int
 	appended             []string
+
+	// move advertises native MOVE to connections opened after it is set.
+	// Each UID MOVE is answered by moveReply as appendReply answers an
+	// APPEND. afterAppend runs, under mu, once each literal is complete.
+	// gone answers every UID SEARCH with no UID.
+	move, gone  bool
+	moveReply   string
+	afterAppend func()
 }
 
 type sessionCommand struct {
@@ -218,12 +226,31 @@ func (f *forwardFixture) serve(conn net.Conn, session int) {
 		var response string
 		switch {
 		case command == "CAPABILITY":
+			f.mu.Lock()
 			response = "* CAPABILITY IMAP4rev1\r\n"
+			if f.move {
+				response = "* CAPABILITY IMAP4rev1 MOVE\r\n"
+			}
+			f.mu.Unlock()
 		case strings.HasPrefix(command, "LOGIN "):
 			authenticated = true
 		case command == "LOGOUT":
 			fmt.Fprintf(conn, "* BYE closing\r\n%s OK done\r\n", tag)
 			return
+		case strings.HasPrefix(command, "UID MOVE ") && authenticated:
+			f.mu.Lock()
+			reply := f.moveReply
+			f.mu.Unlock()
+			switch reply {
+			case "drop":
+				return
+			case "hang":
+				continue
+			case "NO":
+				fmt.Fprintf(conn, "%s NO refused\r\n", tag)
+				continue
+			}
+			response = "* 1 EXPUNGE\r\n"
 		case authenticated:
 			response = f.reply(command)
 			if response == "BAD" {
@@ -286,6 +313,9 @@ func (f *forwardFixture) append(conn net.Conn, reader *bufio.Reader, session int
 	f.commands = append(f.commands, command)
 	f.appended = append(f.appended, string(literal))
 	reply, generation := f.appendReply, f.generation
+	if f.afterAppend != nil {
+		f.afterAppend()
+	}
 	f.mu.Unlock()
 	switch reply {
 	case "drop":
@@ -310,8 +340,10 @@ func (f *forwardFixture) reply(command string) string {
 		return ""
 	case command == `LIST "" "*"`:
 		return f.listing
-	case strings.HasPrefix(command, "EXAMINE "):
+	case strings.HasPrefix(command, "EXAMINE "), strings.HasPrefix(command, "SELECT "):
 		return fmt.Sprintf("* 1 EXISTS\r\n* OK [UIDVALIDITY %d] generation\r\n* OK [UIDNEXT 2] next\r\n", f.generation)
+	case strings.HasPrefix(command, "UID SEARCH ") && f.gone:
+		return "* SEARCH\r\n"
 	case strings.HasPrefix(command, "UID SEARCH "):
 		return "* SEARCH 1\r\n"
 	case command == "UID FETCH 1 (UID BODYSTRUCTURE)":
