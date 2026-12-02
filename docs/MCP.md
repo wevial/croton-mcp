@@ -984,8 +984,10 @@ On one session, under the shared write slot, every check is read-only:
    lists, so a label of any size is checked. A message found there gets no
    COPY and the result is `{"outcome": "already_labelled"}`. A label with
    more than 50 messages of that size that does not show the message among
-   those 50, or an `X-Pm-Internal-Id` that is missing, repeated or
-   malformed, fails with `unsupported`.
+   those 50, or a same-size search response over its read bound, gets no
+   COPY and the result is `{"outcome": "label_state_unknown"}`. An
+   `X-Pm-Internal-Id` that is missing, repeated or malformed fails with
+   `unsupported`.
 5. Only then, and for a remote call only while its bearer is still
    authorized, is the source selected read-write, which Bridge requires for
    COPY and which clears Bridge's `\Recent` flags in that mailbox; a call

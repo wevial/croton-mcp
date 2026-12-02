@@ -385,9 +385,10 @@ func TestApplyMailLabel(t *testing.T) {
 		// exact size have their header read. Labels/Big holds 251 others and
 		// one same-size decoy with another Proton ID, so INBOX 101 is applied
 		// and then reported already labelled. Labels/Crowded holds more
-		// same-size decoys than the bound and is refused after reading the
-		// first 50. Labels/Held is Crowded with its 50th message the INBOX 101
-		// literal, so the message is reported already labelled.
+		// same-size decoys than the bound, so after reading the first 50 its
+		// state is reported unknown with no COPY. Labels/Held is Crowded with
+		// its 50th message the INBOX 101 literal, so the message is reported
+		// already labelled.
 		t.Run("Bounded", func(t *testing.T) {
 			seeds := labelSeeds()
 			body := seeds.Mailboxes[0].Messages[0].Body
@@ -430,7 +431,7 @@ func TestApplyMailLabel(t *testing.T) {
 				return count
 			}
 
-			requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Crowded")), errUnsupported)
+			requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Crowded")), "label_state_unknown")
 			requireCopies(t, server, mark)
 			requireState(t, server, before)
 			if fetched := labelFetches("Labels/Crowded"); fetched != 50 {

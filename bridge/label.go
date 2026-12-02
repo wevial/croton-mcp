@@ -15,6 +15,10 @@ const labelsPrefix = "Labels/"
 // at check time, so no COPY was sent.
 const OutcomeAlreadyLabelled = "already_labelled"
 
+// OutcomeLabelStateUnknown reports that the bounded membership check could not
+// settle whether the label view held the message, so no COPY was sent.
+const OutcomeLabelStateUnknown = "label_state_unknown"
+
 // protonIDHeader carries the Proton message ID. Bridge sets it on every IMAP
 // literal, replacing any sender-supplied field, so every label view of one
 // message carries the same value.
@@ -27,7 +31,7 @@ var protonMessageID = regexp.MustCompile(`^[A-Za-z0-9_=-]{1,256}$`)
 // covers, so the check narrows the label by exact size, which Bridge answers
 // from stored sizes, and reads only the first of those headers, up to this
 // bound. A label holding more messages of that size, none of them the source,
-// is refused rather than read further.
+// is reported as OutcomeLabelStateUnknown rather than read further.
 const maxLabelCandidates = 50
 
 // ApplyLabel adds one exact existing label to the message an opaque ID
@@ -41,7 +45,8 @@ const maxLabelCandidates = 50
 // label view's messages of the source's exact size are checked for its
 // Proton ID. Bridge re-adds a label
 // it already holds by first removing it through Proton, so a held label is
-// reported as OutcomeAlreadyLabelled without a COPY. Only then, and for a
+// reported as OutcomeAlreadyLabelled without a COPY, and a label the bounded
+// check cannot settle as OutcomeLabelStateUnknown without one. Only then, and for a
 // remote call only while its bearer is authorized, is the source selected
 // read-write, as Bridge requires for COPY, which clears its \Recent flags.
 // A stale ID fails as CodeStaleMessageID and any other mismatch as
@@ -85,12 +90,12 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifier, label string
 		}
 		return TriageResult{}, errorCode(refusal.Code)
 	}
-	held, err := adapter.prepareLabelCopy(ctx, session, id, target)
+	membership, err := adapter.prepareLabelCopy(ctx, session, id, target)
 	if err != nil {
 		return TriageResult{}, err
 	}
-	if held {
-		return TriageResult{UID: id.UID, Outcome: OutcomeAlreadyLabelled}, nil
+	if membership != "" {
+		return TriageResult{UID: id.UID, Outcome: membership}, nil
 	}
 
 	operationContext, cancel := adapter.operationContext(ctx)
@@ -120,13 +125,14 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifier, label string
 }
 
 // prepareLabelCopy reads the examined message's size and Proton ID and
-// reports held when one of the first maxLabelCandidates label messages of
-// that size has the same ID. It fails with CodeUnsupported when none does and
-// the label holds more of that size, or a Proton ID it reads is missing,
-// repeated or malformed. Otherwise, once a remote bearer is still authorized,
+// returns OutcomeAlreadyLabelled when one of the first maxLabelCandidates
+// label messages of that size has the same ID, and OutcomeLabelStateUnknown
+// when none does and the label holds more of that size. It fails with
+// CodeUnsupported when a Proton ID it reads is missing, repeated or
+// malformed. Otherwise, once a remote bearer is still authorized,
 // it selects the source read-write and rechecks its generation and UID, so
 // the COPY that follows has the same source.
-func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSession, id messageIDPayload, label string) (bool, error) {
+func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSession, id messageIDPayload, label string) (string, error) {
 	operationContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
 	abandon := func(err error) error {
@@ -154,64 +160,64 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 
 	metadata, err := session.UIDFetchMetadata(operationContext, id.Mailbox, []uint32{id.UID}, adapter.config.Bounds.MaxHeaderBytes)
 	if err != nil {
-		return false, abandon(err)
+		return "", abandon(err)
 	}
 	if len(metadata) != 1 || metadata[0].Size < 1 {
-		return false, abandon(errorCode(CodeIMAPProtocol))
+		return "", abandon(errorCode(CodeIMAPProtocol))
 	}
 	protonID, err := protonIDOf(id.UID)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 
 	view, err := session.Examine(operationContext, label)
 	if err != nil {
-		return false, abandon(err)
+		return "", abandon(err)
 	}
 	if view.Messages > 0 {
 		candidates, more, err := session.UIDSearchSize(operationContext, metadata[0].Size, maxLabelCandidates)
 		if CodeOf(err) == CodeBoundsExceeded {
 			// The SEARCH response outgrew its bound mid-read.
 			adapter.invalidate(session)
-			return false, errorCode(CodeUnsupported)
+			return OutcomeLabelStateUnknown, nil
 		}
 		if err != nil {
-			return false, abandon(err)
+			return "", abandon(err)
 		}
 		for _, uid := range candidates {
 			candidate, err := protonIDOf(uid)
 			if err != nil {
-				return false, err
+				return "", err
 			}
 			if candidate == protonID {
-				return true, nil
+				return OutcomeAlreadyLabelled, nil
 			}
 		}
 		if more {
-			return false, errorCode(CodeUnsupported)
+			return OutcomeLabelStateUnknown, nil
 		}
 	}
 
 	// The read-write SELECT changes \Recent, so a remote call sends it only
 	// while its bearer is authorized. The COPY dispatch checks again.
 	if !dispatchWrite(operationContext, func() {}) {
-		return false, errorCode(CodeAccessDenied)
+		return "", errorCode(CodeAccessDenied)
 	}
 
 	snapshot, err := session.SelectSource(operationContext, id.Mailbox)
 	if err != nil {
-		return false, abandon(err)
+		return "", abandon(err)
 	}
 	if snapshot.UIDValidity != id.UIDValidity || snapshot.Messages == 0 {
-		return false, errorCode(CodeStaleMessageID)
+		return "", errorCode(CodeStaleMessageID)
 	}
 	if err := requireMessageUID(operationContext, session, id.UID); err != nil {
 		if CodeOf(err) == CodeStaleMessageID {
-			return false, err
+			return "", err
 		}
-		return false, abandon(err)
+		return "", abandon(err)
 	}
-	return false, nil
+	return "", nil
 }
 
 // validateLabel bounds the decoded name. Unlike a move destination, '*' and
