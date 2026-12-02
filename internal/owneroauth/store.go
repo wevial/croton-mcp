@@ -31,7 +31,7 @@ var (
 type Settings struct {
 	RemoteWrites       bool   // owner config permits terminal grants of mail.seen, mail.move, mail.draft, mail.star, mail.restore, mail.spam and mail.label_apply
 	ExplicitWrites     bool   // owner config explicitly enabled writes, also permitting mail.archive and mail.trash
-	RemoteForward      bool   // with RemoteWrites, owner config names Bridge SMTP for mail.forward, mail.send, mail.reply and mail.reply_all
+	RemoteForward      bool   // with RemoteWrites, owner config names Bridge SMTP for mail.forward, mail.send, mail.reply, mail.reply_all and mail.draft_send
 	BasePath           string // validated serve prefix, empty at the host root
 	BehindHTTPSProxy   bool   // owner configured an HTTPS origin for the loopback listener
 	PairingWindow      time.Duration
@@ -163,10 +163,11 @@ const (
 	ScopeSpam       = "mail.spam"
 	ScopeLabelApply = "mail.label_apply"
 	ScopeReplyAll   = "mail.reply_all"
+	ScopeDraftSend  = "mail.draft_send"
 )
 
 // writeScopes each admit exactly the HTTP writers mapped to them.
-var writeScopes = []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward, ScopeSend, ScopeReply, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam, ScopeLabelApply, ScopeReplyAll}
+var writeScopes = []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward, ScopeSend, ScopeReply, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam, ScopeLabelApply, ScopeReplyAll, ScopeDraftSend}
 
 // SetWrites applies the owner's writes.enabled. Omitted or true permits the
 // Seen, Move, Draft, Star, Restore, Spam and Label Apply scopes. Remote Archive
@@ -187,7 +188,7 @@ func (s Settings) Scopes() oauth2.Arguments {
 		scopes = append(scopes, ScopeArchive, ScopeTrash)
 	}
 	if s.RemoteForward {
-		scopes = append(scopes, ScopeForward, ScopeSend, ScopeReply, ScopeReplyAll)
+		scopes = append(scopes, ScopeForward, ScopeSend, ScopeReply, ScopeReplyAll, ScopeDraftSend)
 	}
 	return scopes
 }
