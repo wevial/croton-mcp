@@ -44,13 +44,13 @@ func approvedPair(t *testing.T, a *Authority) (string, tokenPair) {
 	return r.Client, IssuedPair(t, PostToken(a, codeForm(code, r)))
 }
 
-// PairedRefreshFixture exchanges an approved code at the token endpoint with the pairing window closed.
 // OpenFixture opens an authority for the issuer origin with fresh state.
 func OpenFixture(t *testing.T, settings Settings) *Authority {
 	t.Helper()
 	return openTest(t, privateDir(t), settings)
 }
 
+// PairedRefreshFixture exchanges an approved code at the token endpoint with the pairing window closed.
 func PairedRefreshFixture(t *testing.T, settings Settings) (*Authority, string, tokenPair) {
 	t.Helper()
 	a := openTest(t, privateDir(t), settings)
