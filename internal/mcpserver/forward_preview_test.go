@@ -787,13 +787,21 @@ func TestForwardPreview(t *testing.T) {
 			conn := f.conn
 			f.mu.Unlock()
 			_ = conn.Close()
-			// A selection from a previous login is stale, so select again.
-			var found wireSearch
-			callJSON(t, f.client, "search_mail", map[string]any{"mailbox": "INBOX"}, &found)
-			if len(found.Results) != 1 {
-				t.Fatal("expected one synthetic message after reconnect")
+			if login == forwardLogin {
+				// The selection stays current across a same-login reconnect.
+				if _, err := f.store.adapter.GetMessageMetadata(t.Context(), f.id); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				// A selection from a previous login is stale, so select again.
+				requireToolError(t, callTool(t, f.client, forwardTool, f.arguments(false)), errStaleID)
+				var found wireSearch
+				callJSON(t, f.client, "search_mail", map[string]any{"mailbox": "INBOX"}, &found)
+				if len(found.Results) != 1 || found.Results[0].ID == f.id {
+					t.Fatal("expected a fresh selection after the login change")
+				}
+				f.id = found.Results[0].ID
 			}
-			f.id = found.Results[0].ID
 			if _, ok := f.store.lookup(last, time.Now()); ok {
 				t.Fatal("handle survived reconnect")
 			}
