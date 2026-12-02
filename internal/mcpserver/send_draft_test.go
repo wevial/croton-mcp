@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"mime"
@@ -43,10 +44,14 @@ func sendDraftArgs(id, to, subject, text string) map[string]any {
 }
 
 // draftSendFixture serves the localized Drafts listing and one draft saved
-// as create_draft saves it, and returns the draft's ID from that mailbox.
-func draftSendFixture(t *testing.T) (*forwardFixture, string) {
+// as create_draft saves it under bounds, and returns the draft's ID from that
+// mailbox.
+func draftSendFixture(t *testing.T, bounds bridge.BoundsPatch) (*forwardFixture, string) {
 	t.Helper()
-	f := draftFixture(t)
+	f := newForwardFixture(t, bounds)
+	f.mu.Lock()
+	f.listing = draftListing
+	f.mu.Unlock()
 	f.setDraft(forwardTo, draftSubject, draftText)
 	var found wireSearch
 	callJSON(t, f.client, "search_mail", map[string]any{"mailbox": draftsMailbox}, &found)
@@ -114,7 +119,7 @@ func (f *forwardFixture) requireNoWrite(t *testing.T) {
 
 func TestSendDraft(t *testing.T) {
 	t.Run("Access", func(t *testing.T) {
-		f, id := draftSendFixture(t)
+		f, id := draftSendFixture(t, bridge.BoundsPatch{})
 		p := newSMTPPeer(t, "", "")
 		args := sendDraftArgs(id, forwardTo, draftSubject, draftText)
 
@@ -196,7 +201,7 @@ func TestSendDraft(t *testing.T) {
 	})
 
 	t.Run("Wire", func(t *testing.T) {
-		f, id := draftSendFixture(t)
+		f, id := draftSendFixture(t, bridge.BoundsPatch{})
 		p := newSMTPPeer(t, "", "")
 		var audit bytes.Buffer
 		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeDraftSendToken), "draftsend.test", "2026-07-28")
@@ -261,7 +266,7 @@ func TestSendDraft(t *testing.T) {
 	})
 
 	t.Run("RefuseAndUnknown", func(t *testing.T) {
-		f, id := draftSendFixture(t)
+		f, id := draftSendFixture(t, bridge.BoundsPatch{})
 		p := newSMTPPeer(t, "", "")
 		var audit bytes.Buffer
 		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeDraftSendToken), "draftsend.test", "2026-07-28")
@@ -402,9 +407,41 @@ func TestSendDraft(t *testing.T) {
 			t.Fatalf("audit carried mail content: %s", audit.String())
 		}
 
+		// The root header and the body share the 256 KiB source budget, so a
+		// body that leaves no room for the header is refused before SMTP.
+		large := strings.Repeat(strings.Repeat("b", 98)+"\r\n", (bridge.MaxForwardMIMEBytes-110)/100)
+		f.setRaw(from+to+rest, plainStructure(large), large)
+		if len(from+to+rest) <= bridge.MaxForwardMIMEBytes-len(large)-1 {
+			t.Fatal("the header fits beside the body")
+		}
+		requireToolError(t, callTool(t, session, sendDraftTool, sendDraftArgs(id, forwardTo, "Status", "b")), errBoundsExceeded)
+		f.requireNoWrite(t)
+		if p.connections.Load() != 1 {
+			t.Fatal("a draft over the source budget reached SMTP")
+		}
+
+		// A subject that decodes past bounds.maxHeaderBytes is refused, not
+		// cut: approving the decoded prefix sends nothing. Each byte 0x80 of
+		// Windows-1252 decodes to the three UTF-8 bytes of the euro sign.
+		narrow, narrowID := draftSendFixture(t, bridge.BoundsPatch{MaxHeaderBytes: bridge.Int(512)})
+		word := "=?windows-1252?B?" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x80}, 45)) + "?="
+		long := from + to + "Subject: " + strings.Repeat(word+"\r\n ", 3) + word + "\r\n" + plainMIME + "\r\n"
+		if len(long) > 512 {
+			t.Fatal("the header exceeds bounds.maxHeaderBytes")
+		}
+		narrow.setRaw(long, plain, "Hello")
+		narrow.takeLog()
+		cut := seenClient(t, forwardEndpoint(t, narrow, p.config, nil, authorizeDraftSendToken), "draftsend.test", "2026-07-28")
+		prefix := strings.Repeat("\u20ac", 170) // the 510-byte decoded prefix of 540 bytes
+		requireToolError(t, callTool(t, cut, sendDraftTool, sendDraftArgs(narrowID, forwardTo, prefix, "Hello")), errBoundsExceeded)
+		narrow.requireNoWrite(t)
+		if p.connections.Load() != 1 {
+			t.Fatal("a truncated subject reached SMTP")
+		}
+
 		// A lost final reply is unknown. Croton keeps the slot, never
 		// resends and never touches the draft.
-		f, id = draftSendFixture(t)
+		f, id = draftSendFixture(t, bridge.BoundsPatch{})
 		args = sendDraftArgs(id, forwardTo, draftSubject, draftText)
 		lost := newSMTPPeer(t, "", "lost final reply")
 		requireForwardSetup(t, forwardpolicy.SetLimit(lost.config, forwardLogin, 1))

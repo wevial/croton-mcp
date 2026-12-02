@@ -692,7 +692,10 @@ no flags, so the draft's Seen state is unchanged. A stale ID returns
 another login. The draft must be one complete `text/plain` entity, with no
 other part, file or attached message, under the `prepare_forward` charset,
 transfer-encoding and declaration checks, within `bounds.maxBodyBytes`,
-`bounds.maxHeaderBytes` and the header count limit. Every header line must
+`bounds.maxHeaderBytes` and the header count limit. The root header and the
+body together must also fit the 256 KiB source budget of `prepare_forward`,
+and a subject that decodes to more than `bounds.maxHeaderBytes` returns
+`bounds_exceeded` rather than being cut. Every header line must
 start or continue a field. The header must hold exactly one `To` field
 naming one mailbox, no `Cc` or `Bcc` field, even an empty one, and at most
 one `Subject`. Otherwise the call returns `unsupported` or

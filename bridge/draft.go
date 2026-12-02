@@ -136,12 +136,14 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 		if section == nil {
 			return errorCode(CodeUnsupported)
 		}
-		// Reserve one octet in the body budget to detect an underdeclared section.
+		// Reserve one octet in both read budgets to detect an underdeclared
+		// section. The root header and the body share the source MIME budget.
 		if uint64(section.size) >= uint64(min(bounds.MaxBodyBytes, MaxForwardMIMEBytes)) {
 			return errPreflightBounds
 		}
+		probe := int(section.size) + 1
 
-		limit := bounds.MaxHeaderBytes
+		limit := min(bounds.MaxHeaderBytes, MaxForwardMIMEBytes-probe)
 		raw, err := session.fetchMIMEHeader(ctx, id.UID, nil, limit)
 		if err != nil {
 			return err
@@ -171,13 +173,19 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 			return errorCode(CodeUnsupported)
 		}
 		if len(subjects) == 1 {
-			subject, _, err = canonicalHeaderValue(mail.Header{"Subject": subjects}, "Subject", limit)
+			var truncated bool
+			subject, truncated, err = canonicalHeaderValue(mail.Header{"Subject": subjects}, "Subject", limit)
 			if err != nil || !validForwardHeader(subjects[0], subject) {
 				return errorCode(CodeUnsupported)
 			}
+			// A decoded prefix is not the stored subject, so it can never
+			// be approved in its place.
+			if truncated {
+				return errPreflightBounds
+			}
 		}
 
-		body, err := session.UIDFetchBody(ctx, id.UID, section.part, int(section.size)+1)
+		body, err := session.UIDFetchBody(ctx, id.UID, section.part, probe)
 		if err != nil {
 			return err
 		}
