@@ -15,7 +15,7 @@ registration steps are in [INSTALL.md](INSTALL.md).
 - Each inbound frame must be one strictly decoded JSON object of at most
   64 KiB before the SDK sees it.
 - Tool arguments are capped at 24 KiB except for `prepare_forward`,
-  `send_forward`, `send_mail` and `reply_mail`, which may use the space
+  `send_forward`, `send_mail`, `reply_mail` and `create_draft`, which may use the space
   available in the 64 KiB stdio request frame or HTTP request body.
   Every tool requires one strictly decoded arguments object with no unknown,
   null, duplicate or case-folded-alias fields and no trailing values.
@@ -79,7 +79,9 @@ tools. Remote writes follow the owner’s `writes.enabled` setting, which
 is on unless the private config sets it to false (see
 [INSTALL.md](INSTALL.md#7-mail-writes)). With writes on, the client can
 request `scope=mail.read mail.seen` during pairing for the six reads plus
-`mark_read` and `mark_unread`, and `mail.move` for `move_mail`. Remote
+`mark_read` and `mark_unread`, `mail.move` for `move_mail`, and
+`mail.draft` for `create_draft` (see [`create_draft`](#create_draft)), which
+needs no SMTP settings. Remote
 Archive and Trash are off unless the config explicitly sets
 `"writes": {"enabled": true}`; only then can a client also request
 `mail.archive` for `archive_mail` and `mail.trash` for `trash_mail`. When the
@@ -121,9 +123,10 @@ reaches it.
 
 The client owns tool approval, including **Always allow**. Each triage write
 call takes the exact mailbox, UIDVALIDITY and UIDs described under **Triage
-writes**. `send_forward`, `send_mail` and `reply_mail` take the arguments
-under [Remote `send_forward`](#remote-send_forward), [`send_mail`](#send_mail)
-and [`reply_mail`](#reply_mail) instead. For a triage write, the
+writes**. `send_forward`, `send_mail`, `reply_mail` and `create_draft` take
+the arguments under [Remote `send_forward`](#remote-send_forward),
+[`send_mail`](#send_mail), [`reply_mail`](#reply_mail) and
+[`create_draft`](#create_draft) instead. For a triage write, the
 server checks the bearer at tool dispatch and again after confirming each
 UID is present (and, for a move, archive or trash, its destination),
 immediately before issuing its STORE or MOVE. Unpairing blocks new calls and
@@ -138,7 +141,7 @@ reply was lost. Croton reports that UID as unknown and never replays it.
 
 The switch changes availability, not authorization: a bearer still needs the
 exact `mail.seen`, `mail.move`, `mail.archive`, `mail.trash`, `mail.forward`,
-`mail.send` or `mail.reply` scope, and no existing grant gains it. Restarting the listener with
+`mail.send`, `mail.reply` or `mail.draft` scope, and no existing grant gains it. Restarting the listener with
 `"writes": {"enabled": false}` removes every HTTP writer, and restarting it with
 `writes.enabled` omitted removes `archive_mail` and `trash_mail`, including for
 previously issued tokens, which keep their other scopes. Removing
@@ -544,6 +547,65 @@ Annotations, approval, the HTTP bearer checks, the shared quota, outcomes
 and the no-resend rule are those of [`send_mail`](#send_mail). Replies,
 composed messages and forwards count together.
 
+### `create_draft`
+
+`create_draft` saves one new plain-text message to the account's Drafts
+mailbox in a single call over stdio or HTTP. It never sends it. It needs
+writes on and `mail.draft` granted by the stdio `writes.scopes` list or the
+HTTP grant. It needs no SMTP settings: `forward` settings, `mail.send` and
+`mail.reply` neither grant nor remove it. Otherwise the catalog omits
+`create_draft` and a call by name is refused before Bridge: stdio returns an
+unknown tool error and HTTP returns `access_denied`.
+
+| Argument | Rule |
+| --- | --- |
+| `subject` (required) | 0 to 512 bytes of UTF-8 with no CR or LF |
+| `text` (required) | 0 to 16 384 bytes of UTF-8, counted as received; CR, CRLF and LF each end one line |
+| `to` (optional) | one bare mailbox address, as for `send_mail`; omit it to leave the draft unaddressed |
+
+`subject` and `text` must be present, but either may be the empty string.
+Malformed arguments return `invalid_argument` and an oversize `subject` or
+`text` returns `bounds_exceeded`, both before any Bridge connection. This
+includes a missing `subject` or `text`, an empty or null `to`, a list, and
+any other field such as `cc`, `mailbox` or `To`. Field names are case-sensitive. There is no CC, BCC, HTML, attachment or folder input, and no way
+to edit, replace, send or delete a draft. Only the caller supplies the
+recipient. Croton never takes one from mail.
+
+From is the login authenticated on the current Bridge session. A session
+that Bridge already closed is reopened first. Within the call, Croton fixes
+the MIME of `send_mail`: From, To only when given, Date, a fresh
+`Message-ID`, the encoded subject and the quoted-printable text. It then
+sends one fresh `LIST` on that same session. The target is the one
+selectable mailbox that the listing marks `\Drafts`, whatever its name. The
+holder must pass the shared destination rules in step 4 under **Triage
+writes**, as for `archive_mail`. If the listing shows only a mailbox named
+Drafts, several `\Drafts` holders, a nonselectable one or a refused holder,
+the call returns `unsupported` and appends nothing. Croton then issues one
+`APPEND` of the fixed message to that mailbox, with only the `\Draft` flag
+and no date. If the login changes, or the session closes first, the call
+returns `unavailable` and appends nothing.
+
+The tool is annotated as a non-destructive, non-idempotent write. Croton
+sends no form and keeps no handle, so the client's approval prompt is the
+only one, including **Always allow**. Two identical calls create two
+drafts. There is no quota. Over HTTP, the call takes the shared write slot,
+and the bearer is checked at dispatch, before the `APPEND` starts and again
+before the message's final byte, which completes the `APPEND`. A denial
+returns `access_denied`, and Bridge receives no complete message.
+
+The result's `outcome` is `accepted`, `not_saved` or `unknown`. `accepted`
+is Bridge's acknowledgment only. It does not mean the draft has synced to
+Proton, and the result carries no message ID, even when Bridge reports one.
+`not_saved` means the `APPEND` ended before Croton began writing the
+message's final byte, for example because Bridge refused it before
+accepting the message, so nothing was stored. `unknown` means Croton began
+that final write but could not confirm the save: the connection failed,
+Bridge's reply was lost or late, or Bridge answered with a refusal, which it
+can send even after storing the draft. Croton then drops the session and
+never appends again, deletes or cleans up; check Drafts yourself before
+retrying. Each Bridge
+command runs under `imap.commandTimeoutMs`.
+
 ### `list_attachments`
 
 Reads only `UID BODYSTRUCTURE`, never the body, within a 128 KiB response
@@ -670,10 +732,35 @@ endpoint or mailbox data reaches the client.
 ## Audit
 
 With `"audit": {"enabled": true}`, each tool call writes one stderr line with
-only `event` (`tool_call`), `tool`, `outcome` (`ok` or `error`), `code` and
-`truncated`. Arguments, mailbox names, IDs, subjects, addresses and error text
-never appear. A triage call that returns per-UID rows logs `ok`; its UIDs and
-row outcomes are not logged.
+only `event` (`tool_call`), `tool`, `outcome`, `code` and `truncated`.
+Arguments, mailbox names, IDs, subjects, addresses and error text never
+appear. `outcome` is `ok` or `error`, except for sends and drafts. A triage
+call that returns per-UID rows logs `ok`; its UIDs and row outcomes are not
+logged.
+
+A send or `create_draft` call rejected before Bridge, for an argument, bound
+or admission failure, logs `error` with its code. Stdio `send_forward` is the
+exception: its approval step checks the submitted arguments against the
+prepared preview, and any failure there, including `invalid_argument`,
+`bounds_exceeded`, `unsupported` and `unavailable`, logs `refused` without a
+code. The tool response still carries the code.
+
+For a send, once the MIME is fixed, a failure that Croton detects before the
+final dot logs `refused` with its code, such as a changed login, a closed
+session, an access denial or a full quota. When Bridge itself declines the
+send, by failing the connection, sign-in, `MAIL FROM`, `RCPT TO` or `DATA`,
+the line logs `not_submitted` without a code.
+
+For `create_draft`, an access denial and, once From and the MIME are fixed, a
+failure before the `APPEND` starts, such as a changed login, a closed session
+or an unusable Drafts target, log `refused` with its code. Looking up the
+login, including reopening a closed session, and fixing the MIME come
+earlier, so a failure there logs `error` with its code. An `APPEND` that fails
+otherwise before its final byte logs `not_saved`.
+
+Otherwise the line logs the result's `outcome`: `accepted`, `not_submitted`
+or `unknown` for a send, and `accepted`, `not_saved` or `unknown` for
+`create_draft`.
 
 ### Owner-managed HTTPS proxy
 

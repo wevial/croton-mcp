@@ -322,10 +322,13 @@ One owner setting, `writes.enabled` in the private configuration, controls
 mail writes over both stdio and HTTP. Omitted or true, stdio also lists
 `mark_read`, `mark_unread`, `move_mail`, `archive_mail` and `trash_mail` (see
 [MCP.md](MCP.md#triage-writes)), plus `send_forward` when forwarding is
-configured, and `send_mail` and `reply_mail` when `forward.smtpPort` and
-`forward.stateDir` are valid (see [MCP.md](MCP.md#send_mail)). An HTTP client
-paired with `mail.seen` lists `mark_read` and `mark_unread`, one paired with
-`mail.move` lists `move_mail`, and one paired with `mail.forward`,
+configured, `send_mail` and `reply_mail` when `forward.smtpPort` and
+`forward.stateDir` are valid (see [MCP.md](MCP.md#send_mail)), and
+`create_draft`, which needs no SMTP settings (see
+[MCP.md](MCP.md#create_draft)). An HTTP client paired with `mail.seen` lists
+`mark_read` and `mark_unread`, one paired with `mail.move` lists
+`move_mail`, one paired with `mail.draft` lists `create_draft`, and one
+paired with `mail.forward`,
 `mail.send` or `mail.reply` lists `send_forward`, `send_mail` or `reply_mail`
 when forward SMTP settings are configured (see [MCP.md](MCP.md#terminal-paired-loopback-http)).
 
@@ -366,6 +369,7 @@ To narrow stdio writes, add a `scopes` list to the same section:
 | `mail.forward` | `send_forward` |
 | `mail.send` | `send_mail` |
 | `mail.reply` | `reply_mail` |
+| `mail.draft` | `create_draft` |
 
 Omitting `scopes` allows every supported local write; an empty list allows
 none. A nonempty list allows only the writers it names; the others are

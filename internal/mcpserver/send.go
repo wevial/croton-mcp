@@ -75,29 +75,34 @@ func composeMail(args json.RawMessage) (forwardPreview, string) {
 		in.Subject == "" || in.Text == "" {
 		return forwardPreview{}, errInvalidArgument
 	}
-	if len(in.Subject) > maxSendSubjectBytes || len(in.Text) > maxSendTextBytes {
+	message, code := authoredMessage(args, in.Subject, in.Text)
+	message.To = in.To
+	return message, code
+}
+
+// authoredMessage checks one caller-authored subject and text from args,
+// either of which may be empty, and returns them without an address.
+func authoredMessage(args json.RawMessage, subject, text string) (forwardPreview, string) {
+	if len(subject) > maxSendSubjectBytes || len(text) > maxSendTextBytes {
 		return forwardPreview{}, errBoundsExceeded
 	}
 	// Encoded words carry every other character intact. Only a line break
 	// could start a header.
-	if strings.ContainsAny(in.Subject, "\r\n") ||
-		strings.ContainsRune(in.Subject, utf8.RuneError) && !jsontext.Value(args).IsValid() {
+	if strings.ContainsAny(subject, "\r\n") ||
+		strings.ContainsRune(subject, utf8.RuneError) && !jsontext.Value(args).IsValid() {
 		return forwardPreview{}, errInvalidArgument
 	}
-	text, code := authoredText(args, in.Text)
+	body, code := authoredText(args, text)
 	if code != "" {
 		return forwardPreview{}, code
 	}
 
-	return forwardPreview{To: in.To, Subject: in.Subject, Body: text}, ""
+	return forwardPreview{Subject: subject, Body: body}, ""
 }
 
-// authoredText checks one nonempty caller-authored body from args and returns
-// it with CRLF line ends.
+// authoredText checks one caller-authored body from args and returns it with
+// CRLF line ends.
 func authoredText(args json.RawMessage, text string) (string, string) {
-	if text == "" {
-		return "", errInvalidArgument
-	}
 	if len(text) > maxSendTextBytes {
 		return "", errBoundsExceeded
 	}

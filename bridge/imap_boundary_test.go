@@ -41,6 +41,8 @@ func TestIMAPDependencyAndMutationMethodsStayInsideFacade(t *testing.T) {
 			// Store is reachable only through StoreSeen: one UID, \Seen only.
 			// Move is reachable only through dispatchMove: one UID, guarded
 			// so go-imap's COPY/STORE/EXPUNGE fallback cannot reach the wire.
+			// Append is reachable only through AppendDraft: one message, the
+			// \Draft flag only, to the mailbox AppendDraft's caller resolved.
 			allowedClientMethods := map[string]bool{
 				"WaitGreeting": true,
 				"Caps":         true,
@@ -52,6 +54,7 @@ func TestIMAPDependencyAndMutationMethodsStayInsideFacade(t *testing.T) {
 				"Select":       true,
 				"Store":        true,
 				"Move":         true,
+				"Append":       true,
 				"UIDSearch":    true,
 				"Fetch":        true,
 				"Logout":       true,

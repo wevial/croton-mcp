@@ -42,11 +42,13 @@ type Options struct {
 	// smtp registers the remote send_forward, send_mail and reply_mail. Only
 	// NewHTTP sets it, and Mail then also reads and submits forwards, composed
 	// mail and replies.
-	smtp  *bridge.ForwardConfig
-	Audit *Auditor
-	// Writes is the owner's writes.enabled switch. Without it, neither Triage
-	// nor a configured send_forward, send_mail or reply_mail is listed or
-	// callable.
+	smtp *bridge.ForwardConfig
+	// drafts registers the remote create_draft. Only NewHTTP sets it.
+	drafts *bridge.Adapter
+	Audit  *Auditor
+	// Writes is the owner's writes.enabled switch. Without it, neither Triage,
+	// create_draft nor a configured send_forward, send_mail or reply_mail is
+	// listed or callable.
 	Writes bool
 	// WriteScopes is the owner's writes.scopes list, loaded at startup. It
 	// narrows the stdio writers that Writes allows; nil allows all of them.
@@ -65,6 +67,7 @@ var localWriteScopes = map[string]string{
 	sendForwardTool: bridge.WriteScopeForward,
 	sendMailTool:    bridge.WriteScopeSend,
 	replyMailTool:   bridge.WriteScopeReply,
+	createDraftTool: bridge.WriteScopeDraft,
 }
 
 // localWrite reports whether the launched configuration grants a stdio writer.
@@ -105,6 +108,9 @@ func New(options Options) *Server {
 	registerTools(sdkServer, options)
 	if options.Forward != nil {
 		registerForward(sdkServer, options)
+		if options.localWrite(createDraftTool) {
+			registerCreateDraft(sdkServer, options, options.Forward.adapter)
+		}
 		// Unlike stdio send_forward, send_mail and reply_mail never stop startup
 		// over their SMTP settings: preview-only configurations need not
 		// complete them.
@@ -122,6 +128,9 @@ func New(options Options) *Server {
 		mail, _ := options.Mail.(*bridge.Adapter)
 		registerSendMail(sdkServer, options, mail, *options.smtp)
 		registerReplyMail(sdkServer, options, mail, *options.smtp)
+	}
+	if options.drafts != nil {
+		registerCreateDraft(sdkServer, options, options.drafts)
 	}
 
 	return &Server{sdk: sdkServer}

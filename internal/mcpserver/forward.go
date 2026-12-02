@@ -467,8 +467,12 @@ func (store *ForwardPreviews) reserve(ctx context.Context, cfg bridge.ForwardCon
 
 func serializeForward(preview forwardPreview, now time.Time) string {
 	var wire strings.Builder
-	fmt.Fprintf(&wire, "From: %s\r\nTo: %s\r\nDate: %s\r\nMessage-ID: <%s@croton.invalid>\r\n",
-		preview.From, preview.To, now.Format(time.RFC1123Z), rand.Text())
+	fmt.Fprintf(&wire, "From: %s\r\n", preview.From)
+	// Only an unaddressed create_draft omits To.
+	if preview.To != "" {
+		fmt.Fprintf(&wire, "To: %s\r\n", preview.To)
+	}
+	fmt.Fprintf(&wire, "Date: %s\r\nMessage-ID: <%s@croton.invalid>\r\n", now.Format(time.RFC1123Z), rand.Text())
 	if preview.Parent != "" {
 		fmt.Fprintf(&wire, "In-Reply-To: %s\r\nReferences: %s\r\n", preview.Parent, preview.Parent)
 	}
