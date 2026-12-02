@@ -741,7 +741,8 @@ that declaration, not a byte count. An entry that
 a single-part entity with an `attachment` disposition, not a nested message,
 in `base64` or `7bit`. Inline parts, containers, nested messages and other
 encodings have none. A part ID that would exceed the message ID length bound
-is left out. No bytes, headers or read state are returned. An empty list with
+is left out, and a message ID issued before the Bridge session reopened as
+another login still lists, but with no `partId`. No bytes, headers or read state are returned. An empty list with
 an empty `truncation` means the structure declared no attachments; with any
 reason it is incomplete.
 
@@ -770,8 +771,9 @@ it; a changed UIDVALIDITY or a missing UID returns `stale_id` after
 
 Before any Bridge read, Croton opens the export directory one path component
 at a time without following symlinks. A missing directory, a symlink anywhere
-in the path, or a directory not owned by the server's user or open to group
-or others returns `unavailable`. Croton then takes an exclusive lock on the
+in the path, a directory not owned by the server's user or open to group or
+others, or on macOS one with an ACL allow entry, which new files could
+inherit, returns `unavailable`. Croton then takes an exclusive lock on the
 directory, so saves from every Croton process are serialized, and a call that
 finds it held returns `busy`. A directory that already holds 32 entries,
 including files the owner has not cleared, returns `bounds_exceeded`.
@@ -779,13 +781,15 @@ including files the owner has not cleared, returns `bounds_exceeded`.
 Croton confirms the generation and UID with `EXAMINE`, reads a fresh extended
 `BODYSTRUCTURE` within the `bounds.maxMimeParts` and depth limits, and requires
 the same section to be savable still; otherwise the call returns
-`unsupported`. A section declared over 384 KiB returns `bounds_exceeded`
-before it is read. Otherwise one `BODY.PEEK` partial fetch reads exactly that
-section, so the message's Seen state is unchanged. Base64 must decode
-strictly, ignoring only line breaks, and 7bit must contain no NUL or 8-bit
-octet; otherwise the call returns `unsupported`. Decoded content over
-256 KiB returns `bounds_exceeded`, and a section that differs from its
-declared size returns `unavailable`.
+`unsupported`. One `BODY.PEEK` partial fetch then reads that section and one
+more octet, at most 384 KiB in all, so the message's Seen state is
+unchanged. A section declared at 384 KiB or more, or a 7bit section over
+256 KiB, returns `bounds_exceeded` before it is read. Base64 must decode
+strictly, ignoring only line breaks; one whose decoded size would exceed
+256 KiB returns `bounds_exceeded` before it is decoded. 7bit must contain no
+NUL or 8-bit octet, CR and LF only as CRLF, and no line over 998 octets.
+Other malformed data returns `unsupported`, and a section that differs from
+its declared size returns `unavailable`.
 
 The decoded bytes go to a hidden temporary file, created exclusively with
 mode `0600` and synced, which is then linked under a new name: `attachment-`

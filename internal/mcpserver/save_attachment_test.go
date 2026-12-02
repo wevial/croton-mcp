@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -388,7 +390,7 @@ func TestSaveAttachment(t *testing.T) {
 
 		// A 7bit attachment is saved as received, as is a message whose root
 		// is the attachment, at section 1.
-		text := "synthetic,rows\r\n1,2\r\n"
+		text := "synthetic,rows\r\n" + strings.Repeat("9", 998) + "\r\n1,2"
 		f.setAttachment(leafStructure("7bit", "attachment", len(text)), text)
 		name = requireSaved(t, save(listPart(t, session, f.id)), dir, len(text))
 		if files := takeExports(t, dir); string(files[name]) != text || len(files) != 1 {
@@ -398,6 +400,21 @@ func TestSaveAttachment(t *testing.T) {
 		name = requireSaved(t, save(listPart(t, session, f.id)), dir, len(payload))
 		if files := takeExports(t, dir); !bytes.Equal(files[name], payload) || len(files) != 1 {
 			t.Fatal("root save did not publish the decoded attachment")
+		}
+
+		// Of two savable attachments, only the selected section is read and
+		// saved.
+		first, second := wrappedBase64(exportPayload(700)), wrappedBase64(payload)
+		f.set(multiStructure("mixed", plainStructure("Hello"), leafStructure("base64", "attachment", len(first)), leafStructure("base64", "attachment", len(second))), "3", second)
+		f.takeLog()
+		parts = listParts(t, session, f.id)
+		if len(parts) != 2 || parts[0].PartID == "" || parts[1].PartID == "" || parts[0].PartID == parts[1].PartID {
+			t.Fatalf("attachments = %+v, want two distinct part IDs", parts)
+		}
+		name = requireSaved(t, save(parts[1].PartID), dir, len(payload))
+		requireCommands("the second attachment", slices.Concat(structureRead, structureRead, []string{fmt.Sprintf("UID FETCH 1 (UID BODY.PEEK[3]<0.%d>)", len(second)+1)})...)
+		if files := takeExports(t, dir); !bytes.Equal(files[name], payload) || len(files) != 1 {
+			t.Fatal("the second attachment was not the one saved")
 		}
 
 		// The fresh BODYSTRUCTURE must still show a savable section.
@@ -432,6 +449,10 @@ func TestSaveAttachment(t *testing.T) {
 		if _, err := f.store.adapter.GetMessageMetadata(t.Context(), f.id); err != nil {
 			t.Fatal(err)
 		}
+		// The previous login's message ID still lists, without part IDs.
+		if parts := listParts(t, session, f.id); len(parts) != 1 || parts[0].PartID != "" {
+			t.Fatalf("previous login's attachments = %+v, want no part ID", parts)
+		}
 		f.takeLog()
 		requireToolError(t, save(partID), errStaleID)
 		requireCommands("a previous login")
@@ -445,12 +466,26 @@ func TestSaveAttachment(t *testing.T) {
 		requireSaved(t, save(listPart(t, session, f.id)), dir, len(payload))
 		takeExports(t, dir)
 
-		// An encoded section over 384 KiB is refused before it is read; one
-		// within it that decodes to over 256 KiB is refused after.
-		f.setAttachment(leafStructure("base64", "attachment", bridge.MaxAttachmentEncodedBytes+1), "")
+		// The FETCH reads at most 384 KiB, one octet past the declared size, so
+		// a section declared at 384 KiB, or a 7bit one over 256 KiB, is refused
+		// before it is read.
+		for _, leaf := range []string{
+			leafStructure("base64", "attachment", bridge.MaxAttachmentEncodedBytes),
+			leafStructure("7bit", "attachment", bridge.MaxAttachmentBytes+1),
+		} {
+			f.setAttachment(leaf, "")
+			requireToolError(t, save(listPart(t, session, f.id)), errBoundsExceeded)
+			requireCommands("an oversize section", slices.Concat(structureRead, structureRead)...)
+			requireNoExport(t, dir, "an oversize section")
+		}
+		// Base64 one octet under that bound is read whole, and refused before
+		// decoding because it would decode to over 256 KiB, as is a smaller
+		// section that decodes to one byte over.
+		edge := strings.Repeat("A", bridge.MaxAttachmentEncodedBytes-4) + "\r\n\n"
+		f.setAttachment(leafStructure("base64", "attachment", len(edge)), edge)
 		requireToolError(t, save(listPart(t, session, f.id)), errBoundsExceeded)
-		requireCommands("an oversize section", slices.Concat(structureRead, structureRead)...)
-		requireNoExport(t, dir, "an oversize section")
+		requireCommands("an encoded edge", slices.Concat(structureRead, structureRead, []string{peek(len(edge))})...)
+		requireNoExport(t, dir, "an encoded edge")
 		large := wrappedBase64(exportPayload(bridge.MaxAttachmentBytes + 1))
 		if len(large) > bridge.MaxAttachmentEncodedBytes {
 			t.Fatal("oversize decoded fixture exceeds the encoded bound")
@@ -460,13 +495,18 @@ func TestSaveAttachment(t *testing.T) {
 		requireCommands("an oversize decode", slices.Concat(structureRead, structureRead, []string{peek(len(large))})...)
 		requireNoExport(t, dir, "an oversize decode")
 
-		// Malformed base64 and 8-bit or NUL octets in 7bit publish nothing.
+		// Malformed base64, and 7bit with 8-bit or NUL octets, a bare CR or
+		// LF, or a line over 998 octets, publish nothing.
 		for _, tc := range []struct{ encoding, body string }{
 			{"base64", "QUJD\r\n!!!!"},
 			{"base64", "QUJ"},
 			{"base64", "QUJD QUJD"},
+			{"base64", "QU==QUJD"},
 			{"7bit", "caf\xe9\r\n"},
 			{"7bit", "nul\x00\r\n"},
+			{"7bit", "a,b\n1,2\n"},
+			{"7bit", "a,b\r1,2"},
+			{"7bit", strings.Repeat("9", 999) + "\r\n"},
 		} {
 			f.setAttachment(leafStructure(tc.encoding, "attachment", len(tc.body)), tc.body)
 			requireToolError(t, save(listPart(t, session, f.id)), errUnsupported)
@@ -528,6 +568,33 @@ func TestSaveAttachment(t *testing.T) {
 		}
 		refuse(shared, errUnavailable, "a shared export directory")
 		requireNoExport(t, shared, "a shared export directory")
+
+		// On macOS, mode 0700 does not stop an allow ACL entry that new files
+		// inherit, so the directory is refused.
+		if runtime.GOOS == "darwin" {
+			inherited := newExportDir(t)
+			if err := exec.Command("/bin/chmod", "+a", "everyone allow list,search,file_inherit,directory_inherit", inherited).Run(); err != nil {
+				t.Fatal(err)
+			}
+			refuse(inherited, errUnavailable, "an inherited ACL")
+			requireNoExport(t, inherited, "an inherited ACL")
+		}
+
+		// A generated name that already exists is never replaced: the save
+		// fails, the owner's file keeps its bytes and no temporary file stays.
+		collide := newExportDir(t)
+		fixed := strings.Repeat("0", 32)
+		if err := os.WriteFile(filepath.Join(collide, "attachment-"+fixed), []byte("owner"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		generate := randomName
+		randomName = func() string { return fixed }
+		result := callTool(t, localExport(t, f, collide), saveAttachmentTool, saveArgs(partID))
+		randomName = generate
+		requireToolError(t, result, errUnavailable)
+		if files := takeExports(t, collide); len(files) != 1 || string(files["attachment-"+fixed]) != "owner" {
+			t.Fatal("a colliding save replaced the existing file")
+		}
 
 		// A directory holding 32 entries is full until the owner clears one.
 		full := newExportDir(t)

@@ -409,7 +409,8 @@ prompt-injected client could mark, move, archive or trash mail.
 `save_attachment` writes one selected attachment into a directory on the
 machine that runs Croton, never to the client's device. Create the
 directory yourself, owned by the user that runs Croton and with mode `0700`,
-on a path with no symlinks, then name it:
+on a path with no symlinks and, on macOS, with no ACL allow entry, then
+name it:
 
 ```sh
 umask 077 && mkdir -p /home/you/croton-exports

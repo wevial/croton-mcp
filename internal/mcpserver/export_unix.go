@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/wevial/croton-mcp/bridge"
+	"github.com/wevial/croton-mcp/internal/forwardpolicy"
 	"golang.org/x/sys/unix"
 )
 
@@ -24,9 +25,10 @@ type exportDir struct {
 }
 
 // openExportDir refuses a missing or relative path, any symlink component,
-// and a directory that is not owned by this user or is open to group or
-// others. A directory locked by another save is busy, and one holding
-// maxExportFiles entries is full. Errors never name the path.
+// and a directory that is not owned by this user, is open to group or others,
+// or on macOS carries an allow ACL entry that new files would inherit. A
+// directory locked by another save is busy, and one holding maxExportFiles
+// entries is full. Errors never name the path.
 func openExportDir(path string) (*exportDir, string) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" {
 		return nil, errUnavailable
@@ -48,6 +50,12 @@ func openExportDir(path string) (*exportDir, string) {
 
 	var stat unix.Stat_t
 	if unix.Fstat(fd, &stat) != nil || stat.Mode&unix.S_IFMT != unix.S_IFDIR || int(stat.Uid) != os.Geteuid() || stat.Mode&0o077 != 0 {
+		dir.Close()
+		return nil, errUnavailable
+	}
+	// CheckACL reads the ACL by path, then requires it to be the pinned
+	// descriptor's device and inode.
+	if info, err := dir.file.Stat(); err != nil || forwardpolicy.CheckACL(path, info) != nil {
 		dir.Close()
 		return nil, errUnavailable
 	}
@@ -112,7 +120,7 @@ func (dir *exportDir) publish(ctx context.Context, content []byte) (string, stri
 	return name, ""
 }
 
-func randomName() string {
+var randomName = func() string {
 	var value [16]byte
 	_, _ = rand.Read(value[:])
 	return hex.EncodeToString(value[:])

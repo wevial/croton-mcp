@@ -42,8 +42,9 @@ type AttachmentStructureEntry struct {
 // GetMessageAttachmentStructure resolves an opaque message identifier after a
 // fresh read-only EXAMINE confirms its UIDVALIDITY generation and UID, then
 // projects the structure of one bounded UID FETCH. The body is never read.
-// Each part ID binds the message ID's login generation, mailbox, UIDVALIDITY,
-// UID and exact MIME section.
+// Each part ID binds the login generation, mailbox, UIDVALIDITY, UID and
+// exact MIME section. A message ID from a previous login still lists, but
+// gets no part IDs: its structure is the current login's.
 func (adapter *Adapter) GetMessageAttachmentStructure(ctx context.Context, identifier string) (MessageAttachmentStructure, error) {
 	payload, err := adapter.decodeMessageID(identifier)
 	if err != nil {
@@ -51,7 +52,9 @@ func (adapter *Adapter) GetMessageAttachmentStructure(ctx context.Context, ident
 	}
 
 	var structure bodyStructure
+	current := false
 	err = adapter.execute(ctx, func(operationContext context.Context, session bridgeSession) error {
+		current = payload.Account == adapter.account
 		snapshot, err := session.Examine(operationContext, payload.Mailbox)
 		if err != nil {
 			return err
@@ -75,7 +78,7 @@ func (adapter *Adapter) GetMessageAttachmentStructure(ctx context.Context, ident
 		return MessageAttachmentStructure{}, err
 	}
 	for index, leaf := range projector.leaves {
-		if leaf == nil {
+		if leaf == nil || !current {
 			continue
 		}
 		part := payload
@@ -98,10 +101,12 @@ func (adapter *Adapter) GetMessageAttachmentStructure(ctx context.Context, ident
 // GetMessageAttachmentStructure. The ID must come from the login still
 // authenticated. A fresh EXAMINE confirms its generation and UID, and a fresh
 // bounded BODYSTRUCTURE must still show the same savable section, which is
-// then read with one BODY.PEEK partial FETCH, so \Seen is unchanged. A
-// section over MaxAttachmentEncodedBytes is refused before it is read, and a
-// decoded size over MaxAttachmentBytes, a short or long literal or a
-// malformed encoding returns no bytes.
+// then read with one BODY.PEEK partial FETCH, so \Seen is unchanged. The
+// FETCH reads at most MaxAttachmentEncodedBytes, one octet past the declared
+// size, so a section declared at that bound, or a 7bit one over
+// MaxAttachmentBytes, is refused before it is read. Base64 whose exact decoded
+// size exceeds MaxAttachmentBytes is refused before it is decoded, and a short
+// or long literal or a malformed encoding returns no bytes.
 func (adapter *Adapter) ReadAttachment(ctx context.Context, partID string) ([]byte, error) {
 	id, ok := adapter.openPayload([]byte(attachmentPartDomain), partID)
 	if !ok || id.Part == "" {
@@ -134,7 +139,7 @@ func (adapter *Adapter) ReadAttachment(ctx context.Context, partID string) ([]by
 		}
 
 		leaf := projector.leaves[index]
-		if leaf.size > MaxAttachmentEncodedBytes {
+		if leaf.size >= MaxAttachmentEncodedBytes || (leaf.encoding == "7bit" && leaf.size > MaxAttachmentBytes) {
 			return errPreflightBounds
 		}
 		// Read one octet past the declared size to detect an underdeclared section.
@@ -166,21 +171,64 @@ func (leaf *attachmentLeaf) section() string {
 	return strings.Join(fields, ".")
 }
 
-// decode accepts strict base64, ignoring only line breaks, and 7bit without
-// NUL or 8-bit octets.
+// decode accepts strict base64, ignoring only line breaks, and RFC 2045 7bit
+// data: no NUL or 8-bit octets, CR and LF only as CRLF, and lines of at most
+// 998 octets.
 func (leaf *attachmentLeaf) decode(raw []byte) ([]byte, error) {
-	content := raw
-	if leaf.encoding == "base64" {
-		var err error
-		if content, err = base64.StdEncoding.Strict().DecodeString(string(raw)); err != nil {
+	if leaf.encoding == "7bit" {
+		if !valid7bit(raw) {
 			return nil, errorCode(CodeUnsupported)
 		}
-	} else if slices.ContainsFunc(raw, func(octet byte) bool { return octet == 0 || octet >= 0x80 }) {
+		return raw, nil
+	}
+
+	// Size the decoded bytes exactly before producing any of them.
+	quantum, padding := 0, 0
+	for _, octet := range raw {
+		switch {
+		case octet == '\r' || octet == '\n':
+			continue
+		case octet == '=':
+			padding++
+		case padding > 0:
+			return nil, errorCode(CodeUnsupported)
+		}
+		quantum++
+	}
+	if quantum%4 != 0 || padding > 2 {
 		return nil, errorCode(CodeUnsupported)
 	}
-	if len(content) > MaxAttachmentBytes {
+	if quantum/4*3-padding > MaxAttachmentBytes {
 		return nil, errPreflightBounds
 	}
 
+	content, err := base64.StdEncoding.Strict().DecodeString(string(raw))
+	if err != nil {
+		return nil, errorCode(CodeUnsupported)
+	}
 	return content, nil
+}
+
+func valid7bit(raw []byte) bool {
+	line := 0
+	for index, octet := range raw {
+		switch {
+		case octet == 0 || octet >= 0x80:
+			return false
+		case octet == '\r':
+			if index+1 == len(raw) || raw[index+1] != '\n' {
+				return false
+			}
+		case octet == '\n':
+			if index == 0 || raw[index-1] != '\r' {
+				return false
+			}
+			line = 0
+		default:
+			if line++; line > 998 {
+				return false
+			}
+		}
+	}
+	return true
 }
