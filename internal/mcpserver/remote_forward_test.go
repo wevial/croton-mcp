@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -136,6 +137,35 @@ func startForward(t *testing.T, session *mcp.ClientSession, args map[string]any,
 	}
 }
 
+// postMCP sends one independent JSON-RPC request with a bearer and returns
+// the HTTP status and body.
+func postMCP(t *testing.T, server *httptest.Server, token, method string, params map[string]any) (int, string) {
+	t.Helper()
+	params["_meta"] = map[string]any{
+		mcp.MetaKeyProtocolVersion:    "2026-07-28",
+		mcp.MetaKeyClientInfo:         map[string]any{"name": "client.test", "version": "1"},
+		mcp.MetaKeyClientCapabilities: map[string]any{},
+	}
+	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+	requireForwardSetup(t, err)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/mcp", bytes.NewReader(body))
+	requireForwardSetup(t, err)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Mcp-Protocol-Version", "2026-07-28")
+	req.Header.Set("Mcp-Method", method)
+	if name, ok := params["name"].(string); ok {
+		req.Header.Set("Mcp-Name", name)
+	}
+	resp, err := server.Client().Do(req)
+	requireForwardSetup(t, err)
+	defer resp.Body.Close()
+	reply, err := io.ReadAll(resp.Body)
+	requireForwardSetup(t, err)
+	return resp.StatusCode, string(reply)
+}
+
 func (f *forwardFixture) fetchedBody() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -242,7 +272,11 @@ func TestRemoteForward(t *testing.T) {
 			}
 			return authorizeForwardToken(token)
 		}
-		session = seenClient(t, forwardEndpoint(t, f, held.config, nil, access), "forward.test", "2026-07-28")
+		heldEndpoint := forwardEndpoint(t, f, held.config, nil, access)
+		if status, body := postMCP(t, heldEndpoint, "forward.test", "tools/list", map[string]any{}); status != http.StatusOK || !strings.Contains(body, `"`+sendForwardTool+`"`) {
+			t.Fatalf("paired tools/list = %d %s", status, body)
+		}
+		session = seenClient(t, heldEndpoint, "forward.test", "2026-07-28")
 		result := startForward(t, session, args, func() bool { return held.connections.Load() != 0 })
 		unpaired.Store(true)
 		close(held.hold)
@@ -250,15 +284,18 @@ func TestRemoteForward(t *testing.T) {
 		if held.mail.Load() != 0 || held.rcpt.Load() != 0 || held.data.Load() != 0 {
 			t.Fatal("revoked bearer issued the SMTP envelope")
 		}
-		// The unpaired bearer can neither discover nor call the tool again.
+		// Fresh requests with the unpaired bearer can neither discover nor
+		// call the tool.
 		f.mu.Lock()
 		commands = len(f.commands)
 		f.mu.Unlock()
-		if _, err := session.ListTools(t.Context(), nil); err == nil {
-			t.Fatal("unpaired bearer listed tools")
-		}
-		if result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: sendForwardTool, Arguments: args}); err == nil {
-			requireToolError(t, result, errAccessDenied)
+		for method, params := range map[string]map[string]any{
+			"tools/list": map[string]any{},
+			"tools/call": map[string]any{"name": sendForwardTool, "arguments": args},
+		} {
+			if status, body := postMCP(t, heldEndpoint, "forward.test", method, params); status != http.StatusUnauthorized || body != "" {
+				t.Fatalf("unpaired %s = %d %s", method, status, body)
+			}
 		}
 		f.mu.Lock()
 		after := len(f.commands)
