@@ -46,6 +46,16 @@ var loadGetattrlist = sync.OnceValue(func() getattrlistFunc {
 // CheckACL refuses path unless it is still the file info describes and its
 // ACL, if any, holds only deny entries, so no allow entry can widen its mode.
 func CheckACL(path string, info os.FileInfo) error {
+	return checkACL(path, info, true)
+}
+
+// CheckNoACL refuses path unless it is still the file info describes and has
+// no ACL entry at all, so no entry can widen or narrow its mode.
+func CheckNoACL(path string, info os.FileInfo) error {
+	return checkACL(path, info, false)
+}
+
+func checkACL(path string, info os.FileInfo, denyOnly bool) error {
 	name, err := unix.BytePtrFromString(path)
 	query := loadGetattrlist()
 	if err != nil || query == nil {
@@ -88,7 +98,7 @@ func CheckACL(path string, info os.FileInfo) error {
 		return ErrUnavailable
 	}
 	for _, entry := range sec.entries[:sec.count] {
-		if entry.flags&0xf != 2 { // KAUTH_ACE_KINDMASK, KAUTH_ACE_DENY
+		if !denyOnly || entry.flags&0xf != 2 { // KAUTH_ACE_KINDMASK, KAUTH_ACE_DENY
 			return ErrUnavailable
 		}
 	}

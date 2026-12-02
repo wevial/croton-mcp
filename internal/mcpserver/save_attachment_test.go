@@ -386,13 +386,24 @@ func TestSaveAttachment(t *testing.T) {
 
 		// Only an attachment-disposition leaf in base64 or 7bit gets a part
 		// ID. Inline and quoted-printable leaves, an attached container and
-		// a nested message are listed without one.
+		// a nested message are listed without one. Bridge's Gluon renders a
+		// multipart entity without matching boundaries as a single part that
+		// keeps its multipart type, also listed without one, and an embedded
+		// message with a multipart body as multipart/rfc822, whose enclosed
+		// attachment is neither listed nor savable.
 		container := `(("application" "octet-stream" NIL NIL NIL "base64" 8 NIL NIL NIL NIL) "mixed" ("boundary" "inner") ("attachment" ("filename" "all.zip")) NIL NIL)`
 		nested := `("message" "rfc822" NIL NIL NIL "7bit" 40 (NIL "Nested" NIL NIL NIL NIL NIL NIL NIL NIL) ("text" "plain" NIL NIL NIL "7bit" 5 1 NIL NIL NIL NIL) 3 NIL ("attachment" ("filename" "fwd.eml")) NIL NIL)`
-		f.set(multiStructure("mixed", plainStructure("Hello"), leafStructure("base64", "attachment", 8), leafStructure("base64", "inline", 8), leafStructure("quoted-printable", "attachment", 8), container, nested), "2", "AAAAAAAA")
-		parts := listParts(t, session, f.id)
-		if len(parts) != 5 || parts[0].PartID == "" || slices.ContainsFunc(parts[1:], func(part attachmentResult) bool { return part.PartID != "" }) {
+		unbounded := `("multipart" "mixed" ("boundary" "absent") NIL NIL "7bit" 8 NIL ("attachment" ("filename" "broken.zip")) NIL NIL)`
+		embedded := `(("text" "plain" ("charset" "utf-8") NIL NIL "7bit" 5 1 NIL NIL NIL NIL) ("application" "octet-stream" ("name" "inner.bin") NIL NIL "base64" 8 NIL ("attachment" ("filename" "inner.bin")) NIL NIL) "rfc822" NIL NIL NIL NIL)`
+		f.set(multiStructure("mixed", plainStructure("Hello"), leafStructure("base64", "attachment", 8), leafStructure("base64", "inline", 8), leafStructure("quoted-printable", "attachment", 8), container, nested, unbounded, embedded), "2", "AAAAAAAA")
+		var listed listAttachmentsResult
+		callJSON(t, session, "list_attachments", map[string]any{"messageId": f.id}, &listed)
+		parts := listed.Attachments
+		if len(parts) != 6 || parts[0].PartID == "" || slices.ContainsFunc(parts[1:], func(part attachmentResult) bool { return part.PartID != "" }) {
 			t.Fatalf("attachments = %+v, want a part ID for the first only", parts)
+		}
+		if parts[5].Filename != "broken.zip" || parts[5].ContentType != "multipart/mixed" || !listed.Truncation.MIMEDepth {
+			t.Fatalf("attachments = %+v, truncation %+v, want broken.zip last and nested contents withheld", parts, listed.Truncation)
 		}
 
 		// A base64 attachment is read with EXAMINE and one BODY.PEEK of
@@ -626,30 +637,52 @@ func TestSaveAttachment(t *testing.T) {
 			requireNoExport(t, inherited, "an inherited ACL")
 		}
 
-		// A directory where a created entry cannot be removed again is
-		// refused before any Bridge read or attachment byte, since a failed
-		// save could not clean up. On macOS a deny delete_child ACL entry
-		// does this; anywhere, so does an unremovable entry at the probe name.
-		stuck := newExportDir(t)
-		if err := os.MkdirAll(filepath.Join(stuck, probeName, "kept"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		refuse(stuck, errUnavailable, "an unremovable probe")
-		if entries, err := os.ReadDir(stuck); err != nil || len(entries) != 1 || entries[0].Name() != probeName {
-			t.Fatalf("an unremovable probe left %d entries: %v", len(entries), err)
-		}
-		if runtime.GOOS == "darwin" {
-			undeletable := newExportDir(t)
-			if err := exec.Command("/bin/chmod", "+a", "everyone deny delete_child", undeletable).Run(); err != nil {
+		// Entries the owner keeps in the directory, hidden or not, are never
+		// removed or changed by a save.
+		kept := newExportDir(t)
+		for _, owned := range []string{".croton-probe", ".croton-0.part", "notes"} {
+			if err := os.WriteFile(filepath.Join(kept, owned), []byte("owner"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = exec.Command("/bin/chmod", "-N", undeletable).Run() })
-			for range 2 {
-				refuse(undeletable, errUnavailable, "a deny delete_child ACL")
+		}
+		name := requireSaved(t, callTool(t, localExport(t, f, kept), saveAttachmentTool, saveArgs(partID)), kept, len(payload))
+		entries, err := os.ReadDir(kept)
+		if err != nil || len(entries) != 4 {
+			t.Fatalf("a save beside owner files left %d entries: %v", len(entries), err)
+		}
+		for _, entry := range entries {
+			content, err := os.ReadFile(filepath.Join(kept, entry.Name()))
+			if err != nil || entry.Name() != name && string(content) != "owner" || entry.Name() == name && !bytes.Equal(content, payload) {
+				t.Fatalf("entry %s changed: %v", entry.Name(), err)
 			}
-			entries, err := os.ReadDir(undeletable)
-			if err != nil || len(entries) > 1 || len(entries) == 1 && entries[0].Name() != probeName {
-				t.Fatalf("a deny delete_child ACL left %d entries: %v", len(entries), err)
+		}
+
+		// On macOS, a deny delete_child ACL entry or an append-only flag could
+		// stop a failed save removing its temporary file, so either is refused
+		// before any entry is created.
+		if runtime.GOOS == "darwin" {
+			for _, tc := range []struct{ set, clear []string }{
+				{[]string{"/bin/chmod", "+a", "everyone deny delete_child"}, []string{"/bin/chmod", "-N"}},
+				{[]string{"/usr/bin/chflags", "uappnd"}, []string{"/usr/bin/chflags", "nouappnd"}},
+			} {
+				blocked := newExportDir(t)
+				if err := exec.Command(tc.set[0], append(tc.set[1:], blocked)...).Run(); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = exec.Command(tc.clear[0], append(tc.clear[1:], blocked)...).Run() })
+				refuse(blocked, errUnavailable, tc.set[len(tc.set)-1])
+				if entries, err := os.ReadDir(blocked); err != nil || len(entries) != 0 {
+					t.Fatalf("%s: a refused save left %d entries: %v", tc.set[len(tc.set)-1], len(entries), err)
+				}
+			}
+		}
+		// Linux refuses an append-only directory the same way. Setting the
+		// flag needs CAP_LINUX_IMMUTABLE, so only a privileged run checks it.
+		if appendOnly := newExportDir(t); runtime.GOOS == "linux" && exec.Command("chattr", "+a", appendOnly).Run() == nil {
+			t.Cleanup(func() { _ = exec.Command("chattr", "-a", appendOnly).Run() })
+			refuse(appendOnly, errUnavailable, "an append-only directory")
+			if entries, err := os.ReadDir(appendOnly); err != nil || len(entries) != 0 {
+				t.Fatalf("an append-only directory kept %d entries: %v", len(entries), err)
 			}
 		}
 
@@ -681,7 +714,7 @@ func TestSaveAttachment(t *testing.T) {
 			t.Fatal(err)
 		}
 		requireSaved(t, callTool(t, localExport(t, f, full), saveAttachmentTool, saveArgs(partID)), full, len(payload))
-		entries, err := os.ReadDir(full)
+		entries, err = os.ReadDir(full)
 		if err != nil || len(entries) != maxExportFiles {
 			t.Fatalf("full directory holds %d entries: %v", len(entries), err)
 		}

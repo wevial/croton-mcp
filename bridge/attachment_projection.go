@@ -88,24 +88,31 @@ func (projector *attachmentProjector) visit(structure bodyStructure, part []int)
 		return nil
 	}
 
+	// Gluon, behind Bridge, renders an embedded message with a multipart body
+	// as multipart/rfc822. Like message/rfc822, its contents stay opaque.
+	if entity.mediaType == "message/rfc822" || entity.mediaType == "message/global" ||
+		entity.mediaType == "multipart/rfc822" || entity.mediaType == "multipart/global" {
+		projector.truncation.MIMEDepth = true
+
+		return nil
+	}
+
 	for index, child := range entity.children {
 		if err := projector.visit(child, append(slices.Clone(part), index+1)); err != nil {
 			return err
 		}
 	}
 
-	if entity.mediaType == "message/rfc822" || entity.mediaType == "message/global" {
-		projector.truncation.MIMEDepth = true
-	}
-
 	return nil
 }
 
-// savableLeaf returns nil for an entity that is not an attachmentLeaf. A
+// savableLeaf returns nil for an entity that is not an attachmentLeaf. Gluon
+// renders a multipart entity without matching boundaries as a single part
+// that keeps its multipart type, so a multipart type is never a leaf. A
 // non-multipart message's body is section 1.
 func savableLeaf(structure bodyStructure, entity projectedEntity, part []int) *attachmentLeaf {
 	leaf, ok := structure.(*singlePartStructure)
-	if !ok || entity.disposition != "attachment" || strings.HasPrefix(entity.mediaType, "message/") {
+	if !ok || entity.disposition != "attachment" || strings.HasPrefix(entity.mediaType, "message/") || strings.HasPrefix(entity.mediaType, "multipart/") {
 		return nil
 	}
 	encoding := strings.ToLower(leaf.Encoding)

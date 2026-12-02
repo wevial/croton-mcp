@@ -740,7 +740,10 @@ that declaration, not a byte count. An entry that
 [`save_attachment`](#save_attachment) can save also has an opaque `partId`:
 a single-part entity with an `attachment` disposition, not a nested message,
 in `base64` or `7bit`. Inline parts, containers, nested messages and other
-encodings have none. A part ID that would exceed the message ID length bound
+encodings have none. That includes a part Bridge reports as a single part
+with a `multipart/*` type. The contents of an embedded message that Bridge
+reports as `multipart/rfc822` are not listed, as for `message/rfc822`, and
+set the `mimeDepth` truncation reason. A part ID that would exceed the message ID length bound
 is left out, and a message ID issued before the Bridge session reopened as
 another login still lists, but with no `partId`. No bytes, headers or read state are returned. An empty list with
 an empty `truncation` means the structure declared no attachments; with any
@@ -772,16 +775,13 @@ it; a changed UIDVALIDITY or a missing UID returns `stale_id` after
 Before any Bridge read, Croton opens the export directory one path component
 at a time without following symlinks. A missing directory, a symlink anywhere
 in the path, a directory not owned by the server's user or open to group or
-others, or on macOS one with an ACL allow entry, which new files could
-inherit, returns `unavailable`. Croton then takes an exclusive lock on the
+others, or one that is append-only or immutable returns `unavailable`, as
+does, on macOS, a directory with any ACL entry: an allow entry could pass to
+new files, and a deny entry such as `delete_child` could stop Croton removing
+a temporary file. These checks create nothing in the directory. Croton then takes an exclusive lock on the
 directory, so saves from every Croton process are serialized, and a call that
 finds it held returns `busy`. A directory that already holds 32 entries,
-including files the owner has not cleared, returns `bounds_exceeded`. Croton
-then creates and removes an empty entry named `.croton-probe`, a name it
-reserves there. A directory where that entry cannot be removed again, such as
-one with a macOS `deny delete_child` ACL entry or an append-only flag,
-returns `unavailable`, since a failed save there could not remove its
-temporary file.
+including files the owner has not cleared, returns `bounds_exceeded`.
 
 Croton confirms the generation and UID with `EXAMINE`, reads a fresh extended
 `BODYSTRUCTURE` within the `bounds.maxMimeParts` and depth limits, and requires
