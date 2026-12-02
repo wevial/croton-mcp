@@ -41,7 +41,7 @@ func (adapter *Adapter) RestoreFromTrash(ctx context.Context, mailbox string, ui
 
 // MarkSpam natively moves each UID from INBOX or an ordinary Folders/ source to
 // the one selectable mailbox the fresh listing marks \Junk, at any hierarchy
-// level outside Labels/. The caller never names the destination, and the first
+// level. The caller never names the destination, and the first
 // resolved Junk mailbox is kept for the batch: a source that gains a role or a
 // Junk role that moves or becomes ambiguous refuses that UID and every later
 // one. It changes no sender policy.
@@ -56,7 +56,7 @@ func (adapter *Adapter) MarkSpam(ctx context.Context, mailbox string, uidValidit
 			return "", false
 		}
 		holder := roleHolder(listing, `\Junk`)
-		if holder == nil || strings.HasPrefix(holder.Name, "Labels/") || pinned != "" && holder.Name != pinned {
+		if holder == nil || pinned != "" && holder.Name != pinned {
 			return "", false
 		}
 		pinned = holder.Name

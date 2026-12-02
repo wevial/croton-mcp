@@ -245,7 +245,8 @@ func TestMailSpam(t *testing.T) {
 			}
 
 			// A nonselectable \Junk holder never makes the selectable one
-			// ambiguous, and a nested holder is both destination and source.
+			// ambiguous, and the role, not the namespace, makes a nested or
+			// Labels/ holder both destination and source.
 			for _, tc := range []struct {
 				name, junk, source string
 				mailboxes          func([]testkit.MailboxSeed) []testkit.MailboxSeed
@@ -256,6 +257,11 @@ func TestMailSpam(t *testing.T) {
 				{"Nested", "Mail/" + junkWire, "Mail/Indésirables", func(seeds []testkit.MailboxSeed) []testkit.MailboxSeed {
 					index := slices.IndexFunc(seeds, func(mailbox testkit.MailboxSeed) bool { return mailbox.Name == junkWire })
 					seeds[index].Name = "Mail/" + junkWire
+					return seeds
+				}},
+				{"Label", "Labels/Spam", "Labels/Spam", func(seeds []testkit.MailboxSeed) []testkit.MailboxSeed {
+					index := slices.IndexFunc(seeds, func(mailbox testkit.MailboxSeed) bool { return mailbox.Name == junkWire })
+					seeds[index].Name = "Labels/Spam"
 					return seeds
 				}},
 			} {
@@ -272,20 +278,6 @@ func TestMailSpam(t *testing.T) {
 					requireState(t, server, wantMovedFrom(want, tc.junk, "INBOX", 401))
 				})
 			}
-
-			// A Labels/ holder is never a destination, so it is never Junk
-			// for mark_spam.
-			t.Run("Label", func(t *testing.T) {
-				seeds := spamSeeds()
-				index := slices.IndexFunc(seeds.Mailboxes, func(mailbox testkit.MailboxSeed) bool { return mailbox.Name == junkWire })
-				seeds.Mailboxes[index].Name = "Labels/Spam"
-				server, session := spamSession(t, seeds)
-				before := server.Snapshot()
-
-				requireOutcomes(t, callTool(t, session, "mark_spam", triageArgs([]uint32{101, 102}, "")), []uint32{101, 102}, "refused:unsupported", "refused:unsupported")
-				requireWrites(t, server, "UID MOVE")
-				requireState(t, server, before)
-			})
 
 			// Each UID rechecks both roles on the writing session and keeps
 			// the first resolved Junk mailbox: once the role moves, that UID
