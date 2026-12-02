@@ -412,69 +412,18 @@ func (a *Authority) finish(owner, browser string) (string, error) {
 	if owner == "" || browser == "" {
 		return "", errDenied
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
 
-	a.pruneUnattended()
-	var u *unattended
-	for _, entry := range a.unattended {
-		if entry.approved && matches(entry.request.owner, owner) {
-			u = entry
-		}
+	// The terminal handoff takes no authority lock, so a mail write in flight
+	// cannot hold it past its deadline.
+	d, code, err := a.finishTerminal(owner, browser)
+	if errors.Is(err, errDenied) {
+		d, code, err = a.finishUnattended(owner, browser)
 	}
-
-	var d delivery
-	var code string
-	err := a.db.Update(func(tx *bolt.Tx) error {
-		pending := tx.Bucket([]byte("deliveries"))
-		key := digest(a.issuer)
-		if u != nil {
-			// Another write may have held the store past the deadline.
-			if !a.settings.Now().Before(u.expires) || !matches(u.request.browser, browser) {
-				return errDenied
-			}
-			if err := prune(tx, a.settings.Now()); err != nil {
-				return err
-			}
-			// An unattended client becomes durable only once its browser collects the code.
-			if err := recordClient(tx, u.request.Client, u.Name); err != nil {
-				return err
-			}
-			d = delivery{grant: u.request.grant, State: u.request.state}
-			d.Expires = u.expires
-		} else {
-			data := pending.Get(key)
-			if data == nil {
-				return errDenied
-			}
-			if json.Unmarshal(data, &d) != nil {
-				return errState
-			}
-			if !a.settings.Now().Before(d.Expires) ||
-				subtle.ConstantTimeCompare(d.OwnerHash, digest(owner)) != 1 ||
-				subtle.ConstantTimeCompare(d.BrowserHash, digest(browser)) != 1 {
-				return errDenied
-			}
-		}
-
-		// The issued code inherits the deadline set by approval.
-		code = secret()
-		if err := put(tx, "codes", code, d.grant); err != nil {
-			return err
-		}
-		if u != nil {
-			return nil
-		}
-		return pending.Delete(key)
-	})
 	if errors.Is(err, errDenied) {
 		return "", errDenied
 	}
 	if err != nil {
 		return "", errState
-	}
-	if u != nil {
-		delete(a.unattended, u.request.Client)
 	}
 
 	target, _ := url.Parse(d.Redirect)
@@ -487,4 +436,72 @@ func (a *Authority) finish(owner, browser string) (string, error) {
 	}
 	target.RawQuery += query.Encode()
 	return target.String(), nil
+}
+
+func (a *Authority) finishTerminal(owner, browser string) (delivery, string, error) {
+	var d delivery
+	var code string
+	err := a.db.Update(func(tx *bolt.Tx) error {
+		pending := tx.Bucket([]byte("deliveries"))
+		key := digest(a.issuer)
+		data := pending.Get(key)
+		if data == nil {
+			return errDenied
+		}
+		if json.Unmarshal(data, &d) != nil {
+			return errState
+		}
+		if !a.settings.Now().Before(d.Expires) ||
+			subtle.ConstantTimeCompare(d.OwnerHash, digest(owner)) != 1 ||
+			subtle.ConstantTimeCompare(d.BrowserHash, digest(browser)) != 1 {
+			return errDenied
+		}
+
+		// The issued code inherits the deadline set by terminal approval.
+		code = secret()
+		if err := put(tx, "codes", code, d.grant); err != nil {
+			return err
+		}
+		return pending.Delete(key)
+	})
+	return d, code, err
+}
+
+func (a *Authority) finishUnattended(owner, browser string) (delivery, string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.pruneUnattended()
+	var u *unattended
+	for _, entry := range a.unattended {
+		if entry.approved && matches(entry.request.owner, owner) {
+			u = entry
+		}
+	}
+	if u == nil {
+		return delivery{}, "", errDenied
+	}
+
+	d := delivery{grant: u.request.grant, State: u.request.state}
+	d.Expires = u.expires
+	code := secret()
+	err := a.db.Update(func(tx *bolt.Tx) error {
+		// Another write may have held the store past the deadline.
+		if !a.settings.Now().Before(u.expires) || !matches(u.request.browser, browser) {
+			return errDenied
+		}
+		if err := prune(tx, a.settings.Now()); err != nil {
+			return err
+		}
+		// An unattended client becomes durable only once its browser collects the code.
+		if err := recordClient(tx, u.request.Client, u.Name); err != nil {
+			return err
+		}
+		// The issued code inherits the deadline set by approval.
+		return put(tx, "codes", code, d.grant)
+	})
+	if err == nil {
+		delete(a.unattended, u.request.Client)
+	}
+	return d, code, err
 }

@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -589,10 +588,6 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		go func() {
 			done <- publicRequest(f.a, "POST", "/owner/finish", p.finishForm(), p.cookies, nil).Code
 		}()
-		for f.a.mu.TryLock() {
-			f.a.mu.Unlock()
-			runtime.Gosched()
-		}
 		time.Sleep(50 * time.Millisecond) // let the handoff reach the store
 		f.offset.Add(int64(3 * time.Minute))
 		close(release)
@@ -705,7 +700,22 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		if err := Terminal(t.Context(), filepath.Dir(f.a.db.Path()), "approve", bytes.NewBufferString(p.comparison+"\n")); err != nil {
 			t.Fatal(err)
 		}
-		f.exchange(t, p, f.finish(t, p, p.finishForm(), p.cookies, http.StatusSeeOther))
+		// A mail write in flight holds the authority lock; the terminal
+		// handoff does not wait for it.
+		f.a.mu.Lock()
+		finished := make(chan *httptest.ResponseRecorder, 1)
+		go func() { finished <- publicRequest(f.a, "POST", "/owner/finish", p.finishForm(), p.cookies, nil) }()
+		var w *httptest.ResponseRecorder
+		select {
+		case w = <-finished:
+		case <-time.After(5 * time.Second):
+		}
+		f.a.mu.Unlock()
+		if w == nil || w.Code != http.StatusSeeOther {
+			t.Fatal("terminal handoff waited for the authority lock")
+		}
+		callback, _ := url.Parse(w.Header().Get("Location"))
+		f.exchange(t, p, callback)
 
 		// Anonymous registrations sent before the connector's fill the window
 		// as they do without tailnet approval, so the window refuses the
