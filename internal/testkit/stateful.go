@@ -23,6 +23,9 @@ type StatefulOptions struct {
 	Move bool
 	// BeforeUIDSearch runs before the fixture answers an authenticated UID SEARCH.
 	BeforeUIDSearch func()
+	// RefuseEmptyUIDSearch answers a UID SEARCH with a UID key in an empty
+	// mailbox with NO, as Bridge v3.27.2 does.
+	RefuseEmptyUIDSearch bool
 }
 
 // MailboxSeed describes one synthetic mailbox.
@@ -550,11 +553,21 @@ func (server *Server) statefulSelect(session *statefulSession, tag, name string,
 	if session.readOnly {
 		permanent, completion = "* OK [PERMANENTFLAGS ()] read-only", "OK [READ-ONLY] EXAMINE completed"
 	}
+	recent := 0
+	for _, message := range mailbox.messages {
+		if message.hasFlag(`\Recent`) {
+			recent++
+			// Like Gluon, a read-write SELECT clears \Recent for the mailbox.
+			if !session.readOnly {
+				message.setFlag(`\Recent`, false)
+			}
+		}
+	}
 
 	return []string{
 		systemFlagsResponse,
 		fmt.Sprintf("* %d EXISTS", len(mailbox.messages)),
-		"* 0 RECENT",
+		fmt.Sprintf("* %d RECENT", recent),
 		permanent,
 		fmt.Sprintf("* OK [UIDVALIDITY %d] mailbox generation", mailbox.uidValidity),
 		fmt.Sprintf("* OK [UIDNEXT %d] next UID", mailbox.uidNext),
@@ -642,6 +655,9 @@ func (server *Server) statefulUID(session *statefulSession, tag string, argument
 	case "FETCH":
 		return statefulFetch(mailbox, tag, arguments[1:])
 	case "SEARCH":
+		if server.options.Stateful.RefuseEmptyUIDSearch && len(mailbox.messages) == 0 && slices.ContainsFunc(arguments[1:], func(token imapToken) bool { return strings.EqualFold(token.value, "UID") && !token.quoted }) {
+			return []string{tagged(tag, "NO no such message")}
+		}
 		return statefulSearch(mailbox, tag, arguments[1:])
 	case "STORE":
 		return statefulStore(session, mailbox, tag, arguments[1:])

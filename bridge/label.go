@@ -18,21 +18,26 @@ const protonIDHeader = "X-Pm-Internal-Id"
 
 var protonMessageID = regexp.MustCompile(`^[A-Za-z0-9_=-]{1,256}$`)
 
+// maxLabelScanMessages bounds the label view the membership check searches.
+// Bridge reads the full literal of every message in it to match a header, so
+// a larger label is refused rather than scanned.
+const maxLabelScanMessages = 250
+
 // ApplyLabel adds one exact existing label to the message an opaque ID
 // selects, with one UID COPY into that label's Labels/ view. It never sends a
 // MOVE, STORE or EXPUNGE, and never copies to a folder, so the message keeps
 // its folder, UID, flags and other labels.
 //
-// The writing session selects the ID's source, confirms its UIDVALIDITY, the
-// login the ID was issued under and the UID, and then resolves both mailboxes
-// from one fresh LIST: the source must be INBOX or an ordinary Folders/
-// folder, and the label an exact selectable Labels/ entry. Bridge re-adds a
-// label it already holds by first removing it through Proton, so the label
-// view must also show no message with the source's Proton ID. A stale ID fails
-// as CodeStaleMessageID and any other mismatch, including a label the message
-// already carries, as CodeUnsupported, with nothing written. A sent COPY is
-// reported, never replayed: applied, refused on a tagged NO or BAD, or unknown
-// when its completion was lost.
+// Every check runs read-only on the writing session: EXAMINE confirms the
+// ID's UIDVALIDITY, login and UID, one fresh LIST must show an INBOX or
+// ordinary Folders/ source and an exact selectable Labels/ entry, and the
+// label view must show no message with the source's Proton ID, since Bridge
+// re-adds a label it already holds by first removing it through Proton. Only
+// then is the source selected read-write, as Bridge requires for COPY, which
+// clears its \Recent flags. A stale ID fails as CodeStaleMessageID and any
+// other mismatch as CodeUnsupported, with nothing written. A sent COPY is
+// reported, never replayed: applied on OK, otherwise unknown, because Bridge
+// applies the label through Proton before it can still answer NO.
 func (adapter *Adapter) ApplyLabel(ctx context.Context, identifier, label string) (TriageResult, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
@@ -47,12 +52,14 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifier, label string
 	}
 	defer func() { adapter.gate <- struct{}{} }()
 
-	session, err := adapter.openTriageSource(ctx, id.Mailbox, id.UIDValidity)
+	session, snapshot, err := adapter.openSource(ctx, id.Mailbox, id.UIDValidity, bridgeSession.Examine)
 	if err != nil {
 		return TriageResult{}, err
 	}
 	// This session may have reopened as another login since the ID was issued.
-	if id.Account != adapter.account {
+	// Bridge answers NO to a UID SEARCH in an empty mailbox, so an emptied
+	// source is stale without one.
+	if id.Account != adapter.account || snapshot.Messages == 0 {
 		return TriageResult{}, errorCode(CodeStaleMessageID)
 	}
 
@@ -85,29 +92,24 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifier, label string
 	if CodeOf(err) == CodeAccessDenied {
 		return TriageResult{}, err
 	}
-
 	err = mapIMAPError(operationContext, err)
-	switch CodeOf(err) {
-	case CodeUnsupported:
+	adapter.invalidate(session)
+	if CodeOf(err) == CodeUnsupported {
 		// The guard refused the write and closed the connection.
-		adapter.invalidate(session)
 		return TriageResult{}, err
-	case CodeIMAPCommand:
-		// A tagged NO or BAD is a definite refusal.
-		return TriageResult{UID: id.UID, Outcome: OutcomeRefused, Code: CodeIMAPCommand}, nil
 	}
 
-	// The COPY may or may not have applied. Drop the session so the in-flight
-	// command cannot complete later, and never replay it.
-	adapter.invalidate(session)
+	// The COPY may or may not have applied, even after a tagged NO. Drop the
+	// session so the in-flight command cannot complete later, and never
+	// replay it.
 	return TriageResult{UID: id.UID, Outcome: OutcomeUnknown, Code: CodeOf(err)}, nil
 }
 
-// requireUnlabeled reads the selected message's Proton ID, then fails with
-// CodeUnsupported when the label view already holds a message with that ID
-// or the ID is missing, repeated or malformed. Otherwise it selects the source
-// again and rechecks its generation and UID, so the COPY that follows has the
-// same source.
+// requireUnlabeled reads the examined message's Proton ID, then fails with
+// CodeUnsupported when the label view already holds a message with that ID,
+// holds more than maxLabelScanMessages, or the ID is missing, repeated or
+// malformed. Otherwise it selects the source read-write and rechecks its
+// generation and UID, so the COPY that follows has the same source.
 func (adapter *Adapter) requireUnlabeled(ctx context.Context, session bridgeSession, id messageIDPayload, label string) error {
 	operationContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
@@ -132,22 +134,28 @@ func (adapter *Adapter) requireUnlabeled(ctx context.Context, session bridgeSess
 		return errorCode(CodeUnsupported)
 	}
 
-	if _, err := session.Examine(operationContext, label); err != nil {
-		return abandon(err)
-	}
-	held, err := session.UIDSearchHeader(operationContext, protonIDHeader, protonID)
+	view, err := session.Examine(operationContext, label)
 	if err != nil {
 		return abandon(err)
 	}
-	if held {
+	if view.Messages > maxLabelScanMessages {
 		return errorCode(CodeUnsupported)
+	}
+	if view.Messages > 0 {
+		held, err := session.UIDSearchHeader(operationContext, protonIDHeader, protonID)
+		if err != nil {
+			return abandon(err)
+		}
+		if held {
+			return errorCode(CodeUnsupported)
+		}
 	}
 
 	snapshot, err := session.SelectSource(operationContext, id.Mailbox)
 	if err != nil {
 		return abandon(err)
 	}
-	if snapshot.UIDValidity != id.UIDValidity {
+	if snapshot.UIDValidity != id.UIDValidity || snapshot.Messages == 0 {
 		return errorCode(CodeStaleMessageID)
 	}
 	if err := requireMessageUID(operationContext, session, id.UID); err != nil {

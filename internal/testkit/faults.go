@@ -4,7 +4,7 @@ import "fmt"
 
 // MutationFault selects one stateful mutation for a one-shot fault. The
 // fixture applies the target, then drops the connection without writing any
-// response line.
+// response line, unless No asks for a tagged NO instead.
 type MutationFault struct {
 	// Command is "UID STORE", "UID MOVE" or "UID COPY".
 	Command string
@@ -13,6 +13,9 @@ type MutationFault struct {
 	// Hold keeps the connection open and silent until the client closes it,
 	// instead of dropping it after the target applies.
 	Hold bool
+	// No answers the applied target with a tagged NO and keeps the
+	// connection open, as Bridge can after Proton accepted the change.
+	No bool
 }
 
 // FaultHandle observes one armed fault.

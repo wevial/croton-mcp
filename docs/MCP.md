@@ -892,11 +892,12 @@ any IMAP command. Croton never
 takes the message or the label from a sender name, subject or other mail
 content, and never creates or removes a label.
 
-On one session, under the shared write slot:
+On one session, under the shared write slot, every check is read-only:
 
-1. The ID's source is selected and its fresh UIDVALIDITY compared. An ID this
-   process did not issue, one from an earlier Bridge login, a changed
-   generation or a UID no longer present fails with `stale_id`.
+1. The ID's source is opened with `EXAMINE` and its fresh UIDVALIDITY
+   compared. An ID this process did not issue, one from an earlier Bridge
+   login, a changed generation, an emptied source or a UID no longer present
+   fails with `stale_id`.
 2. One fresh `LIST "" "*"` must show the source is exactly INBOX or a
    `Folders/` folder without `\Sent`, `\Drafts`, `\Junk`, `\Archive` or
    `\Trash`. A label view, `All Mail`, Trash and every other source fail
@@ -908,15 +909,19 @@ On one session, under the shared write slot:
    role-carrying label fail with `unsupported`.
 4. Bridge re-adds a label the message already carries by first removing it
    through Proton, which can leave it removed. So Croton reads the one
-   `X-Pm-Internal-Id` Bridge sets on the message, `EXAMINE`s the label and
-   searches it for that header. A message the label already holds, or one
-   whose `X-Pm-Internal-Id` is missing, repeated or malformed, fails with
-   `unsupported`. The source is then selected again, and step 1's
-   generation and UID checks repeated.
-5. Only then is one `UID COPY <uid> <label>` sent, through the same
+   `X-Pm-Internal-Id` Bridge sets on the message, `EXAMINE`s the label and,
+   unless it is empty, searches it for that header. Bridge reads every
+   message in the label to answer, so a label holding more than 250 messages
+   is not searched. A message the label already holds, a label over that
+   bound, or a message whose `X-Pm-Internal-Id` is missing, repeated or
+   malformed fails with `unsupported`.
+5. Only then is the source selected read-write, which Bridge requires for
+   COPY and which clears Bridge's `\Recent` flags in that mailbox; a call
+   refused in steps 1 to 4 leaves them. The generation and UID are checked
+   again, and one `UID COPY <uid> <label>` is sent through the same
    one-command dispatch guard as a native MOVE, so no other command can leave
    the session while it is in flight. There is no MOVE, STORE, EXPUNGE or
-   COPY to a folder: the message keeps its folder, UID, flags and other
+   COPY to a folder: the message keeps its folder, UID, other flags and other
    labels.
 
 Every failure above is a tool error and writes nothing. A remote bearer is
@@ -925,10 +930,15 @@ checked at dispatch and again immediately before the COPY; a denial is
 `{"outcome": ..., "code": ...}`:
 
 - `applied`: the COPY returned OK.
-- `refused`: the server answered NO or BAD (`unavailable`).
-- `unknown`: the connection dropped (`unavailable`) or the command deadline
-  expired (`timed_out`) after dispatch. The session is discarded and the COPY
-  is never replayed. Run a fresh read before any new call.
+- `unknown`: anything else. Bridge applies the label through Proton before it
+  updates its own state, so even a NO or BAD (`unavailable`) may follow an
+  applied label, as may a dropped connection (`unavailable`) or an expired
+  command deadline (`timed_out`). The session is discarded and the COPY is
+  never replayed. Run a fresh read before any new call.
+
+Croton's check and Bridge's COPY are separate steps. A label change from
+another Proton client that Bridge syncs between them can still make Bridge
+remove and re-add that label, and a failed re-add then leaves it removed.
 
 ## Errors
 

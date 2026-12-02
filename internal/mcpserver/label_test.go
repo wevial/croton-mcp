@@ -20,7 +20,8 @@ import (
 // shows twice, a nonselectable Labels root and label, a Labels/ entry carrying
 // \Junk, an ordinary Folders/Work, a \Sent Folders/Outbox, an \All view and a
 // message in the \Trash mailbox. Every message carries the Proton ID header
-// Bridge sets, except INBOX 110, which has none, and INBOX 109, which has two.
+// Bridge sets, except INBOX 110, which has none, and INBOX 109, which has two,
+// and INBOX 102 to 108 are \Recent.
 func labelSeeds() *testkit.StatefulOptions {
 	seeds := triageSeeds()
 	for index := range seeds.Mailboxes {
@@ -33,6 +34,9 @@ func labelSeeds() *testkit.StatefulOptions {
 		inbox[index].Body = fmt.Sprintf("X-Pm-Internal-Id: synthetic-%d==\r\n", inbox[index].UID) + inbox[index].Body
 	}
 	inbox[8].Body = "X-Pm-Internal-Id: synthetic-109a==\r\nX-Pm-Internal-Id: synthetic-109b==\r\n" + inbox[8].Body
+	for index := range inbox[1:8] {
+		inbox[index+1].Flags = append(inbox[index+1].Flags, `\Recent`)
+	}
 	inbox101 := inbox[0]
 	inbox101.UID = 1
 	seeds.Mailboxes[1].Messages[0].Body = "X-Pm-Internal-Id: synthetic-501==\r\n" + seeds.Mailboxes[1].Messages[0].Body
@@ -104,9 +108,10 @@ func requireCopies(t *testing.T, server *testkit.Server, skip int, want ...strin
 }
 
 // wantLabeled is before with a copy of each source UID, flags included,
-// appended to label. The source keeps every message, UID and flag.
+// appended to label. The source keeps every message, UID and flag except
+// \Recent, which the read-write SELECT that Bridge requires for COPY clears.
 func wantLabeled(before []testkit.MailboxState, from, label string, uids ...uint32) []testkit.MailboxState {
-	want := cloneStates(before)
+	want := withoutRecent(before, from)
 	source := slices.IndexFunc(want, func(mailbox testkit.MailboxState) bool { return mailbox.Name == from })
 	target := slices.IndexFunc(want, func(mailbox testkit.MailboxState) bool { return mailbox.Name == label })
 	for _, uid := range uids {
@@ -115,6 +120,21 @@ func wantLabeled(before []testkit.MailboxState, from, label string, uids ...uint
 		message.UID = want[target].UIDNext
 		want[target].UIDNext++
 		want[target].Messages = append(want[target].Messages, message)
+	}
+	return want
+}
+
+// withoutRecent is before with \Recent cleared in mailbox, as a read-write
+// SELECT of it does on Bridge.
+func withoutRecent(before []testkit.MailboxState, mailbox string) []testkit.MailboxState {
+	want := cloneStates(before)
+	for _, state := range want {
+		if state.Name != mailbox {
+			continue
+		}
+		for index := range state.Messages {
+			state.Messages[index].Flags = slices.DeleteFunc(state.Messages[index].Flags, func(flag string) bool { return flag == `\Recent` })
+		}
 	}
 	return want
 }
@@ -230,6 +250,8 @@ func TestApplyMailLabel(t *testing.T) {
 		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 102))
 
 		// A bearer revoked after admission is refused at the COPY dispatch.
+		// Revoked after the read-only checks, only the read-write SELECT that
+		// the COPY needs has run.
 		var armed, revoked atomic.Bool
 		access := func(token string) (owneroauth.BearerAccess, bool) {
 			if revoked.Load() {
@@ -246,7 +268,7 @@ func TestApplyMailLabel(t *testing.T) {
 		session = seenClient(t, seenEndpoint(t, adapter, true, nil, access), "label.test", "2026-07-28")
 		requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(ids[101], "Labels/Work")), errAccessDenied)
 		requireCopies(t, server, 0)
-		requireState(t, server, before)
+		requireState(t, server, withoutRecent(before, "INBOX"))
 	})
 
 	t.Run("Wire", func(t *testing.T) {
@@ -326,7 +348,7 @@ func TestApplyMailLabel(t *testing.T) {
 		if _, err := adapter.Move(t.Context(), "INBOX", 7001, []uint32{104}, "Folders/Existing"); err != nil {
 			t.Fatal(err)
 		}
-		want = wantMovedFrom(want, "INBOX", "Folders/Existing", 104)
+		want = wantMovedFrom(withoutRecent(want, "INBOX"), "INBOX", "Folders/Existing", 104)
 		mark = len(server.Commands())
 		requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(inbox[104], "Labels/Work")), errStaleID)
 		if err := server.ReplaceUIDValidity("INBOX", 7099); err != nil {
@@ -336,6 +358,51 @@ func TestApplyMailLabel(t *testing.T) {
 		requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(inbox[102], "Labels/Work")), errStaleID)
 		requireCopies(t, server, mark)
 		requireState(t, server, want)
+
+		// Moving the last message out of a folder leaves its ID stale, though
+		// Bridge answers NO to a UID SEARCH in the emptied folder. An empty
+		// label needs no search.
+		t.Run("Emptied", func(t *testing.T) {
+			seeds := labelSeeds()
+			seeds.RefuseEmptyUIDSearch = true
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+			session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeLabelToken), "label.test", "2026-07-28")
+			id := labelIDs(t, adapter, "Folders/Existing")[501]
+			if _, err := adapter.Move(t.Context(), "Folders/Existing", 7002, []uint32{501}, "Folders/Work"); err != nil {
+				t.Fatal(err)
+			}
+			before := server.Snapshot()
+			mark := len(server.Commands())
+
+			requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Work")), errStaleID)
+			requireCopies(t, server, mark)
+			requireState(t, server, before)
+		})
+
+		// A label too large to search within the bound is refused without
+		// searching it.
+		t.Run("Bounded", func(t *testing.T) {
+			seeds := labelSeeds()
+			big := testkit.MailboxSeed{Name: "Labels/Big", UIDValidity: 9010}
+			for uid := uint32(1); uid <= 251; uid++ {
+				big.Messages = append(big.Messages, testkit.MessageSeed{UID: uid, Body: fmt.Sprintf("X-Pm-Internal-Id: big-%d==\r\n\r\nsynthetic\r\n", uid)})
+			}
+			seeds.Mailboxes = append(seeds.Mailboxes, big)
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+			session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeLabelToken), "label.test", "2026-07-28")
+			id := labelIDs(t, adapter, "INBOX")[101]
+			before := server.Snapshot()
+			mark := len(server.Commands())
+
+			requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Big")), errUnsupported)
+			requireCopies(t, server, mark)
+			requireState(t, server, before)
+			for _, recorded := range server.Commands()[mark:] {
+				if strings.Contains(recorded.Raw, "HEADER X-Pm-Internal-Id") {
+					t.Fatalf("searched an unbounded label: %s", recorded.Raw)
+				}
+			}
+		})
 	})
 
 	t.Run("Unknown", func(t *testing.T) {
@@ -359,6 +426,41 @@ func TestApplyMailLabel(t *testing.T) {
 			requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(ids[105], "Labels/Work")), "applied")
 			requireState(t, server, wantLabeled(want, "INBOX", "Labels/Work", 105))
 			requireCopies(t, server, 0, `UID COPY 103 "Labels/Work"`, `UID COPY 105 "Labels/Work"`)
+		})
+
+		// Bridge applies the label through Proton and still answers NO.
+		t.Run("RefusedAfterApply", func(t *testing.T) {
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
+			session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+			ids := labelIDs(t, adapter, "INBOX")
+			before := server.Snapshot()
+			fault, err := server.InjectFault(testkit.MutationFault{Command: "UID COPY", UIDs: "106", No: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(ids[106], "Labels/Work")), "unknown:unavailable")
+			waitFor(t, fault.Finished(), "NO after COPY")
+			want := wantLabeled(before, "INBOX", "Labels/Work", 106)
+			requireState(t, server, want)
+
+			// The session is discarded: the next call logs in again and
+			// never replays 106.
+			logins := func() (count int) {
+				for _, recorded := range server.Commands() {
+					if testkit.ParseTranscriptCommand(recorded).Verb == "LOGIN" {
+						count++
+					}
+				}
+				return count
+			}
+			first := logins()
+			requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(ids[107], "Labels/Work")), "applied")
+			if logins() != first+1 {
+				t.Fatal("the session that answered NO was reused")
+			}
+			requireState(t, server, wantLabeled(want, "INBOX", "Labels/Work", 107))
+			requireCopies(t, server, 0, `UID COPY 106 "Labels/Work"`, `UID COPY 107 "Labels/Work"`)
 		})
 
 		// Bridge applies the COPY and holds its reply past the request deadline.
