@@ -739,16 +739,28 @@ call that returns per-UID rows logs `ok`; its UIDs and row outcomes are not
 logged.
 
 A send or `create_draft` call rejected before Bridge, for an argument, bound
-or admission failure, logs `error` with its code. One that Bridge or the
-approval check stops before the message is complete logs `refused`, with a
-code where one applies. For `create_draft`, that covers an access denial and,
-once From and the MIME are fixed, a failure before the `APPEND` starts, such
-as a changed login, a closed session or an unusable Drafts target. Looking up
-the login, including reopening a closed session, and fixing the MIME come
+or admission failure, logs `error` with its code. Stdio `send_forward` is the
+exception: its approval step checks the submitted arguments against the
+prepared preview, and any failure there, including `invalid_argument`,
+`bounds_exceeded`, `unsupported` and `unavailable`, logs `refused` without a
+code. The tool response still carries the code.
+
+For a send, once the MIME is fixed, a failure that Croton detects before the
+final dot logs `refused` with its code, such as a changed login, a closed
+session, an access denial or a full quota. When Bridge itself declines the
+send, by failing the connection, sign-in, `MAIL FROM`, `RCPT TO` or `DATA`,
+the line logs `not_submitted` without a code.
+
+For `create_draft`, an access denial and, once From and the MIME are fixed, a
+failure before the `APPEND` starts, such as a changed login, a closed session
+or an unusable Drafts target, log `refused` with its code. Looking up the
+login, including reopening a closed session, and fixing the MIME come
 earlier, so a failure there logs `error` with its code. An `APPEND` that fails
-otherwise before its final byte logs `not_saved`. Otherwise the line logs the result's `outcome`:
-`accepted`, `not_submitted` or `unknown` for a send, and `accepted`,
-`not_saved` or `unknown` for `create_draft`.
+otherwise before its final byte logs `not_saved`.
+
+Otherwise the line logs the result's `outcome`: `accepted`, `not_submitted`
+or `unknown` for a send, and `accepted`, `not_saved` or `unknown` for
+`create_draft`.
 
 ### Owner-managed HTTPS proxy
 
