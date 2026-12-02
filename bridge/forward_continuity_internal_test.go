@@ -50,6 +50,7 @@ func TestForwardSelectionContinuity(t *testing.T) {
 
 	t.Run("ValidControls", func(t *testing.T) {
 		_, adapter := startTLSHeaderAdapter(t, testkit.ImplicitTLS, options)
+		_, other := startTLSHeaderAdapter(t, testkit.ImplicitTLS, options)
 		ctx := context.Background()
 
 		if _, err := adapter.ReadForwardSource(ctx, headerTestID(t, adapter, 9001, 101), true); err != nil {
@@ -66,7 +67,7 @@ func TestForwardSelectionContinuity(t *testing.T) {
 
 		refusals := map[string]string{
 			"StaleUIDValidity": headerTestID(t, adapter, 9000, 101),
-			"OtherAdapter":     headerTestID(t, &Adapter{}, 9001, 101),
+			"OtherAdapter":     headerTestID(t, other, 9001, 101),
 		}
 		for name, identifier := range refusals {
 			source, err := adapter.ReadForwardSource(ctx, identifier, true)
