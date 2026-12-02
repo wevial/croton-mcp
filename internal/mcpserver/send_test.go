@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/mail"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -454,15 +455,22 @@ func TestMailRecipientRoles(t *testing.T) {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}
 
-		// Empty or absent lists send to To alone, with no Cc field.
+		// Empty or absent optional lists send what a To-only call sent before.
 		plain := newSMTPPeer(t, "", "")
 		session = seenClient(t, forwardEndpoint(t, f, plain.config, nil, authorizeRolesToken), "roles.test", "2026-07-28")
+		volatile := regexp.MustCompile(`(?m)^(Date|Message-ID): .*\r\n`)
 		for _, tool := range tools {
+			var messages []string
 			for _, args := range []map[string]any{rolesArgs(f, tool, nil, nil), rolesArgs(f, tool, []string{}, []string{})} {
 				requireRemoteOutcome(t, callTool(t, session, tool, args), "accepted")
-				if got := <-plain.deliveries; got.to != rcptLines(forwardTo) || strings.Contains(got.message, "\r\nCc:") {
+				got := <-plain.deliveries
+				if got.to != rcptLines(forwardTo) || strings.Contains(got.message, "\r\nCc:") {
 					t.Fatalf("%s without Cc or Bcc changed its envelope or header", tool)
 				}
+				messages = append(messages, volatile.ReplaceAllString(got.message, ""))
+			}
+			if messages[0] != messages[1] {
+				t.Fatalf("%s with empty lists differs from a To-only call", tool)
 			}
 		}
 

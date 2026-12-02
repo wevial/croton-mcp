@@ -194,6 +194,11 @@ func (p *smtpPeer) serve(conn net.Conn, policy *tls.Config, mode, fault string) 
 			envelope.from = line
 			p.mail.Add(1)
 			io.WriteString(conn, "250 sender ok\r\n")
+		// RSET starts a fresh envelope, so a replacement MAIL on the same
+		// connection is counted like any other.
+		case authenticated && envelope.message == "" && line == "RSET\r\n":
+			envelope = smtpDelivery{}
+			io.WriteString(conn, "250 reset\r\n")
 		case envelope.from != "" && strings.HasPrefix(line, "RCPT TO:"):
 			second := envelope.to != ""
 			envelope.to += line
