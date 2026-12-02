@@ -207,6 +207,7 @@ func TestSendMail(t *testing.T) {
 			{map[string]any{"to": forwardTo, "subject": "Hello", "text": "Text", "cc": "trap@sender.test"}, errInvalidArgument},
 			{sendArgs(forwardTo, subject+"s", "Text"), errBoundsExceeded},
 			{sendArgs(forwardTo, "Hello", text+"t"), errBoundsExceeded},
+			{sendArgs(forwardTo, "Hello\nBcc: trap@sender.test", text+"t"), errBoundsExceeded},
 		} {
 			requireToolError(t, callTool(t, session, sendMailTool, tc.args), tc.want)
 		}

@@ -26,9 +26,10 @@ const maxReplyMessageIDBytes = 998 - len("In-Reply-To: ")
 
 // ReadReplyParent confirms the selected UIDVALIDITY and UID with EXAMINE,
 // then reads only the root header with one bounded BODY.PEEK[HEADER]. The
-// complete raw header must carry exactly one Message-ID field holding one
-// valid msg-id, so a later duplicate cannot hide behind the first-value
-// projection.
+// selection must come from the account still authenticated. The complete
+// raw header must carry exactly one Message-ID field holding one valid
+// msg-id, so a later duplicate cannot hide behind a first-value projection.
+// Only Subject and Message-ID are decoded.
 func (adapter *Adapter) ReadReplyParent(ctx context.Context, identifier string) (ReplyParent, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
@@ -38,6 +39,10 @@ func (adapter *Adapter) ReadReplyParent(ctx context.Context, identifier string) 
 	limit := adapter.config.Bounds.MaxHeaderBytes
 	var parent ReplyParent
 	err = adapter.execute(ctx, func(ctx context.Context, session bridgeSession) error {
+		// This session may have reopened as another login since the ID was issued.
+		if id.Account != adapter.account {
+			return errorCode(CodeStaleMessageID)
+		}
 		if err := id.checkUID(ctx, session); err != nil {
 			return err
 		}
@@ -46,32 +51,99 @@ func (adapter *Adapter) ReadReplyParent(ctx context.Context, identifier string) 
 		if err != nil {
 			return err
 		}
-		record, err := selectedHeaderRecord(MessageMetadata{}, raw, limit)
-		if err != nil {
-			return err
+		if headerTerminatorEnd(raw) != len(raw) {
+			return errorCode(CodeIMAPProtocol)
 		}
-		if record.Truncation.Headers || record.Truncation.HeaderCount {
+		if _, truncated := boundedHeaderCount(raw, defaultMaxHeaderCount); truncated {
 			return errorCode(CodeBoundsExceeded)
 		}
 
-		message, err := mail.ReadMessage(bytes.NewReader(raw))
-		if err != nil {
-			return errorCode(CodeUnsupported)
-		}
-		ids := message.Header["Message-Id"]
+		ids := rawHeaderFields(raw, "Message-ID")
 		if len(ids) != 1 {
 			return errorCode(CodeUnsupported)
 		}
-		messageID := strings.TrimSpace(ids[0])
-		if len(messageID) > maxReplyMessageIDBytes || !replyMessageID.MatchString(messageID) ||
-			!validForwardHeader(message.Header.Get("Subject"), record.Headers.Subject) {
+		messageID, ok := replyParentID(ids[0])
+		if !ok {
 			return errorCode(CodeUnsupported)
+		}
+		subject := ""
+		if subjects := rawHeaderFields(raw, "Subject"); len(subjects) > 0 {
+			subject, _, err = canonicalHeaderValue(mail.Header{"Subject": subjects[:1]}, "Subject", limit)
+			if err != nil || !validForwardHeader(subjects[0], subject) {
+				return errorCode(CodeUnsupported)
+			}
 		}
 
 		parent = ReplyParent{Login: adapter.login, ConnectionClosed: adapter.connectionClosed,
-			Subject: record.Headers.Subject, MessageID: messageID}
+			Subject: subject, MessageID: messageID}
 		return nil
 	})
 
 	return parent, err
+}
+
+// rawHeaderFields returns the unfolded value of every field in a complete
+// header named name in any case, including the obsolete form with
+// whitespace before the colon (RFC 5322 section 4.5.4).
+func rawHeaderFields(header []byte, name string) []string {
+	var values []string
+	current := false
+	for raw := range bytes.Lines(header) {
+		line := bytes.TrimSuffix(bytes.TrimSuffix(raw, []byte{'\n'}), []byte{'\r'})
+		if len(line) == 0 {
+			break
+		}
+		if line[0] == ' ' || line[0] == '\t' {
+			if current {
+				values[len(values)-1] += string(line)
+			}
+			continue
+		}
+
+		field, value, found := bytes.Cut(line, []byte{':'})
+		current = found && strings.EqualFold(string(bytes.TrimRight(field, " \t")), name)
+		if current {
+			values = append(values, string(value))
+		}
+	}
+	return values
+}
+
+// replyParentID returns the one msg-id in a Message-ID value. Only CFWS
+// may surround it (RFC 5322 sections 3.2.2 and 3.6.4).
+func replyParentID(value string) (string, bool) {
+	rest, ok := skipCFWS(value)
+	end := strings.IndexByte(rest, '>')
+	if !ok || !strings.HasPrefix(rest, "<") || end < 0 {
+		return "", false
+	}
+	id := rest[:end+1]
+	tail, ok := skipCFWS(rest[end+1:])
+	return id, ok && tail == "" && len(id) <= maxReplyMessageIDBytes && replyMessageID.MatchString(id)
+}
+
+// skipCFWS skips leading ASCII whitespace and nested comments. It fails on
+// an unterminated comment or a byte that a comment cannot contain.
+func skipCFWS(value string) (string, bool) {
+	depth := 0
+	for i := 0; i < len(value); i++ {
+		switch c := value[i]; {
+		case c == ' ' || c == '\t':
+		case c == '(':
+			depth++
+		case depth > 0 && c == ')':
+			depth--
+		case depth > 0 && c == '\\':
+			i++
+			if i == len(value) || value[i] < ' ' && value[i] != '\t' || value[i] > '~' {
+				return "", false
+			}
+		case depth > 0 && c > ' ' && c <= '~':
+		case depth > 0:
+			return "", false
+		default:
+			return value[i:], true
+		}
+	}
+	return "", depth == 0
 }

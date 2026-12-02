@@ -75,7 +75,7 @@ func composeMail(args json.RawMessage) (forwardPreview, string) {
 		in.Subject == "" || in.Text == "" {
 		return forwardPreview{}, errInvalidArgument
 	}
-	if len(in.Subject) > maxSendSubjectBytes {
+	if len(in.Subject) > maxSendSubjectBytes || len(in.Text) > maxSendTextBytes {
 		return forwardPreview{}, errBoundsExceeded
 	}
 	// Encoded words carry every other character intact. Only a line break

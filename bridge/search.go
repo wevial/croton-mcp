@@ -68,6 +68,8 @@ type messageIDPayload struct {
 	Mailbox     string `json:"m"`
 	UIDValidity uint32 `json:"v"`
 	UID         uint32 `json:"u"`
+	// Account is the adapter's account count when the ID was issued.
+	Account uint64 `json:"a,omitempty"`
 }
 
 // SearchQuery accepts structured, bounded search criteria. It deliberately
@@ -291,7 +293,9 @@ func searchFilterHash(query SearchQuery) ([]byte, error) {
 	return append([]byte(searchCursorDomain), sum[:]...), nil
 }
 
+// encodeMessageID runs while the operation gate is held.
 func (adapter *Adapter) encodeMessageID(payload messageIDPayload) (string, error) {
+	payload.Account = adapter.account
 	return adapter.sealPayload(nil, payload)
 }
 

@@ -517,13 +517,17 @@ is no reply-all, quoting, CC, BCC, HTML or attachment input.
 The selected message supplies only threading context. Croton confirms its
 UIDVALIDITY and UID with `EXAMINE`, then reads only its root header with one
 bounded `BODY.PEEK[HEADER]`. It reads no body and changes no flags, so the
-message's Seen state is unchanged. A stale ID returns `stale_id`. The
-header must be complete and within `bounds.maxHeaderBytes` and the header
-count limit, or the call returns `bounds_exceeded` or `unavailable`. The
-whole header must contain exactly one `Message-ID` field holding a single
-`<left@right>` identifier with no comment, encoded word or second
-identifier, and at most 985 bytes. Otherwise, the call returns `unsupported`.
-Each refusal happens before SMTP.
+message's Seen state is unchanged. A stale ID returns `stale_id`, as does an
+ID issued before the Bridge session reopened as another login. Other tools
+still accept such an ID. The header must be complete and within
+`bounds.maxHeaderBytes` and the header count limit, or the call returns
+`bounds_exceeded` or `unavailable`. The whole header must contain exactly
+one `Message-ID` field, counting the obsolete spelling with whitespace
+before the colon. That field must hold a single `<left@right>` identifier
+of at most 985 bytes. Only ASCII whitespace and comments may surround it;
+encoded words, a second identifier or other text are refused. Otherwise, the
+call returns `unsupported`. Croton decodes only `Subject` and `Message-ID`,
+so other fields cannot block a reply. Each refusal happens before SMTP.
 
 The reply's subject is the selected subject with whitespace runs collapsed,
 leading `Re:` prefixes removed and one `Re: ` added. It is cut at a UTF-8

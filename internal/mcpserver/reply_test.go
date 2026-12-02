@@ -2,13 +2,17 @@ package mcpserver
 
 import (
 	"bytes"
+	"crypto/tls"
 	"io"
 	"mime"
 	"mime/quotedprintable"
+	"net/http"
+	"net/http/httptest"
 	"net/mail"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +20,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
+	"github.com/wevial/croton-mcp/internal/forwardpolicy"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"golang.org/x/sys/unix"
 )
@@ -166,14 +171,24 @@ func TestReplyMail(t *testing.T) {
 		for !utf8.ValidString(longReply) {
 			longReply = longReply[:len(longReply)-1]
 		}
+		withID := func(field string) string {
+			return strings.Replace(forwardHeader, "Message-ID: "+replyParent+"\r\n", field, 1)
+		}
 		var ids []string
-		for _, tc := range []struct{ header, want string }{
+		cases := []struct{ header, want string }{
 			{forwardHeader, "Re: Original subject"},
+			// CFWS may surround the ID, and the name may end in obsolete whitespace.
+			{withID("Message-ID: " + replyParent + "\r\n (comment)\r\n"), "Re: Original subject"},
+			{withID("Message-ID: (a (nested\\) comment))\t" + replyParent + " ( )\r\n"), "Re: Original subject"},
+			{withID("Message-ID : " + replyParent + "\r\n"), "Re: Original subject"},
+			// Fields the reply does not use are not decoded.
+			{strings.Replace(forwardHeader, "=?UTF-8?Q?Sender=2C_Original?=", "=?UTF-7?Q?Sender+ACE-?=", 1), "Re: Original subject"},
 			{withSubject("Subject: RE: re:Re:  Status\tready\r\n"), "Re: Status ready"},
 			{withSubject("Subject: =?UTF-8?Q?R=C3=A9sum=C3=A9?=\r\n"), "Re: Résumé"},
 			{withSubject(""), "Re:"},
 			{withSubject("Subject: " + longSubject + "\r\n"), strings.TrimSpace(longReply)},
-		} {
+		}
+		for _, tc := range cases {
 			f.setHeader(tc.header)
 			f.resetCommands()
 			requireRemoteOutcome(t, callTool(t, session, replyMailTool, replyArgs(f.id, forwardTo, text)), "accepted")
@@ -212,11 +227,11 @@ func TestReplyMail(t *testing.T) {
 			}
 			ids = append(ids, id)
 		}
-		if p.connections.Load() != 5 || p.rcpt.Load() != 5 || p.data.Load() != 5 {
+		if n := int32(len(cases)); p.connections.Load() != n || p.rcpt.Load() != n || p.data.Load() != n {
 			t.Fatal("expected one SMTP transaction per reply")
 		}
 		const event = `{"event":"tool_call","tool":"reply_mail","outcome":"accepted"}` + "\n"
-		if audit.String() != strings.Repeat(event, 5) {
+		if audit.String() != strings.Repeat(event, len(cases)) {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}
 	})
@@ -267,9 +282,15 @@ func TestReplyMail(t *testing.T) {
 			{without + "\r\n", errUnsupported},
 			{without + "Message-ID: " + replyParent + "\r\nMessage-ID: <later@sender.test>\r\n\r\n", errUnsupported},
 			{without + "Message-ID: " + replyParent + "\r\nX-Filler: one\r\nmessage-id: " + replyParent + "\r\n\r\n", errUnsupported},
+			{without + "Message-ID: " + replyParent + "\r\nMessage-ID : <later@sender.test>\r\n\r\n", errUnsupported},
+			{without + "Message-ID: " + replyParent + "\r\nMessage-ID\t: <later@sender.test>\r\n\r\n", errUnsupported},
 			{without + "Message-ID: " + replyParent + " <later@sender.test>\r\n\r\n", errUnsupported},
 			{without + "Message-ID: " + replyParent + ", <later@sender.test>\r\n\r\n", errUnsupported},
-			{without + "Message-ID: " + replyParent + "\r\n (comment)\r\n\r\n", errUnsupported},
+			{without + "Message-ID: " + replyParent + "\u00a0\r\n\r\n", errUnsupported},
+			{without + "Message-ID: \u00a0" + replyParent + "\r\n\r\n", errUnsupported},
+			{without + "Message-ID: " + replyParent + " (open\r\n\r\n", errUnsupported},
+			{without + "Message-ID: " + replyParent + " (comment) later\r\n\r\n", errUnsupported},
+			{without + "Message-ID: (comment é) " + replyParent + "\r\n\r\n", errUnsupported},
 			{without + "Message-ID: original@sender.test\r\n\r\n", errUnsupported},
 			{without + "Message-ID: <original sender@sender.test>\r\n\r\n", errUnsupported},
 			{without + "Message-ID: <original..x@sender.test>\r\n\r\n", errUnsupported},
@@ -310,21 +331,45 @@ func TestReplyMail(t *testing.T) {
 		}
 
 		// A Bridge session that closes after the parent read, while the
-		// reservation waits for its lock, stops the reply before SMTP.
+		// reservation waits for its lock, stops the reply before SMTP. The
+		// guard runs immediately before the reservation, and the spent slot
+		// shows that the refusal came after it.
+		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 1))
+		reached := make(chan struct{})
+		var once sync.Once
+		cfg := p.config
+		cfg.Enabled = false
+		server := httptest.NewUnstartedServer(nil)
+		handler, err := NewHTTP("http://"+server.Listener.Addr().String(), "", false, f.store.adapter, func(scope, token string, send func()) bool {
+			if grant, ok := authorizeReplyToken(token); !ok || !grant.Scopes.Has(scope) {
+				return false
+			}
+			once.Do(func() { close(reached) })
+			send()
+			return true
+		}, &cfg, NewAuditor(&audit), 10*time.Second, authorizeReplyToken, http.NotFoundHandler())
+		requireForwardSetup(t, err)
+		server.Config.Handler = handler
+		server.Start()
+		t.Cleanup(server.Close)
+		guarded := seenClient(t, server, "reply.test", "2026-07-28")
+
 		lock, err := os.Open(p.config.StateDir)
 		requireForwardSetup(t, err)
 		defer lock.Close()
 		requireForwardSetup(t, unix.Flock(int(lock.Fd()), unix.LOCK_EX))
 		done := make(chan *mcp.CallToolResult, 1)
 		go func() {
-			result, _ := session.CallTool(t.Context(), &mcp.CallToolParams{Name: replyMailTool, Arguments: args})
+			result, _ := guarded.CallTool(t.Context(), &mcp.CallToolParams{Name: replyMailTool, Arguments: args})
 			done <- result
 		}()
-		time.Sleep(300 * time.Millisecond)
+		waitFor(t, reached, "reply_mail reaching its reservation")
+		// Bridge ends the session; the client closes its side in response.
 		f.mu.Lock()
-		source := f.conn
+		source, served := f.conn, f.served
 		f.mu.Unlock()
-		_ = source.Close()
+		requireForwardSetup(t, source.(*tls.Conn).CloseWrite())
+		waitFor(t, served, "the Bridge client closing its session")
 		requireForwardSetup(t, unix.Flock(int(lock.Fd()), unix.LOCK_UN))
 		result := waitFor(t, done, "reply_mail after the session closed")
 		if result == nil {
@@ -333,6 +378,31 @@ func TestReplyMail(t *testing.T) {
 		requireToolError(t, result, errUnavailable)
 		if p.connections.Load() != 0 || len(p.deliveries) != 0 {
 			t.Fatal("a refused reply reached SMTP")
+		}
+		if err := forwardpolicy.ReserveQuota(t.Context(), p.config, forwardLogin); err != forwardpolicy.ErrLimit {
+			t.Fatal("the session check did not follow the reservation")
+		}
+
+		// The session stays closed. A selection issued before Bridge reopens
+		// as another account is stale there, even though its mailbox,
+		// UIDVALIDITY and UID still resolve.
+		other := newSMTPPeer(t, "", "")
+		otherSession := seenClient(t, forwardEndpoint(t, f, other.config, nil, authorizeReplyToken), "reply.test", "2026-07-28")
+		f.login(t, "other@bridge.test")
+		requireToolError(t, callTool(t, otherSession, replyMailTool, args), errStaleID)
+		if other.connections.Load() != 0 {
+			t.Fatal("a selection from another account reached SMTP")
+		}
+		// A selection issued on the new account reaches SMTP for it, where
+		// this peer refuses any login but the original.
+		var found wireSearch
+		callJSON(t, f.client, "search_mail", map[string]any{"mailbox": "INBOX"}, &found)
+		if len(found.Results) != 1 {
+			t.Fatal("expected one synthetic message")
+		}
+		requireRemoteOutcome(t, callTool(t, otherSession, replyMailTool, replyArgs(found.Results[0].ID, forwardTo, "Thanks")), "not_submitted")
+		if other.connections.Load() != 1 {
+			t.Fatal("a selection from the current account did not reach SMTP")
 		}
 		if strings.Contains(audit.String(), "sender.test") || strings.Contains(audit.String(), "bridge.test") {
 			t.Fatalf("audit carried mail content: %s", audit.String())
