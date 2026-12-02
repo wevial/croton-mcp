@@ -138,8 +138,8 @@ func TestNativeMoveLineAllowsOnlyOneExactMove(t *testing.T) {
 		{"T7 UID MOVE 101 {3+}\r\nabc\r\n", false},
 		{" UID MOVE 101 \"Folders/Existing\"\r\n", false},
 	} {
-		if got := nativeMoveLine([]byte(test.line), prefix); got != test.want {
-			t.Errorf("nativeMoveLine(%q) = %t, want %t", test.line, got, test.want)
+		if got := armedLine([]byte(test.line), prefix); got != test.want {
+			t.Errorf("armedLine(%q) = %t, want %t", test.line, got, test.want)
 		}
 	}
 }

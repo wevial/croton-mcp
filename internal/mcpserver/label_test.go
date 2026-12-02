@@ -1,0 +1,356 @@
+package mcpserver
+
+import (
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/wevial/croton-mcp/bridge"
+	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"github.com/wevial/croton-mcp/internal/testkit"
+)
+
+// labelSeeds is triageSeeds with Proton-style label views beside lookalikes:
+// an empty Labels/Work and Labels/R&D ("&" escaped as "&-" on the wire),
+// Labels/Travel already holding INBOX 101, a nonselectable Labels root and
+// label, a Labels/ entry carrying \Junk, an ordinary Folders/Work, a \Sent
+// Folders/Outbox, an \All view and a message in the \Trash mailbox.
+func labelSeeds() *testkit.StatefulOptions {
+	seeds := triageSeeds()
+	for index := range seeds.Mailboxes {
+		if seeds.Mailboxes[index].Name == "Corbeille" {
+			seeds.Mailboxes[index].Messages = []testkit.MessageSeed{{UID: 301, Body: "Subject: trashed\r\n\r\nsynthetic\r\n"}}
+		}
+	}
+	inbox101 := seeds.Mailboxes[0].Messages[0]
+	inbox101.UID = 1
+	seeds.Mailboxes = append(seeds.Mailboxes,
+		testkit.MailboxSeed{Name: "Labels", Attributes: []string{`\Noselect`}},
+		testkit.MailboxSeed{Name: "Labels/Work", UIDValidity: 9001},
+		testkit.MailboxSeed{Name: "Labels/R&-D", UIDValidity: 9002},
+		testkit.MailboxSeed{Name: "Labels/Travel", UIDValidity: 9003, Messages: []testkit.MessageSeed{inbox101}},
+		testkit.MailboxSeed{Name: "Labels/Old", Attributes: []string{`\Noselect`}},
+		testkit.MailboxSeed{Name: "Labels/Spam", UIDValidity: 9004, Attributes: []string{`\Junk`}},
+		testkit.MailboxSeed{Name: "Folders/Work", UIDValidity: 9005, Messages: []testkit.MessageSeed{{UID: 601, Body: "Subject: work\r\n\r\nsynthetic\r\n"}}},
+		testkit.MailboxSeed{Name: "Folders/Outbox", UIDValidity: 9006, Attributes: []string{`\Sent`}, Messages: []testkit.MessageSeed{{UID: 701, Body: "Subject: sent\r\n\r\nsynthetic\r\n"}}},
+		testkit.MailboxSeed{Name: "All Mail", UIDValidity: 9007, Attributes: []string{`\All`}, Messages: []testkit.MessageSeed{{UID: 801, Body: "Subject: all\r\n\r\nsynthetic\r\n"}}},
+	)
+	return seeds
+}
+
+// labelIDs returns the opaque message IDs search_mail would issue for mailbox.
+func labelIDs(t *testing.T, adapter *bridge.Adapter, mailbox string) map[uint32]string {
+	t.Helper()
+	page, err := adapter.SearchMailPage(t.Context(), bridge.SearchQuery{Mailbox: mailbox})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make(map[uint32]string, len(page.Messages))
+	for _, message := range page.Messages {
+		ids[message.UID] = message.ID
+	}
+	return ids
+}
+
+func labelArgs(id, label string) map[string]any {
+	return map[string]any{"messageId": id, "label": label}
+}
+
+func requireLabelOutcome(t *testing.T, result *mcp.CallToolResult, want string) {
+	t.Helper()
+	var got applyLabelResult
+	decodeResult(t, result, &got)
+	outcome, code, _ := strings.Cut(want, ":")
+	if got != (applyLabelResult{Outcome: outcome, Code: code}) {
+		t.Fatalf("result = %+v, want %s", got, want)
+	}
+}
+
+// requireCopies checks every command after the first skip: only reads and
+// exactly the wanted UID COPY lines, so never a MOVE, STORE or EXPUNGE.
+func requireCopies(t *testing.T, server *testkit.Server, skip int, want ...string) {
+	t.Helper()
+	reads := []string{"CAPABILITY", "LOGIN", "SELECT", "EXAMINE", "LIST", "STATUS", "UID SEARCH", "UID FETCH", "NOOP"}
+	var copies []string
+	for _, recorded := range server.Commands()[skip:] {
+		command := testkit.ParseTranscriptCommand(recorded)
+		switch {
+		case !command.TLS:
+			t.Fatalf("plaintext command at sequence %d", command.Sequence)
+		case command.Verb == "UID COPY":
+			_, sent, _ := strings.Cut(command.Raw, " ")
+			copies = append(copies, sent)
+		case !slices.Contains(reads, command.Verb):
+			t.Fatalf("unexpected %s at sequence %d", command.Verb, command.Sequence)
+		}
+	}
+	if !slices.Equal(copies, want) {
+		t.Fatalf("COPY sequence = %v, want %v", copies, want)
+	}
+}
+
+// wantLabeled is before with a copy of each source UID, flags included,
+// appended to label. The source keeps every message, UID and flag.
+func wantLabeled(before []testkit.MailboxState, from, label string, uids ...uint32) []testkit.MailboxState {
+	want := cloneStates(before)
+	source := slices.IndexFunc(want, func(mailbox testkit.MailboxState) bool { return mailbox.Name == from })
+	target := slices.IndexFunc(want, func(mailbox testkit.MailboxState) bool { return mailbox.Name == label })
+	for _, uid := range uids {
+		index := slices.IndexFunc(want[source].Messages, func(message testkit.MessageState) bool { return message.UID == uid })
+		message := want[source].Messages[index]
+		message.Flags = slices.Clone(message.Flags)
+		message.UID = want[target].UIDNext
+		want[target].UIDNext++
+		want[target].Messages = append(want[target].Messages, message)
+	}
+	return want
+}
+
+// requireLabelHints checks that apply_label, when listed, is marked as an
+// additive, non-idempotent, closed-world write.
+func requireLabelHints(t *testing.T, session *mcp.ClientSession) {
+	t.Helper()
+	list, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range list.Tools {
+		if tool.Name != applyLabelTool {
+			continue
+		}
+		hints := tool.Annotations
+		if hints.ReadOnlyHint || hints.DestructiveHint == nil || *hints.DestructiveHint || hints.IdempotentHint || hints.OpenWorldHint == nil || *hints.OpenWorldHint {
+			t.Fatalf("%s hints = %+v", tool.Name, hints)
+		}
+	}
+}
+
+var labelTokens = map[string]owneroauth.BearerAccess{
+	"clientless.test": {Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeLabelApply}},
+	"reader.test":     {Client: "r", Scopes: []string{owneroauth.ScopeRead}},
+	"others.test":     {Client: "o", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeMove, owneroauth.ScopeArchive, owneroauth.ScopeTrash, owneroauth.ScopeRestore, owneroauth.ScopeSeen, owneroauth.ScopeStar, owneroauth.ScopeSpam}},
+	"label.test":      {Client: "x", Scopes: []string{owneroauth.ScopeLabelApply}},
+	"labelread.test":  {Client: "y", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeLabelApply}},
+}
+
+func authorizeLabelToken(token string) (owneroauth.BearerAccess, bool) {
+	grant, ok := labelTokens[token]
+	return grant, ok
+}
+
+var nonLabelTriage = slices.DeleteFunc(slices.Clone(triageTools), func(name string) bool { return name == applyLabelTool })
+
+func TestApplyMailLabel(t *testing.T) {
+	t.Run("Access", func(t *testing.T) {
+		// Framed stdio lists apply_label only when the loaded owner
+		// configuration has writes on and grants mail.label_apply.
+		for _, tc := range []struct {
+			name, writes string
+			want         []string
+		}{
+			{"writes off with mail.label_apply", `{"enabled":false,"scopes":["mail.label_apply"]}`, nil},
+			{"read-only", `{"scopes":[]}`, nil},
+			{"every other scope", `{"scopes":["mail.seen","mail.star","mail.move","mail.archive","mail.trash","mail.restore","mail.spam"]}`, nonLabelTriage},
+			{"mail.label_apply", `{"scopes":["mail.label_apply"]}`, []string{applyLabelTool}},
+			{"every scope", `{}`, triageTools},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
+				session := connectFramedStdio(t, adapter, tc.writes)
+				requireCatalog(t, session, slices.Concat(readTools, tc.want)...)
+				requireLabelHints(t, session)
+				if !slices.Contains(tc.want, applyLabelTool) {
+					requireUnknownWriters(t, session, applyLabelTool)
+					if len(server.Commands()) != 0 {
+						t.Fatal("an unlisted apply_label reached Bridge")
+					}
+					return
+				}
+
+				before := server.Snapshot()
+				id := labelIDs(t, adapter, "INBOX")[101]
+				requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Work")), "applied")
+				requireCopies(t, server, 0, `UID COPY 101 "Labels/Work"`)
+				requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 101))
+			})
+		}
+
+		// HTTP lists and dispatches it only for an identified client's exact
+		// mail.label_apply grant, and only with writes on. No other grant,
+		// alone or together, reaches it.
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
+		before := server.Snapshot()
+		ids := labelIDs(t, adapter, "INBOX")
+		mark := len(server.Commands())
+		disabled := seenEndpoint(t, adapter, false, nil, authorizeLabelToken)
+		endpoint := seenEndpoint(t, adapter, true, nil, authorizeLabelToken)
+		for _, tc := range []struct {
+			writes         bool
+			token, version string
+			want           []string
+		}{
+			{false, "label.test", "2026-07-28", nil},
+			{false, "labelread.test", "2025-11-25", readTools},
+			{true, "clientless.test", "2026-07-28", readTools},
+			{true, "reader.test", "2026-07-28", readTools},
+			{true, "others.test", "2025-11-25", slices.Concat(readTools, nonLabelTriage)},
+			{true, "label.test", "2025-11-25", []string{applyLabelTool}},
+			{true, "labelread.test", "2026-07-28", slices.Concat(readTools, []string{applyLabelTool})},
+		} {
+			target := disabled
+			if tc.writes {
+				target = endpoint
+			}
+			session := seenClient(t, target, tc.token, tc.version)
+			requireCatalog(t, session, tc.want...)
+			requireLabelHints(t, session)
+			if !slices.Contains(tc.want, applyLabelTool) {
+				requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(ids[101], "Labels/Work")), errAccessDenied)
+			}
+		}
+		if len(server.Commands()) != mark {
+			t.Fatal("an unauthorized apply_label reached Bridge")
+		}
+		session := seenClient(t, endpoint, "label.test", "2026-07-28")
+		requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(ids[102], "Labels/Work")), "applied")
+		requireCopies(t, server, mark, `UID COPY 102 "Labels/Work"`)
+		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 102))
+
+		// A bearer revoked after admission is refused at the COPY dispatch.
+		var armed, revoked atomic.Bool
+		access := func(token string) (owneroauth.BearerAccess, bool) {
+			if revoked.Load() {
+				return owneroauth.BearerAccess{}, false
+			}
+			return authorizeLabelToken(token)
+		}
+		seeds := labelSeeds()
+		seeds.BeforeUIDSearch = func() { revoked.Store(armed.Load()) }
+		server, adapter = startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+		before = server.Snapshot()
+		ids = labelIDs(t, adapter, "INBOX")
+		armed.Store(true)
+		session = seenClient(t, seenEndpoint(t, adapter, true, nil, access), "label.test", "2026-07-28")
+		requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(ids[101], "Labels/Work")), errAccessDenied)
+		requireCopies(t, server, 0)
+		requireState(t, server, before)
+	})
+
+	t.Run("Wire", func(t *testing.T) {
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
+		session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeLabelToken), "label.test", "2026-07-28")
+		inbox := labelIDs(t, adapter, "INBOX")
+		existing := labelIDs(t, adapter, "Folders/Existing")
+		sources := []string{
+			labelIDs(t, adapter, "Labels/Travel")[1],
+			labelIDs(t, adapter, "Corbeille")[301],
+			labelIDs(t, adapter, "Folders/Outbox")[701],
+			labelIDs(t, adapter, "All Mail")[801],
+		}
+		_, other := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
+		foreign := labelIDs(t, other, "INBOX")[101]
+		before := server.Snapshot()
+		mark := len(server.Commands())
+
+		// Malformed requests fail before Bridge, and only an ID this adapter
+		// issued selects a message.
+		for _, args := range []map[string]any{
+			{"messageId": inbox[101]},
+			labelArgs(inbox[101], ""),
+			labelArgs("", "Labels/Work"),
+			{"messageId": inbox[101], "label": "Labels/Work", "mailbox": "INBOX"},
+		} {
+			requireToolError(t, callTool(t, session, applyLabelTool, args), errInvalidArgument)
+		}
+		requireToolError(t, callTool(t, session, applyLabelTool, labelArgs("m", "Labels/Work")), errStaleID)
+		requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(foreign, "Labels/Work")), errStaleID)
+
+		// The source must be INBOX or an ordinary Folders/ folder: a label
+		// view, a system role and an aggregate view are refused.
+		for _, id := range sources {
+			requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Work")), errUnsupported)
+		}
+		// The label must be one exact, selectable, role-free Labels/ entry. A
+		// missing or bare ambiguous name, a folder lookalike, the hierarchy
+		// root, a nonselectable or role-carrying label and a case variant are
+		// refused.
+		for _, label := range []string{"Labels/Missing", "Work", "Folders/Work", "Folders/Existing", "INBOX", "Labels", "Labels/", "Labels/Old", "Labels/Spam", "labels/Work", "Labels/R&-D"} {
+			requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(inbox[101], label)), errUnsupported)
+		}
+		requireCopies(t, server, mark)
+		requireState(t, server, before)
+
+		// One UID COPY to the verified label each: INBOX 101 keeps its UID,
+		// flags and Labels/Travel copy, and Folders/Existing keeps 501.
+		requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(inbox[101], "Labels/Work")), "applied")
+		want := wantLabeled(before, "INBOX", "Labels/Work", 101)
+		requireState(t, server, want)
+		requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(existing[501], "Labels/R&D")), "applied")
+		want = wantLabeled(want, "Folders/Existing", "Labels/R&-D", 501)
+		requireState(t, server, want)
+		requireCopies(t, server, mark,
+			`UID COPY 101 "Labels/Work"`,
+			`UID COPY 501 "Labels/R&-D"`,
+		)
+
+		// A UID gone from its source and a replaced generation are stale
+		// selections, refused before any write.
+		if _, err := adapter.Move(t.Context(), "INBOX", 7001, []uint32{104}, "Folders/Existing"); err != nil {
+			t.Fatal(err)
+		}
+		want = wantMovedFrom(want, "INBOX", "Folders/Existing", 104)
+		mark = len(server.Commands())
+		requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(inbox[104], "Labels/Work")), errStaleID)
+		if err := server.ReplaceUIDValidity("INBOX", 7099); err != nil {
+			t.Fatal(err)
+		}
+		want[0].UIDValidity = 7099
+		requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(inbox[102], "Labels/Work")), errStaleID)
+		requireCopies(t, server, mark)
+		requireState(t, server, want)
+	})
+
+	t.Run("Unknown", func(t *testing.T) {
+		// Bridge applies the COPY and drops the connection before replying.
+		t.Run("Dropped", func(t *testing.T) {
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
+			session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+			ids := labelIDs(t, adapter, "INBOX")
+			before := server.Snapshot()
+			fault, err := server.InjectFault(testkit.MutationFault{Command: "UID COPY", UIDs: "103"})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(ids[103], "Labels/Work")), "unknown:unavailable")
+			waitFor(t, fault.Finished(), "lost COPY reply")
+			want := wantLabeled(before, "INBOX", "Labels/Work", 103)
+			requireState(t, server, want)
+
+			// The next call opens a fresh session and never replays 103.
+			requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(ids[105], "Labels/Work")), "applied")
+			requireState(t, server, wantLabeled(want, "INBOX", "Labels/Work", 105))
+			requireCopies(t, server, 0, `UID COPY 103 "Labels/Work"`, `UID COPY 105 "Labels/Work"`)
+		})
+
+		// Bridge applies the COPY and holds its reply past the request deadline.
+		t.Run("HeldOpen", func(t *testing.T) {
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
+			ids := labelIDs(t, adapter, "INBOX")
+			before := server.Snapshot()
+			fault, err := server.InjectFault(testkit.MutationFault{Command: "UID COPY", UIDs: "104", Hold: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeLabelToken, 3*time.Second), "label.test", "2026-07-28")
+
+			requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(ids[104], "Labels/Work")), "unknown:timed_out")
+			waitFor(t, fault.Finished(), "held COPY connection closed")
+			requireCopies(t, server, 0, `UID COPY 104 "Labels/Work"`)
+			requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 104))
+		})
+	})
+}

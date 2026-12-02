@@ -1,0 +1,65 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/wevial/croton-mcp/bridge"
+)
+
+const applyLabelTool = "apply_label"
+
+// Labeler adds one exact existing Labels/ label to the message an opaque ID
+// selects, with one UID COPY. The message keeps its folder, UID, flags and
+// other labels.
+type Labeler interface {
+	ApplyLabel(ctx context.Context, identifier, label string) (bridge.TriageResult, error)
+}
+
+type applyLabelInput struct {
+	MessageID string `json:"messageId"`
+	Label     string `json:"label"`
+}
+
+// applyLabelResult reports the one COPY Croton sent. Every refusal before it
+// is a tool error instead.
+type applyLabelResult struct {
+	Outcome string `json:"outcome"`
+	Code    string `json:"code,omitempty"`
+}
+
+// applyLabelToolDefinition is apply_label on both transports.
+func applyLabelToolDefinition() triageTool {
+	return triageTool{
+		toolDefinition: toolDefinition{
+			name:        applyLabelTool,
+			description: "Add one exact existing label, a Labels/ mailbox name from list_folders, to the one message an opaque messageId from INBOX or a Folders/ folder selects. Sends one UID COPY to that label only; the message keeps its folder, UID, flags and other labels. Never creates or removes a label. Call only for an exact payload the user approved.",
+			schema: objectSchema(map[string]json.RawMessage{
+				"messageId": stringSchema(maxMessageIDArgumentBytes),
+				"label":     stringSchema(maxMailboxArgumentBytes),
+			}, []string{"messageId", "label"}),
+			run: runApplyLabel,
+		},
+	}
+}
+
+func runApplyLabel(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
+	var input applyLabelInput
+	if !decodeArguments(arguments, &input) || !validMessageIdentifier(input.MessageID) || !validMailboxArgument(input.Label) {
+		return nil, errInvalidArgument
+	}
+	if deps.labeler == nil {
+		return nil, errUnavailable
+	}
+
+	outcome, err := deps.labeler.ApplyLabel(ctx, input.MessageID, input.Label)
+	if err != nil {
+		return nil, mapAdapterError(err)
+	}
+
+	result := applyLabelResult{Outcome: sanitizeTriageOutcome(outcome.Outcome)}
+	if outcome.Code != "" {
+		result.Code = mapAdapterError(&bridge.Error{Code: outcome.Code})
+	}
+	return &result, ""
+}

@@ -359,7 +359,7 @@ func (p *httpProcess) checkDiscovery(t *testing.T) {
 	issuer := p.origin + p.basePath
 	metadataPath := "/.well-known/oauth-protected-resource" + p.basePath + "/mcp"
 	headers, _ := p.request(t, "GET", p.basePath+"/mcp", "", "", http.StatusUnauthorized)
-	if headers.Get("WWW-Authenticate") != `Bearer resource_metadata="`+p.origin+metadataPath+`", scope="mail.read mail.seen mail.move mail.draft mail.star mail.restore mail.spam"` {
+	if headers.Get("WWW-Authenticate") != `Bearer resource_metadata="`+p.origin+metadataPath+`", scope="mail.read mail.seen mail.move mail.draft mail.star mail.restore mail.spam mail.label_apply"` {
 		t.Fatal("incorrect resource metadata URL in bearer challenge")
 	}
 

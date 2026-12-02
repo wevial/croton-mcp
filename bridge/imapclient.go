@@ -38,11 +38,11 @@ var errIMAPInputLimit = errors.New("IMAP response exceeds input budget")
 
 // bridgeSession intentionally exposes only Croton-owned operations. The
 // concrete go-imap client never escapes this file. SelectSource, StoreSeen,
-// StoreFlagged, MoveUID and AppendDraft are the only mutating surfaces: a
-// read-write selection of the source mailbox, a single-UID incremental STORE
-// of only \Seen or only \Flagged and a single-UID native MOVE, reached only
-// from the opt-in triage path, and one \Draft APPEND, reached only from
-// AppendDraft.
+// StoreFlagged, MoveUID, CopyUID and AppendDraft are the only mutating
+// surfaces: a read-write selection of the source mailbox, a single-UID
+// incremental STORE of only \Seen or only \Flagged and a single-UID native
+// MOVE, reached only from the opt-in triage path, a single-UID COPY, reached
+// only from ApplyLabel, and one \Draft APPEND, reached only from AppendDraft.
 type bridgeSession interface {
 	Authenticate(context.Context, Credentials) error
 	List(context.Context, int) ([]Folder, error)
@@ -60,6 +60,7 @@ type bridgeSession interface {
 	StoreFlagged(context.Context, uint32, bool) error
 	SupportsMove() bool
 	MoveUID(context.Context, uint32, string) error
+	CopyUID(context.Context, uint32, string) error
 	AppendDraft(context.Context, string, string) (bool, error)
 	Logout(context.Context) error
 	Abort() error
@@ -340,19 +341,45 @@ func (session *imapSession) MoveUID(ctx context.Context, uid uint32, destination
 // before reaching the transport and closes the connection, so the outcome is
 // a definite refusal with nothing sent.
 func (session *imapSession) dispatchMove(ctx context.Context, uid uint32, destination string) error {
-	session.guard.arm(uid)
+	return session.dispatchArmed(ctx, "UID MOVE", uid, func() func() error {
+		cmd := session.client.Move(imap.UIDSetNum(imap.UID(uid)), destination)
+		return func() error {
+			_, err := cmd.Wait()
+			return err
+		}
+	})
+}
+
+// CopyUID sends exactly one UID COPY of a single UID through the same guard,
+// armed for "<tag> UID COPY <uid> ..." alone. Nothing else, including a
+// STORE or EXPUNGE, can leave the session while it is in flight.
+func (session *imapSession) CopyUID(ctx context.Context, uid uint32, destination string) error {
+	if uid == 0 || destination == "" {
+		return errorCode(CodeIMAPProtocol)
+	}
+
+	return session.dispatchArmed(ctx, "UID COPY", uid, func() func() error {
+		cmd := session.client.Copy(imap.UIDSetNum(imap.UID(uid)), destination)
+		return func() error {
+			_, err := cmd.Wait()
+			return err
+		}
+	})
+}
+
+// dispatchArmed arms the guard for one command line, issues it through the
+// write dispatch and waits for its completion. A tripped guard means nothing
+// was sent.
+func (session *imapSession) dispatchArmed(ctx context.Context, command string, uid uint32, issue func() func() error) error {
+	session.guard.arm(command, uid)
 
 	err := session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
-		var cmd *imapclient.MoveCommand
-		send := func() {
-			cmd = session.client.Move(imap.UIDSetNum(imap.UID(uid)), destination)
-		}
-		if !dispatchWrite(ctx, send) {
+		var wait func() error
+		if !dispatchWrite(ctx, func() { wait = issue() }) {
 			return errorCode(CodeAccessDenied)
 		}
 
-		_, err := cmd.Wait()
-		return err
+		return wait()
 	})
 
 	if session.guard.disarm() {
@@ -1281,14 +1308,15 @@ func (connection *readBudgetConn) Read(buffer []byte) (int, error) {
 	return count, err
 }
 
-var errDispatchRefused = errors.New("IMAP write outside the armed native MOVE")
+var errDispatchRefused = errors.New("IMAP write outside the armed command")
 
-// dispatchGuardConn enforces the native-MOVE-only write allowlist. While
-// armed it forwards exactly one write, which must be one complete
-// "<tag> UID MOVE <uid> <mailbox>" line. Any other write, including a
-// COPY/STORE/EXPUNGE fallback, a capability refresh, a second command or a
-// split or literal-bearing line, is refused without forwarding a byte and
-// closes the connection. Disarmed, it is a pass-through.
+// dispatchGuardConn enforces a one-command write allowlist. While armed it
+// forwards exactly one write, which must be one complete
+// "<tag> <command> <uid> <mailbox>" line for the armed command, UID MOVE or
+// UID COPY. Any other write, including a COPY/STORE/EXPUNGE fallback of a
+// MOVE, a capability refresh, a second command or a split or literal-bearing
+// line, is refused without forwarding a byte and closes the connection.
+// Disarmed, it is a pass-through.
 type dispatchGuardConn struct {
 	net.Conn
 	mu      sync.Mutex
@@ -1298,12 +1326,12 @@ type dispatchGuardConn struct {
 	prefix  string
 }
 
-func (connection *dispatchGuardConn) arm(uid uint32) {
+func (connection *dispatchGuardConn) arm(command string, uid uint32) {
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
 
 	connection.armed, connection.used, connection.tripped = true, false, false
-	connection.prefix = "UID MOVE " + strconv.FormatUint(uint64(uid), 10) + " "
+	connection.prefix = command + " " + strconv.FormatUint(uint64(uid), 10) + " "
 }
 
 // disarm reports whether a write was refused while armed.
@@ -1318,7 +1346,7 @@ func (connection *dispatchGuardConn) disarm() bool {
 func (connection *dispatchGuardConn) Write(buffer []byte) (int, error) {
 	connection.mu.Lock()
 	if connection.armed {
-		if connection.tripped || connection.used || !nativeMoveLine(buffer, connection.prefix) {
+		if connection.tripped || connection.used || !armedLine(buffer, connection.prefix) {
 			connection.tripped = true
 			connection.mu.Unlock()
 			_ = connection.Conn.Close()
@@ -1331,9 +1359,9 @@ func (connection *dispatchGuardConn) Write(buffer []byte) (int, error) {
 	return connection.Conn.Write(buffer)
 }
 
-// nativeMoveLine accepts only "<tag> " + prefix + "<mailbox>\r\n" with no
-// other line break and no literal, whose body would need a second write.
-func nativeMoveLine(buffer []byte, prefix string) bool {
+// armedLine accepts only "<tag> " + prefix + "<mailbox>\r\n" with no other
+// line break and no literal, whose body would need a second write.
+func armedLine(buffer []byte, prefix string) bool {
 	line := string(buffer)
 	body, complete := strings.CutSuffix(line, "\r\n")
 	if !complete || strings.ContainsAny(body, "\r\n") {

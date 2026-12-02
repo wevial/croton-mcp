@@ -13,8 +13,9 @@ import (
 )
 
 // StatefulOptions opts a Server into a mutable synthetic mailbox model. It is
-// test infrastructure only: UID STORE of \Seen or \Flagged alone and UID MOVE
-// change fixture state, while every other mutation is recorded and refused.
+// test infrastructure only: UID STORE of \Seen or \Flagged alone, UID MOVE and
+// UID COPY change fixture state, while every other mutation is recorded and
+// refused.
 type StatefulOptions struct {
 	// Mailboxes seeds the namespace in LIST order. INBOX is not implicit.
 	Mailboxes []MailboxSeed
@@ -606,12 +607,12 @@ func (server *Server) statefulUID(session *statefulSession, tag string, argument
 		if before := server.options.Stateful.BeforeUIDSearch; before != nil {
 			before()
 		}
-	case "FETCH", "STORE":
+	case "FETCH", "STORE", "COPY":
 	case "MOVE":
 		if !server.stateful.move {
 			return []string{tagged(tag, "BAD MOVE is not enabled")}
 		}
-	case "COPY", "EXPUNGE":
+	case "EXPUNGE":
 		return []string{refused(tag, "UID "+subcommand)}
 	default:
 		return []string{tagged(tag, "BAD unsupported UID command")}
@@ -636,6 +637,8 @@ func (server *Server) statefulUID(session *statefulSession, tag string, argument
 		return statefulSearch(mailbox, tag, arguments[1:])
 	case "STORE":
 		return statefulStore(session, mailbox, tag, arguments[1:])
+	case "COPY":
+		return server.statefulCopy(mailbox, tag, arguments[1:])
 	default:
 		return server.statefulMove(session, mailbox, tag, arguments[1:])
 	}
@@ -962,6 +965,52 @@ func (server *Server) statefulMove(session *statefulSession, source *statefulMai
 	lines = append(lines, expunged...)
 
 	return append(lines, tagged(tag, "OK MOVE completed"))
+}
+
+// statefulCopy copies existing source UIDs with their flags, allocating
+// destination UIDs from UIDNEXT in ascending source order. The source is left
+// unchanged, and missing source UIDs are ignored.
+func (server *Server) statefulCopy(source *statefulMailbox, tag string, arguments []imapToken) []string {
+	if len(arguments) != 2 || arguments[1].isList {
+		return []string{tagged(tag, "BAD UID COPY requires a UID set and a mailbox")}
+	}
+
+	ranges, err := parseUIDSet(arguments[0], source.maxUID())
+	if err != nil {
+		return []string{tagged(tag, "BAD "+err.Error())}
+	}
+
+	destination := server.stateful.find(arguments[1].value)
+	switch {
+	case destination == nil:
+		return []string{tagged(tag, "NO [TRYCREATE] destination mailbox does not exist")}
+	case !destination.selectable():
+		return []string{tagged(tag, "NO [CANNOT] destination mailbox is not selectable")}
+	}
+
+	var copying []*statefulMessage
+	for _, message := range source.messages {
+		if uidInRanges(message.uid, ranges) {
+			copying = append(copying, message)
+		}
+	}
+	// UIDNEXT must stay a valid nonzero 32-bit UID after allocation.
+	if uint64(destination.uidNext)+uint64(len(copying)) > math.MaxUint32 {
+		return []string{tagged(tag, "NO [LIMIT] destination mailbox has too few UIDs left")}
+	}
+	if len(copying) == 0 {
+		return []string{tagged(tag, "OK COPY completed")}
+	}
+
+	var sourceUIDs, destinationUIDs []string
+	for _, message := range copying {
+		sourceUIDs = append(sourceUIDs, strconv.FormatUint(uint64(message.uid), 10))
+		destinationUIDs = append(destinationUIDs, strconv.FormatUint(uint64(destination.uidNext), 10))
+		destination.messages = append(destination.messages, &statefulMessage{uid: destination.uidNext, flags: slices.Clone(message.flags), body: message.body})
+		destination.uidNext++
+	}
+
+	return []string{tagged(tag, fmt.Sprintf("OK [COPYUID %d %s %s] COPY completed", destination.uidValidity, strings.Join(sourceUIDs, ","), strings.Join(destinationUIDs, ",")))}
 }
 
 // imapToken is an atom, quoted string or parenthesized list. Atoms keep

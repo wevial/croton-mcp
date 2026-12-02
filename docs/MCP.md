@@ -84,7 +84,8 @@ is on unless the private config sets it to false (see
 request `scope=mail.read mail.seen` during pairing for the six reads plus
 `mark_read` and `mark_unread`, `mail.star` for `star_mail` and
 `unstar_mail`, `mail.move` for `move_mail`, `mail.restore` for
-`restore_from_trash`, `mail.spam` for `mark_spam` and `unmark_spam`, and
+`restore_from_trash`, `mail.spam` for `mark_spam` and `unmark_spam`,
+`mail.label_apply` for `apply_label` (see [`apply_label`](#apply_label)), and
 `mail.draft` for `create_draft` (see [`create_draft`](#create_draft)), which
 needs no SMTP settings. Remote
 Archive and Trash are off unless the config explicitly sets
@@ -142,13 +143,18 @@ folder to the one `\Junk` mailbox, and `unmark_spam` moves from that mailbox
 to INBOX. They move only the selected messages; they change no sender
 allow or block list and promise no provider training. See **Triage writes**.
 
+Remote `apply_label` is the stdio tool with its own `mail.label_apply` scope.
+No other grant, alone or together, reaches it. It takes one opaque
+`messageId` and one exact `Labels/` name and sends at most one `UID COPY`, to
+that label only. See [`apply_label`](#apply_label).
+
 The client owns tool approval, including **Always allow**. Each triage write
 call takes the exact mailbox, UIDVALIDITY and UIDs described under **Triage
-writes**. `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail` and
-`create_draft` take the arguments under
+writes**. `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail`,
+`create_draft` and `apply_label` take the arguments under
 [Remote `send_forward`](#remote-send_forward), [`send_mail`](#send_mail),
-[`reply_mail`](#reply_mail), [`reply_all_mail`](#reply_all_mail) and
-[`create_draft`](#create_draft) instead. For a triage write, the
+[`reply_mail`](#reply_mail), [`reply_all_mail`](#reply_all_mail),
+[`create_draft`](#create_draft) and [`apply_label`](#apply_label) instead. For a triage write, the
 server checks the bearer at tool dispatch and again after confirming each
 UID is present (and, for a move, archive, trash, restore or spam move, its
 source and destination),
@@ -165,7 +171,7 @@ reply was lost. Croton reports that UID as unknown and never replays it.
 
 The switch changes availability, not authorization: a bearer still needs the
 exact `mail.seen`, `mail.star`, `mail.move`, `mail.archive`, `mail.trash`,
-`mail.restore`, `mail.spam`, `mail.forward`, `mail.send`, `mail.reply`, `mail.reply_all` or `mail.draft` scope, and no existing grant gains it. Restarting the listener with
+`mail.restore`, `mail.spam`, `mail.label_apply`, `mail.forward`, `mail.send`, `mail.reply`, `mail.reply_all` or `mail.draft` scope, and no existing grant gains it. Restarting the listener with
 `"writes": {"enabled": false}` removes every HTTP writer, and restarting it with
 `writes.enabled` omitted removes `archive_mail` and `trash_mail`, including for
 previously issued tokens, which keep their other scopes. Removing
@@ -769,16 +775,18 @@ two counters are mailbox STATUS values, not the number of matches examined.
 
 ## Triage writes
 
-On stdio, unless the configuration sets `"writes": {"enabled": false}`, ten
-more tools are registered, with `readOnlyHint: false` and
+On stdio, unless the configuration sets `"writes": {"enabled": false}`,
+eleven more tools are registered, with `readOnlyHint: false` and
 `openWorldHint: false`. With writes off, they do not exist and Croton sends no
 write. A `writes.scopes` list registers only the tools it grants: `mail.seen`
 for `mark_read` and `mark_unread`, `mail.star` for `star_mail` and
-`unstar_mail`, `mail.spam` for `mark_spam` and `unmark_spam`, `mail.move`,
+`unstar_mail`, `mail.spam` for `mark_spam` and `unmark_spam`,
+`mail.label_apply` for `apply_label`, `mail.move`,
 `mail.archive`, `mail.trash` and `mail.restore` for the matching tool. Calling any other writer by name fails as
 an unknown tool before Bridge is contacted (see
 [INSTALL.md](INSTALL.md#limit-local-writes-by-action)). Croton
-never sends, deletes, expunges, copies or changes labels.
+never sends, deletes, expunges or removes labels, and copies only to add a
+label with [`apply_label`](#apply_label).
 
 | Tool | Write | Hints |
 | --- | --- | --- |
@@ -792,6 +800,7 @@ never sends, deletes, expunges, copies or changes labels.
 | `restore_from_trash` | `UID MOVE <uid> <destination>` from the `\Trash` mailbox | destructive |
 | `mark_spam` | `UID MOVE` to the `\Junk` mailbox | destructive |
 | `unmark_spam` | `UID MOVE <uid> INBOX` from the `\Junk` mailbox | destructive |
+| `apply_label` | `UID COPY <uid> <label>` to one `Labels/` mailbox | not idempotent, not destructive |
 
 Each STORE adds or removes its one flag only: `\Seen`, `\Flagged` and every
 other flag a message already has are otherwise left as they are. No tool takes
@@ -804,7 +813,7 @@ user approved.
 
 ### Arguments
 
-All ten take exactly `mailbox`, `uidvalidity` (positive 32-bit) and `uids`
+All but `apply_label` take exactly `mailbox`, `uidvalidity` (positive 32-bit) and `uids`
 (1 to 50 distinct positive 32-bit UIDs); `move_mail` and `restore_from_trash`
 also take `destination`. There is no approval, ordinal or opaque-ID argument. A missing,
 null, zero, out-of-range, duplicate or unknown value fails the request with
@@ -871,6 +880,47 @@ empty, over 512 bytes, not UTF-8, or contains a control character, `*` or `%`.
   applied. A move call with nothing applied yet fails whole with that code.
 
 Each IMAP step runs under `imap.commandTimeoutMs`, so a batch is bounded.
+
+### `apply_label`
+
+`apply_label` adds one existing label to one message and moves nothing. It
+takes exactly `messageId`, an opaque ID from `search_mail` or another read,
+and `label`, the exact `Labels/` name `list_folders` shows. A missing, empty
+or unknown argument, a label over 512 bytes or one with a control character,
+`*` or `%` fails with `invalid_argument` before any IMAP command. Croton never
+takes the message or the label from a sender name, subject or other mail
+content, and never creates or removes a label.
+
+On one session, under the shared write slot:
+
+1. The ID's source is selected and its fresh UIDVALIDITY compared. An ID this
+   process did not issue, one from an earlier Bridge login, a changed
+   generation or a UID no longer present fails with `stale_id`.
+2. One fresh `LIST "" "*"` must show the source is exactly INBOX or a
+   `Folders/` folder without `\Sent`, `\Drafts`, `\Junk`, `\Archive` or
+   `\Trash`. A label view, `All Mail`, Trash and every other source fail
+   with `unsupported`.
+3. The same `LIST` must show exactly one selectable entry named `label`,
+   `/`-delimited, under `Labels/` and without any of those role attributes.
+   A missing or bare name such as `Work`, a case variant, a `Folders/`
+   lookalike, the `Labels` root, and a nonselectable or role-carrying label
+   fail with `unsupported`.
+4. Only then is one `UID COPY <uid> <label>` sent, through the same
+   one-command dispatch guard as a native MOVE, so no other command can leave
+   the session while it is in flight. There is no MOVE, STORE, EXPUNGE or
+   COPY to a folder: the message keeps its folder, UID, flags and other
+   labels.
+
+Every failure above is a tool error and writes nothing. A remote bearer is
+checked at dispatch and again immediately before the COPY; a denial is
+`access_denied` with nothing sent. Once the COPY is sent, the result is
+`{"outcome": ..., "code": ...}`:
+
+- `applied`: the COPY returned OK.
+- `refused`: the server answered NO or BAD (`unavailable`).
+- `unknown`: the connection dropped (`unavailable`) or the command deadline
+  expired (`timed_out`) after dispatch. The session is discarded and the COPY
+  is never replayed. Run a fresh read before any new call.
 
 ## Errors
 

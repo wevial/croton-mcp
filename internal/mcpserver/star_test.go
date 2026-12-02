@@ -109,7 +109,7 @@ func TestStarMail(t *testing.T) {
 			{"read-only", `{"scopes":[]}`, nil},
 			{"seen only", `{"scopes":["mail.seen"]}`, []string{"mark_read", "mark_unread"}},
 			{"mail.star", `{"scopes":["mail.star"]}`, []string{"star_mail", "unstar_mail"}},
-			{"every scope", `{}`, []string{"archive_mail", "mark_read", "mark_spam", "mark_unread", "move_mail", "restore_from_trash", "star_mail", "trash_mail", "unmark_spam", "unstar_mail"}},
+			{"every scope", `{}`, []string{"apply_label", "archive_mail", "mark_read", "mark_spam", "mark_unread", "move_mail", "restore_from_trash", "star_mail", "trash_mail", "unmark_spam", "unstar_mail"}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: starSeeds()})

@@ -6,7 +6,7 @@ import "fmt"
 // fixture applies the target, then drops the connection without writing any
 // response line.
 type MutationFault struct {
-	// Command is "UID STORE" or "UID MOVE".
+	// Command is "UID STORE", "UID MOVE" or "UID COPY".
 	Command string
 	// UIDs is the exact UID set operand as sent, for example "2" or "1:3".
 	UIDs string
@@ -30,8 +30,8 @@ func (server *Server) InjectFault(fault MutationFault) (*FaultHandle, error) {
 		return nil, errNotStateful
 	}
 
-	if fault.Command != "UID STORE" && fault.Command != "UID MOVE" {
-		return nil, fmt.Errorf("testkit: fault command %q must be UID STORE or UID MOVE", fault.Command)
+	if fault.Command != "UID STORE" && fault.Command != "UID MOVE" && fault.Command != "UID COPY" {
+		return nil, fmt.Errorf("testkit: fault command %q must be UID STORE, UID MOVE or UID COPY", fault.Command)
 	}
 
 	handle := &FaultHandle{selector: fault, finished: make(chan struct{})}
