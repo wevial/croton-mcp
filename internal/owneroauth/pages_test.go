@@ -70,7 +70,7 @@ func TestOwnerPages(t *testing.T) {
 
 	t.Run("Approve", func(t *testing.T) {
 		a := openTest(t, privateDir(t), Defaults())
-		owner, err := a.claim(startWindow(t, a).Fragment)
+		owner, _, err := a.claim(startWindow(t, a).Fragment)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -154,7 +154,7 @@ func TestOwnerPages(t *testing.T) {
 		now = now.Add(settings.HandoffLifetime)
 		checkRefused(request(a, "POST", link.Path, url.Values{"handoff": {link.Fragment}}), link.Fragment)
 
-		owner, err := a.claim(startWindow(t, a).Fragment)
+		owner, _, err := a.claim(startWindow(t, a).Fragment)
 		if err != nil {
 			t.Fatal(err)
 		}

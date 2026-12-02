@@ -10,6 +10,7 @@ type pageData struct {
 	review
 	Title, Nonce           string
 	PairedOwner, FormOwner string // Keep the approval form's proof out of data-owner.
+	IssuedClient           string
 	TailnetApprove         string // private approval URL when the owner opted in
 	TailnetOnly            bool   // no terminal window holds the request
 	Reviews                []review
@@ -83,6 +84,9 @@ history.replaceState(null, "", location.pathname);
 
 var pairedPage = page("Browser paired", `
 <p>Start authorization in your MCP client using this browser.</p>
+<p>If your client cannot register automatically, enter this OAuth client ID
+in its settings, leave the client secret empty and start again:
+<code>{{.IssuedClient}}</code></p>
 <script nonce="{{.Nonce}}">
 localStorage.setItem("croton-owner", document.body.dataset.owner);
 </script>`)

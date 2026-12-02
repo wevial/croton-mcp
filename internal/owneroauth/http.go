@@ -17,9 +17,6 @@ import (
 
 const requestCookiePrefix = "croton-request-"
 
-// ownerCookie carries the paired browser's proof to the authorization endpoint.
-const ownerCookie = "croton-owner"
-
 func AuthorizationMetadataPath(basePath string) string {
 	return "/.well-known/oauth-authorization-server" + basePath
 }
@@ -42,23 +39,6 @@ func cookie(r *http.Request, name string) string {
 		return ""
 	}
 	return cookies[0].Value
-}
-
-// setOwnerCookie lets a full window keep a registration whose authorization
-// the paired browser started. Only tailnet approval lets a full window replace
-// registrations, and a base path with a semicolon cannot scope the cookie.
-func (a *Authority) setOwnerCookie(w http.ResponseWriter, owner string) {
-	path := a.settings.BasePath + "/authorize"
-	if a.settings.Tailnet.Origin == "" || strings.Contains(path, ";") {
-		return
-	}
-
-	seconds := 1 + (uint64(a.settings.PairingWindow)-1)/uint64(time.Second)
-	http.SetCookie(w, &http.Cookie{
-		Name: ownerCookie, Value: owner, Path: path,
-		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
-		MaxAge: int(seconds),
-	})
 }
 
 func (a *Authority) setRequestCookie(w http.ResponseWriter, req *authorization) {
@@ -243,7 +223,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		req, err := a.authorize(q, cookie(r, ownerCookie))
+		req, err := a.authorize(q)
 		if err != nil {
 			return err
 		}
@@ -269,13 +249,12 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 		}
 		switch path {
 		case pairPath:
-			owner, err := a.claim(form.Get("handoff"))
+			owner, issued, err := a.claim(form.Get("handoff"))
 			if err != nil {
 				return err
 			}
-			a.setOwnerCookie(w, owner)
 
-			renderPage(w, http.StatusOK, pairedPage, pageData{PairedOwner: owner})
+			renderPage(w, http.StatusOK, pairedPage, pageData{PairedOwner: owner, IssuedClient: issued})
 		case signinPath:
 			owner := form.Get("owner")
 			id := form.Get("request")

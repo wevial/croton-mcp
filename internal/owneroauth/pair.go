@@ -18,6 +18,8 @@ import (
 
 const maxClientNameBytes = 256
 
+const issuedClientName = "Issued to the paired browser"
+
 type registration struct {
 	Name        string
 	Redirects   []string
@@ -47,7 +49,6 @@ type authorization struct {
 	grant
 	state, requestID, browser, comparison string
 	owner                                 string // finish proof for an unattended request
-	owned                                 bool   // started by the paired browser
 }
 
 // The unattended lane has fixed bounds, independent of the terminal settings.
@@ -68,8 +69,8 @@ type unattended struct {
 type window struct {
 	expires, handoffExpires time.Time
 	handoff, owner          string
+	issued                  string // client ID shown only to the paired browser
 	clients                 map[string]registration
-	order                   []string // client IDs, oldest first
 	requests                map[string]*authorization
 	review                  *authorization
 }
@@ -140,17 +141,21 @@ func (a *Authority) openWindow() bool {
 	return true
 }
 
-func (a *Authority) claim(handoff string) (string, error) {
+// claim returns the owner proof and a client ID issued to the owner. The
+// issued client needs no registration, so anonymous registrations cannot keep
+// it out of a full window or replace it.
+func (a *Authority) claim(handoff string) (string, string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
 	if !a.openWindow() || !a.settings.Now().Before(a.window.handoffExpires) || !matches(a.window.handoff, handoff) {
-		return "", errDenied
+		return "", "", errDenied
 	}
 
 	a.window.handoff = ""
 	a.window.owner = secret()
-	return a.window.owner, nil
+	a.window.issued = secret()
+	return a.window.owner, a.window.issued, nil
 }
 
 func validRedirect(raw string) bool {
@@ -177,8 +182,8 @@ func (a *Authority) register(c registration) (string, error) {
 
 	terminal := a.openWindow()
 	a.pruneUnattended()
-	// Without tailnet approval, a full window refuses.
-	if terminal && a.settings.Tailnet.Origin == "" && len(a.window.clients) >= a.settings.PendingLimit {
+	// A full window keeps what it holds, so a later registration cannot replace the owner's.
+	if terminal && len(a.window.clients) >= a.settings.PendingLimit {
 		return "", errDenied
 	}
 	if !terminal && (a.settings.Tailnet.Origin == "" || len(a.unattended) >= unattendedLimit) {
@@ -202,31 +207,11 @@ func (a *Authority) register(c registration) (string, error) {
 
 	id := secret()
 	if terminal {
-		if len(a.window.clients) >= a.settings.PendingLimit && !a.window.evict() {
-			return "", errDenied
-		}
 		a.window.clients[id] = c
-		a.window.order = append(a.window.order, id)
 	} else {
 		a.unattended[id] = &unattended{registration: c, expires: a.settings.Now().Add(unattendedLifetime)}
 	}
 	return id, nil
-}
-
-// evict frees the slot of the oldest registration that the paired browser has
-// not started authorization for. Registrations from others, sent before or
-// after the owner's, therefore cannot keep the owner's out or replace it once
-// the owner's browser opens it. Caller holds mu.
-func (w *window) evict() bool {
-	for i, id := range w.order {
-		if r := w.requests[id]; r == nil || !r.owned {
-			w.order = slices.Delete(w.order, i, i+1)
-			delete(w.clients, id)
-			delete(w.requests, id)
-			return true
-		}
-	}
-	return false
 }
 
 func (client registration) matchesRedirect(raw string) bool {
@@ -254,8 +239,7 @@ func (client registration) matchesRedirect(raw string) bool {
 	return false
 }
 
-// owner is the proof the paired browser carries in its owner cookie, if any.
-func (a *Authority) authorize(q url.Values, owner string) (*authorization, error) {
+func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
@@ -263,6 +247,10 @@ func (a *Authority) authorize(q url.Values, owner string) (*authorization, error
 	a.pruneUnattended()
 	clientID, raw := q.Get("client_id"), q.Get("redirect_uri")
 	client, ok := a.window.clients[clientID]
+	if !ok && matches(a.window.issued, clientID) {
+		// The issued client registers the exact redirect of its first request.
+		client, ok = registration{Name: issuedClientName, Redirects: []string{raw}, Application: "web", Grants: a.supportedGrantTypes()}, true
+	}
 	u := a.unattended[clientID]
 	switch {
 	case ok && a.window.requests[clientID] == nil:
@@ -307,7 +295,7 @@ func (a *Authority) authorize(q url.Values, owner string) (*authorization, error
 		request.owner = secret()
 		u.request = request
 	} else {
-		request.owned = matches(a.window.owner, owner)
+		a.window.clients[clientID] = client
 		a.window.requests[clientID] = request
 	}
 	return request, nil
