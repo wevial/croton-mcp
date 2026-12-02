@@ -38,8 +38,11 @@ import (
 type smtpPeer struct {
 	config                                         bridge.ForwardConfig
 	connections, auth, clearAuth, mail, rcpt, data atomic.Int32
-	deliveries                                     chan smtpDelivery
-	finalReply, hold                               chan struct{}
+	// afterRefusal counts every command sent after a refused RCPT.
+	afterRefusal atomic.Int32
+	deliveries   chan smtpDelivery
+	finalReply   chan struct{}
+	hold         chan struct{}
 }
 
 // to holds every RCPT line of the envelope in order.
@@ -147,11 +150,19 @@ func (p *smtpPeer) serve(conn net.Conn, policy *tls.Config, mode, fault string) 
 
 	reader := bufio.NewReader(conn)
 	var envelope smtpDelivery
-	authenticated := false
+	authenticated, refused := false, false
 	for {
 		line, err := reader.ReadString('\n')
 		if err != nil {
 			return
+		}
+		// Any command after a refused recipient, such as RSET, EHLO or a
+		// replacement MAIL, is counted and accepted, so a client never
+		// stalls before revealing it.
+		if refused {
+			p.afterRefusal.Add(1)
+			io.WriteString(conn, "250 ok\r\n")
+			continue
 		}
 		switch {
 		case line == "EHLO localhost\r\n":
@@ -194,11 +205,6 @@ func (p *smtpPeer) serve(conn net.Conn, policy *tls.Config, mode, fault string) 
 			envelope.from = line
 			p.mail.Add(1)
 			io.WriteString(conn, "250 sender ok\r\n")
-		// RSET starts a fresh envelope, so a replacement MAIL on the same
-		// connection is counted like any other.
-		case authenticated && envelope.message == "" && line == "RSET\r\n":
-			envelope = smtpDelivery{}
-			io.WriteString(conn, "250 reset\r\n")
 		case envelope.from != "" && strings.HasPrefix(line, "RCPT TO:"):
 			second := envelope.to != ""
 			envelope.to += line
@@ -207,6 +213,7 @@ func (p *smtpPeer) serve(conn net.Conn, policy *tls.Config, mode, fault string) 
 				return
 			}
 			if fault == "rcpt refused" || fault == refuseRcpt2 && second {
+				refused = true
 				io.WriteString(conn, "550 recipient refused\r\n")
 			} else {
 				io.WriteString(conn, "250 recipient ok\r\n")

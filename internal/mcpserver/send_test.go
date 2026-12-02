@@ -464,7 +464,11 @@ func TestMailRecipientRoles(t *testing.T) {
 			for _, args := range []map[string]any{rolesArgs(f, tool, nil, nil), rolesArgs(f, tool, []string{}, []string{})} {
 				requireRemoteOutcome(t, callTool(t, session, tool, args), "accepted")
 				got := <-plain.deliveries
-				if got.to != rcptLines(forwardTo) || strings.Contains(got.message, "\r\nCc:") {
+				msg, err := mail.ReadMessage(strings.NewReader(got.message))
+				requireForwardSetup(t, err)
+				_, cc := msg.Header["Cc"]
+				_, bcc := msg.Header["Bcc"]
+				if got.to != rcptLines(forwardTo) || cc || bcc {
 					t.Fatalf("%s without Cc or Bcc changed its envelope or header", tool)
 				}
 				messages = append(messages, volatile.ReplaceAllString(got.message, ""))
@@ -526,7 +530,7 @@ func TestMailRecipientRoles(t *testing.T) {
 			}
 		}
 		time.Sleep(100 * time.Millisecond)
-		if refused.connections.Load() != 2 || refused.data.Load() != 0 || len(refused.deliveries) != 0 {
+		if refused.connections.Load() != 2 || refused.data.Load() != 0 || refused.afterRefusal.Load() != 0 || len(refused.deliveries) != 0 {
 			t.Fatal("a refused recipient reached DATA or a retry")
 		}
 	})
