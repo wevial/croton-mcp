@@ -46,12 +46,9 @@ func registerReplyMail(server *mcp.Server, options Options, mail *bridge.Adapter
 func replyMail(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConfig, args json.RawMessage, audit *Auditor) *mcp.CallToolResult {
 	var in replyMailInput
 	var message forwardPreview
-	code := ""
-	if !strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) || !validMessageIdentifier(in.MessageID) ||
-		!bridge.ValidForwardMailbox(in.To) {
-		code = errInvalidArgument
-	}
-	if code == "" {
+	code := errInvalidArgument
+	if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && validMessageIdentifier(in.MessageID) &&
+		bridge.ValidForwardMailbox(in.To) {
 		message.To = in.To
 		message.Body, code = authoredText(args, in.Text)
 	}
