@@ -169,7 +169,8 @@ reservation. A full quota returns
 both before SMTP. The whole call shares the request's IMAP command timeout.
 Waiting for the quota directory and database locks ends at that deadline,
 or as soon as the call is cancelled, with `unavailable`, and that call
-reserves no slot. Cancellation after the slot is reserved does not release it.
+reserves no slot. Once the slot is reserved, expiry or cancellation does not
+release it, even if Croton never connects to SMTP.
 The result's `outcome` is `accepted`, `not_submitted` or `unknown`, as for
 stdio. Croton never resends after `unknown`. For setup, see
 [Forward from a remote connector](INSTALL.md#forward-from-a-remote-connector).
