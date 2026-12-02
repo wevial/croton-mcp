@@ -38,10 +38,11 @@ var errIMAPInputLimit = errors.New("IMAP response exceeds input budget")
 
 // bridgeSession intentionally exposes only Croton-owned operations. The
 // concrete go-imap client never escapes this file. SelectSource, StoreSeen,
-// MoveUID and AppendDraft are the only mutating surfaces: a read-write
-// selection of the source mailbox, a single-UID Seen-only incremental STORE
-// and a single-UID native MOVE, reached only from the opt-in triage path, and
-// one \Draft APPEND, reached only from AppendDraft.
+// StoreFlagged, MoveUID and AppendDraft are the only mutating surfaces: a
+// read-write selection of the source mailbox, a single-UID incremental STORE
+// of only \Seen or only \Flagged and a single-UID native MOVE, reached only
+// from the opt-in triage path, and one \Draft APPEND, reached only from
+// AppendDraft.
 type bridgeSession interface {
 	Authenticate(context.Context, Credentials) error
 	List(context.Context, int) ([]Folder, error)
@@ -56,6 +57,7 @@ type bridgeSession interface {
 	fetchMIMEHeader(context.Context, uint32, []int, int) ([]byte, error)
 	fetchUIDStructure(context.Context, uint32) (bodyStructure, error)
 	StoreSeen(context.Context, uint32, bool) error
+	StoreFlagged(context.Context, uint32, bool) error
 	SupportsMove() bool
 	MoveUID(context.Context, uint32, string) error
 	AppendDraft(context.Context, string, string) (bool, error)
@@ -250,7 +252,7 @@ func (session *imapSession) Examine(ctx context.Context, mailbox string) (mailbo
 	return session.selectMailbox(ctx, mailbox, &imap.SelectOptions{ReadOnly: true})
 }
 
-// SelectSource opens mailbox read-write so a later StoreSeen can apply. It
+// SelectSource opens mailbox read-write so a later STORE or MOVE can apply. It
 // returns the fresh generation the caller must compare before any write.
 func (session *imapSession) SelectSource(ctx context.Context, mailbox string) (mailboxSnapshot, error) {
 	return session.selectMailbox(ctx, mailbox, &imap.SelectOptions{ReadOnly: false})
@@ -274,17 +276,29 @@ func (session *imapSession) selectMailbox(ctx context.Context, mailbox string, o
 }
 
 // StoreSeen sends exactly one UID STORE of +FLAGS.SILENT or -FLAGS.SILENT
-// with the single flag \Seen. No other flag or STORE form is reachable.
+// with the single flag \Seen.
 func (session *imapSession) StoreSeen(ctx context.Context, uid uint32, seen bool) error {
+	return session.storeFlag(ctx, uid, imap.FlagSeen, seen)
+}
+
+// StoreFlagged sends exactly one UID STORE of +FLAGS.SILENT or -FLAGS.SILENT
+// with the single flag \Flagged.
+func (session *imapSession) StoreFlagged(ctx context.Context, uid uint32, flagged bool) error {
+	return session.storeFlag(ctx, uid, imap.FlagFlagged, flagged)
+}
+
+// storeFlag is reached only from StoreSeen and StoreFlagged, so no other flag
+// or STORE form is reachable.
+func (session *imapSession) storeFlag(ctx context.Context, uid uint32, flag imap.Flag, add bool) error {
 	if uid == 0 {
 		return errorCode(CodeIMAPProtocol)
 	}
 
 	operation := imap.StoreFlagsDel
-	if seen {
+	if add {
 		operation = imap.StoreFlagsAdd
 	}
-	store := &imap.StoreFlags{Op: operation, Silent: true, Flags: []imap.Flag{imap.FlagSeen}}
+	store := &imap.StoreFlags{Op: operation, Silent: true, Flags: []imap.Flag{flag}}
 
 	return session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
 		var cmd *imapclient.FetchCommand

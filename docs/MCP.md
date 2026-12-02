@@ -82,7 +82,8 @@ tools. Remote writes follow the owner’s `writes.enabled` setting, which
 is on unless the private config sets it to false (see
 [INSTALL.md](INSTALL.md#7-mail-writes)). With writes on, the client can
 request `scope=mail.read mail.seen` during pairing for the six reads plus
-`mark_read` and `mark_unread`, `mail.move` for `move_mail`, and
+`mark_read` and `mark_unread`, `mail.star` for `star_mail` and
+`unstar_mail`, `mail.move` for `move_mail`, and
 `mail.draft` for `create_draft` (see [`create_draft`](#create_draft)), which
 needs no SMTP settings. Remote
 Archive and Trash are off unless the config explicitly sets
@@ -135,7 +136,7 @@ UID is present (and, for a move, archive or trash, its destination),
 immediately before issuing its STORE or MOVE. Unpairing blocks new calls and
 any write still waiting for those checks. A write already being issued
 finishes first, so `unpair` can wait up to the IMAP command timeout before it
-revokes and replies. A Seen denial on the first UID, or a move, archive or
+revokes and replies. A Seen or star denial on the first UID, or a move, archive or
 trash denial before any UID applied, returns `access_denied`. A later denial
 preserves earlier outcomes and marks the remaining UIDs `not_attempted`.
 A competing write from any paired client receives `busy` while one write is
@@ -143,8 +144,8 @@ in flight. An IMAP write already issued may have applied even if its
 reply was lost. Croton reports that UID as unknown and never replays it.
 
 The switch changes availability, not authorization: a bearer still needs the
-exact `mail.seen`, `mail.move`, `mail.archive`, `mail.trash`, `mail.forward`,
-`mail.send`, `mail.reply` or `mail.draft` scope, and no existing grant gains it. Restarting the listener with
+exact `mail.seen`, `mail.star`, `mail.move`, `mail.archive`, `mail.trash`,
+`mail.forward`, `mail.send`, `mail.reply` or `mail.draft` scope, and no existing grant gains it. Restarting the listener with
 `"writes": {"enabled": false}` removes every HTTP writer, and restarting it with
 `writes.enabled` omitted removes `archive_mail` and `trash_mail`, including for
 previously issued tokens, which keep their other scopes. Removing
@@ -658,12 +659,13 @@ two counters are mailbox STATUS values, not the number of matches examined.
 
 ## Triage writes
 
-On stdio, unless the configuration sets `"writes": {"enabled": false}`, five
+On stdio, unless the configuration sets `"writes": {"enabled": false}`, seven
 more tools are registered, with `readOnlyHint: false` and
 `openWorldHint: false`. With writes off, they do not exist and Croton sends no
 write. A `writes.scopes` list registers only the tools it grants: `mail.seen`
-for `mark_read` and `mark_unread`, `mail.move`, `mail.archive` and
-`mail.trash` for the matching tool. Calling any other writer by name fails as
+for `mark_read` and `mark_unread`, `mail.star` for `star_mail` and
+`unstar_mail`, `mail.move`, `mail.archive` and `mail.trash` for the matching
+tool. Calling any other writer by name fails as
 an unknown tool before Bridge is contacted (see
 [INSTALL.md](INSTALL.md#limit-local-writes-by-action)). Croton
 never sends, deletes, expunges, copies or changes labels.
@@ -672,9 +674,15 @@ never sends, deletes, expunges, copies or changes labels.
 | --- | --- | --- |
 | `mark_read` | `UID STORE <uid> +FLAGS.SILENT (\Seen)` | idempotent, not destructive |
 | `mark_unread` | `UID STORE <uid> -FLAGS.SILENT (\Seen)` | idempotent, not destructive |
+| `star_mail` | `UID STORE <uid> +FLAGS.SILENT (\Flagged)` | idempotent, not destructive |
+| `unstar_mail` | `UID STORE <uid> -FLAGS.SILENT (\Flagged)` | idempotent, not destructive |
 | `move_mail` | `UID MOVE <uid> <destination>` | destructive |
 | `archive_mail` | `UID MOVE` to the `\Archive` mailbox | destructive |
 | `trash_mail` | `UID MOVE` to the `\Trash` mailbox; nothing is deleted | destructive |
+
+Each STORE adds or removes its one flag only: `\Seen`, `\Flagged` and every
+other flag a message already has are otherwise left as they are. No tool takes
+a flag argument.
 
 Annotations describe the tools; they neither prompt for nor prove approval.
 Croton cannot verify that a human approved a call. The client owns approval,
@@ -683,7 +691,7 @@ user approved.
 
 ### Arguments
 
-All five take exactly `mailbox`, `uidvalidity` (positive 32-bit) and `uids`
+All seven take exactly `mailbox`, `uidvalidity` (positive 32-bit) and `uids`
 (1 to 50 distinct positive 32-bit UIDs); `move_mail` also takes
 `destination`. There is no approval, ordinal or opaque-ID argument. A missing,
 null, zero, out-of-range, duplicate or unknown value fails the request with

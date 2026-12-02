@@ -31,10 +31,10 @@ type httpDispatch struct {
 }
 
 // NewHTTP mounts a scoped SDK server and the owner's OAuth endpoints on
-// the exact configured origin. Only the Seen writers, the ordinary-folder
-// move_mail, archive_mail, trash_mail, create_draft over a Bridge adapter
-// and, with forward SMTP settings, send_forward, send_mail and reply_mail can
-// be registered over HTTP.
+// the exact configured origin. Only the Seen and Flagged writers, the
+// ordinary-folder move_mail, archive_mail, trash_mail, create_draft over a
+// Bridge adapter and, with forward SMTP settings, send_forward, send_mail and
+// reply_mail can be registered over HTTP.
 func NewHTTP(origin, basePath string, scopes []string, public bool, mail Mail, dispatchWrite func(scope, token string, send func()) bool, forward *bridge.ForwardConfig, audit *Auditor, timeout time.Duration, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" || authorize == nil || oauth == nil || timeout <= 0 {
@@ -47,25 +47,27 @@ func NewHTTP(origin, basePath string, scopes []string, public bool, mail Mail, d
 	}
 
 	var seen SeenWriter
+	var starrer Starrer
 	var folders FolderMover
 	var archiver Archiver
 	var trasher Trasher
 	var smtp *bridge.ForwardConfig
 	var drafts *bridge.Adapter
 	if dispatchWrite != nil {
-		var seenOK, moveOK, archiveOK, trashOK bool
+		var seenOK, starOK, moveOK, archiveOK, trashOK bool
 		seen, seenOK = mail.(SeenWriter)
+		starrer, starOK = mail.(Starrer)
 		folders, moveOK = mail.(FolderMover)
 		archiver, archiveOK = mail.(Archiver)
 		trasher, trashOK = mail.(Trasher)
 		adapter, adapterOK := mail.(*bridge.Adapter)
-		if !seenOK || !moveOK || !archiveOK || !trashOK || forward != nil && !adapterOK {
+		if !seenOK || !starOK || !moveOK || !archiveOK || !trashOK || forward != nil && !adapterOK {
 			return nil, errors.New("HTTP mail writers unavailable")
 		}
 		smtp, drafts = forward, adapter
 	}
 
-	server := New(Options{Mail: mail, seen: seen, folders: folders, archiver: archiver, trasher: trasher, smtp: smtp, drafts: drafts, Audit: audit})
+	server := New(Options{Mail: mail, seen: seen, starrer: starrer, folders: folders, archiver: archiver, trasher: trasher, smtp: smtp, drafts: drafts, Audit: audit})
 	server.sdk.AddReceivingMiddleware(scopedTools(dispatchWrite, authorize, audit))
 	// The SDK deliberately detaches legacy sessions from the POST context.
 	// Restore its deadline and shutdown signal for Bridge operations on every version.
@@ -179,6 +181,8 @@ func NewHTTP(origin, basePath string, scopes []string, public bool, mail Mail, d
 var writeScopes = map[string]string{
 	markReadTool:    owneroauth.ScopeSeen,
 	markUnreadTool:  owneroauth.ScopeSeen,
+	starMailTool:    owneroauth.ScopeStar,
+	unstarMailTool:  owneroauth.ScopeStar,
 	moveMailTool:    owneroauth.ScopeMove,
 	archiveMailTool: owneroauth.ScopeArchive,
 	trashMailTool:   owneroauth.ScopeTrash,

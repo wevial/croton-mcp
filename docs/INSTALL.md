@@ -320,13 +320,15 @@ reconnecting to Bridge, or restarting the stdio session invalidates it.
 
 One owner setting, `writes.enabled` in the private configuration, controls
 mail writes over both stdio and HTTP. Omitted or true, stdio also lists
-`mark_read`, `mark_unread`, `move_mail`, `archive_mail` and `trash_mail` (see
+`mark_read`, `mark_unread`, `star_mail`, `unstar_mail`, `move_mail`,
+`archive_mail` and `trash_mail` (see
 [MCP.md](MCP.md#triage-writes)), plus `send_forward` when forwarding is
 configured, `send_mail` and `reply_mail` when `forward.smtpPort` and
 `forward.stateDir` are valid (see [MCP.md](MCP.md#send_mail)), and
 `create_draft`, which needs no SMTP settings (see
 [MCP.md](MCP.md#create_draft)). An HTTP client paired with `mail.seen` lists
-`mark_read` and `mark_unread`, one paired with `mail.move` lists
+`mark_read` and `mark_unread`, one paired with `mail.star` lists
+`star_mail` and `unstar_mail`, one paired with `mail.move` lists
 `move_mail`, one paired with `mail.draft` lists `create_draft`, and one
 paired with `mail.forward`,
 `mail.send` or `mail.reply` lists `send_forward`, `send_mail` or `reply_mail`
@@ -363,6 +365,7 @@ To narrow stdio writes, add a `scopes` list to the same section:
 | Scope | Stdio tools |
 | --- | --- |
 | `mail.seen` | `mark_read`, `mark_unread` |
+| `mail.star` | `star_mail`, `unstar_mail` |
 | `mail.move` | `move_mail` |
 | `mail.archive` | `archive_mail` |
 | `mail.trash` | `trash_mail` |
