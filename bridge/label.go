@@ -40,9 +40,9 @@ const maxLabelScanMessages = 250
 // reported as OutcomeAlreadyLabelled without a COPY. Only then is the source
 // selected read-write, as Bridge requires for COPY, which clears its \Recent
 // flags. A stale ID fails as CodeStaleMessageID and any other mismatch as
-// CodeUnsupported, with nothing written. A sent COPY is
-// reported, never replayed: applied on OK, otherwise unknown, because Bridge
-// applies the label through Proton before it can still answer NO.
+// CodeUnsupported, with nothing written. A sent COPY is reported, never
+// replayed: applied on OK, otherwise unknown, because Bridge applies the
+// label through Proton before it can still answer NO.
 func (adapter *Adapter) ApplyLabel(ctx context.Context, identifier, label string) (TriageResult, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {

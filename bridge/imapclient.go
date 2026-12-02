@@ -77,8 +77,7 @@ type listedMailbox struct {
 type mailboxSnapshot struct {
 	UIDNext     uint32
 	UIDValidity uint32
-	// Messages is the EXISTS count the selection reported.
-	Messages uint32
+	Messages    uint32
 }
 
 type uidWindow struct {

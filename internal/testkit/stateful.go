@@ -784,9 +784,6 @@ func statefulSearch(mailbox *statefulMailbox, tag string, arguments []imapToken)
 
 var bodyPeekItem = regexp.MustCompile(`^BODY\.PEEK\[(|HEADER|TEXT)\](?:<([0-9]+)\.([0-9]+)>)?$`)
 
-// statefulFetch supports UID, FLAGS, RFC822.SIZE, INTERNALDATE and
-// BODY.PEEK of the whole message, HEADER or TEXT with an optional partial.
-// Non-peek body items are refused because they would implicitly set \Seen.
 // headerValue returns the first unfolded field value of body's header, as
 // Gluon matches SEARCH HEADER.
 func headerValue(body, field string) string {
@@ -800,6 +797,9 @@ func headerValue(body, field string) string {
 	return ""
 }
 
+// statefulFetch supports UID, FLAGS, RFC822.SIZE, INTERNALDATE and
+// BODY.PEEK of the whole message, HEADER or TEXT with an optional partial.
+// Non-peek body items are refused because they would implicitly set \Seen.
 func statefulFetch(mailbox *statefulMailbox, tag string, arguments []imapToken) []string {
 	if len(arguments) != 2 {
 		return []string{tagged(tag, "BAD UID FETCH requires a UID set and items")}
