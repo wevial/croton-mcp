@@ -198,9 +198,9 @@ func TestRemoteWriteGrant(t *testing.T) {
 	// Without Bridge SMTP settings, mail.forward stays unsupported.
 	settings.RemoteForward = false
 	a = reopenTest(t, a, dir, settings)
-	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen, ScopeMove, ScopeArchive)
+	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash)
 
-	t.Run("UnpairDuringDispatch", testUnpairDuringDispatch)
+	t.Run("UnpairDuringDispatch/"+ScopeSeen, testUnpairDuringDispatch)
 }
 
 func testUnpairDuringDispatch(t *testing.T) {
@@ -233,16 +233,16 @@ func testUnpairDuringDispatch(t *testing.T) {
 		go func() { unpaired <- Admin(t.Context(), dir, "unpair", client, io.Discard) }()
 		select {
 		case err := <-unpaired:
-			t.Fatal("unpair did not wait for Seen submission", err)
+			t.Fatal("unpair did not wait for the write submission", err)
 		case <-time.After(2500 * time.Millisecond):
 		}
 	})
 	if !admitted {
-		t.Fatal("valid Seen dispatch refused")
+		t.Fatal("valid write dispatch refused")
 	}
 
 	if err := <-unpaired; err != nil {
-		t.Fatal("unpair did not succeed after Seen submission", err)
+		t.Fatal("unpair did not succeed after the write submission", err)
 	}
 
 	// Listing and calling both start from Access.

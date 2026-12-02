@@ -39,7 +39,7 @@ func authorizeForwardToken(token string) (owneroauth.BearerAccess, bool) {
 	if grant, ok := forwardTokens[token]; ok {
 		return grant, true
 	}
-	return authorizeArchiveToken(token)
+	return authorizeTrashToken(token)
 }
 
 // forwardEndpoint serves remote writes with the peer's SMTP settings but
@@ -205,6 +205,8 @@ func TestRemoteForward(t *testing.T) {
 			{"all.test", slices.Concat(readTools, seenTools, []string{"move_mail"})},
 			{"archive.test", []string{"archive_mail"}},
 			{"every.test", slices.Concat(readTools, seenTools, []string{"move_mail", "archive_mail"})},
+			{"trash.test", []string{"trash_mail"}},
+			{"whole.test", slices.Concat(readTools, seenTools, []string{"move_mail", "archive_mail", "trash_mail"})},
 			{"anonymous.test", readTools},
 			{"forward.test", []string{sendForwardTool}},
 			{"everything.test", slices.Concat(readTools, seenTools, []string{"move_mail", sendForwardTool})},

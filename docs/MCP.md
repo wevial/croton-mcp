@@ -164,8 +164,10 @@ The bearer is checked at tool dispatch, again immediately before the quota
 reservation, again immediately before `MAIL FROM` and again immediately
 before the message's final dot. Unpairing before the reservation check
 returns `access_denied` and spends no slot. Unpairing completed before `MAIL FROM`
-or the final dot also returns `access_denied`, and Bridge never receives a
-complete message, but the slot stays spent. No check waits for the quota lock
+or the final dot also returns `access_denied` when that check sees it. If
+Bridge refuses the envelope first, the call returns `not_submitted` instead.
+Either way Bridge never receives a complete message, but the slot stays
+spent. No check waits for the quota lock
 or an SMTP reply, so neither quota contention nor a stalled Bridge delays
 `unpair` or a terminal approval.
 
