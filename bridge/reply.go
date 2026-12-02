@@ -111,9 +111,9 @@ var replyAllParser = mail.AddressParser{WordDecoder: &mime.WordDecoder{
 }}
 
 // replyAllEnvelope projects the reply-all envelope from a complete raw
-// header. From must appear once; Reply-To, To and Cc at most once. To is the
-// one mailbox of Reply-To when present, otherwise of From, and must not be
-// login. Cc is every mailbox of the original To then Cc without To or login,
+// header. From must appear once with one mailbox; Reply-To, To and Cc at most
+// once, and none of the four may be blank. To is the one mailbox of Reply-To
+// when present, otherwise of From, and must not be login. Cc is every mailbox of the original To then Cc without To or login,
 // first occurrence kept. Every mailbox must be a valid bare address and is
 // returned in canonical form. Aliases of login are not inferred, and Bcc and
 // list headers are never read.
@@ -134,7 +134,7 @@ func replyAllEnvelope(header []byte, login string) (string, []string, bool) {
 			}
 		}
 	}
-	if _, ok := routing["From"]; !ok {
+	if len(routing["From"]) != 1 {
 		return "", nil, false
 	}
 	primary, ok := routing["Reply-To"]
@@ -157,10 +157,11 @@ func replyAllEnvelope(header []byte, login string) (string, []string, bool) {
 }
 
 // replyAllMailboxes returns the canonical mailboxes of one unfolded address
-// list, flattening groups. A blank value holds none.
+// list, flattening groups. A blank value is refused; an empty group holds none.
 func replyAllMailboxes(value string) ([]string, bool) {
-	if strings.TrimSpace(value) == "" {
-		return []string{}, true
+	value, ok := stripComments(value)
+	if !ok {
+		return nil, false
 	}
 	addresses, err := replyAllParser.ParseList(value)
 	if err != nil {
@@ -175,6 +176,55 @@ func replyAllMailboxes(value string) ([]string, bool) {
 		mailboxes = append(mailboxes, mailbox)
 	}
 	return mailboxes, true
+}
+
+// stripComments replaces each comment outside quoted strings and domain
+// literals with a space, as the CFWS it is (RFC 5322 section 3.2.2), since
+// net/mail refuses some valid placements. It fails on an unterminated
+// comment, quoted string or literal, or a control byte in a comment.
+func stripComments(value string) (string, bool) {
+	var out strings.Builder
+	depth := 0
+	var quote byte // '"' or ']' while inside a quoted string or literal
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		switch {
+		case depth > 0 && c == '\\':
+			i++
+			if i == len(value) || value[i] < ' ' && value[i] != '\t' || value[i] == 0x7f {
+				return "", false
+			}
+		case depth > 0 && c == '(':
+			depth++
+		case depth > 0 && c == ')':
+			depth--
+			if depth == 0 {
+				out.WriteByte(' ')
+			}
+		case depth > 0 && (c < ' ' && c != '\t' || c == 0x7f):
+			return "", false
+		case depth > 0:
+		case quote != 0:
+			out.WriteByte(c)
+			if c == '\\' && i+1 < len(value) {
+				i++
+				out.WriteByte(value[i])
+			} else if c == quote {
+				quote = 0
+			}
+		case c == '(':
+			depth++
+		case c == '"':
+			quote = '"'
+			out.WriteByte(c)
+		case c == '[':
+			quote = ']'
+			out.WriteByte(c)
+		default:
+			out.WriteByte(c)
+		}
+	}
+	return out.String(), depth == 0 && quote == 0
 }
 
 // rawHeaderFields returns the unfolded value of every field in a complete

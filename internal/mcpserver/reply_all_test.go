@@ -195,9 +195,11 @@ func TestReplyAllMail(t *testing.T) {
 			cc         []string
 		}{
 			{replyAllHeader, replyAllTo, replyAllCc},
-			// Without Reply-To, From is the primary recipient. An empty group
-			// and a blank Cc name no one.
-			{"From: source@sender.test\r\nTo: undisclosed-recipients:;\r\nCc: \r\nSubject: Status\r\nMessage-ID: " + replyParent + "\r\n\r\n", "source@sender.test", []string{}},
+			// Without Reply-To, From is the primary recipient. Comments may
+			// lead or follow an address, but parentheses in a quoted name are
+			// not a comment. An empty group names no one.
+			{"From: (Automated messages) <source@sender.test> (bot)\r\nTo: undisclosed-recipients:;\r\nSubject: Status\r\nMessage-ID: " + replyParent + "\r\n\r\n", "source@sender.test", []string{}},
+			{"From: (Automated messages) <source@sender.test>\r\nTo: \"Team (all)\" <team@copy.test>, (list) third@copy.test\r\nSubject: Status\r\nMessage-ID: " + replyParent + "\r\n\r\n", "source@sender.test", []string{"team@copy.test", "third@copy.test"}},
 		}
 		for _, tc := range cases {
 			f.setHeader(tc.header)
@@ -340,7 +342,26 @@ func TestReplyAllMail(t *testing.T) {
 			f.setHeader(header)
 			requireToolError(t, callTool(t, session, replyAllMailTool, simple), errUnsupported)
 		}
-		f.requireHeaderPeek(t, len(headers))
+		// A blank or invalid field is refused even where it would add no
+		// recipient, and From is checked when Reply-To supplies To. Each
+		// header would otherwise project exactly this approved envelope.
+		replies := replyAllArgs(f.id, "replies@sender.test", []string{}, "Thanks")
+		const reply = "Reply-To: replies@sender.test\r\n"
+		blank := []string{
+			"From: \r\n" + reply + "To: owner@bridge.test\r\n" + rest,
+			"From: (nobody)\r\n" + reply + rest,
+			"From: not an address\r\n" + reply + rest,
+			"From: source@sender.test, other@sender.test\r\n" + reply + rest,
+			from + reply + "To: \r\n" + rest,
+			from + reply + "Cc: \t\r\n" + rest,
+			from + reply + "Cc: (open\r\n" + rest,
+			from + reply + "Cc: \"open@copy.test\r\n" + rest,
+		}
+		for _, header := range blank {
+			f.setHeader(header)
+			requireToolError(t, callTool(t, session, replyAllMailTool, replies), errUnsupported)
+		}
+		f.requireHeaderPeek(t, len(headers)+len(blank))
 		if p.connections.Load() != 0 {
 			t.Fatal("a refused envelope reached SMTP")
 		}

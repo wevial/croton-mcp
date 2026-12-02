@@ -604,17 +604,19 @@ expected envelope:
 - Cc is every mailbox in the original `To`, then in `Cc`, in order, without
   that To or the login, keeping only the first of any repeat.
 
-`From` must appear once, and `Reply-To`, `To` and `Cc` at most once each,
-counting the obsolete spelling with whitespace before the colon. Folded
-fields are unfolded, and group members count as mailboxes. Display names
-are ignored. Every mailbox must be a bare address that `send_mail` would
+`From` must appear once with one mailbox, even when `Reply-To` supplies
+To, and `Reply-To`, `To` and `Cc` at most once each, counting the obsolete
+spelling with whitespace before the colon. None of them may be blank.
+Folded fields are unfolded, comments count as whitespace, and group members
+count as mailboxes, so an empty group such as `undisclosed-recipients:;`
+names no one. Display names are ignored. Every mailbox must be a bare address that `send_mail` would
 accept. Addresses compare as in `send_mail`: domains without case, IPv6
 literals by value, and local parts exactly. Only the exact login is
 removed. Croton infers no alias, so `owner+tag@` or another address of
 the account stays. `Bcc`, `Sender`, `Mail-Followup-To`, `List-*` and other
-fields are never read. A missing or repeated routing field, an empty or
-multi-mailbox `Reply-To` or `From`, a malformed address, or a To that is
-the login returns `unsupported`.
+fields are never read. A missing, repeated or blank routing field, a
+`Reply-To` or `From` without exactly one mailbox, a malformed address, or a
+To that is the login returns `unsupported`.
 
 The call sends only if `to` is that To and `cc` lists exactly that Cc in
 the same order. Otherwise it returns `invalid_argument` and names no
