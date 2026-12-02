@@ -192,9 +192,7 @@ func trashToolDefinition() triageTool {
 	}
 }
 
-// restoreToolDefinition is restore_from_trash on both transports. Its source
-// must be the \Trash mailbox and its destination an ordinary folder the
-// caller names; it never guesses where a message was before.
+// restoreToolDefinition is restore_from_trash on both transports.
 func restoreToolDefinition() triageTool {
 	return triageTool{
 		toolDefinition: toolDefinition{
