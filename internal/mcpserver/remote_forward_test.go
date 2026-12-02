@@ -167,6 +167,12 @@ func postMCP(t *testing.T, server *httptest.Server, token, method string, params
 	return resp.StatusCode, string(reply)
 }
 
+func (f *forwardFixture) commandCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.commands)
+}
+
 func (f *forwardFixture) fetchedBody() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -221,10 +227,7 @@ func TestRemoteForward(t *testing.T) {
 		if _, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: sendForwardTool, Arguments: args}); err == nil || !strings.Contains(err.Error(), "unknown tool") {
 			t.Fatal("send_forward dispatched without SMTP settings", err)
 		}
-		f.mu.Lock()
-		commands := len(f.commands)
-		f.mu.Unlock()
-		if commands != 0 || p.connections.Load() != 0 {
+		if f.commandCount() != 0 || p.connections.Load() != 0 {
 			t.Fatal("an unauthorized forward reached Bridge")
 		}
 
@@ -290,9 +293,7 @@ func TestRemoteForward(t *testing.T) {
 		}
 		// Fresh requests with the unpaired bearer can neither discover nor
 		// call the tool.
-		f.mu.Lock()
-		commands = len(f.commands)
-		f.mu.Unlock()
+		commands := f.commandCount()
 		for method, params := range map[string]map[string]any{
 			"tools/list": map[string]any{},
 			"tools/call": map[string]any{"name": sendForwardTool, "arguments": args},
@@ -301,10 +302,7 @@ func TestRemoteForward(t *testing.T) {
 				t.Fatalf("unpaired %s = %d %s", method, status, body)
 			}
 		}
-		f.mu.Lock()
-		after := len(f.commands)
-		f.mu.Unlock()
-		if after != commands || held.connections.Load() != 1 {
+		if f.commandCount() != commands || held.connections.Load() != 1 {
 			t.Fatal("unpaired bearer reached Bridge")
 		}
 
