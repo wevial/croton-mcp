@@ -37,7 +37,46 @@ func (adapter *Adapter) MoveToFolder(ctx context.Context, mailbox string, uidVal
 // inferred: the caller names the ordinary destination.
 func (adapter *Adapter) RestoreFromTrash(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string) ([]TriageResult, error) {
 	return adapter.moveToName(ctx, mailbox, uidValidity, uids, destination, func(listing []listedMailbox, destination string) (string, bool) {
-		if !isTrashSource(listing, mailbox) {
+		if !isRoleSource(listing, mailbox, `\Trash`) {
+			return "", false
+		}
+
+		return resolveOrdinaryDestination(listing, destination)
+	})
+}
+
+// MarkSpam natively moves each UID from INBOX or an ordinary Folders/ source to
+// the one mailbox the fresh listing marks \Junk. The caller never names the
+// destination, and the first resolved Junk mailbox is kept for the batch: a
+// source that gains a role or a Junk role that moves or becomes ambiguous
+// refuses that UID and every later one. It changes no sender policy.
+func (adapter *Adapter) MarkSpam(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) ([]TriageResult, error) {
+	if err := validateTriageRequest(mailbox, uidValidity, uids); err != nil {
+		return nil, err
+	}
+
+	pinned := ""
+	return adapter.move(ctx, mailbox, uidValidity, uids, func(listing []listedMailbox) (string, bool) {
+		if _, ok := resolveOrdinaryDestination(listing, mailbox); !ok {
+			return "", false
+		}
+		target, ok := resolveAttributeDestination(listing, `\Junk`)
+		if !ok || pinned != "" && target != pinned {
+			return "", false
+		}
+		pinned = target
+
+		return target, true
+	})
+}
+
+// UnmarkSpam natively moves each UID to INBOX from a source that each fresh
+// listing on the writing session shows is the one selectable mailbox marked
+// \Junk. The caller never names the destination, and no earlier folder is
+// inferred.
+func (adapter *Adapter) UnmarkSpam(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) ([]TriageResult, error) {
+	return adapter.moveToName(ctx, mailbox, uidValidity, uids, "INBOX", func(listing []listedMailbox, destination string) (string, bool) {
+		if !isRoleSource(listing, mailbox, `\Junk`) {
 			return "", false
 		}
 
@@ -326,15 +365,16 @@ func resolveAttributeDestination(listing []listedMailbox, attribute string) (str
 	return resolveMoveDestination(listing, holder.Name)
 }
 
-// isTrashSource reports whether mailbox is the one selectable mailbox listing
-// marks \Trash. Nonselectable holders are ignored and several selectable ones
-// are ambiguous. A source is not a move destination, so no destination
-// namespace rule applies, but a Bridge aggregate view is never Trash.
-func isTrashSource(listing []listedMailbox, mailbox string) bool {
+// isRoleSource reports whether mailbox is the one selectable mailbox listing
+// marks with the role attribute. Nonselectable holders are ignored and several
+// selectable ones are ambiguous. A source is not a move destination, so no
+// destination namespace rule applies, but a Bridge aggregate view never holds
+// a role.
+func isRoleSource(listing []listedMailbox, mailbox, attribute string) bool {
 	var holder *listedMailbox
 	for index := range listing {
 		attributes := listing[index].Attributes
-		if !hasAttribute(attributes, []string{`\Trash`}) || hasAttribute(attributes, []string{`\Noselect`, `\NonExistent`}) {
+		if !hasAttribute(attributes, []string{attribute}) || hasAttribute(attributes, []string{`\Noselect`, `\NonExistent`}) {
 			continue
 		}
 		if holder != nil {

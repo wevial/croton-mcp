@@ -43,6 +43,15 @@ type Restorer interface {
 	RestoreFromTrash(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string) ([]bridge.TriageResult, error)
 }
 
+// Spammer natively moves exact UIDs into or out of the one selectable mailbox
+// a fresh listing marks \Junk: in from INBOX or an ordinary Folders/ folder,
+// out only to INBOX. Callers never name the destination, and no sender policy
+// changes.
+type Spammer interface {
+	MarkSpam(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) ([]bridge.TriageResult, error)
+	UnmarkSpam(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) ([]bridge.TriageResult, error)
+}
+
 // Triage is the opt-in Seen, Flagged and native-move surface for stdio.
 type Triage interface {
 	SeenWriter
@@ -50,6 +59,7 @@ type Triage interface {
 	Archiver
 	Trasher
 	Restorer
+	Spammer
 	Move(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string) ([]bridge.TriageResult, error)
 }
 
@@ -99,6 +109,8 @@ const (
 	archiveMailTool      = "archive_mail"
 	trashMailTool        = "trash_mail"
 	restoreFromTrashTool = "restore_from_trash"
+	markSpamTool         = "mark_spam"
+	unmarkSpamTool       = "unmark_spam"
 )
 
 func seenToolDefinitions() []triageTool {
@@ -161,6 +173,33 @@ func moveToolDefinitions() []triageTool {
 		archiveToolDefinition(),
 		trashToolDefinition(),
 		restoreToolDefinition(),
+	}
+}
+
+// spamToolDefinitions are mark_spam and unmark_spam on both transports. Neither
+// takes a destination, so neither the caller nor mail content can choose one.
+func spamToolDefinitions() []triageTool {
+	spamTool := func(name, description string, run func(Spammer) attributeMove) triageTool {
+		return triageTool{
+			toolDefinition: toolDefinition{
+				name:        name,
+				description: description + " Changes no sender policy and promises no provider training. Call only for an exact payload the user approved.",
+				schema:      triageSchema(false),
+				run: func(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
+					var move attributeMove
+					if deps.spammer != nil {
+						move = run(deps.spammer)
+					}
+					return runAttributeMove(ctx, arguments, move)
+				},
+			},
+			destructive: true,
+		}
+	}
+
+	return []triageTool{
+		spamTool(markSpamTool, "Natively move the given UIDs of one generation of INBOX or a Folders/ folder without a system role to the one selectable mailbox the server marks with the \\Junk attribute.", func(spammer Spammer) attributeMove { return spammer.MarkSpam }),
+		spamTool(unmarkSpamTool, "Natively move the given UIDs of one generation of the one selectable mailbox the server marks with the \\Junk attribute to INBOX. Never infers an earlier folder.", func(spammer Spammer) attributeMove { return spammer.UnmarkSpam }),
 	}
 }
 
@@ -334,7 +373,7 @@ func runTrashMail(ctx context.Context, deps Options, arguments json.RawMessage) 
 
 type attributeMove func(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) ([]bridge.TriageResult, error)
 
-// runAttributeMove serves archive_mail and trash_mail. The destination is
+// runAttributeMove serves archive_mail, trash_mail, mark_spam and unmark_spam. The destination is
 // mapped by the adapter from protocol attributes; callers cannot name one.
 func runAttributeMove(ctx context.Context, arguments json.RawMessage, move attributeMove) (any, string) {
 	var input triageInput
