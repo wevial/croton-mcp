@@ -192,6 +192,8 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 		if len(body) != int(section.size) {
 			return errorCode(CodeIMAPProtocol)
 		}
+		// create_draft keeps every character but CR, so the text may hold a
+		// form feed or another control. It is only compared, never sent.
 		text, err := decodeForwardText(body, section)
 		if err != nil {
 			return err

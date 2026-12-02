@@ -704,7 +704,8 @@ one `Subject`. Otherwise the call returns `unsupported` or
 The call sends only if `to` is the draft's To, comparing addresses as
 `send_mail` does, `subject` is the draft's decoded subject, ignoring
 surrounding whitespace, and `text` is the draft's decoded text, with CR,
-CRLF and LF each ending one line. Otherwise it returns `invalid_argument`.
+CRLF and LF each ending one line. Unlike a `prepare_forward` source, the
+text may hold form feeds and other characters that `create_draft` keeps. Otherwise it returns `invalid_argument`.
 Croton never substitutes a recipient, subject or text from the draft. Each
 refusal happens before SMTP.
 

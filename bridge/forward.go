@@ -97,6 +97,10 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 		if err != nil {
 			return err
 		}
+		// The preview shows the text, so it keeps only line ends and tabs.
+		if strings.ContainsFunc(body, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }) {
+			return errorCode(CodeUnsupported)
+		}
 
 		source = ForwardSource{Login: adapter.login, ConnectionClosed: adapter.connectionClosed,
 			From: headers.From, Date: headers.Date, Subject: headers.Subject, Text: body, Omissions: plan.omissions}
@@ -505,8 +509,7 @@ func decodeForwardText(raw []byte, part *textSection) (string, error) {
 	}
 
 	body := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	if !utf8.ValidString(body) ||
-		strings.ContainsFunc(body, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }) {
+	if !utf8.ValidString(body) {
 		return "", errorCode(CodeUnsupported)
 	}
 	return body, nil
