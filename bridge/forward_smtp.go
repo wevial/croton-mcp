@@ -158,12 +158,19 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 	if _, err := io.WriteString(data, message); err != nil || buffered.Flush() != nil {
 		return OutcomeUnknown, nil
 	}
-	if !sessionOpen(closed) {
-		return "", errorCode(CodeAuthentication)
-	}
+	// The guard can wait for the owner's authority, so check the source
+	// session again inside it, immediately before the dot.
 	var dotErr error
-	if !dispatchWrite(ctx, func() { dotErr = data.Close() }) {
+	live := true
+	if !dispatchWrite(ctx, func() {
+		if live = sessionOpen(closed); live {
+			dotErr = data.Close()
+		}
+	}) {
 		return "", errorCode(CodeAccessDenied)
+	}
+	if !live {
+		return "", errorCode(CodeAuthentication)
 	}
 	if dotErr != nil || smtp.reply(250) == nil {
 		return OutcomeUnknown, nil

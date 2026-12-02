@@ -442,10 +442,14 @@ outcomes, see [Send one approved forward through local Bridge](INSTALL.md#send-o
 HTTP. It needs writes on, `mail.send` granted by the stdio `writes.scopes`
 list or the HTTP grant, and Bridge SMTP settings: `forward.smtpPort`,
 `forward.stateDir` and the optional SMTP TLS fields, as for remote
-`send_forward`. `forward.enabled` does not affect it. Stdio lists
-`send_mail` only when these settings are valid; invalid ones never stop
-startup. Otherwise the catalog omits `send_mail` and a call by name is
-refused before Bridge: stdio returns an unknown tool error and HTTP
+`send_forward`. `forward.stateDir` must be an absolute path, initialized
+with `init-forward-state`. `forward.enabled` does not grant `send_mail`.
+Stdio lists `send_mail` only when these settings are valid. With
+`forward.enabled` false, invalid or missing settings, such as no
+`stateDir`, just leave `send_mail` out and stdio still starts. With
+`forward.enabled` true, they stop startup, as for stdio `send_forward`.
+Otherwise the catalog omits `send_mail` and a call by name is refused
+before Bridge: stdio returns an unknown tool error and HTTP
 returns `access_denied`, or an unknown tool error without SMTP settings.
 
 | Argument | Rule |

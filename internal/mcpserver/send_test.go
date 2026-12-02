@@ -5,6 +5,8 @@ import (
 	"io"
 	"mime"
 	"mime/quotedprintable"
+	"net/http"
+	"net/http/httptest"
 	"net/mail"
 	"os"
 	"slices"
@@ -250,6 +252,31 @@ func TestSendMail(t *testing.T) {
 		}
 		if held.data.Load() != 0 || len(held.deliveries) != 0 {
 			t.Fatal("a closed Bridge session reached DATA")
+		}
+
+		// A session that closes while the final dot waits for the owner's
+		// guard stops the message before its dot.
+		guarded := newSMTPPeer(t, "", "")
+		guardedCfg := guarded.config
+		guardedCfg.Enabled = false
+		server := httptest.NewUnstartedServer(nil)
+		handler, err := NewHTTP("http://"+server.Listener.Addr().String(), "", false, f.store.adapter, func(scope, token string, send func()) bool {
+			if grant, ok := authorizeSendToken(token); !ok || !grant.Scopes.Has(scope) {
+				return false
+			}
+			if guarded.data.Load() != 0 {
+				closeIMAP() // Bridge disconnects while the guard waits.
+			}
+			send()
+			return true
+		}, &guardedCfg, nil, 10*time.Second, authorizeSendToken, http.NotFoundHandler())
+		requireForwardSetup(t, err)
+		server.Config.Handler = handler
+		server.Start()
+		t.Cleanup(server.Close)
+		requireToolError(t, callTool(t, seenClient(t, server, "send.test", "2026-07-28"), sendMailTool, args), errUnavailable)
+		if guarded.data.Load() != 1 || len(guarded.deliveries) != 0 {
+			t.Fatal("a session closed in the guard sent the final dot")
 		}
 
 		// A Bridge session that closes while the reservation waits for its
