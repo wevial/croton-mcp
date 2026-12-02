@@ -882,8 +882,11 @@ unpacks a saved file.
 The tool is annotated as a non-destructive, non-idempotent write; two calls
 with the same `partId` save two files. Over HTTP, the call takes the shared
 write slot, and the bearer is checked at dispatch and again immediately
-before the file is renamed into place. A denial returns `access_denied` and leaves no
-file.
+before the file is renamed into place. A denial at dispatch returns
+`access_denied` before any Bridge read or file write. A denial before the
+rename comes after the temporary file is written: Croton removes it and
+returns `access_denied`, or `cleanup_failed` if the removal fails, as for any
+other failed save.
 
 The result is `{"file": "attachment-…", "size": <decoded bytes>}`.
 
