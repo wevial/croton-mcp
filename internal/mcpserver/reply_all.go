@@ -61,12 +61,8 @@ func replyAllMail(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardC
 // sameEnvelope reports whether message names exactly the parent's projected
 // To and Cc, in order, under the canonical mailbox rules.
 func sameEnvelope(parent bridge.ReplyParent, message forwardPreview) bool {
-	canonical := func(address string) string {
-		mailbox, _ := bridge.CanonicalForwardMailbox(address)
-		return mailbox
-	}
-	expected := slices.Concat([]string{parent.To}, parent.Cc)
-	return slices.EqualFunc(expected, slices.Concat([]string{message.To}, message.Cc), func(want, got string) bool {
-		return want == canonical(got)
+	return slices.EqualFunc(slices.Concat([]string{parent.To}, parent.Cc), slices.Concat([]string{message.To}, message.Cc), func(want, got string) bool {
+		mailbox, _ := bridge.CanonicalForwardMailbox(got)
+		return want == mailbox
 	})
 }
