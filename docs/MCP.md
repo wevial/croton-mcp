@@ -15,7 +15,7 @@ registration steps are in [INSTALL.md](INSTALL.md).
 - Each inbound frame must be one strictly decoded JSON object of at most
   64 KiB before the SDK sees it.
 - Tool arguments are capped at 24 KiB except for `prepare_forward`,
-  `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail` and `create_draft`, which may use the space
+  `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail`, `send_draft` and `create_draft`, which may use the space
   available in the 64 KiB stdio request frame or HTTP request body.
   Every tool requires one strictly decoded arguments object with no unknown,
   null, duplicate or case-folded-alias fields and no trailing values.
@@ -93,9 +93,10 @@ Archive and Trash are off unless the config explicitly sets
 configuration also names `forward.smtpPort`, `mail.forward` grants
 `send_forward` (see [Remote `send_forward`](#remote-send_forward)),
 `mail.send` grants `send_mail` (see [`send_mail`](#send_mail)),
-`mail.reply` grants `reply_mail` (see [`reply_mail`](#reply_mail)) and
+`mail.reply` grants `reply_mail` (see [`reply_mail`](#reply_mail)),
 `mail.reply_all` grants `reply_all_mail` (see
-[`reply_all_mail`](#reply_all_mail)). A request for
+[`reply_all_mail`](#reply_all_mail)) and `mail.draft_send` grants
+`send_draft` (see [`send_draft`](#send_draft)). A request for
 only write scopes grants just those tools. Unknown or disabled authorization
 scopes return `invalid_scope`.
 
@@ -144,11 +145,11 @@ allow or block list and promise no provider training. See **Triage writes**.
 
 The client owns tool approval, including **Always allow**. Each triage write
 call takes the exact mailbox, UIDVALIDITY and UIDs described under **Triage
-writes**. `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail` and
-`create_draft` take the arguments under
+writes**. `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail`,
+`send_draft` and `create_draft` take the arguments under
 [Remote `send_forward`](#remote-send_forward), [`send_mail`](#send_mail),
-[`reply_mail`](#reply_mail), [`reply_all_mail`](#reply_all_mail) and
-[`create_draft`](#create_draft) instead. For a triage write, the
+[`reply_mail`](#reply_mail), [`reply_all_mail`](#reply_all_mail),
+[`send_draft`](#send_draft) and [`create_draft`](#create_draft) instead. For a triage write, the
 server checks the bearer at tool dispatch and again after confirming each
 UID is present (and, for a move, archive, trash, restore or spam move, its
 source and destination),
@@ -165,11 +166,11 @@ reply was lost. Croton reports that UID as unknown and never replays it.
 
 The switch changes availability, not authorization: a bearer still needs the
 exact `mail.seen`, `mail.star`, `mail.move`, `mail.archive`, `mail.trash`,
-`mail.restore`, `mail.spam`, `mail.forward`, `mail.send`, `mail.reply`, `mail.reply_all` or `mail.draft` scope, and no existing grant gains it. Restarting the listener with
+`mail.restore`, `mail.spam`, `mail.forward`, `mail.send`, `mail.reply`, `mail.reply_all`, `mail.draft_send` or `mail.draft` scope, and no existing grant gains it. Restarting the listener with
 `"writes": {"enabled": false}` removes every HTTP writer, and restarting it with
 `writes.enabled` omitted removes `archive_mail` and `trash_mail`, including for
 previously issued tokens, which keep their other scopes. Removing
-`forward.smtpPort` removes `send_forward`, `send_mail`, `reply_mail` and `reply_all_mail` the same way. The same setting
+`forward.smtpPort` removes `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail` and `send_draft` the same way. The same setting
 controls stdio writes.
 
 ### Remote `send_forward`
@@ -667,10 +668,75 @@ failures are those of [`reply_mail`](#reply_mail). Annotations, approval,
 the HTTP bearer checks, the shared quota, outcomes and the no-resend rule
 are those of [`send_mail`](#send_mail). Each call spends one slot.
 
+### `send_draft`
+
+`send_draft` sends one selected plain-text draft in a single call over stdio
+or HTTP. It needs writes on, `mail.draft_send` granted by the stdio
+`writes.scopes` list or the HTTP grant, and the Bridge SMTP settings that
+[`send_mail`](#send_mail) needs. It is listed, omitted and refused by name
+under the same rules as `send_mail`; neither `mail.draft`, `mail.send` nor
+any other scope grants it.
+
+| Argument | Rule |
+| --- | --- |
+| `messageId` (required) | the opaque ID of the draft, from `search_mail` on the Drafts mailbox |
+| `to` (required) | one bare mailbox address, as for `send_mail` |
+| `subject` (required) | the draft's subject, under the `create_draft` `subject` rules |
+| `text` (required) | the draft's text, under the `create_draft` `text` rules |
+
+Malformed arguments, including any other field such as `cc`, `bcc` or
+`Subject`, return `invalid_argument`, and an oversize `subject` or `text`
+returns `bounds_exceeded`, both before any Bridge connection. Field names
+are case-sensitive. There is no Cc, Bcc, HTML, attachment or batch input.
+
+Croton first sends one fresh `LIST` on the current session. The ID must name
+the one selectable mailbox that the listing marks `\Drafts`, under the
+`create_draft` target rules; any other mailbox, or a listing without one
+such holder, returns `unsupported` before `EXAMINE`. Croton then confirms
+the UIDVALIDITY and UID with `EXAMINE`, reads `BODYSTRUCTURE`, and reads the
+root header and the whole body with bounded `BODY.PEEK` fetches. It changes
+no flags, so the draft's Seen state is unchanged. A stale ID returns
+`stale_id`, as does an ID issued before the Bridge session reopened as
+another login. The draft must be one complete `text/plain` entity, with no
+other part, file or attached message, under the `prepare_forward` charset,
+transfer-encoding and declaration checks, within `bounds.maxBodyBytes`,
+`bounds.maxHeaderBytes` and the header count limit. The root header and the
+body together must also fit the 256 KiB source budget of `prepare_forward`,
+and a subject that decodes to more than `bounds.maxHeaderBytes` returns
+`bounds_exceeded` rather than being cut. Every header line must
+start or continue a field. The header must hold exactly one `To` field
+naming one mailbox, no `Cc` or `Bcc` field, even an empty one, and at most
+one `Subject`. Otherwise the call returns `unsupported` or
+`bounds_exceeded`.
+
+The call sends only if `to` is the draft's To, comparing addresses as
+`send_mail` does, `subject` is the draft's decoded subject as
+`get_message` shows it, with a fold read as one space and surrounding
+whitespace ignored, and `text` is the draft's decoded text, with CR, CRLF
+and LF each ending one line on both sides. Unlike a `prepare_forward` source, the
+subject and text may hold form feeds and other characters that
+`create_draft` keeps. Otherwise it returns `invalid_argument`.
+Croton never substitutes a recipient, subject or text from the draft. Each
+refusal happens before SMTP.
+
+The envelope and MIME are those of `send_mail` with the caller's `to`,
+`subject` and `text`: From is the login on the session that read the draft,
+with a fresh `Message-ID`. Nothing else in the draft is sent. If the login
+changes, or the session closes before the final dot, the call returns
+`unavailable` and Bridge receives no complete message. Annotations,
+approval, the HTTP bearer checks, the shared quota, outcomes and the
+no-resend rule are those of [`send_mail`](#send_mail). Each call spends one
+slot.
+
+Croton never changes, moves or deletes the draft, whatever the outcome. After
+`accepted` or `unknown` the draft stays in Drafts, so another call would send
+it again; remove it yourself once you have checked Sent.
+
 ### `create_draft`
 
 `create_draft` saves one new plain-text message to the account's Drafts
-mailbox in a single call over stdio or HTTP. It never sends it. It needs
+mailbox in a single call over stdio or HTTP. It never sends it; see
+[`send_draft`](#send_draft). It needs
 writes on and `mail.draft` granted by the stdio `writes.scopes` list or the
 HTTP grant. It needs no SMTP settings: `forward` settings, `mail.send` and
 `mail.reply` neither grant nor remove it. Otherwise the catalog omits
@@ -688,7 +754,7 @@ Malformed arguments return `invalid_argument` and an oversize `subject` or
 `text` returns `bounds_exceeded`, both before any Bridge connection. This
 includes a missing `subject` or `text`, an empty or null `to`, a list, and
 any other field such as `cc`, `mailbox` or `To`. Field names are case-sensitive. There is no CC, BCC, HTML, attachment or folder input, and no way
-to edit, replace, send or delete a draft. Only the caller supplies the
+to edit, replace or delete a draft. Only the caller supplies the
 recipient. Croton never takes one from mail.
 
 From is the login authenticated on the current Bridge session. A session
