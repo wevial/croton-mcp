@@ -273,7 +273,7 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 	}
 	defer waitForCleanup(func() { _ = adapter.Close() })
 
-	settings.RemoteWrites = cfg.Writes.On()
+	settings.SetWrites(cfg.Writes)
 	authority, err := owneroauth.Open(dir, origin, settings)
 	if err != nil {
 		return err
