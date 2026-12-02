@@ -20,10 +20,11 @@ import (
 )
 
 // replyAllHeader folds To and Cc, names the login in both, repeats
-// addresses, hides a Bcc and carries list routing. Its distinct Reply-To
-// wins over From, and the obsolete "cc :" spelling still counts as Cc.
+// addresses, hides a Bcc and carries list routing. Its distinct Reply-To,
+// folded with a comment inside its angle brackets, wins over From, and the
+// obsolete "cc :" spelling still counts as Cc.
 const replyAllHeader = "From: =?UTF-8?Q?Sender=2C_Original?= <source@sender.test>\r\n" +
-	"Reply-To: Replies <replies@Sender.TEST>\r\n" +
+	"Reply-To: Replies <replies@Sender.TEST\r\n (response mailbox)>\r\n" +
 	"To: Owner <owner@bridge.test>, first@copy.test,\r\n =?windows-1252?Q?S=E9cond?= <second@copy.test>\r\n" +
 	"Subject: Status\r\n" +
 	"cc : first@copy.test, replies@sender.test,\r\n\tTeam: third@copy.test, owner@BRIDGE.TEST;, owner+tag@bridge.test,\r\n fourth@copy.test\r\n" +
@@ -199,7 +200,9 @@ func TestReplyAllMail(t *testing.T) {
 			// lead or follow an address, but parentheses in a quoted name are
 			// not a comment. An empty group names no one.
 			{"From: (Automated messages) <source@sender.test> (bot)\r\nTo: undisclosed-recipients:;\r\nSubject: Status\r\nMessage-ID: " + replyParent + "\r\n\r\n", "source@sender.test", []string{}},
-			{"From: (Automated messages) <source@sender.test>\r\nTo: \"Team (all)\" <team@copy.test>, (list) third@copy.test\r\nSubject: Status\r\nMessage-ID: " + replyParent + "\r\n\r\n", "source@sender.test", []string{"team@copy.test", "third@copy.test"}},
+			{"From: (Automated messages) <source@sender.test>\r\nTo: \"Team (all)\" <team@copy.test>, (list) third (copy) @copy.test\r\nSubject: Status\r\nMessage-ID: " + replyParent + "\r\n\r\n", "source@sender.test", []string{"team@copy.test", "third@copy.test"}},
+			// A From with several authors may stand when Reply-To supplies To.
+			{"From: source@sender.test, other@sender.test\r\nSender: source@sender.test\r\nReply-To: replies@sender.test\r\nTo: owner@bridge.test\r\nSubject: Status\r\nMessage-ID: " + replyParent + "\r\n\r\n", replyAllTo, []string{}},
 		}
 		for _, tc := range cases {
 			f.setHeader(tc.header)
@@ -351,17 +354,30 @@ func TestReplyAllMail(t *testing.T) {
 			"From: \r\n" + reply + "To: owner@bridge.test\r\n" + rest,
 			"From: (nobody)\r\n" + reply + rest,
 			"From: not an address\r\n" + reply + rest,
-			"From: source@sender.test, other@sender.test\r\n" + reply + rest,
 			from + reply + "To: \r\n" + rest,
 			from + reply + "Cc: \t\r\n" + rest,
 			from + reply + "Cc: (open\r\n" + rest,
 			from + reply + "Cc: \"open@copy.test\r\n" + rest,
+			from + reply + "Cc: <copy@copy.test (open>\r\n" + rest,
 		}
 		for _, header := range blank {
 			f.setHeader(header)
 			requireToolError(t, callTool(t, session, replyAllMailTool, replies), errUnsupported)
 		}
-		f.requireHeaderPeek(t, len(headers)+len(blank))
+		// A line that is not a field or a continuation could hide a routing
+		// field, so it refuses the whole header rather than being skipped.
+		lines := []string{
+			from + "To: owner@bridge.test\r\nCc copy@copy.test\r\n" + rest,
+			from + "Reply-To other@sender.test\r\nTo: owner@bridge.test\r\n" + rest,
+			from + "Reply To: other@sender.test\r\n" + rest,
+			from + ": copy@copy.test\r\n" + rest,
+			from + "C\u00e7: copy@copy.test\r\n" + rest,
+		}
+		for _, header := range lines {
+			f.setHeader(header)
+			requireToolError(t, callTool(t, session, replyAllMailTool, simple), errUnsupported)
+		}
+		f.requireHeaderPeek(t, len(headers)+len(blank)+len(lines))
 		if p.connections.Load() != 0 {
 			t.Fatal("a refused envelope reached SMTP")
 		}

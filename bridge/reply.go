@@ -111,15 +111,17 @@ var replyAllParser = mail.AddressParser{WordDecoder: &mime.WordDecoder{
 }}
 
 // replyAllEnvelope projects the reply-all envelope from a complete raw
-// header. From must appear once with one mailbox; Reply-To, To and Cc at most
-// once, and none of the four may be blank. To is the one mailbox of Reply-To
-// when present, otherwise of From, and must not be login. Cc is every mailbox of the original To then Cc without To or login,
+// header whose every line is a well-formed field or continuation. From must
+// appear once; Reply-To, To and Cc at most once, and none of the four may be
+// blank. To is the one mailbox of Reply-To when present, otherwise of From,
+// and must not be login. A From that does not supply To may name several
+// authors (RFC 6854). Cc is every mailbox of the original To then Cc without To or login,
 // first occurrence kept. Every mailbox must be a valid bare address and is
 // returned in canonical form. Aliases of login are not inferred, and Bcc and
 // list headers are never read.
 func replyAllEnvelope(header []byte, login string) (string, []string, bool) {
 	self, ok := CanonicalForwardMailbox(login)
-	if !ok {
+	if !ok || !wellFormedFields(header) {
 		return "", nil, false
 	}
 	routing := make(map[string][]string, 4)
@@ -134,7 +136,7 @@ func replyAllEnvelope(header []byte, login string) (string, []string, bool) {
 			}
 		}
 	}
-	if len(routing["From"]) != 1 {
+	if _, ok := routing["From"]; !ok {
 		return "", nil, false
 	}
 	primary, ok := routing["Reply-To"]
@@ -159,7 +161,7 @@ func replyAllEnvelope(header []byte, login string) (string, []string, bool) {
 // replyAllMailboxes returns the canonical mailboxes of one unfolded address
 // list, flattening groups. A blank value is refused; an empty group holds none.
 func replyAllMailboxes(value string) ([]string, bool) {
-	value, ok := stripComments(value)
+	value, ok := stripAddressCFWS(value)
 	if !ok {
 		return nil, false
 	}
@@ -178,13 +180,16 @@ func replyAllMailboxes(value string) ([]string, bool) {
 	return mailboxes, true
 }
 
-// stripComments replaces each comment outside quoted strings and domain
-// literals with a space, as the CFWS it is (RFC 5322 section 3.2.2), since
-// net/mail refuses some valid placements. It fails on an unterminated
-// comment, quoted string or literal, or a control byte in a comment.
-func stripComments(value string) (string, bool) {
-	var out strings.Builder
+// stripAddressCFWS removes the CFWS that net/mail refuses in an address
+// list (RFC 5322 sections 3.2.2 and 3.4.1): every comment outside quoted
+// strings and domain literals, whitespace inside angle brackets and
+// whitespace before '@'. A comment elsewhere becomes one space. It fails on
+// an unterminated comment, quoted string or literal, or a control byte in a
+// comment.
+func stripAddressCFWS(value string) (string, bool) {
+	var out []byte
 	depth := 0
+	angle := false
 	var quote byte // '"' or ']' while inside a quoted string or literal
 	for i := 0; i < len(value); i++ {
 		c := value[i]
@@ -198,33 +203,67 @@ func stripComments(value string) (string, bool) {
 			depth++
 		case depth > 0 && c == ')':
 			depth--
-			if depth == 0 {
-				out.WriteByte(' ')
+			if depth == 0 && !angle {
+				out = append(out, ' ')
 			}
 		case depth > 0 && (c < ' ' && c != '\t' || c == 0x7f):
 			return "", false
 		case depth > 0:
 		case quote != 0:
-			out.WriteByte(c)
+			out = append(out, c)
 			if c == '\\' && i+1 < len(value) {
 				i++
-				out.WriteByte(value[i])
+				out = append(out, value[i])
 			} else if c == quote {
 				quote = 0
 			}
 		case c == '(':
 			depth++
-		case c == '"':
-			quote = '"'
-			out.WriteByte(c)
-		case c == '[':
-			quote = ']'
-			out.WriteByte(c)
+		case angle && (c == ' ' || c == '\t'):
+		case c == '@':
+			out = append(bytes.TrimRight(out, " \t"), c)
 		default:
-			out.WriteByte(c)
+			switch c {
+			case '"':
+				quote = '"'
+			case '[':
+				quote = ']'
+			case '<':
+				angle = true
+			case '>':
+				angle = false
+			}
+			out = append(out, c)
 		}
 	}
-	return out.String(), depth == 0 && quote == 0
+	return string(out), depth == 0 && quote == 0
+}
+
+// wellFormedFields reports whether every line of a complete header before
+// its terminator continues a field or starts one with a printable ASCII name
+// and a colon, allowing whitespace before the colon (RFC 5322 sections 2.2
+// and 4.5.4). A line that names no field cannot then hide a routing field.
+func wellFormedFields(header []byte) bool {
+	started := false
+	for raw := range bytes.Lines(header) {
+		line := bytes.TrimSuffix(bytes.TrimSuffix(raw, []byte{'\n'}), []byte{'\r'})
+		if len(line) == 0 {
+			return true
+		}
+		if line[0] == ' ' || line[0] == '\t' {
+			if !started {
+				return false
+			}
+			continue
+		}
+		name, _, found := bytes.Cut(line, []byte{':'})
+		name = bytes.TrimRight(name, " \t")
+		if !found || len(name) == 0 || bytes.ContainsFunc(name, func(r rune) bool { return r < '!' || r > '~' }) {
+			return false
+		}
+		started = true
+	}
+	return false
 }
 
 // rawHeaderFields returns the unfolded value of every field in a complete

@@ -604,19 +604,25 @@ expected envelope:
 - Cc is every mailbox in the original `To`, then in `Cc`, in order, without
   that To or the login, keeping only the first of any repeat.
 
-`From` must appear once with one mailbox, even when `Reply-To` supplies
-To, and `Reply-To`, `To` and `Cc` at most once each, counting the obsolete
-spelling with whitespace before the colon. None of them may be blank.
-Folded fields are unfolded, comments count as whitespace, and group members
-count as mailboxes, so an empty group such as `undisclosed-recipients:;`
-names no one. Display names are ignored. Every mailbox must be a bare address that `send_mail` would
+`From` must appear exactly once; a message without it is refused.
+`Reply-To`, `To` and `Cc` may each be absent, which names no one there, but
+appear at most once. Fields count under any case and the obsolete spelling
+with whitespace before the colon. A routing field that is present may not be
+blank. When `From` supplies To it must hold one mailbox; when `Reply-To`
+does, `From` must still be a valid list but may name several authors. Every
+header line must start a field, with a printable ASCII name and a colon, or
+continue one, so no line is skipped. Folded fields are unfolded, comments
+and other CFWS count as whitespace, including inside angle brackets and
+before `@`, and group members count as mailboxes, so an empty group such as
+`undisclosed-recipients:;` names no one. Display names are ignored. Every mailbox must be a bare address that `send_mail` would
 accept. Addresses compare as in `send_mail`: domains without case, IPv6
 literals by value, and local parts exactly. Only the exact login is
 removed. Croton infers no alias, so `owner+tag@` or another address of
 the account stays. `Bcc`, `Sender`, `Mail-Followup-To`, `List-*` and other
-fields are never read. A missing, repeated or blank routing field, a
-`Reply-To` or `From` without exactly one mailbox, a malformed address, or a
-To that is the login returns `unsupported`.
+fields are never read. A missing `From`, a repeated or blank routing
+field, a header line that is neither a field nor a continuation, a malformed
+address, a To source without exactly one mailbox, or a To that is the login
+returns `unsupported`.
 
 The call sends only if `to` is that To and `cc` lists exactly that Cc in
 the same order. Otherwise it returns `invalid_argument` and names no
