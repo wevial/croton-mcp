@@ -163,7 +163,7 @@ var privateDeniedPage = page("Request denied", `
 var refusedPage = page("Sign-in was refused", `
 <p>If a terminal approval is pending, it blocks new pairing. Wait for its code to expire before retrying.</p>
 <p>Run <code>croton-mcp pair</code> again in your terminal and open the new link.</p>
-{{if .TailnetOnly}}<p>With tailnet approval, you can instead start sign-in again from your MCP client.</p>
+{{if .TailnetOnly}}<p>With tailnet approval and no terminal window open, you can instead start sign-in again from your MCP client in any browser. While a terminal window is open, start sign-in again in the browser you paired with it.</p>
 {{end}}`)
 
 func renderPage(w http.ResponseWriter, status int, tmpl *template.Template, data pageData) {
