@@ -97,8 +97,9 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 	}
 	// A remote call starts the envelope only while its bearer is authorized and
 	// submits the final dot through its guard. Neither check waits for a reply,
-	// so an SMTP stall never holds the owner's authority. Without the dot,
-	// Bridge discards the message when the connection closes.
+	// but a Bridge that stops reading holds the guard until the dot write
+	// completes or fails. Without the dot, Bridge discards the message when the
+	// connection closes.
 	if !dispatchWrite(ctx, func() {}) {
 		return "", errorCode(CodeAccessDenied)
 	}

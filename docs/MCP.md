@@ -167,9 +167,9 @@ returns `access_denied` and spends no slot. Unpairing completed before `MAIL FRO
 or the final dot also returns `access_denied` when that check sees it. If
 Bridge refuses the envelope first, the call returns `not_submitted` instead.
 Either way Bridge never receives a complete message, but the slot stays
-spent. No check waits for the quota lock
-or an SMTP reply, so neither quota contention nor a stalled Bridge delays
-`unpair` or a terminal approval.
+spent. No check waits for the quota lock or an SMTP reply. The final dot
+write runs under the owner guard, so a Bridge that stops reading can delay
+`unpair` or a terminal approval until that write completes or fails.
 
 Each call spends one slot of the rolling daily quota that stdio
 `send_forward` uses for the same Bridge login and `forward.stateDir`. It
