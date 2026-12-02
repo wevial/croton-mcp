@@ -43,7 +43,6 @@ func TestForwardSelectionContinuity(t *testing.T) {
 			}
 		}
 
-		// A fresh login B selection resolves.
 		if _, err := adapter.ReadForwardSource(ctx, headerTestID(t, adapter, 9001, 101), true); err != nil {
 			t.Fatalf("login B selection: %v", err)
 		}
