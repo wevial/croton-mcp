@@ -83,7 +83,8 @@ is on unless the private config sets it to false (see
 [INSTALL.md](INSTALL.md#7-mail-writes)). With writes on, the client can
 request `scope=mail.read mail.seen` during pairing for the six reads plus
 `mark_read` and `mark_unread`, `mail.star` for `star_mail` and
-`unstar_mail`, `mail.move` for `move_mail`, and
+`unstar_mail`, `mail.move` for `move_mail`, `mail.restore` for
+`restore_from_trash`, and
 `mail.draft` for `create_draft` (see [`create_draft`](#create_draft)), which
 needs no SMTP settings. Remote
 Archive and Trash are off unless the config explicitly sets
@@ -127,6 +128,13 @@ under the same rules and refusals as remote `archive_mail`. It never deletes,
 expunges or empties anything. A `mail.move` or `mail.archive` grant never
 reaches it.
 
+Remote `restore_from_trash` is the stdio tool with its own `mail.restore`
+scope. A `mail.read`, `mail.move` or `mail.trash` grant, alone or together,
+never reaches it. Its source must be the one selectable mailbox the writing
+session's fresh `LIST` marks `\Trash`, and its destination follows the remote
+`move_mail` rules: exactly INBOX or an ordinary `Folders/` folder. See
+**Triage writes** for both checks.
+
 The client owns tool approval, including **Always allow**. Each triage write
 call takes the exact mailbox, UIDVALIDITY and UIDs described under **Triage
 writes**. `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail` and
@@ -135,12 +143,13 @@ writes**. `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail` and
 [`reply_mail`](#reply_mail), [`reply_all_mail`](#reply_all_mail) and
 [`create_draft`](#create_draft) instead. For a triage write, the
 server checks the bearer at tool dispatch and again after confirming each
-UID is present (and, for a move, archive or trash, its destination),
+UID is present (and, for a move, archive, trash or restore, its destination),
 immediately before issuing its STORE or MOVE. Unpairing blocks new calls and
 any write still waiting for those checks. A write already being issued
 finishes first, so `unpair` can wait up to the IMAP command timeout before it
-revokes and replies. A Seen or star denial on the first UID, or a move, archive or
-trash denial before any UID applied, returns `access_denied`. A later denial
+revokes and replies. A Seen or star denial on the first UID, or a move,
+archive, trash or restore denial before any UID applied, returns
+`access_denied`. A later denial
 preserves earlier outcomes and marks the remaining UIDs `not_attempted`.
 A competing write from any paired client receives `busy` while one write is
 in flight. An IMAP write already issued may have applied even if its
@@ -148,7 +157,7 @@ reply was lost. Croton reports that UID as unknown and never replays it.
 
 The switch changes availability, not authorization: a bearer still needs the
 exact `mail.seen`, `mail.star`, `mail.move`, `mail.archive`, `mail.trash`,
-`mail.forward`, `mail.send`, `mail.reply`, `mail.reply_all` or `mail.draft` scope, and no existing grant gains it. Restarting the listener with
+`mail.restore`, `mail.forward`, `mail.send`, `mail.reply`, `mail.reply_all` or `mail.draft` scope, and no existing grant gains it. Restarting the listener with
 `"writes": {"enabled": false}` removes every HTTP writer, and restarting it with
 `writes.enabled` omitted removes `archive_mail` and `trash_mail`, including for
 previously issued tokens, which keep their other scopes. Removing
@@ -217,10 +226,16 @@ before pairing again. To retry, run `croton-mcp pair` and open the new link.
 After bearer expiry, the client can POST a URL-encoded form to the advertised HTTPS
 token endpoint with the pairing window closed. Send `grant_type=refresh_token`,
 the original `client_id` and the latest `refresh_token`. Omit `resource` or send
-the exact approved MCP resource URL. Omit `scope` to preserve current
-permissions or request a subset to narrow both replacement tokens. Later
-rotations keep the narrower grant. Regaining a removed scope requires a new
-terminal approval. Send one request at a time and replace both tokens on
+the exact approved MCP resource URL. Omit `scope` to keep the approved grant.
+Both tokens rotate, and the new bearer and the response `scope` carry only the
+approved scopes that the current configuration permits. A scope withheld while
+writes are off returns on the next refresh after they are back on. A bearer
+already issued stays narrower. If no approved scope is permitted, the refresh
+returns `invalid_grant`. Request a subset of the permitted approved scopes to
+narrow both replacement tokens and the grant. Later rotations keep the narrower
+grant. Regaining a removed scope requires a new terminal approval. A requested
+scope that is disabled or was never approved returns `invalid_scope`. Neither
+refusal consumes the presented refresh token. Send one request at a time and replace both tokens on
 success. Reusing a consumed refresh token revokes the family, including its
 current bearer and refresh token. Pair again
 after revocation or idle expiry. Clients previously issued a refresh token over
@@ -397,8 +412,9 @@ Without a `start` parameter, the first child is the HTML root.
 Files and attached messages require explicit `text_only: true` consent.
 Their content is never fetched.
 
-The tool uses one read-only Bridge operation to check the mailbox generation,
-UID and extended BODYSTRUCTURE. Before fetching the selected plain section,
+An ID issued before the Bridge session reopened as another login returns
+`stale_id` before any Bridge read for it. The tool uses one read-only Bridge
+operation to check the mailbox generation, UID and extended BODYSTRUCTURE. Before fetching the selected plain section,
 it checks the original MIME declarations in the message header and the
 headers of inline parts. Ambiguous declarations, HTML-only, signed or flowed
 mail, primary nested messages and incomplete or undecodable text are refused.
@@ -545,8 +561,8 @@ The selected message supplies only threading context. Croton confirms its
 UIDVALIDITY and UID with `EXAMINE`, then reads only its root header with one
 bounded `BODY.PEEK[HEADER]`. It reads no body and changes no flags, so the
 message's Seen state is unchanged. A stale ID returns `stale_id`, as does an
-ID issued before the Bridge session reopened as another login. Other tools
-still accept such an ID. The header must be complete and within
+ID issued before the Bridge session reopened as another login. Forwards
+refuse such an ID too; other tools still accept it. The header must be complete and within
 `bounds.maxHeaderBytes` and the header count limit, or the call returns
 `bounds_exceeded` or `unavailable`. The whole header must contain exactly
 one `Message-ID` field, counting the obsolete spelling with whitespace
@@ -745,13 +761,13 @@ two counters are mailbox STATUS values, not the number of matches examined.
 
 ## Triage writes
 
-On stdio, unless the configuration sets `"writes": {"enabled": false}`, seven
+On stdio, unless the configuration sets `"writes": {"enabled": false}`, eight
 more tools are registered, with `readOnlyHint: false` and
 `openWorldHint: false`. With writes off, they do not exist and Croton sends no
 write. A `writes.scopes` list registers only the tools it grants: `mail.seen`
 for `mark_read` and `mark_unread`, `mail.star` for `star_mail` and
-`unstar_mail`, `mail.move`, `mail.archive` and `mail.trash` for the matching
-tool. Calling any other writer by name fails as
+`unstar_mail`, `mail.move`, `mail.archive`, `mail.trash` and `mail.restore`
+for the matching tool. Calling any other writer by name fails as
 an unknown tool before Bridge is contacted (see
 [INSTALL.md](INSTALL.md#limit-local-writes-by-action)). Croton
 never sends, deletes, expunges, copies or changes labels.
@@ -765,6 +781,7 @@ never sends, deletes, expunges, copies or changes labels.
 | `move_mail` | `UID MOVE <uid> <destination>` | destructive |
 | `archive_mail` | `UID MOVE` to the `\Archive` mailbox | destructive |
 | `trash_mail` | `UID MOVE` to the `\Trash` mailbox; nothing is deleted | destructive |
+| `restore_from_trash` | `UID MOVE <uid> <destination>` from the `\Trash` mailbox | destructive |
 
 Each STORE adds or removes its one flag only: `\Seen`, `\Flagged` and every
 other flag a message already has are otherwise left as they are. No tool takes
@@ -777,9 +794,9 @@ user approved.
 
 ### Arguments
 
-All seven take exactly `mailbox`, `uidvalidity` (positive 32-bit) and `uids`
-(1 to 50 distinct positive 32-bit UIDs); `move_mail` also takes
-`destination`. There is no approval, ordinal or opaque-ID argument. A missing,
+All eight take exactly `mailbox`, `uidvalidity` (positive 32-bit) and `uids`
+(1 to 50 distinct positive 32-bit UIDs); `move_mail` and `restore_from_trash`
+also take `destination`. There is no approval, ordinal or opaque-ID argument. A missing,
 null, zero, out-of-range, duplicate or unknown value fails the request with
 `invalid_argument` before any IMAP command. So does a destination that is
 empty, over 512 bytes, not UTF-8, or contains a control character, `*` or `%`.
@@ -791,9 +808,10 @@ empty, over 512 bytes, not UTF-8, or contains a control character, `*` or `%`.
    and nothing is written.
 2. UIDs are handled one at a time in input order. `UID SEARCH` confirms the
    UID is present before its one write.
-3. `move_mail` refuses every UID as `unsupported`, before any IMAP command,
-   when `destination` equals the source; every move tool refuses every UID,
-   before any LIST or write, when the server lacks `MOVE`. No COPY, STORE or
+3. `move_mail` and `restore_from_trash` refuse every UID as `unsupported`,
+   before any IMAP command, when `destination` equals the source; every move
+   tool refuses every UID, before any LIST or write, when the server lacks
+   `MOVE`. No COPY, STORE or
    EXPUNGE fallback exists.
 4. Before each UID, move tools resolve the destination from a fresh
    `LIST "" "*"` on that session. `move_mail` needs exactly one listed match
@@ -805,6 +823,14 @@ empty, over 512 bytes, not UTF-8, or contains a control character, `*` or `%`.
    `\Trash`, which must pass the same rules and is never `All Mail` or
    `Starred`; none or several holders, or a holder equal to the source, is
    `unsupported` for that UID and every later one.
+5. `restore_from_trash` needs the same fresh `LIST` to show that the source
+   is the one selectable `\Trash` holder, at any hierarchy level, that is not
+   a virtual view, `All Mail` or `Starred`. Nonselectable holders are
+   ignored. A mailbox only named Trash, several selectable holders, or none
+   is `unsupported` for that UID and every later one. Its destination must be exactly INBOX or a `Folders/` folder
+   without `\Sent`, `\Drafts`, `\Junk`, `\Archive` or `\Trash`; anything
+   else is `unsupported` the same way. It never infers the original folder
+   and never restores labels.
 
 ### Result
 

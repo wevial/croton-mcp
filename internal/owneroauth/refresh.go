@@ -57,11 +57,13 @@ func pruneFamilies(tx *bolt.Tx, now time.Time) error {
 }
 
 // One write transaction makes rotation and replay revocation atomic across both grant phases.
+// The family keeps the approved grant while the handler sees only its enabled scopes.
 type refreshTx struct {
-	bucket *bolt.Bucket
-	family refreshFamily
-	client *oauth2.DefaultClient
-	now    time.Time
+	bucket  *bolt.Bucket
+	family  refreshFamily
+	enabled oauth2.Arguments
+	client  *oauth2.DefaultClient
+	now     time.Time
 }
 
 func (a *Authority) refresh(ctx context.Context, form url.Values) (tokenPair, error) {
@@ -105,7 +107,7 @@ func (a *Authority) refresh(ctx context.Context, form url.Values) (tokenPair, er
 			return families.DeleteBucket(key)
 		}
 
-		s.family.Scopes = a.settings.EffectiveScopes(s.family.Scopes)
+		s.enabled = a.settings.EffectiveScopes(s.family.Scopes)
 		req := oauth2.NewAccessRequest(&oauth2.DefaultSession{})
 		req.Client = s.client
 		req.GrantTypes = oauth2.Arguments{"refresh_token"}
@@ -141,8 +143,11 @@ func (a *Authority) refresh(ctx context.Context, form url.Values) (tokenPair, er
 		if len(req.GetGrantedScopes()) == 0 {
 			return errDenied
 		}
-		// Capture the narrowed family grant before the provider restores the original scopes.
-		s.family.Scopes = req.GetGrantedScopes()
+		// An explicit subset narrows the family grant. An omitted scope keeps
+		// the approved grant so disabled scopes return when writes do.
+		if form.Has("scope") {
+			s.family.Scopes = req.GetGrantedScopes()
+		}
 
 		// Use the authority's clock for durable deadlines as on code exchange.
 		req.GetSession().SetExpiresAt(oauth2.AccessToken, s.now.Add(a.settings.AccessLifetime))
@@ -152,7 +157,7 @@ func (a *Authority) refresh(ctx context.Context, form url.Values) (tokenPair, er
 			return errState
 		}
 
-		pair.Scope = strings.Join(s.family.Scopes, " ")
+		pair.Scope = strings.Join(req.GetGrantedScopes(), " ")
 		pair.Access = response.GetAccessToken()
 		pair.Refresh, _ = response.GetExtra("refresh_token").(string)
 		if pair.Access == "" || pair.Refresh == "" {
@@ -184,7 +189,7 @@ func (s *refreshTx) GetRefreshTokenSession(_ context.Context, signature string, 
 	req := oauth2.NewRequest()
 	req.ID = s.client.ID
 	req.Client = s.client
-	for _, scope := range s.family.Scopes {
+	for _, scope := range s.enabled {
 		req.GrantScope(scope)
 	}
 	req.GrantResource(s.family.Resource)

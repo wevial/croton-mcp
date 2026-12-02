@@ -148,8 +148,13 @@ func wantFlag(before []testkit.MailboxState, flag string, set bool, uids ...uint
 // wantMoved is before with the given INBOX UIDs appended to destination in
 // order, each taking the destination's next UID.
 func wantMoved(before []testkit.MailboxState, destination string, uids ...uint32) []testkit.MailboxState {
+	return wantMovedFrom(before, "INBOX", destination, uids...)
+}
+
+// wantMovedFrom is wantMoved from any source mailbox.
+func wantMovedFrom(before []testkit.MailboxState, from, destination string, uids ...uint32) []testkit.MailboxState {
 	want := cloneStates(before)
-	source := slices.IndexFunc(want, func(mailbox testkit.MailboxState) bool { return mailbox.Name == "INBOX" })
+	source := slices.IndexFunc(want, func(mailbox testkit.MailboxState) bool { return mailbox.Name == from })
 	target := slices.IndexFunc(want, func(mailbox testkit.MailboxState) bool { return mailbox.Name == destination })
 	for _, uid := range uids {
 		index := slices.IndexFunc(want[source].Messages, func(message testkit.MessageState) bool { return message.UID == uid })
