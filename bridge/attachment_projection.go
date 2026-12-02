@@ -101,9 +101,8 @@ func (projector *attachmentProjector) visit(structure bodyStructure, part []int)
 	return nil
 }
 
-// savableLeaf returns the section of an attachment entity that may be saved,
-// or nil for an inline or undisposed entity, a container, a nested message or
-// another transfer encoding. A non-multipart message's body is section 1.
+// savableLeaf returns nil for an entity that is not an attachmentLeaf. A
+// non-multipart message's body is section 1.
 func savableLeaf(structure bodyStructure, entity projectedEntity, part []int) *attachmentLeaf {
 	leaf, ok := structure.(*singlePartStructure)
 	if !ok || entity.disposition != "attachment" || strings.HasPrefix(entity.mediaType, "message/") {

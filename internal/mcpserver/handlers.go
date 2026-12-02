@@ -653,8 +653,7 @@ type listAttachmentsResult struct {
 }
 
 // runListAttachments projects one selected structure read. It never reads
-// message metadata, headers or the body, and exposes no transfer octets. A
-// savable entry carries the opaque partId that save_attachment takes.
+// message metadata, headers or the body, and exposes no transfer octets.
 func runListAttachments(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input messageIdentifierInput
 	if !decodeArguments(arguments, &input) || !validMessageIdentifier(input.MessageID) {
