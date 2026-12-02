@@ -5,13 +5,11 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
-	"github.com/wevial/croton-mcp/internal/forwardpolicy"
 	"github.com/wevial/croton-mcp/internal/stdioframe"
 	"github.com/wevial/croton-mcp/internal/strictjson"
 )
@@ -49,41 +47,25 @@ func registerSendMail(server *mcp.Server, options Options, mail *bridge.Adapter,
 	})
 }
 
-// sendMail freezes the envelope and MIME for the current Bridge login, then
-// spends a slot of the quota forwards use and submits once on that session.
+// sendMail addresses the message from the current Bridge login and submits
+// it on that login's session.
 func sendMail(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConfig, args json.RawMessage, audit *Auditor) *mcp.CallToolResult {
 	message, code := composeMail(args)
-	var login, wire string
 	var closed <-chan struct{}
 	if code == "" && mail == nil {
 		code = errUnavailable
 	}
 	if code == "" {
 		var err error
-		login, closed, err = mail.Sender(ctx)
+		message.From, closed, err = mail.Sender(ctx)
 		switch {
 		case err != nil:
 			code = mapAdapterError(err)
-		case !bridge.ValidForwardMailbox(login):
+		case !bridge.ValidForwardMailbox(message.From):
 			code = errUnsupported
 		}
 	}
-	if code == "" {
-		message.From = login
-		wire = serializeForward(message, time.Now())
-		if len(wire) > bridge.MaxForwardMIMEBytes {
-			code = errBoundsExceeded
-		}
-	}
-	if code != "" {
-		audit.ToolCall(sendMailTool, "error", code, false)
-		return errorResult(code)
-	}
-
-	outcome, err := mail.SubmitForward(ctx, cfg, login, message.To, wire, closed, func() error {
-		return forwardpolicy.ReserveQuota(ctx, cfg, login)
-	})
-	return submitted(sendMailTool, outcome, err, audit)
+	return submitOnce(ctx, sendMailTool, mail, cfg, message, closed, code, audit)
 }
 
 // composeMail checks one caller-authored message. Its recipient, subject and

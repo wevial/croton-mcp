@@ -341,9 +341,15 @@ func (options Options) sendRemoteForward(ctx context.Context, args json.RawMessa
 		options.Audit.ToolCall(sendForwardTool, "error", errUnavailable, false)
 		return errorResult(errUnavailable)
 	}
-	cfg := *options.smtp
 
 	preview, connectionClosed, code := renderForward(ctx, mail, args)
+	return submitOnce(ctx, sendForwardTool, mail, *options.smtp, preview, connectionClosed, code, options.Audit)
+}
+
+// submitOnce freezes the MIME unless code already refused the call, then
+// spends a slot of the quota both transports share and submits once on the
+// session that closed tracks.
+func submitOnce(ctx context.Context, tool string, mail *bridge.Adapter, cfg bridge.ForwardConfig, preview forwardPreview, closed <-chan struct{}, code string, audit *Auditor) *mcp.CallToolResult {
 	var message string
 	if code == "" {
 		message = serializeForward(preview, time.Now())
@@ -352,14 +358,14 @@ func (options Options) sendRemoteForward(ctx context.Context, args json.RawMessa
 		}
 	}
 	if code != "" {
-		options.Audit.ToolCall(sendForwardTool, "error", code, false)
+		audit.ToolCall(tool, "error", code, false)
 		return errorResult(code)
 	}
 
-	outcome, err := mail.SubmitForward(ctx, cfg, preview.From, preview.To, message, connectionClosed, func() error {
+	outcome, err := mail.SubmitForward(ctx, cfg, preview.From, preview.To, message, closed, func() error {
 		return forwardpolicy.ReserveQuota(ctx, cfg, preview.From)
 	})
-	return submitted(sendForwardTool, outcome, err, options.Audit)
+	return submitted(tool, outcome, err, audit)
 }
 
 // The SDK handles legacy form round trips. Each challenge belongs to one preview, session and form.
