@@ -4,7 +4,9 @@ package mcpserver
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -113,6 +115,16 @@ func loadOwner(t *testing.T, owner string) bridge.Config {
 		t.Fatal(err)
 	}
 	return loaded
+}
+
+// ownerJSON encodes fields as an owner configuration.
+func ownerJSON(t *testing.T, fields map[string]any) string {
+	t.Helper()
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
 }
 
 // exportStdio serves stdio under writes and attachments loaded from an
@@ -266,21 +278,26 @@ func TestSaveAttachment(t *testing.T) {
 		// advertise and keep mail.attachment_export, and hand HTTP the export
 		// directory, only while writes are on and the owner names one.
 		stored := oauth2.Arguments{owneroauth.ScopeRead, owneroauth.ScopeExport}
+		attachments := map[string]any{"exportDir": dir}
 		for _, tc := range []struct {
 			owner, wantDir string
 		}{
-			{`{"attachments":{"exportDir":"` + dir + `"}}`, dir},
-			{`{"writes":{"enabled":true},"attachments":{"exportDir":"` + dir + `"}}`, dir},
+			{ownerJSON(t, map[string]any{"attachments": attachments}), dir},
+			{ownerJSON(t, map[string]any{"writes": map[string]any{"enabled": true}, "attachments": attachments}), dir},
 			{`{}`, ""},
-			{`{"writes":{"enabled":false},"attachments":{"exportDir":"` + dir + `"}}`, ""},
+			{ownerJSON(t, map[string]any{"writes": map[string]any{"enabled": false}, "attachments": attachments}), ""},
 		} {
 			loaded := loadOwner(t, tc.owner)
 			settings := owneroauth.Defaults()
 			settings.SetWrites(loaded.Writes)
 			exportDir := settings.SetExport(loaded.Attachments)
 			enabled := tc.wantDir != ""
-			if exportDir != tc.wantDir || slices.Contains(settings.Scopes(), owneroauth.ScopeExport) != enabled || slices.Equal(settings.EffectiveScopes(stored), stored) != enabled {
-				t.Fatalf("%s: export directory %q, scopes %v", tc.owner, exportDir, settings.Scopes())
+			effective := oauth2.Arguments{owneroauth.ScopeRead}
+			if enabled {
+				effective = stored
+			}
+			if got := settings.EffectiveScopes(stored); exportDir != tc.wantDir || slices.Contains(settings.Scopes(), owneroauth.ScopeExport) != enabled || !slices.Equal(got, effective) {
+				t.Fatalf("%s: export directory %q, scopes %v, effective %v", tc.owner, exportDir, settings.Scopes(), got)
 			}
 			handler, err := NewHTTP("http://127.0.0.1:8787", "", settings.Scopes(), false, f.store.adapter, nil, nil, exportDir, nil, time.Second, authorizeExportToken, http.NotFoundHandler())
 			if err != nil {
@@ -296,17 +313,19 @@ func TestSaveAttachment(t *testing.T) {
 		// Stdio lists save_attachment only when the loaded owner
 		// configuration has writes on, grants mail.attachment_export and
 		// names an export directory.
-		attachments := `,"attachments":{"exportDir":"` + dir + `"}}`
+		withDir := func(writes map[string]any) string {
+			return ownerJSON(t, map[string]any{"writes": writes, "attachments": attachments})
+		}
 		save := []string{saveAttachmentTool}
 		for _, tc := range []struct {
 			name, owner string
 			want        []string
 		}{
-			{"writes off", `{"writes":{"enabled":false,"scopes":["mail.attachment_export"]}` + attachments, nil},
+			{"writes off", withDir(map[string]any{"enabled": false, "scopes": []string{"mail.attachment_export"}}), nil},
 			{"no export directory", `{"writes":{"scopes":["mail.attachment_export"]}}`, nil},
-			{"every other scope", `{"writes":{"scopes":["mail.seen","mail.star","mail.move","mail.archive","mail.trash","mail.restore","mail.spam"]}` + attachments, triageTools},
-			{"mail.attachment_export", `{"writes":{"scopes":["mail.attachment_export"]}` + attachments, save},
-			{"every scope", `{"writes":{}` + attachments, slices.Concat(triageTools, save)},
+			{"every other scope", withDir(map[string]any{"scopes": []string{"mail.seen", "mail.star", "mail.move", "mail.archive", "mail.trash", "mail.restore", "mail.spam"}}), triageTools},
+			{"mail.attachment_export", withDir(map[string]any{"scopes": []string{"mail.attachment_export"}}), save},
+			{"every scope", withDir(map[string]any{}), slices.Concat(triageTools, save)},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				session := exportStdio(t, f, tc.owner)
@@ -643,8 +662,9 @@ func TestSaveAttachment(t *testing.T) {
 		// Entries the owner keeps in the directory, hidden or not, are never
 		// removed or changed by a save.
 		kept := newExportDir(t)
-		for _, owned := range []string{".croton-probe", ".croton-0.part", "notes"} {
-			if err := os.WriteFile(filepath.Join(kept, owned), []byte("owner"), 0o600); err != nil {
+		owned := []string{".croton-probe", ".croton-0.part", "notes"}
+		for _, entry := range owned {
+			if err := os.WriteFile(filepath.Join(kept, entry), []byte("owner"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -653,11 +673,13 @@ func TestSaveAttachment(t *testing.T) {
 		if err != nil || len(entries) != 4 {
 			t.Fatalf("a save beside owner files left %d entries: %v", len(entries), err)
 		}
-		for _, entry := range entries {
-			content, err := os.ReadFile(filepath.Join(kept, entry.Name()))
-			if err != nil || entry.Name() != name && string(content) != "owner" || entry.Name() == name && !bytes.Equal(content, payload) {
-				t.Fatalf("entry %s changed: %v", entry.Name(), err)
+		for _, entry := range owned {
+			if content, err := os.ReadFile(filepath.Join(kept, entry)); err != nil || string(content) != "owner" {
+				t.Fatalf("owner entry %s changed: %v", entry, err)
 			}
+		}
+		if content, err := os.ReadFile(filepath.Join(kept, name)); err != nil || !bytes.Equal(content, payload) {
+			t.Fatalf("the saved file is not the attachment: %v", err)
 		}
 
 		// On macOS, a deny delete_child ACL entry or an append-only flag could
@@ -692,8 +714,10 @@ func TestSaveAttachment(t *testing.T) {
 		// directory too, before creating anything.
 		if restore, ok := failStatx(); ok {
 			unknown := newExportDir(t)
-			refuse(unknown, errUnavailable, "a directory without statx")
-			restore()
+			func() {
+				defer restore()
+				refuse(unknown, errUnavailable, "a directory without statx")
+			}()
 			if entries, err := os.ReadDir(unknown); err != nil || len(entries) != 0 {
 				t.Fatalf("a directory without statx kept %d entries: %v", len(entries), err)
 			}
@@ -701,19 +725,35 @@ func TestSaveAttachment(t *testing.T) {
 
 		// A generated name that already exists is never replaced: the save
 		// fails, the owner's file keeps its bytes and no temporary file stays.
+		// If the temporary file cannot be removed, the save says so.
 		collide := newExportDir(t)
 		fixed := strings.Repeat("0", 32)
+		generate := randomName
+		randomName = func() string { return fixed }
+		t.Cleanup(func() { randomName = generate })
 		if err := os.WriteFile(filepath.Join(collide, "attachment-"+fixed), []byte("owner"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		generate := randomName
-		randomName = func() string { return fixed }
-		result := callTool(t, localExport(t, f, collide), saveAttachmentTool, saveArgs(partID))
-		randomName = generate
-		requireToolError(t, result, errUnavailable)
+		requireToolError(t, callTool(t, localExport(t, f, collide), saveAttachmentTool, saveArgs(partID)), errUnavailable)
 		if files := takeExports(t, collide); len(files) != 1 || string(files["attachment-"+fixed]) != "owner" {
 			t.Fatal("a colliding save replaced the existing file")
 		}
+		if err := os.WriteFile(filepath.Join(collide, "attachment-"+fixed), []byte("owner"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		remove := unlinkat
+		unlinkat = func(int, string, int) error { return unix.EACCES }
+		func() {
+			defer func() { unlinkat = remove }()
+			requireToolError(t, callTool(t, localExport(t, f, collide), saveAttachmentTool, saveArgs(partID)), errCleanupFailed)
+		}()
+		if err := os.Remove(filepath.Join(collide, ".croton-"+fixed+".part")); err != nil {
+			t.Fatalf("an unremovable temporary file was not left for the owner: %v", err)
+		}
+		if files := takeExports(t, collide); len(files) != 1 || string(files["attachment-"+fixed]) != "owner" {
+			t.Fatal("a save that could not clean up replaced the existing file")
+		}
+		randomName = generate
 
 		// A directory holding 32 entries is full until the owner clears one.
 		full := newExportDir(t)
@@ -761,6 +801,28 @@ func TestSaveAttachment(t *testing.T) {
 		requireToolError(t, callTool(t, remote, saveAttachmentTool, saveArgs(partID)), errAccessDenied)
 		if entries, err := os.ReadDir(denied); err != nil || len(entries) != 0 {
 			t.Fatalf("a refused publish left %d entries: %v", len(entries), err)
+		}
+
+		// A call canceled while its bearer guard waits publishes nothing,
+		// even when the guard then allows it.
+		canceled := newExportDir(t)
+		export, code := openExportDir(canceled)
+		if code != "" {
+			t.Fatal(code)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		guarded := bridge.WithWriteDispatch(ctx, func(publish func()) bool {
+			cancel()
+			publish()
+			return true
+		})
+		_, code = export.publish(guarded, payload)
+		export.Close()
+		if code != errCanceled {
+			t.Fatalf("a save canceled at its guard returned %q", code)
+		}
+		if entries, err := os.ReadDir(canceled); err != nil || len(entries) != 0 {
+			t.Fatalf("a save canceled at its guard left %d entries: %v", len(entries), err)
 		}
 	})
 }

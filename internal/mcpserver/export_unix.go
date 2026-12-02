@@ -82,11 +82,13 @@ func (dir *exportDir) Close() {
 	_ = dir.file.Close()
 }
 
-// publish writes content to an exclusive mode-0600 temporary file, then links
-// it under a new generated name, which never replaces an existing entry. A
-// remote call links only through its bearer guard. The temporary name is
-// always removed, so a failure leaves no file; if it cannot be, the published
-// name is withdrawn and the save fails.
+// publish writes content to an exclusive mode-0600 hidden temporary file,
+// then renames it to a new generated name in one step that never replaces an
+// existing entry, so a published file is never left under a second name. A
+// remote call renames only through its bearer guard, and a call canceled
+// before the rename publishes nothing. A failure removes the temporary file;
+// if it cannot, the save returns errCleanupFailed so the owner inspects the
+// directory.
 func (dir *exportDir) publish(ctx context.Context, content []byte) (string, string) {
 	fd := int(dir.file.Fd())
 	temporary, name := ".croton-"+randomName()+".part", "attachment-"+randomName()
@@ -94,33 +96,41 @@ func (dir *exportDir) publish(ctx context.Context, content []byte) (string, stri
 	if err != nil {
 		return "", errUnavailable
 	}
-	defer func() { _ = unix.Unlinkat(fd, temporary, 0) }()
 
 	file := os.NewFile(uintptr(out), "export")
 	_, err = file.Write(content)
 	err = errors.Join(err, file.Chmod(0o600), file.Sync(), file.Close())
-	if err != nil {
-		return "", errUnavailable
+	var renameErr error
+	code := ""
+	switch {
+	case err != nil:
+		code = errUnavailable
+	case ctx.Err() != nil:
+		code = errCanceled
+	case !bridge.DispatchWrite(ctx, func() {
+		if renameErr = ctx.Err(); renameErr == nil {
+			renameErr = renameNoReplace(fd, temporary, name)
+		}
+	}):
+		code = errAccessDenied
+	case errors.Is(renameErr, context.Canceled), errors.Is(renameErr, context.DeadlineExceeded):
+		code = errCanceled
+	case renameErr != nil:
+		code = errUnavailable
 	}
-	if ctx.Err() != nil {
-		return "", errCanceled
-	}
-
-	var linkErr error
-	if !bridge.DispatchWrite(ctx, func() { linkErr = unix.Linkat(fd, temporary, fd, name, 0) }) {
-		return "", errAccessDenied
-	}
-	if linkErr != nil {
-		return "", errUnavailable
-	}
-	if unix.Unlinkat(fd, temporary, 0) != nil {
-		_ = unix.Unlinkat(fd, name, 0)
-		return "", errUnavailable
+	if code != "" {
+		if err := unlinkat(fd, temporary, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+			return "", errCleanupFailed
+		}
+		return "", code
 	}
 	_ = unix.Fsync(fd)
 
 	return name, ""
 }
+
+// unlinkat removes a failed save's temporary file.
+var unlinkat = unix.Unlinkat
 
 var randomName = func() string {
 	var value [16]byte

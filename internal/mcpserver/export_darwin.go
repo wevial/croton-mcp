@@ -17,3 +17,9 @@ func exportBlocked(path string, _ int, info os.FileInfo) bool {
 	return flags&(unix.UF_APPEND|unix.UF_IMMUTABLE|unix.SF_APPEND|unix.SF_IMMUTABLE) != 0 ||
 		forwardpolicy.CheckNoACL(path, info) != nil
 }
+
+// renameNoReplace renames from to to within the directory fd, failing rather
+// than replacing an existing entry.
+func renameNoReplace(fd int, from, to string) error {
+	return unix.RenameatxNp(fd, from, fd, to, unix.RENAME_EXCL)
+}

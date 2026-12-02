@@ -869,18 +869,20 @@ Other malformed data returns `unsupported`, and a section shorter than
 declared returns `unavailable`.
 
 The decoded bytes go to a hidden temporary file, created exclusively with
-mode `0600` and synced, which is then linked under a new name: `attachment-`
-followed by 32 lowercase hexadecimal digits, with no extension. The link
-never replaces an existing entry, and the temporary name is always removed,
-so a failed call leaves no file; if the temporary name cannot be removed, the
-new name is removed too and the call returns `unavailable`. Caller and sender names, including the
-attachment's file name, never become paths. Croton never opens, runs or
+mode `0600` and synced, which is then renamed in one step to a new name:
+`attachment-` followed by 32 lowercase hexadecimal digits, with no extension.
+The rename never replaces an existing entry; a filesystem that cannot rename
+without replacing returns `unavailable`. A call canceled before the rename
+returns `canceled`. A failed call removes its temporary file and leaves no
+file; if that removal fails, the call returns `cleanup_failed`, and the owner
+should remove the hidden `.croton-` file from the export directory. Caller and
+sender names, including the attachment's file name, never become paths. Croton never opens, runs or
 unpacks a saved file.
 
 The tool is annotated as a non-destructive, non-idempotent write; two calls
 with the same `partId` save two files. Over HTTP, the call takes the shared
 write slot, and the bearer is checked at dispatch and again immediately
-before the file is published. A denial returns `access_denied` and leaves no
+before the file is renamed into place. A denial returns `access_denied` and leaves no
 file.
 
 The result is `{"file": "attachment-…", "size": <decoded bytes>}`.
@@ -1027,7 +1029,8 @@ from `invalid_argument`, `not_found`, `stale_id`, `bounds_exceeded`,
 `timed_out`, `canceled`, `unavailable`, `unsupported` or `internal`. HTTP tool
 admission also uses `access_denied` and `busy`, and `save_attachment` on
 either transport returns `busy` while another save holds the export
-directory. Unknown
+directory and `cleanup_failed` when a failed save leaves its temporary file.
+Unknown
 errors and handler panics collapse to `internal`; no error text, credential,
 endpoint or mailbox data reaches the client.
 

@@ -412,8 +412,9 @@ prompt-injected client could mark, move, archive or trash mail.
 machine that runs Croton, never to the client's device. Create the
 directory yourself, owned by the user that runs Croton and with mode `0700`,
 on a path with no symlinks, not append-only or immutable and, on macOS, with
-no ACL entries. On Linux, saving also needs the `statx` system call (Linux
-4.11 or later, not blocked by a syscall filter). Then name it:
+no ACL entries. The filesystem must rename without replacing, as ext4, XFS,
+Btrfs, tmpfs and APFS do. On Linux, saving also needs the `statx` system call
+(Linux 4.11 or later, not blocked by a syscall filter). Then name it:
 
 ```sh
 umask 077 && mkdir -p /home/you/croton-exports
@@ -429,7 +430,8 @@ changes a file it did not create. With writes on, stdio lists
 `save_attachment` when `writes.scopes` allows `mail.attachment_export`, and an
 HTTP client can pair with `mail.attachment_export`. Each save adds one mode
 `0600` file named `attachment-` and 32 hexadecimal digits; the sender's file
-name is not used. The directory holds at most 32 entries, so copy saved files
+name is not used. A save that fails with `cleanup_failed` leaves a hidden
+`.croton-` file; delete it. The directory holds at most 32 entries, so copy saved files
 elsewhere and delete them to make room. Croton never opens or runs a saved
 file; treat each one as untrusted sender content. Removing `exportDir` and
 restarting removes `save_attachment` from both transports. See

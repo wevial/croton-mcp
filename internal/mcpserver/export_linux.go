@@ -23,3 +23,9 @@ func exportBlocked(_ string, fd int, _ os.FileInfo) bool {
 	const blocking = unix.STATX_ATTR_APPEND | unix.STATX_ATTR_IMMUTABLE
 	return stat.Attributes&stat.Attributes_mask&blocking != 0
 }
+
+// renameNoReplace renames from to to within the directory fd, failing rather
+// than replacing an existing entry.
+func renameNoReplace(fd int, from, to string) error {
+	return unix.Renameat2(fd, from, fd, to, unix.RENAME_NOREPLACE)
+}
