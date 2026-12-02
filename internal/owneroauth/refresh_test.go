@@ -329,44 +329,154 @@ func TestOwnerOAuthRefreshTransaction(t *testing.T) {
 	requireGrantDenial(t, PostToken(a, refreshForm(client, replacement.Refresh)))
 }
 
+// pairScopes approves and exchanges a refresh-enabled grant for scope.
+func pairScopes(t *testing.T, a *Authority, scope string) (string, tokenPair) {
+	t.Helper()
+	owner, err := a.claim(startWindow(t, a).Fragment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := authorizationQuery(registerClient(t, a, registration{Redirects: []string{nativeRedirect}, Grants: []string{"authorization_code", "refresh_token"}}), nativeRedirect)
+	query.Set("scope", scope)
+	req, err := a.authorize(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	details, err := a.signin(owner, req.browser, req.requestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.approve(t.Context(), req.requestID, details.Code, false); err != nil {
+		t.Fatal(err)
+	}
+	pair := IssuedPair(t, PostToken(a, codeForm(collectGrant(t, a, owner, req), req)))
+	if pair.Scope != scope {
+		t.Fatalf("pairing issued %q", pair.Scope)
+	}
+	return req.Client, pair
+}
+
+// rotate refreshes with an optional scope and checks that both tokens were
+// replaced and that the response matches the new bearer.
+func rotate(t *testing.T, a *Authority, client string, old tokenPair, scope, want string) tokenPair {
+	t.Helper()
+	form := refreshForm(client, old.Refresh)
+	if scope != "" {
+		form.Set("scope", scope)
+	}
+	pair := IssuedPair(t, PostToken(a, form))
+	if pair.Access == old.Access || pair.Refresh == old.Refresh {
+		t.Fatal("incomplete rotation")
+	}
+	if _, ok := a.Access(old.Access); ok {
+		t.Fatal("previous access survived rotation")
+	}
+	requireScope(t, a, pair, want)
+	return pair
+}
+
+func requireScope(t *testing.T, a *Authority, pair tokenPair, want string) {
+	t.Helper()
+	bearer, ok := a.Access(pair.Access)
+	if pair.Scope != want || !ok || strings.Join(bearer.Scopes, " ") != want {
+		t.Fatalf("issued %q, bearer has %v, want %q", pair.Scope, bearer.Scopes, want)
+	}
+}
+
+func requireRefreshInvalidScope(t *testing.T, a *Authority, client string, pair tokenPair, scope string) {
+	t.Helper()
+	form := refreshForm(client, pair.Refresh)
+	form.Set("scope", scope)
+	if w := PostToken(a, form); w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"invalid_scope"}` {
+		t.Fatalf("scope %q: expected invalid_scope (HTTP %d)", scope, w.Code)
+	}
+	if err := a.db.View(func(tx *bolt.Tx) error {
+		if tx.Bucket([]byte("access")).Get(digest(pair.Access)) == nil {
+			t.Fatalf("scope %q consumed the current access", scope)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRefreshFamilyScope(t *testing.T) {
+	on, off := Defaults(), Defaults()
+	on.SetWrites(bridge.WritesConfig{})
+
 	t.Run("TemporaryOff", func(t *testing.T) {
-		on, off := Defaults(), Defaults()
-		on.SetWrites(bridge.WritesConfig{})
 		dir := privateDir(t)
 		a := openTest(t, dir, on)
-		owner, err := a.claim(startWindow(t, a).Fragment)
-		if err != nil {
+		client, pair := pairScopes(t, a, "mail.read mail.seen")
+
+		a = reopenTest(t, a, dir, off)
+		pair = rotate(t, a, client, pair, "", ScopeRead)
+
+		a = reopenTest(t, a, dir, on)
+		requireScope(t, a, pair, ScopeRead)
+		pair = rotate(t, a, client, pair, "", "mail.read mail.seen")
+		rotate(t, a, client, pair, "", "mail.read mail.seen")
+	})
+
+	t.Run("Explicit", func(t *testing.T) {
+		dir := privateDir(t)
+		a := openTest(t, dir, on)
+		client, pair := pairScopes(t, a, "mail.read mail.seen")
+		requireRefreshInvalidScope(t, a, client, pair, ScopeMove)
+		requireRefreshInvalidScope(t, a, client, pair, "mail.read mail.move")
+
+		a = reopenTest(t, a, dir, off)
+		requireRefreshInvalidScope(t, a, client, pair, ScopeSeen)
+		requireRefreshInvalidScope(t, a, client, pair, "mail.read mail.seen")
+
+		// The refused requests left the presented refresh token current.
+		a = reopenTest(t, a, dir, on)
+		pair = rotate(t, a, client, pair, ScopeRead, ScopeRead)
+		pair = rotate(t, a, client, pair, "", ScopeRead)
+		requireRefreshInvalidScope(t, a, client, pair, ScopeSeen)
+		rotate(t, a, client, pair, "", ScopeRead)
+	})
+
+	t.Run("Boundaries", func(t *testing.T) {
+		dir := privateDir(t)
+		a := openTest(t, dir, on)
+
+		replayed, first := pairScopes(t, a, "mail.read mail.seen")
+		second := rotate(t, a, replayed, first, "", "mail.read mail.seen")
+		requireGrantDenial(t, PostToken(a, refreshForm(replayed, first.Refresh)))
+		revoked, current := pairScopes(t, a, "mail.read mail.seen")
+		if err := unpair(a.db, revoked); err != nil {
 			t.Fatal(err)
 		}
-		query := authorizationQuery(registerClient(t, a, registration{Redirects: []string{nativeRedirect}, Grants: []string{"authorization_code", "refresh_token"}}), nativeRedirect)
-		query.Set("scope", "mail.read mail.seen")
-		req, err := a.authorize(query)
-		if err != nil {
+
+		writer, seen := pairScopes(t, a, ScopeSeen)
+		legacy, read := pairScopes(t, a, ScopeRead)
+		// A family from before scope support lacks the Scopes field.
+		if err := a.db.Update(func(tx *bolt.Tx) error {
+			return putRecord(tx.Bucket([]byte("families")).Bucket(digest(legacy)), []byte("current"), map[string]any{
+				"Resource": issuer + "/mcp", "Access": digest(read.Access), "Refresh": digest(read.Refresh), "Expires": time.Now().Add(time.Hour),
+			})
+		}); err != nil {
 			t.Fatal(err)
 		}
-		details, err := a.signin(owner, req.browser, req.requestID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := a.approve(t.Context(), req.requestID, details.Code, false); err != nil {
-			t.Fatal(err)
-		}
-		pair := IssuedPair(t, PostToken(a, codeForm(collectGrant(t, a, owner, req), req)))
-		if pair.Scope != "mail.read mail.seen" {
-			t.Fatalf("pairing issued %q", pair.Scope)
+
+		for _, settings := range []Settings{off, on} {
+			a = reopenTest(t, a, dir, settings)
+			requireGrantDenial(t, PostToken(a, refreshForm(replayed, second.Refresh)))
+			requireGrantDenial(t, PostToken(a, refreshForm(revoked, current.Refresh)))
 		}
 
 		a = reopenTest(t, a, dir, off)
-		pair = IssuedPair(t, PostToken(a, refreshForm(req.Client, pair.Refresh)))
-		if pair.Scope != ScopeRead {
-			t.Fatalf("refresh with writes off issued %q", pair.Scope)
-		}
-
+		requireGrantDenial(t, PostToken(a, refreshForm(writer, seen.Refresh)))
+		requireRefreshInvalidScope(t, a, writer, seen, ScopeRead)
 		a = reopenTest(t, a, dir, on)
-		pair = IssuedPair(t, PostToken(a, refreshForm(req.Client, pair.Refresh)))
-		if pair.Scope != "mail.read mail.seen" {
-			t.Fatalf("refresh after re-enable issued %q, want the approved mail.read mail.seen", pair.Scope)
+		rotate(t, a, writer, seen, "", ScopeSeen)
+
+		for _, write := range []string{ScopeSeen, ScopeMove, ScopeDraft, "mail.read mail.seen"} {
+			requireRefreshInvalidScope(t, a, legacy, read, write)
 		}
+		read = rotate(t, a, legacy, read, "", ScopeRead)
+		requireRefreshInvalidScope(t, a, legacy, read, ScopeSeen)
+		rotate(t, a, legacy, read, "", ScopeRead)
 	})
 }
