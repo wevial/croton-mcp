@@ -138,7 +138,7 @@ func (f *tailnetFixture) privateRequest(t *testing.T, method, rawQuery string, f
 
 func (f *tailnetFixture) approve(t *testing.T, p *tailnetPending, decision string, status int) string {
 	t.Helper()
-	form := url.Values{"request": {p.req.requestID}, "code": {p.comparison}, "decision": {decision}}
+	form := url.Values{"request": {p.request}, "code": {p.comparison}, "decision": {decision}}
 	code, body := f.privateRequest(t, "POST", "", form, f.private, nil)
 	if code != status {
 		t.Fatalf("private %s returned %d, want %d", decision, code, status)
@@ -162,7 +162,6 @@ func publicRequest(a *Authority, method, path string, form url.Values, cookies [
 }
 
 type tailnetPending struct {
-	req                *authorization
 	cookies            []*http.Cookie
 	owner, comparison  string
 	request            string // rendered in the finish form
@@ -214,10 +213,6 @@ func (f *tailnetFixture) reachApproval(t *testing.T, owner, scope string) *tailn
 		t.Fatalf("authorize returned %d", authorize.Code)
 	}
 	p.cookies = authorize.Result().Cookies()
-	p.req = f.a.window.requests[p.clientID]
-	if u := f.a.unattended[p.clientID]; u != nil {
-		p.req = u.request
-	}
 
 	rendered := regexp.MustCompile(`name="request" value="([A-Za-z0-9_-]+)"`)
 	started := rendered.FindStringSubmatch(authorize.Body.String())
@@ -281,7 +276,7 @@ func TestTailnetOwnerPairing(t *testing.T) {
 		}
 
 		status, page := f.privateRequest(t, "GET", "", nil, "", nil)
-		if status != http.StatusOK || !strings.Contains(page, `name="request" value="`+p.req.requestID+`"`) ||
+		if status != http.StatusOK || !strings.Contains(page, `name="request" value="`+p.request+`"`) ||
 			!strings.Contains(page, `value="approve"`) || !strings.Contains(page, `value="deny"`) || strings.Contains(page, p.comparison) {
 			t.Fatal("private review page")
 		}
@@ -320,7 +315,7 @@ func TestTailnetOwnerPairing(t *testing.T) {
 
 		// Public routes never consult Tailscale or honour identity headers.
 		for _, method := range []string{"GET", "POST"} {
-			form := url.Values{"request": {p.req.requestID}, "code": {p.comparison}, "decision": {"approve"}}
+			form := url.Values{"request": {p.request}, "code": {p.comparison}, "decision": {"approve"}}
 			if w := publicRequest(f.a, method, "/owner/approve", form, p.cookies, forwarded); w.Code != http.StatusNotFound {
 				t.Fatalf("public %s /owner/approve returned %d", method, w.Code)
 			}
@@ -397,7 +392,7 @@ func TestTailnetOwnerPairing(t *testing.T) {
 		p := f.signIn(t, "")
 
 		// GET only renders the review, whatever its query.
-		form := url.Values{"request": {p.req.requestID}, "code": {p.comparison}, "decision": {"approve"}}
+		form := url.Values{"request": {p.request}, "code": {p.comparison}, "decision": {"approve"}}
 		if status, _ := f.privateRequest(t, "GET", form.Encode(), nil, "", nil); status != http.StatusOK {
 			t.Fatalf("private review returned %d", status)
 		}
@@ -412,7 +407,7 @@ func TestTailnetOwnerPairing(t *testing.T) {
 			}
 		}
 		for key, value := range map[string]string{"request": "other", "code": "INCORRECT", "decision": "maybe"} {
-			bad := url.Values{"request": {p.req.requestID}, "code": {p.comparison}, "decision": {"approve"}}
+			bad := url.Values{"request": {p.request}, "code": {p.comparison}, "decision": {"approve"}}
 			bad.Set(key, value)
 			if status, _ := f.privateRequest(t, "POST", "", bad, f.private, nil); status == http.StatusOK {
 				t.Fatalf("approved with wrong %s", key)
@@ -425,7 +420,7 @@ func TestTailnetOwnerPairing(t *testing.T) {
 		other := []*http.Cookie{{Name: p.cookies[0].Name, Value: "other-browser"}}
 		f.finish(t, p, p.finishForm(), nil, http.StatusForbidden)
 		f.finish(t, p, p.finishForm(), other, http.StatusForbidden)
-		f.finish(t, p, url.Values{"owner": {"other"}, "request": {p.req.requestID}}, p.cookies, http.StatusForbidden)
+		f.finish(t, p, url.Values{"owner": {"other"}, "request": {p.request}}, p.cookies, http.StatusForbidden)
 		if w := publicRequest(f.a, "POST", "/owner/finish", p.finishForm(), p.cookies, http.Header{"Origin": {f.private}}); w.Code != http.StatusForbidden {
 			t.Fatal("finished from the private origin")
 		}
@@ -503,16 +498,16 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		}
 
 		status, page := f.privateRequest(t, "GET", "", nil, "", nil)
-		if status != http.StatusOK || !strings.Contains(page, `name="request" value="`+p.req.requestID+`"`) || strings.Contains(page, p.comparison) {
+		if status != http.StatusOK || !strings.Contains(page, `name="request" value="`+p.request+`"`) || strings.Contains(page, p.comparison) {
 			t.Fatal("private review page")
 		}
 
 		// A wrong code or the terminal cannot approve.
-		wrong := url.Values{"request": {p.req.requestID}, "code": {"INCORRECT"}, "decision": {"approve"}}
+		wrong := url.Values{"request": {p.request}, "code": {"INCORRECT"}, "decision": {"approve"}}
 		if status, _ := f.privateRequest(t, "POST", "", wrong, f.private, nil); status != http.StatusForbidden {
 			t.Fatal("approved with a wrong code")
 		}
-		if f.a.approve(p.req.requestID, p.comparison, false) == nil {
+		if f.a.approve(p.request, p.comparison, false) == nil {
 			t.Fatal("terminal approved without a window")
 		}
 		f.finish(t, p, p.finishForm(), p.cookies, http.StatusForbidden)
