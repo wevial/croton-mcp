@@ -207,7 +207,7 @@ func (f *tailnetFixture) reachApproval(t *testing.T, owner, scope string) *tailn
 		t.Fatalf("register returned %d", status)
 	}
 	p := &tailnetPending{clientID: id, redirect: "http://127.0.0.1:9876/callback?source=test"}
-	q :=authorizationQuery(p.clientID, p.redirect)
+	q := authorizationQuery(p.clientID, p.redirect)
 	if scope != "" {
 		q.Set("scope", scope)
 	}

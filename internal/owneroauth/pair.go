@@ -176,7 +176,7 @@ func (a *Authority) register(c registration) (string, error) {
 
 	terminal := a.openWindow()
 	a.pruneUnattended()
-	// Without tailnet approval, a full window refuses as before.
+	// Without tailnet approval, a full window refuses.
 	if terminal && a.settings.Tailnet.Origin == "" && len(a.window.clients) >= a.settings.PendingLimit {
 		return "", errDenied
 	}
