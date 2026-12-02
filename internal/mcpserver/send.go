@@ -78,17 +78,39 @@ func composeMail(args json.RawMessage) (forwardPreview, string) {
 	if len(in.Subject) > maxSendSubjectBytes || len(in.Text) > maxSendTextBytes {
 		return forwardPreview{}, errBoundsExceeded
 	}
+	// Encoded words carry every other character intact. Only a line break
+	// could start a header.
+	if strings.ContainsAny(in.Subject, "\r\n") ||
+		strings.ContainsRune(in.Subject, utf8.RuneError) && !jsontext.Value(args).IsValid() {
+		return forwardPreview{}, errInvalidArgument
+	}
+	text, code := authoredText(args, in.Text)
+	if code != "" {
+		return forwardPreview{}, code
+	}
+
+	return forwardPreview{To: in.To, Subject: in.Subject, Body: text}, ""
+}
+
+// authoredText checks one nonempty caller-authored body from args and returns
+// it with CRLF line ends.
+func authoredText(args json.RawMessage, text string) (string, string) {
+	if text == "" {
+		return "", errInvalidArgument
+	}
+	if len(text) > maxSendTextBytes {
+		return "", errBoundsExceeded
+	}
 	// encoding/json repairs malformed UTF-8 and unpaired surrogate escapes.
-	if strings.ContainsRune(in.Subject+in.Text, utf8.RuneError) && !jsontext.Value(args).IsValid() {
-		return forwardPreview{}, errInvalidArgument
+	if strings.ContainsRune(text, utf8.RuneError) && !jsontext.Value(args).IsValid() {
+		return "", errInvalidArgument
 	}
 
-	// Encoded words and quoted-printable carry every other character intact.
-	// Only a line break could start a header, and a bare CR would not survive.
-	text := strings.ReplaceAll(in.Text, "\r\n", "\n")
-	if strings.ContainsAny(in.Subject, "\r\n") || strings.ContainsRune(text, '\r') {
-		return forwardPreview{}, errInvalidArgument
+	// Quoted-printable carries every other character intact, but a bare CR
+	// would not survive.
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	if strings.ContainsRune(text, '\r') {
+		return "", errInvalidArgument
 	}
-
-	return forwardPreview{To: in.To, Subject: in.Subject, Body: strings.ReplaceAll(text, "\n", "\r\n")}, ""
+	return strings.ReplaceAll(text, "\n", "\r\n"), ""
 }

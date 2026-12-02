@@ -33,7 +33,7 @@ type httpDispatch struct {
 // NewHTTP mounts a scoped SDK server and the owner's OAuth endpoints on
 // the exact configured origin. Only the Seen writers, the ordinary-folder
 // move_mail, archive_mail, trash_mail and, with forward SMTP settings,
-// send_forward and send_mail can be registered over HTTP.
+// send_forward, send_mail and reply_mail can be registered over HTTP.
 func NewHTTP(origin, basePath string, public bool, mail Mail, dispatchWrite func(scope, token string, send func()) bool, forward *bridge.ForwardConfig, audit *Auditor, timeout time.Duration, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" || authorize == nil || oauth == nil || timeout <= 0 {
@@ -182,6 +182,7 @@ var writeScopes = map[string]string{
 	trashMailTool:   owneroauth.ScopeTrash,
 	sendForwardTool: owneroauth.ScopeForward,
 	sendMailTool:    owneroauth.ScopeSend,
+	replyMailTool:   owneroauth.ScopeReply,
 }
 
 // All paired clients of this account share one write slot.

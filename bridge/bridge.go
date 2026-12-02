@@ -25,6 +25,10 @@ type Adapter struct {
 	// Installed only after LOGIN, while the operation gate is held.
 	login            string
 	connectionClosed <-chan struct{}
+	// account counts changes of the authenticated login since the last one,
+	// accountLogin. Each message ID carries the count when it was issued.
+	account      uint64
+	accountLogin string
 }
 
 // NewAdapter validates configuration and creates a read-only adapter. It does
@@ -76,6 +80,10 @@ func (adapter *Adapter) openSession(ctx context.Context) (bridgeSession, error) 
 
 	adapter.login = login
 	adapter.connectionClosed = session.client.Closed()
+	if adapter.accountLogin != "" && adapter.accountLogin != login {
+		adapter.account++
+	}
+	adapter.accountLogin = login
 
 	return session, nil
 }
