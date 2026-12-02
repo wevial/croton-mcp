@@ -51,6 +51,7 @@ type bridgeSession interface {
 	Examine(context.Context, string) (mailboxSnapshot, error)
 	SelectSource(context.Context, string) (mailboxSnapshot, error)
 	UIDSearchWindow(context.Context, SearchQuery, uidWindow, int) ([]uint32, error)
+	UIDSearchHeader(context.Context, string, string) (bool, error)
 	UIDFetchMetadata(context.Context, string, []uint32, int) ([]MessageMetadata, error)
 	UIDFetchHeaders(context.Context, uint32, int) (MessageHeaders, error)
 	UIDFetchBody(context.Context, uint32, []int, int) ([]byte, error)
@@ -441,6 +442,28 @@ func (session *imapSession) AppendDraft(ctx context.Context, mailbox, message st
 	})
 
 	return final, err
+}
+
+// UIDSearchHeader reports whether any message in the selected mailbox has a
+// field header containing value. Only the presence of a match is decoded.
+func (session *imapSession) UIDSearchHeader(ctx context.Context, field, value string) (bool, error) {
+	criteria := &imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{{Key: field, Value: value}}}
+
+	var data *imap.SearchData
+	err := session.withBoundedInput(ctx, maxSearchResponseBytes, func() error {
+		var searchErr error
+		data, searchErr = session.client.UIDSearch(criteria, nil).Wait()
+		return searchErr
+	})
+	if err != nil {
+		return false, err
+	}
+
+	set, ok := data.All.(imap.UIDSet)
+	if !ok && data.All != nil {
+		return false, errorCode(CodeIMAPProtocol)
+	}
+	return len(set) > 0, nil
 }
 
 // UIDSearchWindow decodes at most limit unique UIDs, which must not exceed the

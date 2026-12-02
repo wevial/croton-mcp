@@ -36,6 +36,9 @@ type MailboxSeed struct {
 	UIDValidity uint32
 	// Messages are stored in UID order.
 	Messages []MessageSeed
+	// ListedTwice makes LIST return this entry twice, as an inconsistent
+	// server might.
+	ListedTwice bool
 }
 
 // MessageSeed describes one synthetic message.
@@ -83,6 +86,7 @@ type mailboxStore struct {
 
 type statefulMailbox struct {
 	name        string
+	listedTwice bool
 	attributes  []string
 	uidValidity uint32
 	uidNext     uint32
@@ -118,7 +122,7 @@ func newMailboxStore(options StatefulOptions) (*mailboxStore, error) {
 			return nil, fmt.Errorf("testkit: mailbox %q attributes: %w", seed.Name, err)
 		}
 
-		mailbox := &statefulMailbox{name: seed.Name, attributes: attributes, uidValidity: seed.UIDValidity}
+		mailbox := &statefulMailbox{name: seed.Name, listedTwice: seed.ListedTwice, attributes: attributes, uidValidity: seed.UIDValidity}
 		if mailbox.uidValidity == 0 {
 			mailbox.uidValidity = uint32(1001 + index)
 		}
@@ -159,8 +163,8 @@ func validateMailboxName(name string) error {
 
 	for index := 0; index < len(name); index++ {
 		character := name[index]
-		if character < 0x20 || character > 0x7e || strings.IndexByte("\"\\*%", character) >= 0 {
-			return fmt.Errorf("testkit: mailbox name %q must be printable ASCII without quotes, backslashes or wildcards", name)
+		if character < 0x20 || character > 0x7e || strings.IndexByte("\"\\", character) >= 0 {
+			return fmt.Errorf("testkit: mailbox name %q must be printable ASCII without quotes or backslashes", name)
 		}
 	}
 
@@ -486,7 +490,11 @@ func listLines(tag string, arguments []imapToken, mailboxes []*statefulMailbox) 
 	lines := make([]string, 0, len(mailboxes)+1)
 	for _, mailbox := range mailboxes {
 		if listPatternMatches(pattern, mailbox.name) || mailboxNameMatches(mailbox.name, pattern) {
-			lines = append(lines, fmt.Sprintf("* LIST (%s) %q %s", strings.Join(mailbox.attributes, " "), statefulDelimiter, quoteMailbox(mailbox.name)))
+			line := fmt.Sprintf("* LIST (%s) %q %s", strings.Join(mailbox.attributes, " "), statefulDelimiter, quoteMailbox(mailbox.name))
+			lines = append(lines, line)
+			if mailbox.listedTwice {
+				lines = append(lines, line)
+			}
 		}
 	}
 
@@ -712,6 +720,16 @@ func statefulSearch(mailbox *statefulMailbox, tag string, arguments []imapToken)
 		}
 
 		switch strings.ToUpper(argument.value) {
+		case "HEADER":
+			if index+2 >= len(arguments) || arguments[index+1].isList || arguments[index+2].isList {
+				return []string{tagged(tag, "BAD HEADER search key requires a field and a value")}
+			}
+
+			field, value := arguments[index+1].value, strings.ToLower(arguments[index+2].value)
+			index += 2
+			criteria = append(criteria, func(message *statefulMessage) bool {
+				return strings.Contains(strings.ToLower(headerValue(message.body, field)), value)
+			})
 		case "ALL":
 		case "SEEN":
 			criteria = append(criteria, func(message *statefulMessage) bool { return message.seen() })
@@ -753,6 +771,19 @@ var bodyPeekItem = regexp.MustCompile(`^BODY\.PEEK\[(|HEADER|TEXT)\](?:<([0-9]+)
 // statefulFetch supports UID, FLAGS, RFC822.SIZE, INTERNALDATE and
 // BODY.PEEK of the whole message, HEADER or TEXT with an optional partial.
 // Non-peek body items are refused because they would implicitly set \Seen.
+// headerValue returns the first unfolded field value of body's header, as
+// Gluon matches SEARCH HEADER.
+func headerValue(body, field string) string {
+	header, _, _ := strings.Cut(body, "\r\n\r\n")
+	for line := range strings.SplitSeq(header, "\r\n") {
+		name, value, found := strings.Cut(line, ":")
+		if found && strings.EqualFold(strings.TrimSpace(name), field) {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
 func statefulFetch(mailbox *statefulMailbox, tag string, arguments []imapToken) []string {
 	if len(arguments) != 2 {
 		return []string{tagged(tag, "BAD UID FETCH requires a UID set and items")}

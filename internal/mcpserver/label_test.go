@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -14,10 +15,12 @@ import (
 )
 
 // labelSeeds is triageSeeds with Proton-style label views beside lookalikes:
-// an empty Labels/Work and Labels/R&D ("&" escaped as "&-" on the wire),
-// Labels/Travel already holding INBOX 101, a nonselectable Labels root and
-// label, a Labels/ entry carrying \Junk, an ordinary Folders/Work, a \Sent
-// Folders/Outbox, an \All view and a message in the \Trash mailbox.
+// an empty Labels/Work, Labels/R&D ("&" escaped as "&-" on the wire) and
+// Labels/100%, Labels/Travel already holding INBOX 101, a Labels/Dup that LIST
+// shows twice, a nonselectable Labels root and label, a Labels/ entry carrying
+// \Junk, an ordinary Folders/Work, a \Sent Folders/Outbox, an \All view and a
+// message in the \Trash mailbox. Every message carries the Proton ID header
+// Bridge sets, except INBOX 110, which has none, and INBOX 109, which has two.
 func labelSeeds() *testkit.StatefulOptions {
 	seeds := triageSeeds()
 	for index := range seeds.Mailboxes {
@@ -25,12 +28,20 @@ func labelSeeds() *testkit.StatefulOptions {
 			seeds.Mailboxes[index].Messages = []testkit.MessageSeed{{UID: 301, Body: "Subject: trashed\r\n\r\nsynthetic\r\n"}}
 		}
 	}
-	inbox101 := seeds.Mailboxes[0].Messages[0]
+	inbox := seeds.Mailboxes[0].Messages
+	for index := range inbox[:8] {
+		inbox[index].Body = fmt.Sprintf("X-Pm-Internal-Id: synthetic-%d==\r\n", inbox[index].UID) + inbox[index].Body
+	}
+	inbox[8].Body = "X-Pm-Internal-Id: synthetic-109a==\r\nX-Pm-Internal-Id: synthetic-109b==\r\n" + inbox[8].Body
+	inbox101 := inbox[0]
 	inbox101.UID = 1
+	seeds.Mailboxes[1].Messages[0].Body = "X-Pm-Internal-Id: synthetic-501==\r\n" + seeds.Mailboxes[1].Messages[0].Body
 	seeds.Mailboxes = append(seeds.Mailboxes,
 		testkit.MailboxSeed{Name: "Labels", Attributes: []string{`\Noselect`}},
 		testkit.MailboxSeed{Name: "Labels/Work", UIDValidity: 9001},
 		testkit.MailboxSeed{Name: "Labels/R&-D", UIDValidity: 9002},
+		testkit.MailboxSeed{Name: "Labels/100%", UIDValidity: 9008},
+		testkit.MailboxSeed{Name: "Labels/Dup", UIDValidity: 9009, ListedTwice: true},
 		testkit.MailboxSeed{Name: "Labels/Travel", UIDValidity: 9003, Messages: []testkit.MessageSeed{inbox101}},
 		testkit.MailboxSeed{Name: "Labels/Old", Attributes: []string{`\Noselect`}},
 		testkit.MailboxSeed{Name: "Labels/Spam", UIDValidity: 9004, Attributes: []string{`\Junk`}},
@@ -260,6 +271,7 @@ func TestApplyMailLabel(t *testing.T) {
 			{"messageId": inbox[101]},
 			labelArgs(inbox[101], ""),
 			labelArgs("", "Labels/Work"),
+			labelArgs(inbox[101], "Labels/\tWork"),
 			{"messageId": inbox[101], "label": "Labels/Work", "mailbox": "INBOX"},
 		} {
 			requireToolError(t, callTool(t, session, applyLabelTool, args), errInvalidArgument)
@@ -273,11 +285,18 @@ func TestApplyMailLabel(t *testing.T) {
 			requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Work")), errUnsupported)
 		}
 		// The label must be one exact, selectable, role-free Labels/ entry. A
-		// missing or bare ambiguous name, a folder lookalike, the hierarchy
-		// root, a nonselectable or role-carrying label and a case variant are
-		// refused.
-		for _, label := range []string{"Labels/Missing", "Work", "Folders/Work", "Folders/Existing", "INBOX", "Labels", "Labels/", "Labels/Old", "Labels/Spam", "labels/Work", "Labels/R&-D"} {
+		// missing or bare name, one LIST shows twice, a folder lookalike, the
+		// hierarchy root, a nonselectable or role-carrying label, a case
+		// variant and a wire-encoded name are refused.
+		for _, label := range []string{"Labels/Missing", "Work", "Labels/Dup", "Folders/Work", "Folders/Existing", "INBOX", "Labels", "Labels/", "Labels/Old", "Labels/Spam", "labels/Work", "Labels/R&-D"} {
 			requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(inbox[101], label)), errUnsupported)
+		}
+		// Bridge would remove a label the message already carries before
+		// adding it back, so that label is refused. So is a message whose
+		// Proton ID is missing or repeated, as membership cannot be checked.
+		requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(inbox[101], "Labels/Travel")), errUnsupported)
+		for _, uid := range []uint32{109, 110} {
+			requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(inbox[uid], "Labels/Work")), errUnsupported)
 		}
 		requireCopies(t, server, mark)
 		requireState(t, server, before)
@@ -290,9 +309,16 @@ func TestApplyMailLabel(t *testing.T) {
 		requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(existing[501], "Labels/R&D")), "applied")
 		want = wantLabeled(want, "Folders/Existing", "Labels/R&-D", 501)
 		requireState(t, server, want)
+		// LIST wildcards in an exact label name are literal characters.
+		requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(inbox[103], "Labels/100%")), "applied")
+		want = wantLabeled(want, "INBOX", "Labels/100%", 103)
+		requireState(t, server, want)
+		// Once applied, the same label is not sent again.
+		requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(inbox[101], "Labels/Work")), errUnsupported)
 		requireCopies(t, server, mark,
 			`UID COPY 101 "Labels/Work"`,
 			`UID COPY 501 "Labels/R&-D"`,
+			`UID COPY 103 "Labels/100%"`,
 		)
 
 		// A UID gone from its source and a replaced generation are stale
