@@ -57,24 +57,38 @@ func replyMail(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 			message.Body, code = authoredText(args, in.Text)
 		}
 	}
+	return sendReply(ctx, replyMailTool, mail, cfg, in.MessageID, message, code, audit)
+}
+
+// sendReply reads the parent of a checked reply unless code already refused
+// it, threads the reply under that parent and submits it from the login on
+// the session that read the parent. A reply to all must name exactly the
+// envelope that the parent and login project.
+func sendReply(ctx context.Context, tool string, mail *bridge.Adapter, cfg bridge.ForwardConfig, id string, message forwardPreview, code string, audit *Auditor) *mcp.CallToolResult {
 	if code == "" && mail == nil {
 		code = errUnavailable
 	}
 
 	var closed <-chan struct{}
 	if code == "" {
-		parent, err := mail.ReadReplyParent(ctx, in.MessageID)
+		read := mail.ReadReplyParent
+		if tool == replyAllMailTool {
+			read = mail.ReadReplyAllParent
+		}
+		parent, err := read(ctx, id)
 		switch {
 		case err != nil:
 			code = mapAdapterError(err)
 		case !bridge.ValidForwardMailbox(parent.Login):
 			code = errUnsupported
+		case tool == replyAllMailTool && !sameEnvelope(parent, message):
+			code = errInvalidArgument
 		default:
 			message.From, message.Subject, message.Parent = parent.Login, replySubject(parent.Subject), parent.MessageID
 			closed = parent.ConnectionClosed
 		}
 	}
-	return submitOnce(ctx, replyMailTool, mail, cfg, message, closed, code, audit)
+	return submitOnce(ctx, tool, mail, cfg, message, closed, code, audit)
 }
 
 // replySubject gives the parent's subject one Re: prefix within the send_mail

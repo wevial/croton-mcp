@@ -3,16 +3,22 @@ package bridge
 import (
 	"bytes"
 	"context"
+	"io"
+	"mime"
 	"net/mail"
 	"regexp"
+	"slices"
 	"strings"
 )
 
 // ReplyParent is the threading context of one selected message and the
-// lifetime of the authenticated connection on which it was read. It carries
-// no address: a reply goes only to the recipient its caller names.
+// lifetime of the authenticated connection on which it was read. Only
+// ReadReplyAllParent sets To and Cc, the canonical envelope a reply to all
+// must name exactly. A reply goes only to the recipients its caller names.
 type ReplyParent struct {
 	Login, Subject, MessageID string
+	To                        string
+	Cc                        []string
 	ConnectionClosed          <-chan struct{}
 }
 
@@ -31,6 +37,17 @@ const maxReplyMessageIDBytes = 998 - len("In-Reply-To: ")
 // msg-id, so a later duplicate cannot hide behind a first-value projection.
 // Only Subject and Message-ID are decoded.
 func (adapter *Adapter) ReadReplyParent(ctx context.Context, identifier string) (ReplyParent, error) {
+	return adapter.readReplyParent(ctx, identifier, false)
+}
+
+// ReadReplyAllParent is ReadReplyParent that also projects the expected
+// reply-all envelope from the same header and the login that read it (see
+// replyAllEnvelope). A header it cannot project is CodeUnsupported.
+func (adapter *Adapter) ReadReplyAllParent(ctx context.Context, identifier string) (ReplyParent, error) {
+	return adapter.readReplyParent(ctx, identifier, true)
+}
+
+func (adapter *Adapter) readReplyParent(ctx context.Context, identifier string, all bool) (ReplyParent, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
 		return ReplyParent{}, err
@@ -76,10 +93,88 @@ func (adapter *Adapter) ReadReplyParent(ctx context.Context, identifier string) 
 
 		parent = ReplyParent{Login: adapter.login, ConnectionClosed: adapter.connectionClosed,
 			Subject: subject, MessageID: messageID}
+		if all {
+			if parent.To, parent.Cc, ok = replyAllEnvelope(raw, adapter.login); !ok {
+				return errorCode(CodeUnsupported)
+			}
+		}
 		return nil
 	})
 
 	return parent, err
+}
+
+// replyAllParser keeps only addresses, so a display name in any charset
+// passes undecoded.
+var replyAllParser = mail.AddressParser{WordDecoder: &mime.WordDecoder{
+	CharsetReader: func(_ string, input io.Reader) (io.Reader, error) { return input, nil },
+}}
+
+// replyAllEnvelope projects the reply-all envelope from a complete raw
+// header. From must appear once; Reply-To, To and Cc at most once. To is the
+// one mailbox of Reply-To when present, otherwise of From, and must not be
+// login. Cc is every mailbox of the original To then Cc without To or login,
+// first occurrence kept. Every mailbox must be a valid bare address and is
+// returned in canonical form. Aliases of login are not inferred, and Bcc and
+// list headers are never read.
+func replyAllEnvelope(header []byte, login string) (string, []string, bool) {
+	self, ok := CanonicalForwardMailbox(login)
+	if !ok {
+		return "", nil, false
+	}
+	routing := make(map[string][]string, 4)
+	for _, name := range []string{"From", "Reply-To", "To", "Cc"} {
+		values := rawHeaderFields(header, name)
+		if len(values) > 1 {
+			return "", nil, false
+		}
+		for _, value := range values {
+			if routing[name], ok = replyAllMailboxes(value); !ok {
+				return "", nil, false
+			}
+		}
+	}
+	if _, ok := routing["From"]; !ok {
+		return "", nil, false
+	}
+	primary, ok := routing["Reply-To"]
+	if !ok {
+		primary = routing["From"]
+	}
+	if len(primary) != 1 || primary[0] == self {
+		return "", nil, false
+	}
+
+	var cc []string
+	seen := map[string]bool{primary[0]: true, self: true}
+	for _, address := range slices.Concat(routing["To"], routing["Cc"]) {
+		if !seen[address] {
+			seen[address] = true
+			cc = append(cc, address)
+		}
+	}
+	return primary[0], cc, true
+}
+
+// replyAllMailboxes returns the canonical mailboxes of one unfolded address
+// list, flattening groups. A blank value holds none.
+func replyAllMailboxes(value string) ([]string, bool) {
+	if strings.TrimSpace(value) == "" {
+		return []string{}, true
+	}
+	addresses, err := replyAllParser.ParseList(value)
+	if err != nil {
+		return nil, false
+	}
+	mailboxes := make([]string, 0, len(addresses))
+	for _, address := range addresses {
+		mailbox, ok := CanonicalForwardMailbox(address.Address)
+		if !ok {
+			return nil, false
+		}
+		mailboxes = append(mailboxes, mailbox)
+	}
+	return mailboxes, true
 }
 
 // rawHeaderFields returns the unfolded value of every field in a complete

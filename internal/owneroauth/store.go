@@ -31,7 +31,7 @@ var (
 type Settings struct {
 	RemoteWrites       bool   // owner config permits terminal grants of mail.seen, mail.move, mail.draft and mail.star
 	ExplicitWrites     bool   // owner config explicitly enabled writes, also permitting mail.archive and mail.trash
-	RemoteForward      bool   // with RemoteWrites, owner config names Bridge SMTP for mail.forward, mail.send and mail.reply
+	RemoteForward      bool   // with RemoteWrites, owner config names Bridge SMTP for mail.forward, mail.send, mail.reply and mail.reply_all
 	BasePath           string // validated serve prefix, empty at the host root
 	BehindHTTPSProxy   bool   // owner configured an HTTPS origin for the loopback listener
 	PairingWindow      time.Duration
@@ -149,20 +149,21 @@ func digest(s string) []byte {
 }
 
 const (
-	ScopeRead    = "mail.read"
-	ScopeSeen    = "mail.seen"
-	ScopeMove    = "mail.move"
-	ScopeArchive = "mail.archive"
-	ScopeTrash   = "mail.trash"
-	ScopeForward = "mail.forward"
-	ScopeSend    = "mail.send"
-	ScopeReply   = "mail.reply"
-	ScopeDraft   = "mail.draft"
-	ScopeStar    = "mail.star"
+	ScopeRead     = "mail.read"
+	ScopeSeen     = "mail.seen"
+	ScopeMove     = "mail.move"
+	ScopeArchive  = "mail.archive"
+	ScopeTrash    = "mail.trash"
+	ScopeForward  = "mail.forward"
+	ScopeSend     = "mail.send"
+	ScopeReply    = "mail.reply"
+	ScopeDraft    = "mail.draft"
+	ScopeStar     = "mail.star"
+	ScopeReplyAll = "mail.reply_all"
 )
 
 // writeScopes each admit exactly the HTTP writers mapped to them.
-var writeScopes = []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward, ScopeSend, ScopeReply, ScopeDraft, ScopeStar}
+var writeScopes = []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward, ScopeSend, ScopeReply, ScopeDraft, ScopeStar, ScopeReplyAll}
 
 // SetWrites applies the owner's writes.enabled. Omitted or true permits the
 // Seen, Move, Draft and Star scopes. Remote Archive and Trash are default-off:
@@ -183,7 +184,7 @@ func (s Settings) Scopes() oauth2.Arguments {
 		scopes = append(scopes, ScopeArchive, ScopeTrash)
 	}
 	if s.RemoteForward {
-		scopes = append(scopes, ScopeForward, ScopeSend, ScopeReply)
+		scopes = append(scopes, ScopeForward, ScopeSend, ScopeReply, ScopeReplyAll)
 	}
 	return scopes
 }
