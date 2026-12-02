@@ -24,12 +24,19 @@ type Archiver interface {
 	Archive(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) ([]bridge.TriageResult, error)
 }
 
+// Trasher natively moves exact UIDs to the one selectable mailbox a fresh
+// listing marks \Trash. It never deletes, and callers never name the
+// destination.
+type Trasher interface {
+	Trash(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) ([]bridge.TriageResult, error)
+}
+
 // Triage is the opt-in Seen and native-move surface for stdio.
 type Triage interface {
 	SeenWriter
 	Archiver
+	Trasher
 	Move(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string) ([]bridge.TriageResult, error)
-	Trash(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) ([]bridge.TriageResult, error)
 }
 
 // uidSchema advertises a positive 32-bit IMAP UID or UIDVALIDITY. It is a
@@ -110,15 +117,7 @@ func moveToolDefinitions() []triageTool {
 			destructive: true,
 		},
 		archiveToolDefinition(),
-		{
-			toolDefinition: toolDefinition{
-				name:        trashMailTool,
-				description: "Natively move the given UIDs of one mailbox generation to the one selectable mailbox the server marks with the \\Trash attribute. Never deletes permanently. Call only for an exact payload the user approved.",
-				schema:      triageSchema(false),
-				run:         runTrashMail,
-			},
-			destructive: true,
-		},
+		trashToolDefinition(),
 	}
 }
 
@@ -136,8 +135,22 @@ func archiveToolDefinition() triageTool {
 	}
 }
 
+// trashToolDefinition is trash_mail on both transports. It takes no
+// destination, so neither the caller nor mail content can choose one.
+func trashToolDefinition() triageTool {
+	return triageTool{
+		toolDefinition: toolDefinition{
+			name:        trashMailTool,
+			description: "Natively move the given UIDs of one mailbox generation to the one selectable mailbox the server marks with the \\Trash attribute. Never deletes permanently. Call only for an exact payload the user approved.",
+			schema:      triageSchema(false),
+			run:         runTrashMail,
+		},
+		destructive: true,
+	}
+}
+
 // folderMoveToolDefinition is the remote move_mail. It never reaches a
-// system-role mailbox; only archive_mail reaches \Archive, and nothing remote
+// system-role mailbox; only archive_mail reaches \Archive and only trash_mail
 // reaches \Trash.
 func folderMoveToolDefinition() triageTool {
 	return triageTool{
@@ -234,8 +247,11 @@ func runArchiveMail(ctx context.Context, deps Options, arguments json.RawMessage
 
 func runTrashMail(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var move attributeMove
-	if deps.Triage != nil {
+	switch {
+	case deps.Triage != nil:
 		move = deps.Triage.Trash
+	case deps.trasher != nil:
+		move = deps.trasher.Trash
 	}
 	return runAttributeMove(ctx, arguments, move)
 }
