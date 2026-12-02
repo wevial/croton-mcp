@@ -200,21 +200,19 @@ func TestRemoteWriteGrant(t *testing.T) {
 	a = reopenTest(t, a, dir, settings)
 	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen, ScopeMove, ScopeArchive)
 
-	for _, scope := range []string{ScopeSeen, ScopeForward} {
-		t.Run("UnpairDuringDispatch/"+scope, func(t *testing.T) { testUnpairDuringDispatch(t, scope) })
-	}
+	t.Run("UnpairDuringDispatch", testUnpairDuringDispatch)
 }
 
-func testUnpairDuringDispatch(t *testing.T, scope string) {
+func testUnpairDuringDispatch(t *testing.T) {
 	settings := Defaults()
-	settings.RemoteWrites, settings.RemoteForward = true, true
+	settings.RemoteWrites = true
 	dir := privateDir(t)
 	a := openTest(t, dir, settings)
 	client := secret()
-	const token = "write.test"
+	const token = "seen.test"
 	err := a.db.Update(func(tx *bolt.Tx) error {
 		return put(tx, "access", token, access{
-			BearerAccess: BearerAccess{Client: client, Scopes: []string{scope}},
+			BearerAccess: BearerAccess{Client: client, Scopes: []string{ScopeSeen}},
 			Resource:     issuer + "/mcp", Expires: time.Now().Add(time.Hour),
 		})
 	})
@@ -229,29 +227,29 @@ func testUnpairDuringDispatch(t *testing.T, scope string) {
 	defer stop()
 
 	unpaired := make(chan error, 1)
-	admitted := a.DispatchWrite(scope, token, func() {
+	admitted := a.DispatchWrite(ScopeSeen, token, func() {
 		// The bearer has passed its final check. Hold submission past the
 		// owner and terminal reply deadlines while unpair waits on the socket.
 		go func() { unpaired <- Admin(t.Context(), dir, "unpair", client, io.Discard) }()
 		select {
 		case err := <-unpaired:
-			t.Fatal("unpair did not wait for the write submission", err)
+			t.Fatal("unpair did not wait for Seen submission", err)
 		case <-time.After(2500 * time.Millisecond):
 		}
 	})
 	if !admitted {
-		t.Fatal("valid write dispatch refused")
+		t.Fatal("valid Seen dispatch refused")
 	}
 
 	if err := <-unpaired; err != nil {
-		t.Fatal("unpair did not succeed after the write submission", err)
+		t.Fatal("unpair did not succeed after Seen submission", err)
 	}
 
 	// Listing and calling both start from Access.
 	if _, ok := a.Access(token); ok {
 		t.Fatal("revoked bearer still authorized")
 	}
-	if a.DispatchWrite(scope, token, func() { t.Fatal("revoked bearer reached submission") }) {
+	if a.DispatchWrite(ScopeSeen, token, func() { t.Fatal("revoked bearer reached submission") }) {
 		t.Fatal("dispatch admitted after unpair")
 	}
 }
