@@ -2,18 +2,19 @@ package bridge
 
 import (
 	"context"
-	"os"
 	"testing"
 
 	"github.com/wevial/croton-mcp/internal/testkit"
 )
 
 func TestForwardSelectionContinuity(t *testing.T) {
+	options := testkit.Options{
+		Messages:       []string{"From: Sender <sender@croton.test>\r\nDate: Tue, 01 Dec 2026 10:00:00 +0000\r\nSubject: forward me\r\n\r\nfirst\r\n"},
+		BodyStructures: []*testkit.BodyPart{{Kind: testkit.BodyPartText, Type: "text", Subtype: "plain", Size: 7, Lines: 1}},
+	}
+
 	t.Run("ChangedLogin", func(t *testing.T) {
-		server, adapter := startTLSHeaderAdapter(t, testkit.ImplicitTLS, testkit.Options{
-			Messages:       []string{"From: Sender <sender@croton.test>\r\nDate: Tue, 01 Dec 2026 10:00:00 +0000\r\nSubject: forward me\r\n\r\nfirst\r\n"},
-			BodyStructures: []*testkit.BodyPart{{Kind: testkit.BodyPartText, Type: "text", Subtype: "plain", Size: 7, Lines: 1}},
-		})
+		server, adapter := startTLSHeaderAdapter(t, testkit.ImplicitTLS, options)
 		ctx := context.Background()
 
 		// Login A authenticates and issues the selection.
@@ -25,11 +26,8 @@ func TestForwardSelectionContinuity(t *testing.T) {
 		// The connection closes and the adapter reconnects as login B with
 		// the same mailbox, UIDVALIDITY and UID.
 		adapter.invalidate(adapter.session)
-		executable, err := os.Executable()
-		if err != nil {
-			t.Fatalf("resolve test executable: %v", err)
-		}
-		adapter.config.IMAP.CredentialCommand = []string{executable, "-test.run=TestCredentialHelperProcess", "--", "other-login"}
+		helper := adapter.config.IMAP.CredentialCommand
+		helper[len(helper)-1] = "other-login"
 
 		before := len(server.Commands())
 		source, err := adapter.ReadForwardSource(ctx, selection, true)
@@ -52,10 +50,6 @@ func TestForwardSelectionContinuity(t *testing.T) {
 	})
 
 	t.Run("ValidControls", func(t *testing.T) {
-		options := testkit.Options{
-			Messages:       []string{"From: Sender <sender@croton.test>\r\nDate: Tue, 01 Dec 2026 10:00:00 +0000\r\nSubject: forward me\r\n\r\nfirst\r\n"},
-			BodyStructures: []*testkit.BodyPart{{Kind: testkit.BodyPartText, Type: "text", Subtype: "plain", Size: 7, Lines: 1}},
-		}
 		_, adapter := startTLSHeaderAdapter(t, testkit.ImplicitTLS, options)
 		ctx := context.Background()
 
