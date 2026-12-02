@@ -8,11 +8,15 @@ import (
 	"net/http"
 	"net/netip"
 	"os/exec"
+	"slices"
 	"time"
+
+	"authelia.com/provider/oauth2"
 )
 
 // Tailnet lets the owner approve a read-only request from a browser on their
-// tailnet. Only the dedicated private listener serves its handler.
+// tailnet, with or without a terminal pairing window. Only the dedicated
+// private listener serves its handler.
 type Tailnet struct {
 	Origin    string // HTTPS origin of the private listener
 	CLI       string // Tailscale CLI on the serving node
@@ -107,12 +111,12 @@ func (a *Authority) routePrivate(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	if r.Method == http.MethodGet {
-		details, err := a.inspect()
-		if err != nil || details.Scopes != ScopeRead {
+		reviews := a.tailnetReviews()
+		if len(reviews) == 0 {
 			return errDenied
 		}
 
-		renderPage(w, http.StatusOK, privateApprovePage, pageData{review: details})
+		renderPage(w, http.StatusOK, privateApprovePage, pageData{Reviews: reviews})
 		return nil
 	}
 
@@ -127,25 +131,54 @@ func (a *Authority) routePrivate(w http.ResponseWriter, r *http.Request) error {
 		}
 		renderPage(w, http.StatusOK, privateApprovedPage, pageData{})
 	case "deny":
-		if err := a.deny(form.Get("request")); err != nil {
+		unattended, err := a.deny(form.Get("request"))
+		if err != nil {
 			return err
 		}
-		renderPage(w, http.StatusOK, privateDeniedPage, pageData{})
+		renderPage(w, http.StatusOK, privateDeniedPage, pageData{TailnetOnly: unattended})
 	default:
 		return errInvalid
 	}
 	return nil
 }
 
-// deny closes the window, so the waiting browser cannot collect a code.
-func (a *Authority) deny(id string) error {
+// tailnetReviews lists the read-only requests the owner may approve here.
+func (a *Authority) tailnetReviews() []review {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.lane.Lock()
+	defer a.lane.Unlock()
 
-	if !a.openWindow() || a.window.review == nil || !matches(a.window.review.requestID, id) {
-		return errDenied
+	var reviews []review
+	if a.openWindow() && a.window.review != nil && slices.Equal(a.window.review.Scopes, oauth2.Arguments{ScopeRead}) {
+		reviews = append(reviews, a.window.details())
 	}
+	a.pruneUnattended()
+	for _, u := range a.unattended {
+		if u.request != nil && !u.approved {
+			reviews = append(reviews, u.request.details(u.Name))
+		}
+	}
+	return reviews
+}
 
-	a.window = window{}
-	return nil
+// deny closes the window or drops the unattended registration, so the
+// waiting browser cannot collect a code. It reports whether the request was
+// unattended.
+func (a *Authority) deny(id string) (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.lane.Lock()
+	defer a.lane.Unlock()
+
+	if a.openWindow() && a.window.review != nil && matches(a.window.review.requestID, id) {
+		a.window = window{}
+		return false, nil
+	}
+	u := a.unattendedRequest(id)
+	if u == nil {
+		return false, errDenied
+	}
+	delete(a.unattended, u.request.Client)
+	return true, nil
 }

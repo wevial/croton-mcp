@@ -181,7 +181,9 @@ on the published origin. Funnel still proxies the host root.
 2. In Claude's Connectors settings, add a custom web connector with the
    full HTTPS MCP URL, including any configured base path. Choose **Sign in now**
    and **Register automatically** (dynamic client registration). Leave client
-   credentials and request headers empty. Start sign-in in the paired browser while the window is open.
+   credentials and request headers empty. With terminal pairing, start
+   sign-in in the paired browser while the window is open. With tailnet
+   approval and no window open, start it in any browser you control.
    [Claude custom connector instructions](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
 3. When the browser shows a comparison code, run
    `~/bin/croton-mcp approve --state-dir "$HOME/.local/state/croton-synthetic"`.
@@ -195,12 +197,11 @@ on the published origin. Funnel still proxies the host root.
    `authorization_code` and `refresh_token` can renew access after expiry
    without opening another pairing window.
 
-**Optionally approve from a browser on your tailnet.** Instead of step 3,
-you can approve a read-only request in a browser on another of your own
-devices in the tailnet. The public origin, its OAuth endpoints and the
-terminal `approve` command stay as they are, and `croton-mcp pair` still opens
-each window. This assumes Linux with kernel-mode Tailscale on the serving node.
-Add these flags to `serve`:
+**Optionally approve from a browser on your tailnet.** Instead of steps 1
+and 3, you can approve a read-only request in a browser on another of your
+own devices in the tailnet. The public origin, its OAuth endpoints and the
+terminal `pair` and `approve` commands stay as they are. This assumes Linux
+with kernel-mode Tailscale on the serving node. Add these flags to `serve`:
 
 | Flag | What to supply |
 | --- | --- |
@@ -216,12 +217,31 @@ certificate. For each request, it asks the local Tailscale daemon who owns
 the connecting address, with a two-second limit. It refuses unless the daemon
 is running in the configured tailnet and the peer is a different, untagged,
 unshared device of the configured user. It ignores identity and forwarding
-headers. When the public browser shows the comparison code, open the
-displayed private URL. Check the client, redirect, resource and scopes. Enter
-the code and select **Approve read access**, or **Deny** to close the window.
-Then select **Continue after approval** in the public browser. Opening the
-page approves nothing. A request for `mail.seen` needs terminal approval even
-when remote writes are enabled.
+headers.
+
+With these flags, you can add the connector without running
+`croton-mcp pair`: skip step 1 and do step 2 in any browser. While no
+terminal window is open, Croton holds each automatic registration in memory
+for three minutes, with at most one sign-in for it, and refuses new ones while
+eight are waiting. `--pairing-window` and `--pending-limit` do not change these
+bounds. A full queue never takes the slots of a terminal window. While a
+terminal window is open, registrations use its `--pending-limit` slots,
+whoever sends them, as without these flags. If others fill the window or the
+queue before your registration, wait for theirs to expire or run
+`croton-mcp pair` again, then retry. When the public browser shows the
+comparison code, open the displayed private URL. Find the request with the
+client, redirect, resource and scopes you expect. Enter the code and select **Approve read access**, or **Deny** to drop the request (or
+close the terminal window). Then select **Continue after approval** in the
+public browser within `--code-lifetime` of approving (one minute by default).
+A request made without a terminal window must also continue before its three
+minutes end. Croton records such a client only when that browser continues.
+Until then, or until either deadline passes, the request keeps its place in
+the queue, and restarting `serve` drops it with any approval. A request
+approved in a terminal window is recorded at approval, as with
+`croton-mcp approve`.
+Opening the page approves nothing. A request for `mail.seen`
+needs a terminal window and terminal approval even when remote writes are
+enabled.
 
 **State and lifetimes.** Use the same absolute, symlink-free `--state-dir`
 for every command. Croton creates it with mode `0700` and stores paired

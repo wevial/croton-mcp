@@ -44,7 +44,11 @@ func cookie(r *http.Request, name string) string {
 func (a *Authority) setRequestCookie(w http.ResponseWriter, req *authorization) {
 	// Both durations are positive. Their sum fits in uint64 even when it
 	// exceeds time.Duration, and Max-Age must round up to a whole second.
-	lifetime := uint64(a.settings.PairingWindow) + uint64(a.settings.CodeLifetime)
+	window := a.settings.PairingWindow
+	if req.owner != "" {
+		window = unattendedLifetime
+	}
+	lifetime := uint64(window) + uint64(a.settings.CodeLifetime)
 	seconds := 1 + (lifetime-1)/uint64(time.Second)
 
 	path := a.settings.BasePath + "/owner/"
@@ -155,7 +159,7 @@ func (a *Authority) serve(w http.ResponseWriter, r *http.Request, route func(htt
 		path := r.URL.EscapedPath()
 		base := a.settings.BasePath
 		if path == base+"/authorize" || strings.HasPrefix(path, base+"/owner/") {
-			renderPage(w, http.StatusForbidden, refusedPage, pageData{})
+			renderPage(w, http.StatusForbidden, refusedPage, pageData{TailnetOnly: a.settings.Tailnet.Origin != ""})
 			return
 		}
 
@@ -254,13 +258,18 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 		case signinPath:
 			owner := form.Get("owner")
 			id := form.Get("request")
-			details, err := a.signin(owner, cookie(r, requestCookiePrefix+id), id)
+			browser := cookie(r, requestCookiePrefix+id)
+			details, err := a.signin(owner, browser, id)
+			data := pageData{review: details, FormOwner: owner}
+			if err != nil {
+				data.review, data.FormOwner, err = a.signinUnattended(browser, id)
+				data.TailnetOnly = true
+			}
 			if err != nil {
 				return err
 			}
 
-			data := pageData{review: details, FormOwner: owner}
-			if origin := a.settings.Tailnet.Origin; origin != "" && details.Scopes == ScopeRead {
+			if origin := a.settings.Tailnet.Origin; origin != "" && data.Scopes == ScopeRead {
 				data.TailnetApprove = origin + base + "/owner/approve"
 			}
 			renderPage(w, http.StatusOK, approvePage, data)

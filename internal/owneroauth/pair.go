@@ -47,6 +47,22 @@ func (c registration) grantTypes() oauth2.Arguments {
 type authorization struct {
 	grant
 	state, requestID, browser, comparison string
+	owner                                 string // finish proof for an unattended request
+}
+
+// The unattended lane has fixed bounds, independent of the terminal settings.
+const (
+	unattendedLimit    = 8
+	unattendedLifetime = 3 * time.Minute
+)
+
+// unattended is a registration made without a terminal window while tailnet
+// approval is configured. It never takes a terminal window slot.
+type unattended struct {
+	registration
+	expires  time.Time
+	request  *authorization
+	approved bool // keeps its slot until its browser collects the code or it expires
 }
 
 type window struct {
@@ -104,6 +120,16 @@ func (a *Authority) start() (string, error) {
 	return a.issuer + "/owner/pair#" + a.window.handoff, nil
 }
 
+// Caller holds lane. Expired entries free their slots without displacing live ones.
+func (a *Authority) pruneUnattended() {
+	now := a.settings.Now()
+	for id, u := range a.unattended {
+		if !now.Before(u.expires) {
+			delete(a.unattended, id)
+		}
+	}
+}
+
 // Caller holds mu for the entire transition, including any grant transaction.
 func (a *Authority) openWindow() bool {
 	if !a.settings.Now().Before(a.window.expires) {
@@ -147,8 +173,15 @@ func validRedirect(raw string) bool {
 func (a *Authority) register(c registration) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.lane.Lock()
+	defer a.lane.Unlock()
 
-	if !a.openWindow() || len(a.window.clients) >= a.settings.PendingLimit {
+	terminal := a.openWindow()
+	a.pruneUnattended()
+	if terminal && len(a.window.clients) >= a.settings.PendingLimit {
+		return "", errDenied
+	}
+	if !terminal && (a.settings.Tailnet.Origin == "" || len(a.unattended) >= unattendedLimit) {
 		return "", errDenied
 	}
 	if len(c.Redirects) == 0 || len(c.Redirects) > 8 || len(c.Name) > maxClientNameBytes || (c.Auth != "" && c.Auth != "none") || (c.Application != "" && c.Application != "native" && c.Application != "web") {
@@ -168,7 +201,11 @@ func (a *Authority) register(c registration) (string, error) {
 	}
 
 	id := secret()
-	a.window.clients[id] = c
+	if terminal {
+		a.window.clients[id] = c
+	} else {
+		a.unattended[id] = &unattended{registration: c, expires: a.settings.Now().Add(unattendedLifetime)}
+	}
 	return id, nil
 }
 
@@ -200,13 +237,19 @@ func (client registration) matchesRedirect(raw string) bool {
 func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.lane.Lock()
+	defer a.lane.Unlock()
 
-	if !a.openWindow() {
-		return nil, errDenied
-	}
+	a.openWindow()
+	a.pruneUnattended()
 	clientID, raw := q.Get("client_id"), q.Get("redirect_uri")
 	client, ok := a.window.clients[clientID]
-	if !ok || a.window.requests[clientID] != nil {
+	u := a.unattended[clientID]
+	switch {
+	case ok && a.window.requests[clientID] == nil:
+	case u != nil && u.request == nil:
+		client = u.registration
+	default:
 		return nil, errDenied
 	}
 
@@ -226,6 +269,10 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 			return nil, err
 		}
 	}
+	// Only a read grant can be approved from the tailnet.
+	if u != nil && !slices.Equal(scopes, oauth2.Arguments{ScopeRead}) {
+		return nil, errDenied
+	}
 
 	request := &authorization{
 		grant: grant{
@@ -237,7 +284,12 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 		browser:    secret(),
 		comparison: strings.ToUpper(secret()[:10]),
 	}
-	a.window.requests[clientID] = request
+	if u != nil {
+		request.owner = secret()
+		u.request = request
+	} else {
+		a.window.requests[clientID] = request
+	}
 	return request, nil
 }
 
@@ -257,6 +309,30 @@ func (a *Authority) signin(owner, browser, id string) (review, error) {
 	return review{}, errDenied
 }
 
+// signinUnattended shows the comparison code only to the browser that started
+// the request, and returns the proof its finish form carries.
+func (a *Authority) signinUnattended(browser, id string) (review, string, error) {
+	a.lane.Lock()
+	defer a.lane.Unlock()
+
+	u := a.unattendedRequest(id)
+	if u == nil || !matches(u.request.browser, browser) {
+		return review{}, "", errDenied
+	}
+	return u.request.details(u.Name), u.request.owner, nil
+}
+
+// Caller holds lane.
+func (a *Authority) unattendedRequest(id string) *unattended {
+	a.pruneUnattended()
+	for _, u := range a.unattended {
+		if u.request != nil && !u.approved && matches(u.request.requestID, id) {
+			return u
+		}
+	}
+	return nil
+}
+
 type review struct {
 	RequestID, Name, Client, Redirect, Resource, Challenge, Code, Scopes string
 }
@@ -272,9 +348,12 @@ func (a *Authority) inspect() (review, error) {
 }
 
 func (w *window) details() review {
-	r := w.review
+	return w.review.details(w.clients[w.review.Client].Name)
+}
+
+func (r *authorization) details(name string) review {
 	return review{
-		RequestID: r.requestID, Name: w.clients[r.Client].Name, Client: r.Client,
+		RequestID: r.requestID, Name: name, Client: r.Client,
 		Redirect: r.Redirect, Resource: r.Resource, Challenge: r.Challenge, Code: r.comparison, Scopes: strings.Join(r.Scopes, " "),
 	}
 }
@@ -285,16 +364,28 @@ func (w *window) details() review {
 func (a *Authority) approve(ctx context.Context, id, comparison string, tailnet bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.lane.Lock()
+	defer a.lane.Unlock()
 
-	if !a.openWindow() || a.window.review == nil || !matches(a.window.review.requestID, id) || !matches(a.window.review.comparison, comparison) {
-		return errDenied
-	}
-	if tailnet && !slices.Equal(a.window.review.Scopes, oauth2.Arguments{ScopeRead}) {
-		return errDenied
+	now := a.settings.Now()
+	if !a.openWindow() || a.window.review == nil || !matches(a.window.review.requestID, id) {
+		u := a.unattendedRequest(id)
+		if !tailnet || u == nil || !matches(u.request.comparison, comparison) {
+			return errDenied
+		}
+		// The approval stays in memory, so a restart drops it with its slot,
+		// and it cannot outlive the registration it completes.
+		u.approved = true
+		if deadline := now.Add(a.settings.CodeLifetime); deadline.Before(u.expires) {
+			u.expires = deadline
+		}
+		return nil
 	}
 
 	r := a.window.review
-	now := a.settings.Now()
+	if !matches(r.comparison, comparison) || (tailnet && !slices.Equal(r.Scopes, oauth2.Arguments{ScopeRead})) {
+		return errDenied
+	}
 	d := delivery{
 		grant: r.grant, State: r.state,
 		OwnerHash: digest(a.window.owner), BrowserHash: digest(r.browser),
@@ -309,12 +400,7 @@ func (a *Authority) approve(ctx context.Context, id, comparison string, tailnet 
 		if err := prune(tx, now); err != nil {
 			return err
 		}
-
-		clients, err := tx.CreateBucketIfNotExists([]byte("clients"))
-		if err != nil {
-			return err
-		}
-		if err := clients.Put([]byte(r.Client), []byte(a.window.clients[r.Client].Name)); err != nil {
+		if err := recordClient(tx, r.Client, a.window.clients[r.Client].Name); err != nil {
 			return err
 		}
 
@@ -331,11 +417,45 @@ func (a *Authority) approve(ctx context.Context, id, comparison string, tailnet 
 	return nil
 }
 
+func recordClient(tx *bolt.Tx, id, name string) error {
+	clients, err := tx.CreateBucketIfNotExists([]byte("clients"))
+	if err != nil {
+		return err
+	}
+	return clients.Put([]byte(id), []byte(name))
+}
+
 func (a *Authority) finish(owner, browser string) (string, error) {
 	if owner == "" || browser == "" {
 		return "", errDenied
 	}
 
+	// Neither handoff takes the authority lock, so a mail write in flight
+	// cannot hold it past its deadline.
+	d, code, err := a.finishUnattended(owner, browser)
+	if errors.Is(err, errDenied) {
+		d, code, err = a.finishTerminal(owner, browser)
+	}
+	if errors.Is(err, errDenied) {
+		return "", errDenied
+	}
+	if err != nil {
+		return "", errState
+	}
+
+	target, _ := url.Parse(d.Redirect)
+	query := url.Values{"code": {code}, "iss": {a.issuer}}
+	if d.State != "" {
+		query.Set("state", d.State)
+	}
+	if target.RawQuery != "" {
+		target.RawQuery += "&"
+	}
+	target.RawQuery += query.Encode()
+	return target.String(), nil
+}
+
+func (a *Authority) finishTerminal(owner, browser string) (delivery, string, error) {
 	var d delivery
 	var code string
 	err := a.db.Update(func(tx *bolt.Tx) error {
@@ -361,21 +481,44 @@ func (a *Authority) finish(owner, browser string) (string, error) {
 		}
 		return pending.Delete(key)
 	})
-	if errors.Is(err, errDenied) {
-		return "", errDenied
+	return d, code, err
+}
+
+func (a *Authority) finishUnattended(owner, browser string) (delivery, string, error) {
+	a.lane.Lock()
+	defer a.lane.Unlock()
+
+	a.pruneUnattended()
+	var u *unattended
+	for _, entry := range a.unattended {
+		if entry.approved && matches(entry.request.owner, owner) {
+			u = entry
+		}
 	}
-	if err != nil {
-		return "", errState
+	if u == nil {
+		return delivery{}, "", errDenied
 	}
 
-	target, _ := url.Parse(d.Redirect)
-	query := url.Values{"code": {code}, "iss": {a.issuer}}
-	if d.State != "" {
-		query.Set("state", d.State)
+	d := delivery{grant: u.request.grant, State: u.request.state}
+	d.Expires = u.expires
+	code := secret()
+	err := a.db.Update(func(tx *bolt.Tx) error {
+		// Another write may have held the store past the deadline.
+		if !a.settings.Now().Before(u.expires) || !matches(u.request.browser, browser) {
+			return errDenied
+		}
+		if err := prune(tx, a.settings.Now()); err != nil {
+			return err
+		}
+		// An unattended client becomes durable only once its browser collects the code.
+		if err := recordClient(tx, u.request.Client, u.Name); err != nil {
+			return err
+		}
+		// The issued code inherits the deadline set by approval.
+		return put(tx, "codes", code, d.grant)
+	})
+	if err == nil {
+		delete(a.unattended, u.request.Client)
 	}
-	if target.RawQuery != "" {
-		target.RawQuery += "&"
-	}
-	target.RawQuery += query.Encode()
-	return target.String(), nil
+	return d, code, err
 }

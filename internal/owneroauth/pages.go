@@ -11,6 +11,8 @@ type pageData struct {
 	Title, Nonce           string
 	PairedOwner, FormOwner string // Keep the approval form's proof out of data-owner.
 	TailnetApprove         string // private approval URL when the owner opted in
+	TailnetOnly            bool   // sign-in can complete without a terminal window
+	Reviews                []review
 }
 
 const pageHeader = `<!doctype html>
@@ -58,7 +60,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 #comparison-code { font-size: 1.5rem; letter-spacing: .06em; }
 #copy-code, .secondary { margin-left: auto; color: var(--accent); background: var(--card); }
 label { display: block; font-weight: 600; }
-#code { font: inherit; margin: .25rem 0 1rem; padding: .4rem; width: 100%; }
+input[name="code"] { font: inherit; margin: .25rem 0 1rem; padding: .4rem; width: 100%; }
 [role="status"] { font-size: .9rem; }
 </style>
 </head>
@@ -101,9 +103,10 @@ var approvePage = page("Approve Croton client", `
 	<dt>Self-reported client name</dt><dd><code>{{quote .Name}}</code></dd>
 	<dt>Redirect URI</dt><dd><code>{{quote .Redirect}}</code></dd>
 </dl>
-<p>Run <code>croton-mcp approve</code> in your terminal. Check the client and redirect, then enter the comparison code.</p>
+{{if .TailnetOnly}}<p>Open <code>{{.TailnetApprove}}</code> in a browser on another of your tailnet devices. Check the client and redirect, then enter the comparison code.</p>
+{{else}}<p>Run <code>croton-mcp approve</code> in your terminal. Check the client and redirect, then enter the comparison code.</p>
 {{with .TailnetApprove}}<p>To approve read access from a browser on your tailnet instead, open <code>{{.}}</code>.</p>
-{{end}}
+{{end}}{{end}}
 <div class="comparison">
 	<code id="comparison-code"><strong>{{.Code}}</strong></code>
 	<button type="button" id="copy-code">Copy code</button>
@@ -133,7 +136,7 @@ document.getElementById("copy-code").addEventListener("click", async () => {
 </script>`)
 
 var privateApprovePage = page("Approve read access", `
-<dl>
+{{range .Reviews}}<dl>
 	<dt>Self-reported client name</dt><dd><code>{{quote .Name}}</code></dd>
 	<dt>Client ID</dt><dd><code>{{quote .Client}}</code></dd>
 	<dt>Redirect URI</dt><dd><code>{{quote .Redirect}}</code></dd>
@@ -142,21 +145,26 @@ var privateApprovePage = page("Approve read access", `
 </dl>
 <form method="post">
 	<input type="hidden" name="request" value="{{.RequestID}}">
-	<label for="code">Comparison code shown in the browser that started sign-in</label>
-	<input id="code" name="code" autocomplete="off" required>
+	<label for="code-{{.RequestID}}">Comparison code shown in the browser that started sign-in</label>
+	<input id="code-{{.RequestID}}" name="code" autocomplete="off" required>
 	<button name="decision" value="approve">Approve read access</button>
 	<button class="secondary" name="decision" value="deny" formnovalidate>Deny</button>
-</form>`)
+</form>
+{{end}}`)
 
 var privateApprovedPage = page("Read access approved", `
 <p>Return to the browser that started sign-in and select <strong>Continue after approval</strong>.</p>`)
 
 var privateDeniedPage = page("Request denied", `
-<p>The pairing window is closed. Run <code>croton-mcp pair</code> in your terminal to start again.</p>`)
+{{if .TailnetOnly}}<p>The request is closed. Start sign-in again from your MCP client to retry.</p>
+{{else}}<p>The pairing window is closed. Run <code>croton-mcp pair</code> in your terminal to start again.</p>
+{{end}}`)
 
 var refusedPage = page("Sign-in was refused", `
-<p>If an approval is pending, it blocks new pairing. Wait for its code to expire before retrying.</p>
-<p>Run <code>croton-mcp pair</code> again in your terminal and open the new link.</p>`)
+<p>If a terminal approval is pending, it blocks new pairing. Wait for its code to expire before retrying.</p>
+<p>Run <code>croton-mcp pair</code> again in your terminal and open the new link.</p>
+{{if .TailnetOnly}}<p>With tailnet approval and no terminal window open, you can instead start sign-in again from your MCP client in any browser. While a terminal window is open, start sign-in again in the browser you paired with it.</p>
+{{end}}`)
 
 func renderPage(w http.ResponseWriter, status int, tmpl *template.Template, data pageData) {
 	data.Title = tmpl.Name()
