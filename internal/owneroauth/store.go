@@ -171,7 +171,9 @@ func (s *Settings) SetWrites(writes bridge.WritesConfig) {
 	s.ExplicitWrites = writes.Enabled != nil && *writes.Enabled
 }
 
-func (s Settings) supportedScopes() oauth2.Arguments {
+// Scopes lists every scope the configuration enables. Both metadata documents
+// and the bearer challenge advertise this list.
+func (s Settings) Scopes() oauth2.Arguments {
 	if !s.RemoteWrites {
 		return oauth2.Arguments{ScopeRead}
 	}
@@ -193,7 +195,7 @@ func (s Settings) EffectiveScopes(stored oauth2.Arguments) oauth2.Arguments {
 		return oauth2.Arguments{ScopeRead}
 	}
 
-	return slices.DeleteFunc(s.supportedScopes(), func(scope string) bool {
+	return slices.DeleteFunc(s.Scopes(), func(scope string) bool {
 		return !stored.Has(scope)
 	})
 }

@@ -182,7 +182,7 @@ func TestPublicServeUnboundBearer(t *testing.T) {
 		{"local", "http://127.0.0.1:8787", false, http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			handler, err := mcpserver.NewHTTP(tc.origin, "", tc.public, nil, nil, nil, nil, time.Second, authorize, http.NotFoundHandler())
+			handler, err := mcpserver.NewHTTP(tc.origin, "", nil, tc.public, nil, nil, nil, nil, time.Second, authorize, http.NotFoundHandler())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -223,7 +223,7 @@ func TestPublicServeRateLimits(t *testing.T) {
 		}
 
 		clients := map[string]string{"bearer-one": "one", "rotated-one": "one", "bearer-two": "two"}
-		handler, err := mcpserver.NewHTTP(origin, "", true, nil, nil, nil, nil, time.Second, func(token string) (owneroauth.BearerAccess, bool) {
+		handler, err := mcpserver.NewHTTP(origin, "", nil, true, nil, nil, nil, nil, time.Second, func(token string) (owneroauth.BearerAccess, bool) {
 			id, ok := clients[token]
 			return owneroauth.BearerAccess{Client: id, Scopes: []string{owneroauth.ScopeRead}}, ok
 		}, oauth)
