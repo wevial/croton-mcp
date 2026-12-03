@@ -445,6 +445,23 @@ func TestForwardWithAttachments(t *testing.T) {
 			"UID FETCH 1 (UID BODY.PEEK[1.MIME])", "UID FETCH 1 (UID BODY.PEEK[5.MIME])"})...)
 		requireNoSMTP("a malformed inline multipart/rfc822")
 
+		// BODYSTRUCTURE takes the first of conflicting declarations, so an
+		// inline entity declared message/rfc822 and then text/plain looks
+		// like a single-part embedded message. Its own MIME header is
+		// ambiguous, so it too is refused before any text is read.
+		const ambiguous = `("message" "rfc822" NIL NIL NIL "7bit" 423 (NIL NIL NIL NIL NIL NIL NIL NIL NIL NIL) ("text" "plain" NIL NIL NIL "7bit" 10 1) 5 NIL NIL NIL NIL)`
+		f.mu.Lock()
+		f.structure = strings.TrimSuffix(structure, ` "mixed" NIL NIL NIL NIL)`) + " " + ambiguous + ` "mixed" NIL NIL NIL NIL)`
+		f.mimeFields["5.MIME"] = "Content-Type: message/rfc822\r\nContent-Type: text/plain; charset=utf-8\r\n"
+		f.mu.Unlock()
+		requireToolError(t, callTool(t, session, forwardAttachmentsTool, forwardAttachArgs(f.id, ids[0])), errUnsupported)
+		f.mu.Lock()
+		delete(f.mimeFields, "5.MIME")
+		f.mu.Unlock()
+		requireCommands("an ambiguous inline message/rfc822", slices.Concat(structureRead, []string{"UID FETCH 1 (UID BODY.PEEK[HEADER])",
+			"UID FETCH 1 (UID BODY.PEEK[1.MIME])", "UID FETCH 1 (UID BODY.PEEK[5.MIME])"})...)
+		requireNoSMTP("an ambiguous inline message/rfc822")
+
 		// An incomplete plain section is refused before any part is read.
 		f.mu.Lock()
 		f.structure = structure

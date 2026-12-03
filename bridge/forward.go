@@ -237,10 +237,12 @@ func (plan *forwardSelection) visit(structure bodyStructure, path []int, parent 
 		rendered = entity.mediaType == "multipart/rfc822" || entity.mediaType == "multipart/global"
 	}
 	if (nested || rendered) && (attached || (parent == mixed && plan.section != nil)) {
-		// Inline, only its MIME header shows that it declares an embedded
-		// message, so readHeaders checks that header and nothing beneath it.
-		if rendered && !attached {
-			plan.inline = append(plan.inline, inlineEntity{part: path, mediaType: "message/" + strings.TrimPrefix(entity.mediaType, "multipart/")})
+		// Inline, only its original MIME header shows that it declares one
+		// embedded message: BODYSTRUCTURE takes the first of conflicting
+		// declarations. readHeaders checks that header and nothing beneath it.
+		if !attached {
+			_, subtype, _ := strings.Cut(entity.mediaType, "/")
+			plan.inline = append(plan.inline, inlineEntity{part: path, mediaType: "message/" + subtype})
 		}
 		plan.omissions.AttachedMessages++
 		return nil

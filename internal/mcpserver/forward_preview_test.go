@@ -582,8 +582,8 @@ func TestForwardPreview(t *testing.T) {
 				"=?UTF-8?B?77+9?=", "�", declaredDate,
 				bridge.ForwardOmissions{HTMLAlternatives: 1, Files: 1, AttachedMessages: 1},
 				map[string]string{"HEADER": "Content-Type: multipart/mixed; boundary=mixed\r\n",
-					"1.MIME": altMIME, "1.1.MIME": qpMIME, "1.2.MIME": htmlMIME},
-				[]string{"HEADER", "1.MIME", "1.1.MIME", "1.2.MIME"},
+					"1.MIME": altMIME, "1.1.MIME": qpMIME, "1.2.MIME": htmlMIME, "3.MIME": "Content-Type: message/rfc822\r\n"},
+				[]string{"HEADER", "1.MIME", "1.1.MIME", "1.2.MIME", "3.MIME"},
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
