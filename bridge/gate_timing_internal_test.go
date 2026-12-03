@@ -3,7 +3,6 @@ package bridge
 import (
 	"context"
 	"reflect"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -186,13 +185,6 @@ func TestGateTiming(t *testing.T) {
 
 		if moved.Operation != "move" || moved.Outcome != GateAcquired || moved.Hold > recordedAt.Sub(calledAt) {
 			t.Fatalf("move record = %+v, want acquired with hold <= %v", moved, recordedAt.Sub(calledAt))
-		}
-		for _, value := range []string{moved.Operation, moved.Outcome} {
-			for _, fragment := range []string{"Secret", "Folders", "4242", "INBOX", ".test"} {
-				if strings.Contains(value, fragment) {
-					t.Fatalf("gate record leaked %q: %+v", fragment, moved)
-				}
-			}
 		}
 
 		fields := map[string]reflect.Type{}
