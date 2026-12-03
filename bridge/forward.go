@@ -163,15 +163,12 @@ func (plan *forwardSelection) selectFiles(structure bodyStructure, bounds Bounds
 	}
 	leaves := make([]*attachmentLeaf, 0, len(sections))
 	for _, section := range sections {
-		index := slices.IndexFunc(projector.leaves, func(leaf *attachmentLeaf) bool {
-			return leaf != nil && leaf.section() == section
-		})
-		if index < 0 || !slices.Contains(plan.files, section) {
+		if !slices.Contains(plan.files, section) {
 			return nil, errorCode(CodeUnsupported)
 		}
-		leaf := projector.leaves[index]
-		if leaf.size > MaxAttachmentEncodedBytes || (leaf.encoding == "7bit" && leaf.size > MaxAttachmentBytes) {
-			return nil, errPreflightBounds
+		leaf, err := projector.leaf(section)
+		if err != nil {
+			return nil, err
 		}
 		leaves = append(leaves, leaf)
 		plan.omissions.Files--
