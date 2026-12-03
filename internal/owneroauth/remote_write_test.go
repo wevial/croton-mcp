@@ -166,6 +166,126 @@ func TestRemoteWriteGrant(t *testing.T) {
 	t.Run("ApproveDuringDispatch/"+ScopeOrganize, testApproveDuringDispatch)
 	t.Run("ApproveDuringStoreWrite", testApproveDuringStoreWrite)
 	t.Run("ApproveWithoutStore", testApproveWithoutStore)
+	t.Run("AttachmentExport", testAttachmentExportGrant)
+	t.Run("SendNeedsSMTP", testSendGroupGrant)
+	t.Run("SendOnly", testSendOnlyGrant)
+}
+
+// testAttachmentExportGrant pairs a client for mail.organize before any
+// export directory is named. Naming one, which only writes on permit, leaves
+// the grant and its organize dispatch unchanged: export joins the group
+// rather than adding a scope.
+func testAttachmentExportGrant(t *testing.T) {
+	off := false
+	settings := Defaults()
+	settings.SetWrites(bridge.WritesConfig{Enabled: &off})
+	if settings.SetExport(bridge.AttachmentsConfig{ExportDir: "/exports.test"}) != "" {
+		t.Fatal("writes off handed out an export directory")
+	}
+	settings.SetWrites(bridge.WritesConfig{})
+	dir := privateDir(t)
+	a := openTest(t, dir, settings)
+	pair, id, _ := terminalPair(t, a, dir, "mail.read mail.organize")
+
+	if settings.SetExport(bridge.AttachmentsConfig{ExportDir: "/exports.test"}) != "/exports.test" {
+		t.Fatal("writes on with an export directory did not enable it")
+	}
+	a = reopenTest(t, a, dir, settings)
+	sent := false
+	if access, ok := a.Access(pair.Access); !ok || access.Client != id || strings.Join(access.Scopes, " ") != "mail.read mail.organize" ||
+		!a.DispatchWrite(ScopeOrganize, pair.Access, func() { sent = true }) || !sent {
+		t.Fatal("the organize grant changed when export was named")
+	}
+	if a.DispatchWrite(ScopeSend, pair.Access, func() { t.Fatal("an ungranted send dispatched") }) {
+		t.Fatal("the organize grant admitted mail.send")
+	}
+}
+
+// testSendGroupGrant requires mail.send, which covers every send tool, to
+// dispatch only while Bridge SMTP settings are named, and never under an
+// organize grant.
+func testSendGroupGrant(t *testing.T) {
+	settings := Defaults()
+	settings.SetWrites(bridge.WritesConfig{})
+	settings.RemoteForward = true
+	dir := privateDir(t)
+	a := openTest(t, dir, settings)
+	organizer, _, _ := terminalPair(t, a, dir, "mail.read mail.organize")
+	if a.DispatchWrite(ScopeSend, organizer.Access, func() { t.Fatal("an organize grant dispatched a send") }) {
+		t.Fatal("an organize grant admitted mail.send")
+	}
+
+	sender, _, _ := terminalPair(t, a, dir, "mail.read mail.send")
+	sent := false
+	if !a.DispatchWrite(ScopeSend, sender.Access, func() { sent = true }) || !sent {
+		t.Fatal("the issued mail.send grant did not dispatch")
+	}
+	if a.DispatchWrite(ScopeOrganize, sender.Access, func() { t.Fatal("a send grant dispatched an organize write") }) {
+		t.Fatal("the send grant admitted mail.organize")
+	}
+
+	settings.RemoteForward = false
+	a = reopenTest(t, a, dir, settings)
+	if access, ok := a.Access(sender.Access); !ok || strings.Join(access.Scopes, " ") != ScopeRead ||
+		a.DispatchWrite(ScopeSend, sender.Access, func() { t.Fatal("dispatched without SMTP settings") }) {
+		t.Fatal("the send grant outlived the SMTP settings")
+	}
+}
+
+// testSendOnlyGrant pairs a client for mail.send alone. It writes without
+// reading, and once SMTP settings are removed it holds no enabled scope, so
+// its bearer is refused outright.
+func testSendOnlyGrant(t *testing.T) {
+	settings := Defaults()
+	settings.SetWrites(bridge.WritesConfig{})
+	settings.RemoteForward = true
+	dir := privateDir(t)
+	a := openTest(t, dir, settings)
+	pair, _, display := terminalPair(t, a, dir, ScopeSend)
+	if !strings.Contains(display, "Requested scopes: mail.send\n") {
+		t.Fatal("terminal approval did not show the requested group")
+	}
+	if access, ok := a.Access(pair.Access); !ok || !access.Scopes.ExactOne(ScopeSend) || access.Scopes.Has(ScopeRead) {
+		t.Fatal("a send-only grant is not exactly mail.send")
+	}
+
+	settings.RemoteForward = false
+	a = reopenTest(t, a, dir, settings)
+	if _, ok := a.Access(pair.Access); ok {
+		t.Fatal("a send-only bearer survived the SMTP settings")
+	}
+}
+
+// terminalPair pairs a new client through terminal owner approval for scope and
+// returns its tokens, its client ID and what the terminal approval showed.
+func terminalPair(t *testing.T, a *Authority, dir, scope string) (tokenPair, string, string) {
+	t.Helper()
+	owner, err := a.claim(startWindow(t, a).Fragment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := registerClient(t, a, registration{Redirects: []string{nativeRedirect}, Grants: []string{"authorization_code", "refresh_token"}})
+	query := authorizationQuery(id, nativeRedirect)
+	query.Set("scope", scope)
+	req, err := a.authorize(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	details, err := a.signin(owner, req.browser, req.requestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop, err := a.ListenOwner(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	display := bytes.NewBufferString(details.Code + "\n")
+	err = Terminal(t.Context(), dir, "approve", display)
+	stop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return IssuedPair(t, PostToken(a, codeForm(collectGrant(t, a, owner, req), req))), id, display.String()
 }
 
 func testUnpairDuringDispatch(t *testing.T) {
