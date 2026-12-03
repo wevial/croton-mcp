@@ -714,9 +714,16 @@ refused there, before any part is looked up. Otherwise, a part whose message
 has a changed UIDVALIDITY or a missing UID, or whose ID was issued before
 the Bridge session reopened as another login, returns `stale_id` when its
 turn to be read comes, unless an earlier selected part's read was already
-refused. If every part is read but the session that
-read the selected message has since closed or reopened, submission refuses
-the reply with `unavailable`. Each refusal happens before SMTP.
+refused. If every part is read but the session that read the selected
+message closed or reopened during the reads, submission refuses the reply
+with `unavailable`. Each of these refusals happens before SMTP and spends
+no slot.
+
+That session can still close after the reads, while the reservation waits
+for its lock or during SMTP. As for [`send_mail`](#send_mail), the call then
+returns `unavailable`. Croton may already have opened SMTP and sent `DATA`,
+but it stops before the final dot, so Bridge receives no complete message.
+A slot already reserved stays spent.
 
 The header is that of `reply_mail`: From, the envelope, the subject,
 `In-Reply-To` and `References`. The body is the
