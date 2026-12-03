@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"slices"
 	"strconv"
 	"strings"
@@ -164,6 +165,24 @@ func (adapter *Adapter) ReadAttachment(ctx context.Context, partID string) ([]by
 	}
 
 	return content, nil
+}
+
+// AttachmentPartKey returns the identity a part ID from
+// GetMessageAttachmentStructure selects: its login generation, mailbox,
+// UIDVALIDITY, UID and section, with the case-insensitive INBOX in one
+// spelling. Two IDs select the same part exactly when their keys are equal.
+// The key is for comparison on this adapter only and never leaves it. It
+// sends no Bridge command. A message ID or an ID this adapter did not issue
+// has no key. An ID from a previous login still has one; only ReadAttachment
+// refuses it, inside its Bridge operation.
+func (adapter *Adapter) AttachmentPartKey(partID string) (string, bool) {
+	id, ok := adapter.openPayload([]byte(attachmentPartDomain), partID)
+	if !ok || id.Part == "" {
+		return "", false
+	}
+	id.Mailbox = canonicalMailbox(id.Mailbox)
+	key, err := json.Marshal(id)
+	return string(key), err == nil
 }
 
 // section is the leaf's dotted IMAP section, for example "2.1".
