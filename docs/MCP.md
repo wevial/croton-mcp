@@ -1190,13 +1190,14 @@ On one session, under the shared write slot, every check is read-only:
    ones it rebuilds from Proton once a label change syncs, and Proton holds
    only what Bridge writes through: `\Seen`, `\Flagged` and the
    `$Forwarded` and `Forwarded` pair, always set together. Bridge rebuilds
-   `\Answered` only from Proton's reply metadata, while an `\Answered` that
-   an IMAP client stored is held only locally, and the two look the same.
-   So Croton then reads the message's `FLAGS`, and one that also carries a
-   keyword, `\Answered`, `\Draft` or only one of the forwarded pair, which
-   Bridge may hold only locally and would clear or complete, fails with
-   `unsupported`. `\Deleted` and `\Recent` are kept and are allowed. A
-   result from step 4 itself is returned without these checks.
+   `\Answered` from Proton's reply metadata. So Croton then reads the
+   message's `FLAGS`, and one that also carries a keyword, `\Draft` or only
+   one of the forwarded pair, which Bridge may hold only locally and would
+   clear or complete, fails with `unsupported`. `\Answered`, `\Deleted` and
+   `\Recent` are kept and are allowed. An `\Answered` that an IMAP client
+   stored without a Proton reply looks the same and is held only locally, so
+   it is cleared when the label syncs; that loss is accepted. A result from
+   step 4 itself is returned without these checks.
 6. Only then is the source selected read-write, which Bridge requires for
    COPY and which clears Bridge's `\Recent` flags in that mailbox. A remote
    call submits that `SELECT` through the same authorization check as the

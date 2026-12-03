@@ -23,10 +23,9 @@ import (
 // mailbox. Every message carries the Proton ID header Bridge sets, except
 // INBOX 110, which has none, and INBOX 109, which has two. INBOX 101 carries
 // every persistent flag Bridge keeps when it resets a message's flags from
-// Proton on a label sync, and INBOX 102 to 108 are \Recent. Folders/Local
-// holds one message for each flag that reset would change: a keyword,
-// \Answered, which an IMAP client may have stored only in Gluon, \Draft and a
-// lone forwarded flag.
+// Proton on a label sync, \Answered included, and INBOX 102 to 108 are
+// \Recent. Folders/Local holds one message for each flag that reset would
+// change: a keyword, \Draft and a lone forwarded flag.
 func labelSeeds() *testkit.StatefulOptions {
 	seeds := triageSeeds()
 	for index := range seeds.Mailboxes {
@@ -42,9 +41,9 @@ func labelSeeds() *testkit.StatefulOptions {
 	for index := range inbox[1:8] {
 		inbox[index+1].Flags = append(inbox[index+1].Flags, `\Recent`)
 	}
-	inbox[0].Flags = append(inbox[0].Flags, `\Seen`, `\Deleted`, "$Forwarded", "Forwarded")
+	inbox[0].Flags = append(inbox[0].Flags, `\Seen`, `\Answered`, `\Deleted`, "$Forwarded", "Forwarded")
 	local := testkit.MailboxSeed{Name: "Folders/Local", UIDValidity: 9017}
-	for index, flag := range []string{"$Synthetic", `\Answered`, `\Draft`, "$Forwarded"} {
+	for index, flag := range []string{"$Synthetic", `\Draft`, "$Forwarded"} {
 		uid := uint32(index + 1)
 		local.Messages = append(local.Messages, testkit.MessageSeed{UID: uid, Flags: []string{`\Seen`, flag}, Body: fmt.Sprintf("X-Pm-Internal-Id: synthetic-local-%d==\r\nSubject: local\r\n\r\nsynthetic\r\n", uid)})
 	}
@@ -346,8 +345,7 @@ func TestApplyMailLabel(t *testing.T) {
 		}
 		// Once the label syncs, Bridge resets the message's flags to those it
 		// rebuilds from Proton, so a message with a flag that reset would
-		// clear or add, \Answered included, is refused before the read-write
-		// SELECT.
+		// clear or add is refused before the read-write SELECT.
 		for _, id := range labelIDs(t, adapter, "Folders/Local") {
 			requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Work")), errUnsupported)
 		}
@@ -355,8 +353,8 @@ func TestApplyMailLabel(t *testing.T) {
 		requireState(t, server, before)
 
 		// One UID COPY to the verified label each: INBOX 101 keeps its UID,
-		// persistent flags and Labels/Travel copy after the fixture's label
-		// sync, and Folders/Existing keeps 501.
+		// persistent flags, \Answered included, and Labels/Travel copy after
+		// the fixture's label sync, and Folders/Existing keeps 501.
 		requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(inbox[101], "Labels/Work")), "applied")
 		want := wantLabeled(before, "INBOX", "Labels/Work", 101)
 		requireState(t, server, want)
