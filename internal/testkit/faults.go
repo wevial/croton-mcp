@@ -9,8 +9,9 @@ import "fmt"
 // cuts that NO before its line feed.
 type MutationFault struct {
 	// Command is "UID STORE", "UID MOVE", "UID COPY", "UID EXPUNGE" or "NOOP",
-	// which has no target: it is dropped without a reply, or refused with
-	// Refuse alone.
+	// which has no target: it is dropped without a reply, refused with
+	// Refuse, or with Truncate answered by part of an untagged line, cut
+	// before its line feed.
 	Command string
 	// UIDs is the exact UID set operand as sent, for example "2" or "1:3",
 	// and empty for NOOP.
@@ -49,8 +50,8 @@ func (server *Server) InjectFault(fault MutationFault) (*FaultHandle, error) {
 	switch fault.Command {
 	case "UID STORE", "UID MOVE", "UID COPY", "UID EXPUNGE":
 	case "NOOP":
-		if fault.Truncate || fault.Hold || fault.No || fault.UIDs != "" {
-			return nil, fmt.Errorf("testkit: a NOOP fault may only drop or refuse")
+		if fault.Hold || fault.No || fault.UIDs != "" {
+			return nil, fmt.Errorf("testkit: a NOOP fault may only drop, refuse or truncate")
 		}
 	default:
 		return nil, fmt.Errorf("testkit: fault command %q must be UID STORE, UID MOVE, UID COPY, UID EXPUNGE or NOOP", fault.Command)

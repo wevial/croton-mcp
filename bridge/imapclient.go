@@ -442,8 +442,9 @@ func (session *imapSession) CopyUID(ctx context.Context, uid uint32, destination
 // reports a command's status before it reads the line's end. One NOOP
 // follows, and any server answer to it, OK, NO or BAD, confirms the line, so
 // the NOOP's own status never stands in for the write's. A NOOP the server
-// never answered still confirms the line when the last octet Bridge sent
-// ended a line; a whole OK is then reported as errLostAfterOK wrapping that
+// never answered still confirms the line when the last whole tagged line
+// Bridge sent carried the write's tag, whatever part of the NOOP's reply
+// followed it; a whole OK is then reported as errLostAfterOK wrapping that
 // failure, and a whole NO or BAD as itself. Otherwise the failure is
 // returned, as is a failed write.
 func (session *imapSession) confirmed(ctx context.Context, written error) error {
@@ -456,7 +457,7 @@ func (session *imapSession) confirmed(ctx context.Context, written error) error 
 	switch {
 	case err == nil || CodeOf(err) == CodeIMAPCommand:
 		return written
-	case !session.budget.lineEnded():
+	case !session.budget.replied(session.guard.sentTag()):
 		return err
 	case written == nil:
 		return fmt.Errorf("%w: %w", errLostAfterOK, err)
@@ -1627,8 +1628,6 @@ type readBudgetConn struct {
 	exceeded  bool
 	attached  *sectionBudget
 	scanner   sectionScanner
-	// ended reports whether the last octet read ended a line.
-	ended bool
 }
 
 func newReadBudgetConn(connection net.Conn, idleLimit int) *readBudgetConn {
@@ -1657,14 +1656,13 @@ func (connection *readBudgetConn) end() bool {
 	return exceeded
 }
 
-// lineEnded reports whether the last octet read from Bridge was a line feed,
-// so every line it sent before that one, a write's tagged reply included, was
-// whole.
-func (connection *readBudgetConn) lineEnded() bool {
+// replied reports whether the last whole tagged line read from Bridge
+// carried tag, so that command's tagged reply was read to its line feed.
+func (connection *readBudgetConn) replied(tag string) bool {
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
 
-	return connection.ended
+	return tag != "" && string(connection.scanner.replied) == tag
 }
 
 // setSection charges every read to budget until it is cleared with nil,
@@ -1715,9 +1713,6 @@ func (connection *readBudgetConn) Read(buffer []byte) (int, error) {
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
 	connection.remaining -= count
-	if count > 0 {
-		connection.ended = buffer[count-1] == '\n'
-	}
 	content := connection.scanner.content(buffer[:count])
 	if section := connection.attached; section != nil {
 		if connection.scanner.broken {
@@ -1740,7 +1735,8 @@ func (connection *readBudgetConn) Read(buffer []byte) (int, error) {
 // across line ends, a quoted string up to its unescaped closing quote, and a
 // literal header as "{" digits "}" with an optional SP and CR before its LF.
 // A literal header go-imap would refuse breaks the scanner, so a section
-// read on its transport is refused rather than charged a guess.
+// read on its transport is refused rather than charged a guess. It also
+// keeps the tag of the last tagged line read to its line feed.
 type sectionScanner struct {
 	state    scanState
 	length   int64
@@ -1750,6 +1746,11 @@ type sectionScanner struct {
 	depth    int
 	value    bool
 	broken   bool
+	// tag is the current line's tag, and tagged reports that a tagged
+	// status line is open with it.
+	tag     []byte
+	tagged  bool
+	replied []byte
 }
 
 type scanState int
@@ -1785,6 +1786,9 @@ const (
 	phaseOriginEnd
 	phaseValue
 )
+
+// maxScanTag bounds the tag the scanner keeps; a longer one matches none.
+const maxScanTag = 64
 
 // maxScanWord holds any word that go-imap's strings.ToUpper can turn into a
 // response type or msg-att name the scanner matches; longer words match none.
@@ -1834,9 +1838,15 @@ func (scanner *sectionScanner) content(octets []byte) int {
 	count := 0
 	for index := 0; index < len(octets); index++ {
 		octet := octets[index]
+		// A tagged line holds no string, and only its response code spans
+		// line ends.
+		if octet == '\n' && scanner.tagged && scanner.state != scanCode {
+			scanner.replied, scanner.tagged = append(scanner.replied[:0], scanner.tag...), false
+		}
 		switch scanner.state {
 		case scanLineStart:
 			scanner.word, scanner.numbered, scanner.phase, scanner.depth = scanner.word[:0], false, phaseNone, 0
+			scanner.tag, scanner.tagged = append(scanner.tag[:0], octet), false
 			switch octet {
 			case '+':
 				scanner.state = scanText
@@ -1850,10 +1860,14 @@ func (scanner *sectionScanner) content(octets []byte) int {
 		case scanTag:
 			switch {
 			case octet == ' ':
-				scanner.state = scanTaggedType
+				scanner.state, scanner.tagged = scanTaggedType, len(scanner.tag) <= maxScanTag
+			case atomOctet(octet):
+				if len(scanner.tag) <= maxScanTag {
+					scanner.tag = append(scanner.tag, octet)
+				}
 			case octet == '\n':
 				scanner.state = scanLineStart
-			case !atomOctet(octet):
+			default:
 				scanner.state = scanText
 			}
 			continue
@@ -2057,6 +2071,8 @@ type dispatchGuardConn struct {
 	tripped bool
 	command string
 	mailbox bool
+	// sent is the tag of the line forwarded while last armed.
+	sent string
 }
 
 func (connection *dispatchGuardConn) arm(command string, mailbox bool) {
@@ -2064,7 +2080,15 @@ func (connection *dispatchGuardConn) arm(command string, mailbox bool) {
 	defer connection.mu.Unlock()
 
 	connection.armed, connection.used, connection.tripped = true, false, false
-	connection.command, connection.mailbox = command, mailbox
+	connection.command, connection.mailbox, connection.sent = command, mailbox, ""
+}
+
+// sentTag is the tag of the line forwarded while last armed, or "".
+func (connection *dispatchGuardConn) sentTag() string {
+	connection.mu.Lock()
+	defer connection.mu.Unlock()
+
+	return connection.sent
 }
 
 // disarm reports whether a write was refused while armed.
@@ -2086,6 +2110,7 @@ func (connection *dispatchGuardConn) Write(buffer []byte) (int, error) {
 			return 0, errDispatchRefused
 		}
 		connection.used = true
+		connection.sent, _, _ = strings.Cut(string(buffer), " ")
 	}
 	connection.mu.Unlock()
 

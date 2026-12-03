@@ -1193,7 +1193,7 @@ func TestRemoveMailLabel(t *testing.T) {
 		// replayed: after a lost STORE no EXPUNGE is sent. A refused STORE
 		// sends no EXPUNGE. An acknowledged marker whose EXPUNGE is refused,
 		// or not sent because the session ended after the STORE's whole OK,
-		// is partial, and the marker is left.
+		// even inside another response, is partial, and the marker is left.
 		unmarked := func(before []testkit.MailboxState) []testkit.MailboxState {
 			return withoutRecent(before, "Labels/Clash")
 		}
@@ -1219,6 +1219,7 @@ func TestRemoveMailLabel(t *testing.T) {
 			{"StoreTruncated", testkit.MutationFault{Command: "UID STORE", UIDs: "102", Truncate: true}, "unknown:unavailable", 2, marked},
 			{"StoreRefused", testkit.MutationFault{Command: "UID STORE", UIDs: "102", Refuse: true}, "refused:unavailable", 2, unmarked},
 			{"StoreConfirmationLost", testkit.MutationFault{Command: "NOOP"}, "partial:unavailable", 2, marked},
+			{"StoreConfirmationTruncated", testkit.MutationFault{Command: "NOOP", Truncate: true}, "partial:unavailable", 2, marked},
 			{"StoreRefusalTruncated", testkit.MutationFault{Command: "UID STORE", UIDs: "102", Refuse: true, Truncate: true}, "unknown:unavailable", 2, unmarked},
 			{"ExpungeDropped", testkit.MutationFault{Command: "UID EXPUNGE", UIDs: "102"}, "unknown:unavailable", 3, removed},
 			{"ExpungeTruncated", testkit.MutationFault{Command: "UID EXPUNGE", UIDs: "102", Truncate: true}, "unknown:unavailable", 3, removed},
@@ -1257,7 +1258,7 @@ func TestRemoveMailLabel(t *testing.T) {
 		// whole, and never stands in for it: with the STORE's NOOP refused, or
 		// both the STORE's and the EXPUNGE's, the removal is applied. So is
 		// one whose EXPUNGE returned a whole OK before the connection ended
-		// on its NOOP.
+		// on its NOOP, even inside another response.
 		refuse := testkit.MutationFault{Command: "NOOP", Refuse: true}
 		for _, tc := range []struct {
 			name   string
@@ -1266,6 +1267,7 @@ func TestRemoveMailLabel(t *testing.T) {
 			{"StoreConfirmationRefused", []testkit.MutationFault{refuse}},
 			{"BothConfirmationsRefused", []testkit.MutationFault{refuse, refuse}},
 			{"ExpungeConfirmationLost", []testkit.MutationFault{refuse, {Command: "NOOP"}}},
+			{"ExpungeConfirmationTruncated", []testkit.MutationFault{refuse, {Command: "NOOP", Truncate: true}}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: unlabelSeeds()})

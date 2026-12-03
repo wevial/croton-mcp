@@ -476,7 +476,7 @@ func (server *Server) handle(rawConnection net.Conn, connectionID int) {
 					}
 					continue
 				}
-				var lines []string
+				lines := []string{"* OK fault before the NOOP's reply"}
 				if fault.selector.Command != "NOOP" {
 					lines = server.runFault(session, command, tag)
 				}

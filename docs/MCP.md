@@ -1643,8 +1643,9 @@ On one session, under the shared write slot:
    go-imap reports a tagged OK, NO or BAD before it reads the line's end, so
    Croton follows each with one `NOOP`. The write's status counts only once
    its line is known to have ended: Bridge answers that `NOOP`, with OK, NO
-   or BAD, or, when the `NOOP` gets no answer, the last octet Bridge sent
-   ended a line. The `NOOP`'s own status never replaces the write's.
+   or BAD, or, when the `NOOP` gets no answer, the write's own tagged line
+   was read to its line feed, even if part of another response followed. The
+   `NOOP`'s own status never replaces the write's.
 
 A remote bearer is checked at dispatch, as the read-write `SELECT` is
 submitted, as the STORE is submitted and again as the EXPUNGE is submitted.
