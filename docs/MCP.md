@@ -1769,10 +1769,11 @@ only `event` (`bridge_gate`), `operation`, `outcome`, `wait_us` and
 it, and `hold_us` the time from acquiring it to releasing it. `outcome` is
 `acquired`, or `canceled` when the call was cancelled or timed out while
 queued; a `canceled` line has no `hold_us`. The line is queued after the
-gate is released and written by a background writer. At most 64 lines wait
-for stderr, and further lines are dropped, so a stalled stderr never
-lengthens a hold or delays a call or shutdown. One tool call can log several
-gate lines, or none when it fails before Bridge.
+gate is released and written in order by a background writer, so a stalled
+stderr never lengthens a hold or delays the next Bridge call; no line is
+dropped. At shutdown Croton waits up to one second for queued lines to
+reach stderr. One tool call can log several gate lines, or none when it fails
+before Bridge.
 
 ### Owner-managed HTTPS proxy
 

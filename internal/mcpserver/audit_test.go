@@ -112,11 +112,13 @@ func TestAuditGateLines(t *testing.T) {
 		}
 	}
 
-	// A writer that never drains costs dropped lines, not a blocked caller.
+	// A stalled writer neither blocks Gate nor loses a line, and Flush returns
+	// only once every queued line is written.
+	const stalled = 100
 	queued := make(chan struct{})
 	go func() {
-		for range gateQueue + 2 {
-			auditor.Gate(bridge.GateTiming{Operation: "move", Outcome: bridge.GateAcquired})
+		for range stalled {
+			auditor.Gate(bridge.GateTiming{Operation: "get_message", Outcome: bridge.GateCanceled})
 		}
 		close(queued)
 	}()
@@ -125,6 +127,26 @@ func TestAuditGateLines(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Gate blocked behind a stalled writer")
 	}
+	flushed := make(chan struct{})
+	go func() {
+		auditor.Flush()
+		close(flushed)
+	}()
+	for written := range stalled {
+		select {
+		case <-flushed:
+			t.Fatalf("Flush returned with %d lines unwritten", stalled-written)
+		case <-lines:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("queued line %d was not written", written)
+		}
+	}
+	select {
+	case <-flushed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Flush did not return after the queue drained")
+	}
 
+	NewAuditor(nil).Flush()
 	NewAuditor(nil).Gate(bridge.GateTiming{Operation: "move", Outcome: bridge.GateAcquired})
 }

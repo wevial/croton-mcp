@@ -14,13 +14,12 @@ type Auditor struct {
 	mu     sync.Mutex
 	writer io.Writer
 
-	gateOnce sync.Once
-	gates    chan gateEvent
+	// gates holds gate lines not yet written. While it is nonempty, one
+	// writer goroutine drains it and gateDone is open until that writer ends.
+	gateMu   sync.Mutex
+	gates    []gateEvent
+	gateDone chan struct{}
 }
-
-// gateQueue bounds the gate lines waiting for the writer. Lines beyond it are
-// dropped, so a stalled stderr never delays a Bridge operation or shutdown.
-const gateQueue = 64
 
 // NewAuditor creates an auditor writing to the given diagnostic stream,
 // normally stderr. A nil writer records nothing.
@@ -72,9 +71,9 @@ type gateEvent struct {
 	HoldUs    *int64 `json:"hold_us,omitempty"`
 }
 
-// Gate queues one adapter operation's gate timing for a background writer and
-// never blocks. The bridge passes only its fixed operation name, outcome and
-// durations.
+// Gate queues one adapter operation's gate timing for a background writer. It
+// never blocks and never drops a line. The bridge passes only its fixed
+// operation name, outcome and durations.
 func (auditor *Auditor) Gate(timing bridge.GateTiming) {
 	if auditor == nil {
 		return
@@ -91,17 +90,46 @@ func (auditor *Auditor) Gate(timing bridge.GateTiming) {
 		event.HoldUs = &hold
 	}
 
-	auditor.gateOnce.Do(func() {
-		auditor.gates = make(chan gateEvent, gateQueue)
-		go func() {
-			for event := range auditor.gates {
-				auditor.writeEvent(event)
-			}
-		}()
-	})
-	select {
-	case auditor.gates <- event:
-	default:
+	auditor.gateMu.Lock()
+	defer auditor.gateMu.Unlock()
+	auditor.gates = append(auditor.gates, event)
+	if auditor.gateDone == nil {
+		auditor.gateDone = make(chan struct{})
+		go auditor.writeGates(auditor.gateDone)
+	}
+}
+
+func (auditor *Auditor) writeGates(done chan struct{}) {
+	for {
+		auditor.gateMu.Lock()
+		batch := auditor.gates
+		auditor.gates = nil
+		if len(batch) == 0 {
+			auditor.gateDone = nil
+			auditor.gateMu.Unlock()
+			close(done)
+			return
+		}
+		auditor.gateMu.Unlock()
+
+		for _, event := range batch {
+			auditor.writeEvent(event)
+		}
+	}
+}
+
+// Flush waits until every gate line queued so far has been written. Bound it
+// at shutdown: a stalled writer never finishes.
+func (auditor *Auditor) Flush() {
+	if auditor == nil {
+		return
+	}
+
+	auditor.gateMu.Lock()
+	done := auditor.gateDone
+	auditor.gateMu.Unlock()
+	if done != nil {
+		<-done
 	}
 }
 
