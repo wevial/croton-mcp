@@ -46,10 +46,7 @@ func runSaveAttachment(ctx context.Context, deps Options, arguments json.RawMess
 	var input struct {
 		PartID string `json:"partId"`
 	}
-	// encoding/json matches field names case-insensitively, so require the
-	// schema's exact spelling.
-	var fields map[string]json.RawMessage
-	if !decodeArguments(arguments, &input) || json.Unmarshal(arguments, &fields) != nil || len(fields) != 1 || fields["partId"] == nil || !validMessageIdentifier(input.PartID) {
+	if !decodeArguments(arguments, &input) || !exactFields(arguments, "partId") || !validMessageIdentifier(input.PartID) {
 		return nil, errInvalidArgument
 	}
 

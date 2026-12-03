@@ -135,7 +135,7 @@ var (
 	seenTools      = []string{"mark_read", "mark_unread"}
 	starTools      = []string{"star_mail", "unstar_mail"}
 	triageTools    = slices.Concat([]string{"archive_mail", "mark_read", "mark_spam", "mark_unread", "move_mail", "restore_from_trash", "trash_mail", "unmark_spam"}, starTools)
-	mailWriteTools = append(slices.Clone(triageTools), sendForwardTool, sendMailTool, replyMailTool, replyAllMailTool, sendDraftTool, createDraftTool, saveAttachmentTool, sendAttachmentsTool, replyAttachmentsTool, forwardAttachmentsTool)
+	mailWriteTools = append(slices.Clone(triageTools), sendForwardTool, sendMailTool, replyMailTool, replyAllMailTool, sendDraftTool, createDraftTool, saveAttachmentTool, sendAttachmentsTool, replyAttachmentsTool, forwardAttachmentsTool, editDraftTool)
 	stdioReads     = append(slices.Clone(readTools), "prepare_forward")
 )
 
@@ -172,6 +172,8 @@ func writerArgs(name string) map[string]any {
 		return map[string]any{"messageId": "m", "to": forwardTo, "subject": "s", "text": "t"}
 	case createDraftTool:
 		return map[string]any{"subject": "s", "text": "t"}
+	case editDraftTool:
+		return map[string]any{"messageId": "m", "subject": "s", "text": "t"}
 	}
 	return triageArgs([]uint32{101}, "")
 }
@@ -193,7 +195,7 @@ func TestMailWritesSwitch(t *testing.T) {
 		if session.InitializeResult().ServerInfo.Description != "Scoped MCP access to Proton Mail through Proton Mail Bridge" {
 			t.Fatal("stdio writers described as read-only")
 		}
-		requireCatalog(t, session, slices.Concat(stdioReads, triageTools, []string{sendForwardTool, sendMailTool, sendAttachmentsTool, replyMailTool, replyAttachmentsTool, forwardAttachmentsTool, replyAllMailTool, sendDraftTool, createDraftTool})...)
+		requireCatalog(t, session, slices.Concat(stdioReads, triageTools, []string{sendForwardTool, sendMailTool, sendAttachmentsTool, replyMailTool, replyAttachmentsTool, forwardAttachmentsTool, replyAllMailTool, sendDraftTool, createDraftTool, editDraftTool})...)
 		before := server.Snapshot()
 		uids := []uint32{101}
 		requireOutcomes(t, callTool(t, session, "mark_read", triageArgs(uids, "")), uids, "applied")
@@ -385,7 +387,7 @@ func TestLocalWriteScopes(t *testing.T) {
 		want   []string
 	}{
 		{"empty", true, bridge.WriteScopes{}, nil},
-		{"off with every scope", false, bridge.WriteScopes{"mail.seen", "mail.move", "mail.archive", "mail.trash", "mail.forward", "mail.send", "mail.reply", "mail.draft", "mail.star", "mail.restore", "mail.spam", "mail.reply_all", "mail.draft_send", "mail.send_attachments", "mail.reply_attachments", "mail.forward_attachments"}, nil},
+		{"off with every scope", false, bridge.WriteScopes{"mail.seen", "mail.move", "mail.archive", "mail.trash", "mail.forward", "mail.send", "mail.reply", "mail.draft", "mail.star", "mail.restore", "mail.spam", "mail.reply_all", "mail.draft_send", "mail.send_attachments", "mail.reply_attachments", "mail.forward_attachments", "mail.draft_edit"}, nil},
 		{"mail.seen", true, bridge.WriteScopes{"mail.seen"}, seenTools},
 		{"mail.move", true, bridge.WriteScopes{"mail.move"}, []string{"move_mail"}},
 		{"mail.archive", true, bridge.WriteScopes{"mail.archive"}, []string{"archive_mail"}},

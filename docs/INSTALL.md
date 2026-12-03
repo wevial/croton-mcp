@@ -326,9 +326,9 @@ mail writes over both stdio and HTTP. Omitted or true, stdio also lists
 `unmark_spam` (see
 [MCP.md](MCP.md#triage-writes)), plus `send_forward` when forwarding is
 configured, `send_mail`, `send_mail_with_attachments`, `reply_mail`,
-`reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail` and `send_draft` when `forward.smtpPort` and `forward.stateDir` are valid (see [MCP.md](MCP.md#send_mail)), and
-`create_draft`, which needs no SMTP settings (see
-[MCP.md](MCP.md#create_draft)), and `save_attachment` when
+`reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail` and `send_draft` when `forward.smtpPort` and `forward.stateDir` are valid (see [MCP.md](MCP.md#send_mail)),
+`create_draft` and `edit_draft`, which need no SMTP settings (see
+[MCP.md](MCP.md#create_draft) and [MCP.md](MCP.md#edit_draft)), and `save_attachment` when
 `attachments.exportDir` is set (see
 [Save attachments on the Croton host](#save-attachments-on-the-croton-host)). An HTTP client paired with `mail.seen` lists
 `mark_read` and `mark_unread`, one paired with `mail.star` lists
@@ -336,6 +336,7 @@ configured, `send_mail`, `send_mail_with_attachments`, `reply_mail`,
 `move_mail`, one paired with `mail.restore` lists `restore_from_trash`, one
 paired with `mail.spam` lists `mark_spam` and `unmark_spam`, one
 paired with `mail.draft` lists `create_draft`, one paired with
+`mail.draft_edit` lists `edit_draft`, one paired with
 `mail.attachment_export` lists `save_attachment` when `attachments.exportDir`
 is set, and one paired with `mail.forward`,
 `mail.send`, `mail.send_attachments`, `mail.reply`,
@@ -391,6 +392,7 @@ To narrow stdio writes, add a `scopes` list to the same section:
 | `mail.reply_all` | `reply_all_mail` |
 | `mail.draft_send` | `send_draft` |
 | `mail.draft` | `create_draft` |
+| `mail.draft_edit` | `edit_draft` |
 | `mail.attachment_export` | `save_attachment` |
 
 Omitting `scopes` allows every supported local write; an empty list allows

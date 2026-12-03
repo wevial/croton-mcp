@@ -29,7 +29,7 @@ var (
 )
 
 type Settings struct {
-	RemoteWrites       bool   // owner config permits terminal grants of mail.seen, mail.move, mail.draft, mail.star, mail.restore and mail.spam
+	RemoteWrites       bool   // owner config permits terminal grants of mail.seen, mail.move, mail.draft, mail.star, mail.restore, mail.spam and mail.draft_edit
 	ExplicitWrites     bool   // owner config explicitly enabled writes, also permitting mail.archive and mail.trash
 	RemoteForward      bool   // with RemoteWrites, owner config names Bridge SMTP for mail.forward, mail.send, mail.reply, mail.reply_all, mail.draft_send, mail.send_attachments, mail.reply_attachments and mail.forward_attachments
 	RemoteExport       bool   // with RemoteWrites, owner config names attachments.exportDir for mail.attachment_export
@@ -168,14 +168,16 @@ const (
 	ScopeSendAttachments    = "mail.send_attachments"
 	ScopeReplyAttachments   = "mail.reply_attachments"
 	ScopeForwardAttachments = "mail.forward_attachments"
+	ScopeDraftEdit          = "mail.draft_edit"
 )
 
 // writeScopes each admit exactly the HTTP writers mapped to them.
-var writeScopes = []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward, ScopeSend, ScopeReply, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam, ScopeReplyAll, ScopeDraftSend, ScopeExport, ScopeSendAttachments, ScopeReplyAttachments, ScopeForwardAttachments}
+var writeScopes = []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward, ScopeSend, ScopeReply, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam, ScopeReplyAll, ScopeDraftSend, ScopeExport, ScopeSendAttachments, ScopeReplyAttachments, ScopeForwardAttachments, ScopeDraftEdit}
 
 // SetWrites applies the owner's writes.enabled. Omitted or true permits the
-// Seen, Move, Draft, Star, Restore and Spam scopes. Remote Archive and Trash are
-// default-off: only an explicit true also permits mail.archive and mail.trash.
+// Seen, Move, Draft, Star, Restore, Spam and Draft Edit scopes. Remote Archive
+// and Trash are default-off: only an explicit true also permits mail.archive
+// and mail.trash.
 func (s *Settings) SetWrites(writes bridge.WritesConfig) {
 	s.RemoteWrites = writes.On()
 	s.ExplicitWrites = writes.Enabled != nil && *writes.Enabled
@@ -199,7 +201,7 @@ func (s Settings) Scopes() oauth2.Arguments {
 	if !s.RemoteWrites {
 		return oauth2.Arguments{ScopeRead}
 	}
-	scopes := oauth2.Arguments{ScopeRead, ScopeSeen, ScopeMove, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam}
+	scopes := oauth2.Arguments{ScopeRead, ScopeSeen, ScopeMove, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam, ScopeDraftEdit}
 	if s.ExplicitWrites {
 		scopes = append(scopes, ScopeArchive, ScopeTrash)
 	}
