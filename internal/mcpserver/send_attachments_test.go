@@ -252,9 +252,18 @@ func TestComposeWithAttachments(t *testing.T) {
 		disabled := seenClient(t, timedEndpoint(t, f.store.adapter, false, &p.config, nil, authorizeAttachToken, 10*time.Second), "attachread.test", "2026-07-28")
 		requireCatalog(t, disabled, readTools...)
 		requireToolError(t, callTool(t, disabled, sendAttachmentsTool, args), errAccessDenied)
-		unconfiguredHTTP := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeAttachToken, 10*time.Second), "attachread.test", "2026-07-28")
+		// The listener narrows each grant to the scopes the settings permit,
+		// so without SMTP the stored mail.send_attachments is dropped.
+		var settings owneroauth.Settings
+		settings.SetWrites(bridge.WritesConfig{})
+		narrowed := func(token string) (owneroauth.BearerAccess, bool) {
+			grant, ok := authorizeAttachToken(token)
+			grant.Scopes = settings.EffectiveScopes(grant.Scopes)
+			return grant, ok && len(grant.Scopes) > 0
+		}
+		unconfiguredHTTP := seenClient(t, timedEndpoint(t, f.store.adapter, settings.RemoteWrites, nil, nil, narrowed, 10*time.Second), "attachread.test", "2026-07-28")
 		requireCatalog(t, unconfiguredHTTP, readTools...)
-		requireUnknownWriters(t, unconfiguredHTTP, sendAttachmentsTool)
+		requireToolError(t, callTool(t, unconfiguredHTTP, sendAttachmentsTool, args), errAccessDenied)
 		requireNoIO("a disabled remote writer")
 
 		requireRemoteOutcome(t, callTool(t, seenClient(t, endpoint, "attach.test", "2026-07-28"), sendAttachmentsTool, args), "accepted")
@@ -428,6 +437,33 @@ func TestComposeWithAttachments(t *testing.T) {
 			t.Fatalf("reading continued past the limit: %q", lines)
 		}
 		requireNoSMTP("an oversize selection")
+
+		// Bridge drops the session after a section, and the reader replays it
+		// on a reopened session. Every read succeeds, but submission finds
+		// the session changed: no SMTP, and the only slot stays unspent.
+		reopened := newSMTPPeer(t, "", "")
+		requireForwardSetup(t, forwardpolicy.SetLimit(reopened.config, forwardLogin, 1))
+		reopenedSession := seenClient(t, forwardEndpoint(t, f, reopened.config, nil, authorizeAttachToken), "attach.test", "2026-07-28")
+		f.mu.Lock()
+		f.dropFirst = 1
+		connections := f.connections
+		f.mu.Unlock()
+		requireToolError(t, callTool(t, reopenedSession, sendAttachmentsTool, attachArgs(ids[2], ids[1])), errUnavailable)
+		f.mu.Lock()
+		dropped, reconnected := f.dropFirst, f.connections > connections
+		f.mu.Unlock()
+		if dropped != 0 || !reconnected {
+			t.Fatal("Bridge did not drop and reopen the session during the read")
+		}
+		if reopened.connections.Load() != 0 {
+			t.Fatal("a read across a reopened session reached SMTP")
+		}
+		f.takeLog()
+		requireRemoteOutcome(t, callTool(t, reopenedSession, sendAttachmentsTool, attachArgs(ids[2], ids[1])), "accepted")
+		if got := decodeAttached(t, (<-reopened.deliveries).message); len(got.attachments) != 2 {
+			t.Fatal("the retried message lost an attachment")
+		}
+		f.takeLog()
 		// The largest message, with every quoted-printable text octet
 		// escaped, still fits one submission.
 		full := strings.Repeat("=", maxSendTextBytes)
