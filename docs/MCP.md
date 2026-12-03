@@ -1473,9 +1473,9 @@ Each IMAP step runs under `imap.commandTimeoutMs`, so a batch is bounded.
 `apply_label` adds one existing label to one message and moves nothing. It
 takes exactly `messageId`, an opaque ID from `search_mail` or another read,
 and `label`, the exact `Labels/` name `list_folders` shows; `*` and `%` in it
-are ordinary characters. A missing, empty or unknown argument, including a
-differently cased name such as `messageID`, or a label over 512 bytes or with
-a control character, fails with `invalid_argument` before any IMAP command. Croton never
+are ordinary characters. A missing, empty or unknown argument, or a label over
+512 bytes or with a control character, fails with `invalid_argument` before
+any IMAP command. Croton never
 takes the message or the label from a sender name, subject or other mail
 content, and never creates or removes a label.
 

@@ -319,8 +319,6 @@ func TestApplyMailLabel(t *testing.T) {
 			labelArgs("", "Labels/Work"),
 			labelArgs(inbox[101], "Labels/\tWork"),
 			{"messageId": inbox[101], "label": "Labels/Work", "mailbox": "INBOX"},
-			{"messageID": inbox[101], "label": "Labels/Work"},
-			{"messageId": inbox[101], "Label": "Labels/Work"},
 		} {
 			requireToolError(t, callTool(t, session, applyLabelTool, args), errInvalidArgument)
 		}

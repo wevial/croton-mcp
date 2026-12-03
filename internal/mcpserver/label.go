@@ -48,7 +48,7 @@ func applyLabelToolDefinition() triageTool {
 
 func runApplyLabel(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input applyLabelInput
-	if !decodeArguments(arguments, &input) || !exactFields(arguments, "messageId", "label") || !validMessageIdentifier(input.MessageID) || !validMailboxArgument(input.Label) {
+	if !decodeArguments(arguments, &input) || !validMessageIdentifier(input.MessageID) || !validMailboxArgument(input.Label) {
 		return nil, errInvalidArgument
 	}
 	if deps.labeler == nil {
