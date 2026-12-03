@@ -21,8 +21,8 @@ import (
 // \Junk, an ordinary Folders/Work, a \Sent Folders/Outbox, an \All view and a
 // message in the \Trash mailbox. Every message carries the Proton ID header
 // Bridge sets, except INBOX 110, which has none, and INBOX 109, which has two,
-// INBOX 101 and 103 carry the $Synthetic keyword and INBOX 102 to 108 are
-// \Recent.
+// INBOX 101 and 103 carry the $Synthetic keyword, INBOX 101 also every
+// persistent system flag, and INBOX 102 to 108 are \Recent.
 func labelSeeds() *testkit.StatefulOptions {
 	seeds := triageSeeds()
 	for index := range seeds.Mailboxes {
@@ -41,6 +41,7 @@ func labelSeeds() *testkit.StatefulOptions {
 	for _, index := range []int{0, 2} {
 		inbox[index].Flags = append(inbox[index].Flags, "$Synthetic")
 	}
+	inbox[0].Flags = append(inbox[0].Flags, `\Seen`, `\Answered`, `\Deleted`, `\Draft`)
 	inbox101 := inbox[0]
 	inbox101.UID = 1
 	seeds.Mailboxes[1].Messages[0].Body = "X-Pm-Internal-Id: synthetic-501==\r\n" + seeds.Mailboxes[1].Messages[0].Body
@@ -377,11 +378,16 @@ func TestApplyMailLabel(t *testing.T) {
 		// read-only recheck, before the read-write SELECT that would clear
 		// its \Recent flags. A label view replaced under the same name, as
 		// when another mailbox takes it, leaves the named label unchecked, so
-		// it is reported unknown with no SELECT. The second UID SEARCH is
-		// Labels/Travel's size search.
-		for _, tc := range []struct{ name, replaced, want string }{
-			{"SourceChangedDuringScan", "INBOX", errStaleID},
-			{"LabelChangedDuringScan", "Labels/Travel", "label_state_unknown"},
+		// it is reported unknown with no COPY: with no SELECT when replaced
+		// during the scan, the second UID SEARCH, and after the SELECT when
+		// replaced during the source's last UID check, the fourth.
+		for _, tc := range []struct {
+			name, replaced, want string
+			search               int32
+		}{
+			{"SourceChangedDuringScan", "INBOX", errStaleID, 2},
+			{"LabelChangedDuringScan", "Labels/Travel", "label_state_unknown", 2},
+			{"LabelChangedBeforeCopy", "Labels/Travel", "label_state_unknown", 4},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				var armed atomic.Bool
@@ -389,7 +395,7 @@ func TestApplyMailLabel(t *testing.T) {
 				var server *testkit.Server
 				seeds := labelSeeds()
 				seeds.BeforeUIDSearch = func() {
-					if armed.Load() && searches.Add(1) == 2 {
+					if armed.Load() && searches.Add(1) == tc.search {
 						if err := server.ReplaceUIDValidity(tc.replaced, 9099); err != nil {
 							t.Error(err)
 						}
@@ -410,8 +416,25 @@ func TestApplyMailLabel(t *testing.T) {
 				} else {
 					requireLabelOutcome(t, result, tc.want)
 				}
-				requireCopies(t, server, mark)
-				requireState(t, server, want)
+				if tc.search < 4 {
+					requireCopies(t, server, mark)
+					requireState(t, server, want)
+					return
+				}
+				// The SELECT was sent, so only \Recent in INBOX changed.
+				selects := 0
+				for _, recorded := range server.Commands()[mark:] {
+					switch testkit.ParseTranscriptCommand(recorded).Verb {
+					case "SELECT":
+						selects++
+					case "UID COPY", "UID MOVE", "UID STORE", "UID EXPUNGE", "EXPUNGE":
+						t.Fatalf("write after a replaced label: %v", recorded)
+					}
+				}
+				if selects != 1 {
+					t.Fatalf("sent %d read-write SELECTs, want 1", selects)
+				}
+				requireState(t, server, withoutRecent(want, "INBOX"))
 			})
 		}
 

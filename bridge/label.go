@@ -200,17 +200,20 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 		}
 	}
 
-	// Another mailbox may have taken the label's name during the scan, and
-	// COPY resolves the name again, so a changed generation leaves the named
-	// label unchecked.
-	status, err := session.Status(operationContext, label)
-	if err != nil {
-		return "", abandon(err)
+	// Another mailbox may take the label's name during these checks, and COPY
+	// resolves the name again, so the label's generation is compared before
+	// the read-write SELECT, which clears \Recent, and again last, just
+	// before the COPY. A changed generation leaves the named label unchecked.
+	recheckLabel := func() (string, error) {
+		status, err := session.Status(operationContext, label)
+		if err != nil {
+			return "", abandon(err)
+		}
+		if status.UIDValidity != view.UIDValidity {
+			return OutcomeLabelStateUnknown, nil
+		}
+		return "", nil
 	}
-	if status.UIDValidity != view.UIDValidity {
-		return OutcomeLabelStateUnknown, nil
-	}
-
 	// The source may have changed during the scan, and the read-write SELECT
 	// clears its \Recent flags even for a stale ID, so it is rechecked
 	// read-only first. The SELECT is sent only through a remote call's write
@@ -234,10 +237,17 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 		}
 		return nil
 	}
+
+	if outcome, err := recheckLabel(); outcome != "" || err != nil {
+		return outcome, err
+	}
 	if err := recheck(session.Examine); err != nil {
 		return "", err
 	}
-	return "", recheck(session.SelectSource)
+	if err := recheck(session.SelectSource); err != nil {
+		return "", err
+	}
+	return recheckLabel()
 }
 
 // validateLabel bounds the decoded name. Unlike a move destination, '*' and

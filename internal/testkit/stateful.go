@@ -662,7 +662,7 @@ func (server *Server) statefulUID(session *statefulSession, tag string, argument
 	case "STORE":
 		return statefulStore(session, mailbox, tag, arguments[1:])
 	case "COPY":
-		return server.statefulCopy(mailbox, tag, arguments[1:])
+		return server.statefulCopy(session, mailbox, tag, arguments[1:])
 	default:
 		return server.statefulMove(session, mailbox, tag, arguments[1:])
 	}
@@ -1034,7 +1034,12 @@ func (server *Server) statefulMove(session *statefulSession, source *statefulMai
 // statefulCopy copies existing source UIDs with their flags, allocating
 // destination UIDs from UIDNEXT in ascending source order. The source is left
 // unchanged, and missing source UIDs are ignored.
-func (server *Server) statefulCopy(source *statefulMailbox, tag string, arguments []imapToken) []string {
+func (server *Server) statefulCopy(session *statefulSession, source *statefulMailbox, tag string, arguments []imapToken) []string {
+	// Like Gluon, COPY needs a read-write selection of the source.
+	if session.readOnly {
+		return []string{tagged(tag, "NO [READ-ONLY] mailbox was opened with EXAMINE")}
+	}
+
 	if len(arguments) != 2 || arguments[1].isList {
 		return []string{tagged(tag, "BAD UID COPY requires a UID set and a mailbox")}
 	}

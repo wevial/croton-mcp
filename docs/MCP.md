@@ -1002,7 +1002,9 @@ On one session, under the shared write slot, every check is read-only:
    call submits that `SELECT` through the same authorization check as the
    COPY, so it is sent only while the bearer is authorized; a call that ends
    in steps 1 to 5 or is denied here leaves them. The generation and UID are checked
-   again, and one `UID COPY <uid> <label>` is sent through the same
+   again, and a last `STATUS` of the label must still show the UIDVALIDITY
+   step 4 examined, or the result is `{"outcome": "label_state_unknown"}`
+   with no COPY. Then one `UID COPY <uid> <label>` is sent through the same
    one-command dispatch guard as a native MOVE, so no other command can leave
    the session while it is in flight. There is no MOVE, STORE, EXPUNGE or
    COPY to a folder: the message keeps its folder, UID, persistent flags and
