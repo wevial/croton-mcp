@@ -87,7 +87,7 @@ func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 			message.From, closed = draft.Login, draft.ConnectionClosed
 		}
 	}
-	return submitOnce(ctx, sendDraftTool, mail, cfg, message, closed, code, audit)
+	return submitOnce(ctx, sendDraftTool, mail, cfg, message, closed, code, nil, audit)
 }
 
 // sameDraft reports whether message carries exactly the draft's To, under

@@ -149,15 +149,7 @@ func (adapter *Adapter) ReadAttachment(ctx context.Context, partID string) ([]by
 		if leaf.size > MaxAttachmentEncodedBytes || (leaf.encoding == "7bit" && leaf.size > MaxAttachmentBytes) {
 			return errPreflightBounds
 		}
-		raw, err := session.fetchExactBody(ctx, id.UID, leaf.part, int(leaf.size), budget)
-		if err != nil {
-			return err
-		}
-		if len(raw) != int(leaf.size) {
-			return errorCode(CodeIMAPProtocol)
-		}
-
-		content, err = leaf.decode(raw)
+		content, err = leaf.read(ctx, session, id.UID, budget)
 		return err
 	})
 	if err != nil {
@@ -183,6 +175,19 @@ func (adapter *Adapter) AttachmentPartKey(partID string) (string, bool) {
 	id.Mailbox = canonicalMailbox(id.Mailbox)
 	key, err := json.Marshal(id)
 	return string(key), err == nil
+}
+
+// read fetches the leaf's exact section with one BODY.PEEK, charged to
+// budget, and decodes it.
+func (leaf *attachmentLeaf) read(ctx context.Context, session bridgeSession, uid uint32, budget *sectionBudget) ([]byte, error) {
+	raw, err := session.fetchExactBody(ctx, uid, leaf.part, int(leaf.size), budget)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) != int(leaf.size) {
+		return nil, errorCode(CodeIMAPProtocol)
+	}
+	return leaf.decode(raw)
 }
 
 // section is the leaf's dotted IMAP section, for example "2.1".
