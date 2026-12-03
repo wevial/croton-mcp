@@ -328,7 +328,6 @@ func TestReplyWithAttachments(t *testing.T) {
 			t.Fatal("Bridge did not drop and reopen the session between the parent and the parts")
 		}
 		requireNoSMTP("a session change between the parent and the parts")
-		f.takeLog()
 
 		// No refusal spent the one slot, so a corrected call still sends
 		// once, and the next finds the quota spent before SMTP.
@@ -340,7 +339,6 @@ func TestReplyWithAttachments(t *testing.T) {
 		if p.connections.Load() != 1 || p.data.Load() != 1 {
 			t.Fatal("expected exactly one submission under the shared quota")
 		}
-		f.takeLog()
 
 		// Loss after DATA returns unknown and is never resent, even while
 		// quota remains, and it spends its slot.
@@ -352,7 +350,6 @@ func TestReplyWithAttachments(t *testing.T) {
 		if got := decodeAttached(t, (<-lost.deliveries).message); len(got.attachments) != 1 || !bytes.Equal(got.attachments[0], payloads[1]) {
 			t.Fatal("the uncertain reply differs from the selection")
 		}
-		f.takeLog()
 		time.Sleep(100 * time.Millisecond)
 		if lost.connections.Load() != 1 || lost.data.Load() != 1 || len(lost.deliveries) != 0 {
 			t.Fatal("reply_mail_with_attachments resent after an unknown outcome")
