@@ -13,18 +13,31 @@ import (
 )
 
 // StatefulOptions opts a Server into a mutable synthetic mailbox model. It is
-// test infrastructure only: UID STORE of \Seen or \Flagged alone, UID MOVE and
-// UID COPY change fixture state, while every other mutation is recorded and
-// refused.
+// test infrastructure only: UID STORE of \Seen or \Flagged alone, UID MOVE,
+// UID COPY and, with UIDPlus, UID STORE of \Deleted alone and UID EXPUNGE
+// change fixture state, while every other mutation is recorded and refused.
 type StatefulOptions struct {
 	// Mailboxes seeds the namespace in LIST order. INBOX is not implicit.
 	Mailboxes []MailboxSeed
 	// Move advertises the MOVE capability and enables UID MOVE.
 	Move bool
+	// UIDPlus advertises the UIDPLUS capability and enables UID STORE of
+	// \Deleted alone and UID EXPUNGE. As in Gluon, \Deleted and UIDs are per
+	// mailbox, so an expunge removes only the selected mailbox's message.
+	UIDPlus bool
+	// IMAP4rev2 also advertises IMAP4rev2, which implies UID EXPUNGE, and
+	// leaves UIDPLUS to UIDPlus alone.
+	IMAP4rev2 bool
 	// BeforeUIDSearch runs before the fixture answers an authenticated UID SEARCH.
 	BeforeUIDSearch func()
+	// BeforeList runs before the fixture answers an authenticated LIST.
+	BeforeList func()
 	// BeforeUIDCopy runs before the fixture answers an authenticated UID COPY.
 	BeforeUIDCopy func()
+	// BeforeUIDExpunge runs before the fixture answers an authenticated UID
+	// EXPUNGE. The untagged lines it returns, such as another session's
+	// EXPUNGE, lead the reply.
+	BeforeUIDExpunge func() []string
 	// RefuseEmptyUIDSearch answers a UID SEARCH with a UID key in an empty
 	// mailbox with NO, as Bridge v3.27.2 does.
 	RefuseEmptyUIDSearch bool
@@ -86,6 +99,7 @@ var (
 type mailboxStore struct {
 	mu        sync.Mutex
 	move      bool
+	uidPlus   bool
 	mailboxes []*statefulMailbox
 }
 
@@ -111,7 +125,7 @@ type statefulSession struct {
 }
 
 func newMailboxStore(options StatefulOptions) (*mailboxStore, error) {
-	store := &mailboxStore{move: options.Move}
+	store := &mailboxStore{move: options.Move, uidPlus: options.UIDPlus}
 
 	for index, seed := range options.Mailboxes {
 		if err := validateMailboxName(seed.Name); err != nil {
@@ -375,16 +389,16 @@ func (server *Server) RemoveMessage(name string, uid uint32) error {
 	})
 }
 
-// AddMessageFlag sets one flag on one message of an existing mailbox, as
-// another client's STORE would, without notifying any connection.
-func (server *Server) AddMessageFlag(name string, uid uint32, flag string) error {
+// SetMessageFlag sets or clears one flag on one message of an existing
+// mailbox, as another client's STORE would, without notifying any connection.
+func (server *Server) SetMessageFlag(name string, uid uint32, flag string, set bool) error {
 	return server.withMailbox(name, func(mailbox *statefulMailbox) error {
 		index := slices.IndexFunc(mailbox.messages, func(message *statefulMessage) bool { return message.uid == uid })
 		if index < 0 {
 			return fmt.Errorf("testkit: mailbox %q has no UID %d", name, uid)
 		}
 
-		mailbox.messages[index].setFlag(flag, true)
+		mailbox.messages[index].setFlag(flag, set)
 		return nil
 	})
 }
@@ -442,8 +456,14 @@ func (server *Server) serveStateful(session *statefulSession, writer *bufio.Writ
 		}
 
 		capabilities := "* CAPABILITY IMAP4rev1 AUTH=PLAIN"
+		if server.options.Stateful.IMAP4rev2 {
+			capabilities += " IMAP4rev2"
+		}
 		if server.stateful.move {
 			capabilities += " MOVE"
+		}
+		if server.stateful.uidPlus {
+			capabilities += " UIDPLUS"
 		}
 
 		return true, server.writeLines(writer, capabilities, tagged(tag, "OK CAPABILITY completed"))
@@ -499,6 +519,10 @@ func refused(tag, command string) string {
 }
 
 func (server *Server) statefulList(tag string, arguments []imapToken) []string {
+	if before := server.options.Stateful.BeforeList; before != nil {
+		before()
+	}
+
 	server.stateful.mu.Lock()
 	defer server.stateful.mu.Unlock()
 
@@ -653,6 +677,7 @@ func (server *Server) statefulUID(session *statefulSession, tag string, argument
 	}
 
 	subcommand := strings.ToUpper(arguments[0].value)
+	var leading []string
 	switch subcommand {
 	case "SEARCH":
 		if before := server.options.Stateful.BeforeUIDSearch; before != nil {
@@ -668,7 +693,12 @@ func (server *Server) statefulUID(session *statefulSession, tag string, argument
 			return []string{tagged(tag, "BAD MOVE is not enabled")}
 		}
 	case "EXPUNGE":
-		return []string{refused(tag, "UID "+subcommand)}
+		if !server.stateful.uidPlus {
+			return []string{refused(tag, "UID "+subcommand)}
+		}
+		if before := server.options.Stateful.BeforeUIDExpunge; before != nil {
+			leading = before()
+		}
 	default:
 		return []string{tagged(tag, "BAD unsupported UID command")}
 	}
@@ -694,7 +724,9 @@ func (server *Server) statefulUID(session *statefulSession, tag string, argument
 		}
 		return statefulSearch(mailbox, tag, arguments[1:])
 	case "STORE":
-		return statefulStore(session, mailbox, tag, arguments[1:])
+		return statefulStore(session, mailbox, tag, arguments[1:], server.stateful.uidPlus)
+	case "EXPUNGE":
+		return append(leading, statefulExpunge(session, mailbox, tag, arguments[1:])...)
 	case "COPY":
 		return server.statefulCopy(session, mailbox, tag, arguments[1:])
 	default:
@@ -920,7 +952,7 @@ func parsePartial(match []string) (uint64, uint64, bool) {
 
 // statefulStore permits only adding or removing \Seen or \Flagged, one flag
 // per command, on a read-write selection.
-func statefulStore(session *statefulSession, mailbox *statefulMailbox, tag string, arguments []imapToken) []string {
+func statefulStore(session *statefulSession, mailbox *statefulMailbox, tag string, arguments []imapToken, deleted bool) []string {
 	if session.readOnly {
 		return []string{tagged(tag, "NO [READ-ONLY] mailbox was opened with EXAMINE")}
 	}
@@ -952,11 +984,17 @@ func statefulStore(session *statefulSession, mailbox *statefulMailbox, tag strin
 	if arguments[2].isList {
 		flags = arguments[2].list
 	}
-	storable := -1
+	storable := ""
 	if len(flags) == 1 && !flags[0].isList && !flags[0].quoted {
-		storable = slices.IndexFunc(storableFlags, func(flag string) bool { return strings.EqualFold(flags[0].value, flag) })
+		if index := slices.IndexFunc(storableFlags, func(flag string) bool { return strings.EqualFold(flags[0].value, flag) }); index >= 0 {
+			storable = storableFlags[index]
+		}
+		// Only adding \Deleted is storable, and only with UIDPLUS.
+		if deleted && set && strings.EqualFold(flags[0].value, `\Deleted`) {
+			storable = `\Deleted`
+		}
 	}
-	if storable < 0 {
+	if storable == "" {
 		return []string{refused(tag, "changing flags other than one of \\Seen or \\Flagged")}
 	}
 
@@ -966,7 +1004,7 @@ func statefulStore(session *statefulSession, mailbox *statefulMailbox, tag strin
 			continue
 		}
 
-		message.setFlag(storableFlags[storable], set)
+		message.setFlag(storable, set)
 
 		if !silent {
 			lines = append(lines, fmt.Sprintf("* %d FETCH (UID %d FLAGS (%s))", index+1, message.uid, strings.Join(message.flags, " ")))
@@ -974,6 +1012,38 @@ func statefulStore(session *statefulSession, mailbox *statefulMailbox, tag strin
 	}
 
 	return append(lines, tagged(tag, "OK STORE completed"))
+}
+
+// statefulExpunge removes the selected mailbox's messages that are both in
+// the UID set and marked \Deleted, answering one EXPUNGE per removal.
+// Messages outside the set, including other \Deleted ones, and every other
+// mailbox are left unchanged.
+func statefulExpunge(session *statefulSession, mailbox *statefulMailbox, tag string, arguments []imapToken) []string {
+	if session.readOnly {
+		return []string{tagged(tag, "NO [READ-ONLY] mailbox was opened with EXAMINE")}
+	}
+
+	if len(arguments) != 1 || arguments[0].isList {
+		return []string{tagged(tag, "BAD UID EXPUNGE requires a UID set")}
+	}
+
+	ranges, err := parseUIDSet(arguments[0], mailbox.maxUID())
+	if err != nil {
+		return []string{tagged(tag, "BAD "+err.Error())}
+	}
+
+	var lines []string
+	kept := mailbox.messages[:0]
+	for _, message := range mailbox.messages {
+		if uidInRanges(message.uid, ranges) && message.hasFlag(`\Deleted`) {
+			lines = append(lines, fmt.Sprintf("* %d EXPUNGE", len(kept)+1))
+			continue
+		}
+		kept = append(kept, message)
+	}
+	mailbox.messages = kept
+
+	return append(lines, tagged(tag, "OK EXPUNGE completed"))
 }
 
 // statefulMove moves existing source UIDs, allocating destination UIDs from

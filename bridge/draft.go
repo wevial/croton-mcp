@@ -38,7 +38,7 @@ func (adapter *Adapter) AppendDraft(ctx context.Context, login, message string, 
 	}
 
 	listContext, cancel := adapter.operationContext(ctx)
-	listing, err := session.ListMailboxes(listContext, "*", adapter.config.Bounds.MaxFolderResults)
+	listing, err := session.ListMailboxes(listContext, adapter.config.Bounds.MaxFolderResults)
 	err = mapIMAPError(listContext, err)
 	cancel()
 	if err != nil {
@@ -116,7 +116,7 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 		if id.Account != adapter.account {
 			return errorCode(CodeStaleMessageID)
 		}
-		listing, err := session.ListMailboxes(ctx, "*", bounds.MaxFolderResults)
+		listing, err := session.ListMailboxes(ctx, bounds.MaxFolderResults)
 		if err != nil {
 			return err
 		}
@@ -470,7 +470,7 @@ func (adapter *Adapter) selectTrashableDraft(ctx context.Context, session bridge
 	if !session.SupportsMove() {
 		return "", "", "", errorCode(CodeUnsupported)
 	}
-	listing, err := session.ListMailboxes(ctx, "*", adapter.config.Bounds.MaxFolderResults)
+	listing, err := session.ListMailboxes(ctx, adapter.config.Bounds.MaxFolderResults)
 	if err != nil {
 		return "", "", "", err
 	}

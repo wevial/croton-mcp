@@ -2,17 +2,27 @@ package testkit
 
 import "fmt"
 
-// MutationFault selects one stateful mutation for a one-shot fault. The
-// fixture applies the target, then drops the connection without writing any
-// response line, unless No asks for a tagged NO or Truncate for a cut reply
-// instead.
+// MutationFault selects one stateful mutation, NOOP, UID SEARCH or LIST for a
+// one-shot fault. The fixture applies the target, then drops the connection
+// without writing any response line, unless No asks for a tagged NO or
+// Truncate for a cut reply instead. Refuse answers NO without applying the
+// target, and with Truncate cuts that NO before its line feed. Reset answers
+// a NOOP whole, then resets the connection.
 type MutationFault struct {
-	// Command is "UID STORE", "UID MOVE" or "UID COPY".
+	// Command is "UID STORE", "UID MOVE", "UID COPY", "UID EXPUNGE",
+	// "NOOP", "UID SEARCH" or "LIST". A NOOP has no target: it is dropped
+	// or held without a reply, refused with Refuse, answered whole with
+	// Reset, or with Truncate answered by part of an untagged line, cut
+	// before its line feed. A UID SEARCH or
+	// LIST is only truncated: its whole result is written and its tagged OK
+	// cut before its line feed, and a LIST may then be held.
 	Command string
-	// UIDs is the exact UID set operand as sent, for example "2" or "1:3".
+	// UIDs is the exact UID set operand as sent, for example "2" or "1:3",
+	// and empty for NOOP, UID SEARCH and LIST, which match the next such
+	// command.
 	UIDs string
 	// Hold keeps the connection open and silent until the client closes it,
-	// instead of dropping it after the target applies.
+	// instead of dropping it after the target applies or its reply is cut.
 	Hold bool
 	// No answers the applied target with a tagged NO and keeps the
 	// connection open, as Bridge can after Proton accepted the change.
@@ -21,6 +31,14 @@ type MutationFault struct {
 	// connection after the tagged line's carriage return, before its line
 	// feed.
 	Truncate bool
+	// Refuse answers the target with a tagged NO without applying it and
+	// keeps the connection open, unless Truncate drops it after the NO's
+	// carriage return, before its line feed.
+	Refuse bool
+	// Reset answers a NOOP with a whole tagged OK, then closes the connection
+	// with a TCP reset, so a later client write fails rather than reaching
+	// the fixture.
+	Reset bool
 }
 
 // FaultHandle observes one armed fault.
@@ -38,8 +56,25 @@ func (server *Server) InjectFault(fault MutationFault) (*FaultHandle, error) {
 		return nil, errNotStateful
 	}
 
-	if fault.Command != "UID STORE" && fault.Command != "UID MOVE" && fault.Command != "UID COPY" {
-		return nil, fmt.Errorf("testkit: fault command %q must be UID STORE, UID MOVE or UID COPY", fault.Command)
+	switch fault.Command {
+	case "UID STORE", "UID MOVE", "UID COPY", "UID EXPUNGE":
+		if fault.Reset {
+			return nil, fmt.Errorf("testkit: only a NOOP fault may reset")
+		}
+	case "NOOP":
+		if fault.No || fault.UIDs != "" || fault.Reset && (fault.Hold || fault.Truncate || fault.Refuse) {
+			return nil, fmt.Errorf("testkit: a NOOP fault may only drop, hold, refuse, truncate or reset")
+		}
+	case "UID SEARCH":
+		if !fault.Truncate || fault.Hold || fault.No || fault.Refuse || fault.Reset || fault.UIDs != "" {
+			return nil, fmt.Errorf("testkit: a UID SEARCH fault may only truncate")
+		}
+	case "LIST":
+		if !fault.Truncate || fault.No || fault.Refuse || fault.Reset || fault.UIDs != "" {
+			return nil, fmt.Errorf("testkit: a LIST fault may only truncate, then hold")
+		}
+	default:
+		return nil, fmt.Errorf("testkit: fault command %q must be UID STORE, UID MOVE, UID COPY, UID EXPUNGE, NOOP, UID SEARCH or LIST", fault.Command)
 	}
 
 	handle := &FaultHandle{selector: fault, finished: make(chan struct{})}
@@ -68,7 +103,8 @@ func (server *Server) claimFault(command Command, authenticated bool) *FaultHand
 	defer server.mu.Unlock()
 
 	for index, handle := range server.faults {
-		if handle.selector.Command == parsed.Verb && handle.selector.UIDs == parsed.Set {
+		// A UID SEARCH's set operand follows its UID key, so it is not Set.
+		if handle.selector.Command == parsed.Verb && (parsed.Verb == "UID SEARCH" || handle.selector.UIDs == parsed.Set) {
 			server.faults = append(server.faults[:index], server.faults[index+1:]...)
 			return handle
 		}
@@ -83,6 +119,9 @@ func (server *Server) runFault(session *statefulSession, command Command, tag st
 	arguments, err := tokenizeArguments(command.Raw)
 	if err != nil {
 		return nil
+	}
+	if command.Name == "LIST" {
+		return server.statefulList(tag, arguments)
 	}
 	return server.statefulUID(session, tag, arguments)
 }

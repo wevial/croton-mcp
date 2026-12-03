@@ -460,7 +460,35 @@ func (server *Server) handle(rawConnection net.Conn, connectionID int) {
 
 		if session != nil {
 			if fault := server.claimFault(command, authenticated); fault != nil {
-				lines := server.runFault(session, command, tag)
+				if fault.selector.Refuse {
+					refusal := tagged(tag, "NO [SERVERBUG] fault without applying")
+					if fault.selector.Truncate {
+						_, _ = writer.WriteString(refusal + "\r")
+						_ = writer.Flush()
+						_ = connection.Close()
+						fault.finish()
+						return
+					}
+					keep := server.writeLine(writer, refusal) == nil
+					fault.finish()
+					if !keep {
+						return
+					}
+					continue
+				}
+				if fault.selector.Reset {
+					_ = server.writeLine(writer, tagged(tag, "OK NOOP completed"))
+					if tcp, ok := rawConnection.(*net.TCPConn); ok {
+						_ = tcp.SetLinger(0)
+					}
+					_ = connection.Close()
+					fault.finish()
+					return
+				}
+				lines := []string{"* OK fault before the NOOP's reply"}
+				if fault.selector.Command != "NOOP" {
+					lines = server.runFault(session, command, tag)
+				}
 				if fault.selector.Truncate && len(lines) > 0 {
 					last := len(lines) - 1
 					if server.writeLines(writer, lines[:last]...) {

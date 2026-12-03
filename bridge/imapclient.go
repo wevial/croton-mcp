@@ -38,18 +38,29 @@ const (
 
 var errIMAPInputLimit = errors.New("IMAP response exceeds input budget")
 
+// errLostAfterOK wraps the failure of the confirming NOOP after a write whose
+// whole tagged OK was read: the write was acknowledged, and the connection
+// ended or stalled after it.
+var errLostAfterOK = errors.New("IMAP connection lost after a whole OK")
+
+// errNotSent wraps the failure of a write whose line never reached the
+// connection whole, so Bridge cannot have run it.
+var errNotSent = errors.New("IMAP write not sent")
+
 // bridgeSession intentionally exposes only Croton-owned operations. The
 // concrete go-imap client never escapes this file. SelectSource, StoreSeen,
-// StoreFlagged, MoveUID, CopyUID and AppendDraft are the only mutating
-// surfaces: a read-write selection of the source mailbox, a single-UID
-// incremental STORE of only \Seen or only \Flagged and a single-UID native
-// MOVE, reached only from the opt-in triage path, EditDraft and DiscardDraft,
-// a single-UID COPY, reached only from ApplyLabel, and one \Draft APPEND,
-// reached only from AppendDraft and EditDraft.
+// StoreFlagged, MoveUID, CopyUID, StoreDeleted, ExpungeUID and AppendDraft are
+// the only mutating surfaces: a read-write selection of the source mailbox, a
+// single-UID incremental STORE of only \Seen or only \Flagged and a
+// single-UID native MOVE, reached only from the opt-in triage path, EditDraft
+// and DiscardDraft, a single-UID COPY, reached only from ApplyLabel, a
+// single-UID STORE of only \Deleted followed by a UID EXPUNGE of that UID,
+// reached only from RemoveLabel, and one \Draft APPEND, reached only from
+// AppendDraft and EditDraft.
 type bridgeSession interface {
 	Authenticate(context.Context, Credentials) error
 	List(context.Context, int) ([]Folder, error)
-	ListMailboxes(context.Context, string, int) ([]listedMailbox, error)
+	ListMailboxes(context.Context, int) ([]listedMailbox, error)
 	Status(context.Context, string) (MailboxStatus, error)
 	Examine(context.Context, string) (mailboxSnapshot, error)
 	SelectSource(context.Context, string) (mailboxSnapshot, error)
@@ -66,6 +77,10 @@ type bridgeSession interface {
 	SupportsMove() bool
 	MoveUID(context.Context, uint32, string) (bool, error)
 	CopyUID(context.Context, uint32, string, uint32) error
+	SupportsUIDPlus() bool
+	StoreDeleted(context.Context, uint32) error
+	ExpungeUID(context.Context, uint32) error
+	Settle(context.Context) error
 	AppendDraft(context.Context, string, string) (bool, error)
 	Logout(context.Context) error
 	Abort() error
@@ -179,7 +194,7 @@ func waitForCapabilities(client *imapclient.Client) error {
 }
 
 func (session *imapSession) List(ctx context.Context, limit int) ([]Folder, error) {
-	mailboxes, err := session.ListMailboxes(ctx, "*", limit)
+	mailboxes, err := session.ListMailboxes(ctx, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -192,12 +207,16 @@ func (session *imapSession) List(ctx context.Context, limit int) ([]Folder, erro
 	return folders, nil
 }
 
-// ListMailboxes sends one ordinary LIST "" <pattern> without selection or
-// RETURN options and keeps each entry's attributes.
-func (session *imapSession) ListMailboxes(ctx context.Context, pattern string, limit int) ([]listedMailbox, error) {
+// ListMailboxes sends one ordinary LIST "" "*" without selection or RETURN
+// options and keeps each entry's attributes. go-imap returns the listing
+// before it reads its tagged line's end, so the LIST is armed in the guard,
+// which makes its tag known, and the listing counts only once that line was
+// read to its line feed, with no other command in between.
+func (session *imapSession) ListMailboxes(ctx context.Context, limit int) ([]listedMailbox, error) {
 	var mailboxes []listedMailbox
+	session.guard.arm(`LIST "" "*"`, false)
 	err := session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
-		command := session.client.List("", pattern, nil)
+		command := session.client.List("", "*", nil)
 		for data := command.Next(); data != nil; data = command.Next() {
 			if len(mailboxes) == limit {
 				_ = session.conn.Close()
@@ -211,8 +230,14 @@ func (session *imapSession) ListMailboxes(ctx context.Context, pattern string, l
 			mailboxes = append(mailboxes, listedMailbox{Name: data.Mailbox, Delimiter: data.Delim, Attributes: attributes})
 		}
 
-		return command.Close()
+		if err := command.Close(); err != nil {
+			return err
+		}
+		return session.budget.awaitReplied(ctx, session.guard.sentTag())
 	})
+	if session.guard.disarm() {
+		return nil, errorCode(CodeIMAPProtocol)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -363,7 +388,7 @@ func (session *imapSession) MoveUID(ctx context.Context, uid uint32, destination
 // a definite refusal with nothing sent.
 func (session *imapSession) dispatchMove(ctx context.Context, uid uint32, destination string) (bool, error) {
 	moved := false
-	err := session.dispatchArmed(ctx, "UID MOVE", uid, func() func() error {
+	err := session.dispatchArmed(ctx, "UID MOVE "+strconv.FormatUint(uint64(uid), 10), true, func() func() error {
 		cmd := session.client.Move(imap.UIDSetNum(imap.UID(uid)), destination)
 		return func() error {
 			data, err := cmd.Wait()
@@ -395,7 +420,7 @@ func (session *imapSession) CopyUID(ctx context.Context, uid uint32, destination
 		return errorCode(CodeIMAPProtocol)
 	}
 
-	err := session.dispatchArmed(ctx, "UID COPY", uid, func() func() error {
+	err := session.dispatchArmed(ctx, "UID COPY "+strconv.FormatUint(uint64(uid), 10), true, func() func() error {
 		cmd := session.client.Copy(imap.UIDSetNum(imap.UID(uid)), destination)
 		return func() error {
 			data, err := cmd.Wait()
@@ -427,11 +452,128 @@ func (session *imapSession) CopyUID(ctx context.Context, uid uint32, destination
 	})
 }
 
+// writeConfirmed sends one armed line through the write dispatch and returns
+// its tagged result, an OK as nil or a NO or BAD as CodeIMAPCommand, only
+// once Settle shows that tagged line was whole: go-imap reports a command's
+// status before it reads the line's end, and the NOOP's own status never
+// stands in for the write's. The status go-imap returned is kept apart from
+// the deadline, so a whole NO read before the deadline expired stays a
+// refusal. A NOOP the server never answered whole still confirms the line
+// when the last whole tagged line Bridge sent carried the write's tag,
+// whatever part of the NOOP's reply followed it; a whole OK is then reported
+// as errLostAfterOK wrapping that failure, and a whole NO or BAD as itself.
+// A line that never reached the connection whole, because the dispatch or the
+// guard refused it or the connection had already ended, fails as errNotSent
+// wrapping the reason. Otherwise the failure is returned.
+func (session *imapSession) writeConfirmed(ctx context.Context, line string, issue func() func() error) error {
+	var status error
+	answered := false
+	err := session.dispatchArmed(ctx, line, false, func() func() error {
+		wait := issue()
+		return func() error {
+			status = wait()
+			var imapError *imap.Error
+			answered = status == nil || errors.As(status, &imapError)
+			return status
+		}
+	})
+	tag := session.guard.sentTag()
+	switch {
+	case tag == "":
+		if err == nil {
+			err = errorCode(CodeIMAPProtocol)
+		}
+		return fmt.Errorf("%w: %w", errNotSent, err)
+	case !answered:
+		return err
+	}
+
+	var written error
+	if status != nil {
+		written = errorCode(CodeIMAPCommand)
+	}
+	err = session.Settle(ctx)
+	switch {
+	case err == nil:
+		return written
+	case !session.budget.replied(tag):
+		return err
+	case written == nil:
+		return fmt.Errorf("%w: %w", errLostAfterOK, err)
+	default:
+		return written
+	}
+}
+
+// Settle shows every reply read before it was whole. go-imap completes a
+// command before it reads its tagged line's end, so one NOOP follows, armed
+// in the guard so its tag is known, and any server answer to it, OK, NO or
+// BAD, read to its own line feed shows each earlier line was read to its
+// own. Otherwise Settle fails.
+func (session *imapSession) Settle(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return mapIMAPError(ctx, err)
+	}
+	session.guard.arm("NOOP", false)
+	err := session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
+		answered := session.client.Noop().Wait()
+		var imapError *imap.Error
+		if answered != nil && !errors.As(answered, &imapError) {
+			return answered
+		}
+		return session.budget.awaitReplied(ctx, session.guard.sentTag())
+	})
+	if session.guard.disarm() {
+		return errorCode(CodeIMAPProtocol)
+	}
+	return err
+}
+
+// SupportsUIDPlus reports whether the authenticated server advertises UIDPLUS
+// itself. go-imap's CapSet.Has also implies it from IMAP4rev2, which is not
+// that advertisement.
+func (session *imapSession) SupportsUIDPlus() bool {
+	_, advertised := session.client.Caps()[imap.CapUIDPlus]
+	return advertised
+}
+
+// StoreDeleted sends exactly one "UID STORE <uid> +FLAGS.SILENT (\Deleted)"
+// through the guard, so nothing else, including an EXPUNGE, can leave the
+// session while it is in flight. Its tagged reply counts only once whole.
+func (session *imapSession) StoreDeleted(ctx context.Context, uid uint32) error {
+	if uid == 0 {
+		return fmt.Errorf("%w: %w", errNotSent, errorCode(CodeIMAPProtocol))
+	}
+
+	store := &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagDeleted}}
+	line := "UID STORE " + strconv.FormatUint(uint64(uid), 10) + ` +FLAGS.SILENT (\Deleted)`
+	return session.writeConfirmed(ctx, line, func() func() error {
+		return session.client.Store(imap.UIDSetNum(imap.UID(uid)), store, nil).Close
+	})
+}
+
+// ExpungeUID sends exactly one "UID EXPUNGE <uid>" through the guard, never a
+// plain EXPUNGE, so no other \Deleted message in the selected mailbox is
+// removed. go-imap has no fallback for it, and RemoveLabel requires the
+// server's own UIDPLUS before any write. Its tagged reply counts only once
+// whole. An untagged EXPUNGE names a sequence number, possibly another
+// session's removal, so an OK shows nothing about uid.
+func (session *imapSession) ExpungeUID(ctx context.Context, uid uint32) error {
+	if uid == 0 {
+		return fmt.Errorf("%w: %w", errNotSent, errorCode(CodeIMAPProtocol))
+	}
+
+	line := "UID EXPUNGE " + strconv.FormatUint(uint64(uid), 10)
+	return session.writeConfirmed(ctx, line, func() func() error {
+		return session.client.UIDExpunge(imap.UIDSetNum(imap.UID(uid))).Close
+	})
+}
+
 // dispatchArmed arms the guard for one command line, issues it through the
 // write dispatch and waits for its completion. A tripped guard means nothing
 // was sent.
-func (session *imapSession) dispatchArmed(ctx context.Context, command string, uid uint32, issue func() func() error) error {
-	session.guard.arm(command, uid)
+func (session *imapSession) dispatchArmed(ctx context.Context, command string, mailbox bool, issue func() func() error) error {
+	session.guard.arm(command, mailbox)
 
 	err := session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
 		var wait func() error
@@ -1535,6 +1677,10 @@ type readBudgetConn struct {
 	exceeded  bool
 	attached  *sectionBudget
 	scanner   sectionScanner
+	// read is closed and replaced after each read, and failed keeps the
+	// first read error, so awaitReplied wakes for each.
+	read   chan struct{}
+	failed error
 }
 
 func newReadBudgetConn(connection net.Conn, idleLimit int) *readBudgetConn {
@@ -1542,6 +1688,7 @@ func newReadBudgetConn(connection net.Conn, idleLimit int) *readBudgetConn {
 		Conn:      connection,
 		idleLimit: idleLimit,
 		remaining: idleLimit,
+		read:      make(chan struct{}),
 	}
 }
 
@@ -1561,6 +1708,49 @@ func (connection *readBudgetConn) end() bool {
 	connection.remaining = connection.idleLimit
 	connection.exceeded = false
 	return exceeded
+}
+
+// replied reports whether the last whole tagged line read from Bridge
+// carried tag, so that command's tagged reply was read to its line feed.
+func (connection *readBudgetConn) replied(tag string) bool {
+	connection.mu.Lock()
+	defer connection.mu.Unlock()
+
+	return tag != "" && string(connection.scanner.replied) == tag
+}
+
+// awaitReplied waits until the tagged line carrying tag was read to its line
+// feed, which go-imap reads only after it completes the command, and fails
+// once a read fails or ctx ends first.
+func (connection *readBudgetConn) awaitReplied(ctx context.Context, tag string) error {
+	for {
+		connection.mu.Lock()
+		replied := tag != "" && string(connection.scanner.replied) == tag
+		failed, read := connection.failed, connection.read
+		connection.mu.Unlock()
+		switch {
+		case replied:
+			return nil
+		case failed != nil:
+			return failed
+		}
+
+		select {
+		case <-read:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// signal wakes awaitReplied after a read, keeping its first error. The
+// caller holds mu.
+func (connection *readBudgetConn) signal(err error) {
+	if connection.failed == nil {
+		connection.failed = err
+	}
+	close(connection.read)
+	connection.read = make(chan struct{})
 }
 
 // setSection charges every read to budget until it is cleared with nil,
@@ -1599,6 +1789,7 @@ func (connection *readBudgetConn) Read(buffer []byte) (int, error) {
 	}
 	if limit <= 0 {
 		connection.exceeded = true
+		connection.signal(errIMAPInputLimit)
 		connection.mu.Unlock()
 		return 0, errIMAPInputLimit
 	}
@@ -1618,9 +1809,11 @@ func (connection *readBudgetConn) Read(buffer []byte) (int, error) {
 		}
 		if !section.charge(content) {
 			connection.exceeded = true
+			connection.signal(errIMAPInputLimit)
 			return 0, errIMAPInputLimit
 		}
 	}
+	connection.signal(err)
 	return count, err
 }
 
@@ -1633,7 +1826,8 @@ func (connection *readBudgetConn) Read(buffer []byte) (int, error) {
 // across line ends, a quoted string up to its unescaped closing quote, and a
 // literal header as "{" digits "}" with an optional SP and CR before its LF.
 // A literal header go-imap would refuse breaks the scanner, so a section
-// read on its transport is refused rather than charged a guess.
+// read on its transport is refused rather than charged a guess. It also
+// keeps the tag of the last tagged line read to its line feed.
 type sectionScanner struct {
 	state    scanState
 	length   int64
@@ -1643,6 +1837,11 @@ type sectionScanner struct {
 	depth    int
 	value    bool
 	broken   bool
+	// tag is the current line's tag, and tagged reports that a tagged
+	// status line is open with it.
+	tag     []byte
+	tagged  bool
+	replied []byte
 }
 
 type scanState int
@@ -1678,6 +1877,9 @@ const (
 	phaseOriginEnd
 	phaseValue
 )
+
+// maxScanTag bounds the tag the scanner keeps; a longer one matches none.
+const maxScanTag = 64
 
 // maxScanWord holds any word that go-imap's strings.ToUpper can turn into a
 // response type or msg-att name the scanner matches; longer words match none.
@@ -1727,9 +1929,15 @@ func (scanner *sectionScanner) content(octets []byte) int {
 	count := 0
 	for index := 0; index < len(octets); index++ {
 		octet := octets[index]
+		// A tagged line holds no string, and only its response code spans
+		// line ends.
+		if octet == '\n' && scanner.tagged && scanner.state != scanCode {
+			scanner.replied, scanner.tagged = append(scanner.replied[:0], scanner.tag...), false
+		}
 		switch scanner.state {
 		case scanLineStart:
 			scanner.word, scanner.numbered, scanner.phase, scanner.depth = scanner.word[:0], false, phaseNone, 0
+			scanner.tag, scanner.tagged = append(scanner.tag[:0], octet), false
 			switch octet {
 			case '+':
 				scanner.state = scanText
@@ -1743,10 +1951,14 @@ func (scanner *sectionScanner) content(octets []byte) int {
 		case scanTag:
 			switch {
 			case octet == ' ':
-				scanner.state = scanTaggedType
+				scanner.state, scanner.tagged = scanTaggedType, len(scanner.tag) <= maxScanTag
+			case atomOctet(octet):
+				if len(scanner.tag) <= maxScanTag {
+					scanner.tag = append(scanner.tag, octet)
+				}
 			case octet == '\n':
 				scanner.state = scanLineStart
-			case !atomOctet(octet):
+			default:
 				scanner.state = scanText
 			}
 			continue
@@ -1935,27 +2147,41 @@ func (scanner *sectionScanner) endString() {
 var errDispatchRefused = errors.New("IMAP write outside the armed command")
 
 // dispatchGuardConn enforces a one-command write allowlist. While armed it
-// forwards exactly one write, which must be one complete
-// "<tag> <command> <uid> <mailbox>" line for the armed command, UID MOVE or
-// UID COPY. Any other write, including a COPY/STORE/EXPUNGE fallback of a
-// MOVE, a capability refresh, a second command or a split or literal-bearing
-// line, is refused without forwarding a byte and closes the connection.
-// Disarmed, it is a pass-through.
+// forwards exactly one write, which must be one complete line: the tag and
+// the armed command, followed by a mailbox for UID MOVE or UID COPY, or
+// nothing more for the exact UID STORE and UID EXPUNGE lines RemoveLabel
+// sends, the NOOP Settle sends and the LIST ListMailboxes sends. Any other
+// write, including a COPY/STORE/EXPUNGE fallback of a MOVE, a plain EXPUNGE,
+// a capability refresh, a second command or a split or literal-bearing line,
+// is refused without forwarding a byte and closes the connection. Disarmed,
+// it is a pass-through.
 type dispatchGuardConn struct {
 	net.Conn
 	mu      sync.Mutex
 	armed   bool
 	used    bool
 	tripped bool
-	prefix  string
+	command string
+	mailbox bool
+	// sent is the tag of the line written whole while last armed.
+	sent string
 }
 
-func (connection *dispatchGuardConn) arm(command string, uid uint32) {
+func (connection *dispatchGuardConn) arm(command string, mailbox bool) {
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
 
 	connection.armed, connection.used, connection.tripped = true, false, false
-	connection.prefix = command + " " + strconv.FormatUint(uint64(uid), 10) + " "
+	connection.command, connection.mailbox, connection.sent = command, mailbox, ""
+}
+
+// sentTag is the tag of the line written whole to the connection while last
+// armed, or "" when none was.
+func (connection *dispatchGuardConn) sentTag() string {
+	connection.mu.Lock()
+	defer connection.mu.Unlock()
+
+	return connection.sent
 }
 
 // disarm reports whether a write was refused while armed.
@@ -1970,7 +2196,7 @@ func (connection *dispatchGuardConn) disarm() bool {
 func (connection *dispatchGuardConn) Write(buffer []byte) (int, error) {
 	connection.mu.Lock()
 	if connection.armed {
-		if connection.tripped || connection.used || !armedLine(buffer, connection.prefix) {
+		if connection.tripped || connection.used || !armedLine(buffer, connection.command, connection.mailbox) {
 			connection.tripped = true
 			connection.mu.Unlock()
 			_ = connection.Conn.Close()
@@ -1978,27 +2204,40 @@ func (connection *dispatchGuardConn) Write(buffer []byte) (int, error) {
 		}
 		connection.used = true
 	}
+	armed := connection.armed
 	connection.mu.Unlock()
 
-	return connection.Conn.Write(buffer)
+	count, err := connection.Conn.Write(buffer)
+	// Bridge runs a command only once its line end arrives, and a line cut
+	// short, or a TLS record not written whole, never delivers it.
+	if armed && count == len(buffer) {
+		connection.mu.Lock()
+		connection.sent, _, _ = strings.Cut(string(buffer), " ")
+		connection.mu.Unlock()
+	}
+	return count, err
 }
 
-// armedLine accepts only "<tag> " + prefix + "<mailbox>\r\n" with no other
-// line break and no literal, whose body would need a second write.
-func armedLine(buffer []byte, prefix string) bool {
+// armedLine accepts only "<tag> " + command + "\r\n", or with mailbox set
+// "<tag> " + command + " <mailbox>\r\n", with no other line break and no
+// literal, whose body would need a second write.
+func armedLine(buffer []byte, command string, mailbox bool) bool {
 	line := string(buffer)
 	body, complete := strings.CutSuffix(line, "\r\n")
 	if !complete || strings.ContainsAny(body, "\r\n") {
 		return false
 	}
 
-	tag, command, found := strings.Cut(body, " ")
+	tag, sent, found := strings.Cut(body, " ")
 	if !found || tag == "" {
 		return false
 	}
+	if !mailbox {
+		return sent == command
+	}
 
-	mailbox, native := strings.CutPrefix(command, prefix)
-	return native && mailbox != "" && !strings.HasSuffix(mailbox, "}")
+	name, native := strings.CutPrefix(sent, command+" ")
+	return native && name != "" && !strings.HasSuffix(name, "}")
 }
 
 type deadlineConn struct {

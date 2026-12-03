@@ -63,7 +63,7 @@ func (f *forwardFixture) setAttachment(leaf, body string) {
 var exportTokens = map[string]owneroauth.BearerAccess{
 	"clientless.test": {Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeExport}},
 	"reader.test":     {Client: "r", Scopes: []string{owneroauth.ScopeRead}},
-	"others.test":     {Client: "o", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeSeen, owneroauth.ScopeStar, owneroauth.ScopeMove, owneroauth.ScopeArchive, owneroauth.ScopeTrash, owneroauth.ScopeRestore, owneroauth.ScopeSpam, owneroauth.ScopeLabelApply}},
+	"others.test":     {Client: "o", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeSeen, owneroauth.ScopeStar, owneroauth.ScopeMove, owneroauth.ScopeArchive, owneroauth.ScopeTrash, owneroauth.ScopeRestore, owneroauth.ScopeSpam, owneroauth.ScopeLabelApply, owneroauth.ScopeLabelRemove}},
 	"export.test":     {Client: "x", Scopes: []string{owneroauth.ScopeExport}},
 	"exportread.test": {Client: "y", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeExport}},
 }
@@ -323,7 +323,7 @@ func TestSaveAttachment(t *testing.T) {
 		}{
 			{"writes off", withDir(map[string]any{"enabled": false, "scopes": []string{"mail.attachment_export"}}), nil},
 			{"no export directory", `{"writes":{"scopes":["mail.attachment_export"]}}`, nil},
-			{"every other scope", withDir(map[string]any{"scopes": []string{"mail.seen", "mail.star", "mail.move", "mail.archive", "mail.trash", "mail.restore", "mail.spam", "mail.label_apply"}}), triageTools},
+			{"every other scope", withDir(map[string]any{"scopes": []string{"mail.seen", "mail.star", "mail.move", "mail.archive", "mail.trash", "mail.restore", "mail.spam", "mail.label_apply", "mail.label_remove"}}), triageTools},
 			{"mail.attachment_export", withDir(map[string]any{"scopes": []string{"mail.attachment_export"}}), save},
 			{"every scope", withDir(map[string]any{}), slices.Concat(triageTools, save)},
 		} {

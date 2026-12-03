@@ -118,7 +118,7 @@ func TestDispatchMoveSendsOneNativeMove(t *testing.T) {
 }
 
 func TestNativeMoveLineAllowsOnlyOneExactMove(t *testing.T) {
-	prefix := "UID MOVE 101 "
+	command := "UID MOVE 101"
 	for _, test := range []struct {
 		line string
 		want bool
@@ -138,7 +138,7 @@ func TestNativeMoveLineAllowsOnlyOneExactMove(t *testing.T) {
 		{"T7 UID MOVE 101 {3+}\r\nabc\r\n", false},
 		{" UID MOVE 101 \"Folders/Existing\"\r\n", false},
 	} {
-		if got := armedLine([]byte(test.line), prefix); got != test.want {
+		if got := armedLine([]byte(test.line), command, true); got != test.want {
 			t.Errorf("armedLine(%q) = %t, want %t", test.line, got, test.want)
 		}
 	}

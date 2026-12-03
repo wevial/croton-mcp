@@ -21,11 +21,12 @@ type applyLabelInput struct {
 	Label     string `json:"label"`
 }
 
-// applyLabelResult reports the one COPY Croton sent, or, with no COPY sent,
-// already_labelled when the label view already held the message and
-// label_state_unknown when the bounded check could not settle that. Every
-// refusal before the COPY is a tool error instead.
-type applyLabelResult struct {
+// labelResult reports the label write Croton sent: apply_label's one COPY,
+// or, with no COPY sent, already_labelled when the label view already held
+// the message and label_state_unknown when the bounded check could not settle
+// that, and remove_label's STORE and UID EXPUNGE. Every refusal before the
+// first write is a tool error instead.
+type labelResult struct {
 	Outcome string `json:"outcome"`
 	Code    string `json:"code,omitempty"`
 }
@@ -61,9 +62,62 @@ func runApplyLabel(ctx context.Context, deps Options, arguments json.RawMessage)
 
 	switch outcome.Outcome {
 	case bridge.OutcomeAlreadyLabelled, bridge.OutcomeLabelStateUnknown:
-		return &applyLabelResult{Outcome: outcome.Outcome}, ""
+		return &labelResult{Outcome: outcome.Outcome}, ""
 	}
-	result := applyLabelResult{Outcome: sanitizeTriageOutcome(outcome.Outcome)}
+	result := labelResult{Outcome: sanitizeTriageOutcome(outcome.Outcome)}
+	if outcome.Code != "" {
+		result.Code = mapAdapterError(&bridge.Error{Code: outcome.Code})
+	}
+	return &result, ""
+}
+
+const removeLabelTool = "remove_label"
+
+// LabelRemover removes the one label whose Labels/ view an opaque ID selects,
+// with one UID STORE of \Deleted and one UID EXPUNGE of that view's UID. The
+// message keeps its folder and other labels, and its persistent flags except
+// an \Answered that Bridge resets from Proton's reply metadata.
+type LabelRemover interface {
+	RemoveLabel(ctx context.Context, identifier string) (bridge.TriageResult, error)
+}
+
+type removeLabelInput struct {
+	MessageID string `json:"messageId"`
+}
+
+// removeLabelToolDefinition is remove_label on both transports.
+func removeLabelToolDefinition() triageTool {
+	return triageTool{
+		toolDefinition: toolDefinition{
+			name:        removeLabelTool,
+			description: "Remove one existing label from one message: the opaque messageId must come from that label's own Labels/ view, as search_mail issues it there. Marks that view's UID \\Deleted with one UID STORE, then removes only that UID with one UID EXPUNGE, which Bridge turns into removing that one label; the message keeps its folder, other labels and persistent flags, except that Bridge resets \\Answered to Proton's reply metadata when the removal syncs. Never deletes mail or a label, never takes another mailbox, and never retries or clears a marker after a failure. Call only for an exact payload the user approved.",
+			schema: objectSchema(map[string]json.RawMessage{
+				"messageId": stringSchema(maxMessageIDArgumentBytes),
+			}, []string{"messageId"}),
+			run: runRemoveLabel,
+		},
+		destructive: true,
+	}
+}
+
+func runRemoveLabel(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
+	var input removeLabelInput
+	if !decodeArguments(arguments, &input) || !exactFields(arguments, "messageId") || !validMessageIdentifier(input.MessageID) {
+		return nil, errInvalidArgument
+	}
+	if deps.labelRemover == nil {
+		return nil, errUnavailable
+	}
+
+	outcome, err := deps.labelRemover.RemoveLabel(ctx, input.MessageID)
+	if err != nil {
+		return nil, mapAdapterError(err)
+	}
+
+	result := labelResult{Outcome: bridge.OutcomePartial}
+	if outcome.Outcome != bridge.OutcomePartial {
+		result.Outcome = sanitizeTriageOutcome(outcome.Outcome)
+	}
 	if outcome.Code != "" {
 		result.Code = mapAdapterError(&bridge.Error{Code: outcome.Code})
 	}
