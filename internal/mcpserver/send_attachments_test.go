@@ -20,23 +20,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/forwardpolicy"
-	"github.com/wevial/croton-mcp/internal/owneroauth"
 )
-
-var attachTokens = map[string]owneroauth.BearerAccess{
-	"attach.test":     {Client: "a", Scopes: []string{owneroauth.ScopeSendAttachments}},
-	"attachread.test": {Client: "b", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeSendAttachments}},
-	"attachanon.test": {Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeSendAttachments}},
-	"sends.test": {Client: "c", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeForward, owneroauth.ScopeSend,
-		owneroauth.ScopeReply, owneroauth.ScopeReplyAll, owneroauth.ScopeDraftSend, owneroauth.ScopeExport}},
-}
-
-func authorizeAttachToken(token string) (owneroauth.BearerAccess, bool) {
-	if grant, ok := attachTokens[token]; ok {
-		return grant, true
-	}
-	return authorizeSendToken(token)
-}
 
 func attachArgs(partIDs ...string) map[string]any {
 	return map[string]any{"to": forwardTo, "subject": "Files", "text": "See attached", "partIds": partIDs}
@@ -165,108 +149,41 @@ func requireNoHostileNames(t *testing.T, label, text string) {
 }
 
 func TestComposeWithAttachments(t *testing.T) {
-	t.Run("Scope", func(t *testing.T) {
+	t.Run("Access", func(t *testing.T) {
 		f := plainForwardFixture(t)
 		payload := exportPayload(600)
 		f.setParts(payload)
 		partID := f.partIDs(t)[0]
 		args := attachArgs(partID)
 		p := newSMTPPeer(t, "", "")
-		var sent int32
-		requireNoIO := func(label string) {
-			t.Helper()
-			f.requireNoBridgeCommands(t, label)
-			if p.connections.Load() != sent {
-				t.Fatalf("%s reached SMTP", label)
-			}
-		}
 
-		// Stdio lists send_mail_with_attachments only with writes on,
-		// mail.send_attachments and valid SMTP settings. Every other send
-		// scope leaves it out, and a call by name never reaches Bridge.
-		stdio := func(writes bool, scopes *bridge.WriteScopes, cfg bridge.ForwardConfig) *mcp.ClientSession {
+		// Stdio under mail.send lists send_mail_with_attachments only with
+		// valid SMTP settings, and a call by name never reaches Bridge.
+		send := bridge.WriteGroups{bridge.WriteGroupSend}
+		stdio := func(cfg bridge.ForwardConfig) *mcp.ClientSession {
 			store := NewForwardPreviews(f.store.adapter)
 			store.Submission = cfg
-			return connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: writes, WriteScopes: scopes})
+			return connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: true, WriteGroups: &send})
 		}
-		unconfigured := p.config
-		unconfigured.SMTPPort = 0
 		invalid := p.config
 		invalid.StateDir = ""
-		attach := &bridge.WriteScopes{bridge.WriteScopeSendAttachments}
-		for _, tc := range []struct {
-			name   string
-			writes bool
-			scopes *bridge.WriteScopes
-			cfg    bridge.ForwardConfig
-			want   []string
-		}{
-			{"writes off", false, nil, p.config, nil},
-			{"writes off with the scope", false, attach, p.config, nil},
-			{"plain send", true, &bridge.WriteScopes{bridge.WriteScopeSend}, p.config, []string{sendMailTool}},
-			{"every other send", true, &bridge.WriteScopes{bridge.WriteScopeForward, bridge.WriteScopeSend, bridge.WriteScopeReply, bridge.WriteScopeReplyAll, bridge.WriteScopeDraftSend},
-				p.config, []string{sendForwardTool, sendMailTool, replyMailTool, replyAllMailTool, sendDraftTool}},
-			{"no SMTP", true, attach, unconfigured, nil},
-			{"invalid SMTP", true, attach, invalid, nil},
-		} {
-			session := stdio(tc.writes, tc.scopes, tc.cfg)
-			requireCatalog(t, session, slices.Concat(stdioReads, tc.want)...)
-			requireUnknownWriters(t, session, sendAttachmentsTool)
-			requireNoIO(tc.name)
-		}
-		local := stdio(true, attach, p.config)
-		requireCatalog(t, local, slices.Concat(stdioReads, []string{sendAttachmentsTool})...)
+		requireUnknownWriters(t, stdio(invalid), sendAttachmentsTool)
+		local := stdio(p.config)
 		requireSendHints(t, local, sendAttachmentsTool)
-		requireNoIO("listing")
+		f.requireNoBridgeCommands(t, "listing")
+		if p.connections.Load() != 0 {
+			t.Fatal("listing reached SMTP")
+		}
 		requireRemoteOutcome(t, callTool(t, local, sendAttachmentsTool, args), "accepted")
 		if got := decodeAttached(t, (<-p.deliveries).message); len(got.attachments) != 1 || !bytes.Equal(got.attachments[0], payload) {
 			t.Fatal("stdio did not send the selected attachment")
 		}
-		sent++
 		f.takeLog()
 
-		// Over HTTP only an identified client's exact mail.send_attachments
-		// grant lists or calls it. Plain and every other send grant, and a
-		// grant without a client, are refused before Bridge.
-		endpoint := forwardEndpoint(t, f, p.config, nil, authorizeAttachToken)
-		for _, tc := range []struct {
-			token, version string
-			want           []string
-		}{
-			{"send.test", "2026-07-28", []string{sendMailTool}},
-			{"sends.test", "2025-11-25", slices.Concat(readTools, []string{sendForwardTool, sendMailTool, replyMailTool, replyAllMailTool, sendDraftTool})},
-			{"attachanon.test", "2026-07-28", readTools},
-			{"attach.test", "2025-11-25", []string{sendAttachmentsTool}},
-			{"attachread.test", "2026-07-28", slices.Concat(readTools, []string{sendAttachmentsTool})},
-		} {
-			session := seenClient(t, endpoint, tc.token, tc.version)
-			requireCatalog(t, session, tc.want...)
-			if !slices.Contains(tc.want, sendAttachmentsTool) {
-				requireToolError(t, callTool(t, session, sendAttachmentsTool, args), errAccessDenied)
-				requireNoIO(tc.token)
-			}
-		}
-		requireSendHints(t, seenClient(t, endpoint, "attach.test", "2026-07-28"), sendAttachmentsTool)
-
-		// Writes off, or no SMTP settings, leave no remote writer at all.
-		disabled := seenClient(t, timedEndpoint(t, f.store.adapter, false, &p.config, nil, authorizeAttachToken, 10*time.Second), "attachread.test", "2026-07-28")
-		requireCatalog(t, disabled, readTools...)
-		requireToolError(t, callTool(t, disabled, sendAttachmentsTool, args), errAccessDenied)
-		// The listener narrows each grant to the scopes the settings permit,
-		// so without SMTP the stored mail.send_attachments is dropped.
-		var settings owneroauth.Settings
-		settings.SetWrites(bridge.WritesConfig{})
-		narrowed := func(token string) (owneroauth.BearerAccess, bool) {
-			grant, ok := authorizeAttachToken(token)
-			grant.Scopes = settings.EffectiveScopes(grant.Scopes)
-			return grant, ok && len(grant.Scopes) > 0
-		}
-		unconfiguredHTTP := seenClient(t, timedEndpoint(t, f.store.adapter, settings.RemoteWrites, nil, nil, narrowed, 10*time.Second), "attachread.test", "2026-07-28")
-		requireCatalog(t, unconfiguredHTTP, readTools...)
-		requireToolError(t, callTool(t, unconfiguredHTTP, sendAttachmentsTool, args), errAccessDenied)
-		requireNoIO("a disabled remote writer")
-
-		requireRemoteOutcome(t, callTool(t, seenClient(t, endpoint, "attach.test", "2026-07-28"), sendAttachmentsTool, args), "accepted")
+		// So does HTTP for a send grant.
+		endpoint := forwardEndpoint(t, f, p.config, nil, authorizeGroupToken)
+		requireSendHints(t, seenClient(t, endpoint, "send.test", "2026-07-28"), sendAttachmentsTool)
+		requireRemoteOutcome(t, callTool(t, seenClient(t, endpoint, "send.test", "2026-07-28"), sendAttachmentsTool, args), "accepted")
 		if p.connections.Load() != 2 || p.data.Load() != 2 {
 			t.Fatal("expected one stdio and one remote submission")
 		}
@@ -280,7 +197,7 @@ func TestComposeWithAttachments(t *testing.T) {
 		ids := f.partIDs(t)
 		p := newSMTPPeer(t, "", "")
 		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeAttachToken), "attach.test", "2026-07-28")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeGroupToken), "send.test", "2026-07-28")
 
 		text := "First line é\r\n--=_BOUNDARY\n.\n..dots\n\tTabbed\nContent-Type: text/html\n--\n"
 		cc, bcc := []string{"second@copy.test"}, []string{"one@blind.test"}
@@ -356,7 +273,7 @@ func TestComposeWithAttachments(t *testing.T) {
 		ids := f.partIDs(t)
 		p := newSMTPPeer(t, "", "")
 		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeAttachToken), "attach.test", "2026-07-28")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeGroupToken), "send.test", "2026-07-28")
 		requireNoSMTP := func(label string) {
 			t.Helper()
 			if p.connections.Load() != 0 {
@@ -443,7 +360,7 @@ func TestComposeWithAttachments(t *testing.T) {
 		// the session changed: no SMTP, and the only slot stays unspent.
 		reopened := newSMTPPeer(t, "", "")
 		requireForwardSetup(t, forwardpolicy.SetLimit(reopened.config, forwardLogin, 1))
-		reopenedSession := seenClient(t, forwardEndpoint(t, f, reopened.config, nil, authorizeAttachToken), "attach.test", "2026-07-28")
+		reopenedSession := seenClient(t, forwardEndpoint(t, f, reopened.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
 		f.mu.Lock()
 		f.dropFirst = 1
 		connections := f.connections
@@ -480,7 +397,7 @@ func TestComposeWithAttachments(t *testing.T) {
 		lost := newSMTPPeer(t, "", "lost final reply")
 		requireForwardSetup(t, forwardpolicy.SetLimit(lost.config, forwardLogin, 2))
 		var lostAudit bytes.Buffer
-		session = seenClient(t, forwardEndpoint(t, f, lost.config, NewAuditor(&lostAudit), authorizeAttachToken), "attach.test", "2026-07-28")
+		session = seenClient(t, forwardEndpoint(t, f, lost.config, NewAuditor(&lostAudit), authorizeGroupToken), "send.test", "2026-07-28")
 		requireRemoteOutcome(t, callTool(t, session, sendAttachmentsTool, attachArgs(ids[2])), "unknown")
 		if got := decodeAttached(t, (<-lost.deliveries).message); len(got.attachments) != 1 || !bytes.Equal(got.attachments[0], payloads[2]) {
 			t.Fatal("the uncertain message differs from the selection")

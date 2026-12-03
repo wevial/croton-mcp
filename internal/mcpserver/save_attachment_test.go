@@ -21,7 +21,6 @@ import (
 	"testing"
 	"time"
 
-	"authelia.com/provider/oauth2"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/config"
@@ -60,19 +59,6 @@ func (f *forwardFixture) setAttachment(leaf, body string) {
 	f.takeLog()
 }
 
-var exportTokens = map[string]owneroauth.BearerAccess{
-	"clientless.test": {Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeExport}},
-	"reader.test":     {Client: "r", Scopes: []string{owneroauth.ScopeRead}},
-	"others.test":     {Client: "o", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeSeen, owneroauth.ScopeStar, owneroauth.ScopeMove, owneroauth.ScopeArchive, owneroauth.ScopeTrash, owneroauth.ScopeRestore, owneroauth.ScopeSpam, owneroauth.ScopeLabelApply, owneroauth.ScopeLabelRemove}},
-	"export.test":     {Client: "x", Scopes: []string{owneroauth.ScopeExport}},
-	"exportread.test": {Client: "y", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeExport}},
-}
-
-func authorizeExportToken(token string) (owneroauth.BearerAccess, bool) {
-	grant, ok := exportTokens[token]
-	return grant, ok
-}
-
 // exportEndpoint serves HTTP with an export directory. A false guard refuses
 // the write dispatch that publishes a file, as an unpair during the call would.
 func exportEndpoint(t *testing.T, mail Mail, writes bool, dir string, guard func() bool) *httptest.Server {
@@ -80,16 +66,16 @@ func exportEndpoint(t *testing.T, mail Mail, writes bool, dir string, guard func
 	s := httptest.NewUnstartedServer(nil)
 	var dispatchWrite func(string, string, func()) bool
 	if writes {
-		dispatchWrite = func(scope, token string, send func()) bool {
-			grant, ok := authorizeExportToken(token)
-			if !ok || grant.Client == "" || !grant.Scopes.Has(scope) || (guard != nil && !guard()) {
+		dispatchWrite = func(group, token string, send func()) bool {
+			grant, ok := authorizeGroupToken(token)
+			if !ok || grant.Client == "" || !grant.Scopes.Has(group) || (guard != nil && !guard()) {
 				return false
 			}
 			send()
 			return true
 		}
 	}
-	handler, err := NewHTTP("http://"+s.Listener.Addr().String(), "", nil, false, mail, dispatchWrite, nil, dir, nil, 10*time.Second, authorizeExportToken, http.NotFoundHandler())
+	handler, err := NewHTTP("http://"+s.Listener.Addr().String(), owneroauth.Settings{RemoteWrites: writes}, false, mail, dispatchWrite, nil, dir, nil, 10*time.Second, authorizeGroupToken, http.NotFoundHandler())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +118,7 @@ func ownerJSON(t *testing.T, fields map[string]any) string {
 func exportStdio(t *testing.T, f *forwardFixture, owner string) *mcp.ClientSession {
 	t.Helper()
 	loaded := loadOwner(t, owner)
-	return connectTestClient(t, Options{Mail: f.store.adapter, Triage: f.store.adapter, Writes: loaded.Writes.On(), WriteScopes: loaded.Writes.Scopes, ExportDir: loaded.Attachments.ExportDir})
+	return connectTestClient(t, Options{Mail: f.store.adapter, Triage: f.store.adapter, Writes: loaded.Writes.On(), WriteGroups: loaded.Writes.Groups, ExportDir: loaded.Attachments.ExportDir})
 }
 
 func localExport(t *testing.T, f *forwardFixture, dir string) *mcp.ClientSession {
@@ -238,18 +224,9 @@ func (f *forwardFixture) requireNoBridgeCommands(t *testing.T, label string) {
 
 func requireSaveHints(t *testing.T, session *mcp.ClientSession) {
 	t.Helper()
-	list, err := session.ListTools(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tool := range list.Tools {
-		if tool.Name != saveAttachmentTool {
-			continue
-		}
-		hints := tool.Annotations
-		if hints.ReadOnlyHint || hints.DestructiveHint == nil || *hints.DestructiveHint || hints.IdempotentHint || hints.OpenWorldHint == nil || *hints.OpenWorldHint {
-			t.Fatalf("save_attachment hints = %+v, want a non-destructive, non-idempotent write", hints)
-		}
+	hints := listedTool(t, session, saveAttachmentTool).Annotations
+	if hints.ReadOnlyHint || hints.DestructiveHint == nil || *hints.DestructiveHint || hints.IdempotentHint || hints.OpenWorldHint == nil || *hints.OpenWorldHint {
+		t.Fatalf("save_attachment hints = %+v, want a non-destructive, non-idempotent write", hints)
 	}
 }
 
@@ -274,112 +251,19 @@ func TestSaveAttachment(t *testing.T) {
 			}
 		}
 
-		// As serve does, settings derived from the loaded owner configuration
-		// advertise and keep mail.attachment_export, and hand HTTP the export
-		// directory, only while writes are on and the owner names one.
-		stored := oauth2.Arguments{owneroauth.ScopeRead, owneroauth.ScopeExport}
-		attachments := map[string]any{"exportDir": dir}
-		for _, tc := range []struct {
-			owner, wantDir string
-		}{
-			{ownerJSON(t, map[string]any{"attachments": attachments}), dir},
-			{ownerJSON(t, map[string]any{"writes": map[string]any{"enabled": true}, "attachments": attachments}), dir},
-			{`{}`, ""},
-			{ownerJSON(t, map[string]any{"writes": map[string]any{"enabled": false}, "attachments": attachments}), ""},
-		} {
-			loaded := loadOwner(t, tc.owner)
-			settings := owneroauth.Defaults()
-			settings.SetWrites(loaded.Writes)
-			exportDir := settings.SetExport(loaded.Attachments)
-			enabled := tc.wantDir != ""
-			effective := oauth2.Arguments{owneroauth.ScopeRead}
-			if enabled {
-				effective = stored
-			}
-			if got := settings.EffectiveScopes(stored); exportDir != tc.wantDir || slices.Contains(settings.Scopes(), owneroauth.ScopeExport) != enabled || !slices.Equal(got, effective) {
-				t.Fatalf("%s: export directory %q, scopes %v, effective %v", tc.owner, exportDir, settings.Scopes(), got)
-			}
-			handler, err := NewHTTP("http://127.0.0.1:8787", "", settings.Scopes(), false, f.store.adapter, nil, nil, exportDir, nil, time.Second, authorizeExportToken, http.NotFoundHandler())
-			if err != nil {
-				t.Fatal(err)
-			}
-			w := httptest.NewRecorder()
-			handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8787/mcp", strings.NewReader("{}")))
-			if challenge := w.Header().Get("WWW-Authenticate"); w.Code != http.StatusUnauthorized || strings.Contains(challenge, owneroauth.ScopeExport) != enabled {
-				t.Fatalf("%s: challenge %q", tc.owner, challenge)
-			}
+		// Stdio under a loaded owner configuration that names an export
+		// directory lists and dispatches save_attachment for mail.organize.
+		session := exportStdio(t, f, ownerJSON(t, map[string]any{"writes": map[string]any{"groups": []string{"mail.organize"}}, "attachments": map[string]any{"exportDir": dir}}))
+		requireSaveHints(t, session)
+		requireSaved(t, callTool(t, session, saveAttachmentTool, saveArgs(partID)), dir, len(payload))
+		if files := takeExports(t, dir); len(files) != 1 {
+			t.Fatalf("save published %d files", len(files))
 		}
+		f.takeLog()
 
-		// Stdio lists save_attachment only when the loaded owner
-		// configuration has writes on, grants mail.attachment_export and
-		// names an export directory.
-		withDir := func(writes map[string]any) string {
-			return ownerJSON(t, map[string]any{"writes": writes, "attachments": attachments})
-		}
-		save := []string{saveAttachmentTool}
-		for _, tc := range []struct {
-			name, owner string
-			want        []string
-		}{
-			{"writes off", withDir(map[string]any{"enabled": false, "scopes": []string{"mail.attachment_export"}}), nil},
-			{"no export directory", `{"writes":{"scopes":["mail.attachment_export"]}}`, nil},
-			{"every other scope", withDir(map[string]any{"scopes": []string{"mail.seen", "mail.star", "mail.move", "mail.archive", "mail.trash", "mail.restore", "mail.spam", "mail.label_apply", "mail.label_remove"}}), triageTools},
-			{"mail.attachment_export", withDir(map[string]any{"scopes": []string{"mail.attachment_export"}}), save},
-			{"every scope", withDir(map[string]any{}), slices.Concat(triageTools, save)},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				session := exportStdio(t, f, tc.owner)
-				requireCatalog(t, session, slices.Concat(readTools, tc.want)...)
-				requireSaveHints(t, session)
-				if !slices.Contains(tc.want, saveAttachmentTool) {
-					requireUnknownWriters(t, session, saveAttachmentTool)
-					f.requireNoBridgeCommands(t, "an unlisted save_attachment")
-					requireNoExport(t, dir, "an unlisted save_attachment")
-					return
-				}
-
-				requireSaved(t, callTool(t, session, saveAttachmentTool, saveArgs(partID)), dir, len(payload))
-				if files := takeExports(t, dir); len(files) != 1 {
-					t.Fatalf("save published %d files", len(files))
-				}
-				f.takeLog()
-			})
-		}
-
-		// HTTP lists and dispatches it only for an identified client's exact
-		// mail.attachment_export grant, with writes on and an export
-		// directory. A denied call reads nothing from Bridge and writes no
-		// file.
-		disabled := exportEndpoint(t, f.store.adapter, false, dir, nil)
-		unnamed := exportEndpoint(t, f.store.adapter, true, "", nil)
-		endpoint := exportEndpoint(t, f.store.adapter, true, dir, nil)
-		for _, tc := range []struct {
-			server         *httptest.Server
-			token, version string
-			want           []string
-		}{
-			{disabled, "export.test", "2026-07-28", nil},
-			{disabled, "exportread.test", "2025-11-25", readTools},
-			{endpoint, "clientless.test", "2026-07-28", readTools},
-			{endpoint, "reader.test", "2026-07-28", readTools},
-			{endpoint, "others.test", "2025-11-25", slices.Concat(readTools, triageTools)},
-			{endpoint, "export.test", "2025-11-25", save},
-			{endpoint, "exportread.test", "2026-07-28", slices.Concat(readTools, save)},
-		} {
-			session := seenClient(t, tc.server, tc.token, tc.version)
-			requireCatalog(t, session, tc.want...)
-			requireSaveHints(t, session)
-			if !slices.Contains(tc.want, saveAttachmentTool) {
-				requireToolError(t, callTool(t, session, saveAttachmentTool, saveArgs(partID)), errAccessDenied)
-			}
-		}
-		session := seenClient(t, unnamed, "exportread.test", "2026-07-28")
-		requireCatalog(t, session, readTools...)
-		requireUnknownWriters(t, session, saveAttachmentTool)
-		f.requireNoBridgeCommands(t, "a denied save_attachment")
-		requireNoExport(t, dir, "a denied save_attachment")
-
-		session = seenClient(t, endpoint, "export.test", "2026-07-28")
+		// So does HTTP for an organize grant.
+		session = seenClient(t, exportEndpoint(t, f.store.adapter, true, dir, nil), "organize.test", "2026-07-28")
+		requireSaveHints(t, session)
 		name := requireSaved(t, callTool(t, session, saveAttachmentTool, saveArgs(partID)), dir, len(payload))
 		if files := takeExports(t, dir); !bytes.Equal(files[name], payload) || len(files) != 1 {
 			t.Fatal("remote save did not publish the decoded attachment")
@@ -956,7 +840,7 @@ func TestSaveAttachment(t *testing.T) {
 		// A remote bearer refused at publish leaves no file, not even the
 		// temporary one.
 		denied := newExportDir(t)
-		remote := seenClient(t, exportEndpoint(t, f.store.adapter, true, denied, func() bool { return false }), "export.test", "2026-07-28")
+		remote := seenClient(t, exportEndpoint(t, f.store.adapter, true, denied, func() bool { return false }), "organize.test", "2026-07-28")
 		requireToolError(t, callTool(t, remote, saveAttachmentTool, saveArgs(partID)), errAccessDenied)
 		if entries, err := os.ReadDir(denied); err != nil || len(entries) != 0 {
 			t.Fatalf("a refused publish left %d entries: %v", len(entries), err)

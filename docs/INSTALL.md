@@ -96,7 +96,7 @@ JSON: unknown, null, duplicate and case-folded-alias fields fail.
 | `audit.enabled` | false | tool-call audit lines on stderr |
 | `writes.enabled` | true | mail writes over stdio and HTTP; see [Mail writes](#7-mail-writes) |
 | `forward.enabled` | false | with writes on, expose `send_forward` in local stdio |
-| `forward.smtpPort` | none | Bridge SMTP port on `imap.host`; required for stdio forwarding, and with writes on, naming it with a valid `stateDir` offers `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail` and `send_draft` over stdio, and naming it offers `mail.forward`, `mail.send`, `mail.send_attachments`, `mail.reply`, `mail.reply_attachments`, `mail.forward_attachments`, `mail.reply_all` and `mail.draft_send` over HTTP |
+| `forward.smtpPort` | none | Bridge SMTP port on `imap.host`; required for stdio forwarding, and with writes on, naming it with a valid `stateDir` offers `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail` and `send_draft` over stdio, and naming it offers `mail.send` over HTTP |
 | `forward.smtpTLSMode` | `starttls` | verified STARTTLS or `implicit` TLS |
 | `forward.smtpSPKISHA256` | IMAP trust settings | optional lowercase hexadecimal SHA-256 pin for the SMTP public key |
 | `forward.stateDir` | none | absolute path to the owner's private forward policy and quota directory; required to send forwards over either transport |
@@ -240,7 +240,7 @@ Until then, or until either deadline passes, the request keeps its place in
 the queue, and restarting `serve` drops it with any approval. A request
 approved in a terminal window is recorded at approval, as with
 `croton-mcp approve`.
-Opening the page approves nothing. A request for `mail.seen`
+Opening the page approves nothing. A request for `mail.organize`
 needs a terminal window and terminal approval even when remote writes are
 enabled.
 
@@ -310,7 +310,7 @@ Listing tools validates the configuration but does not run the helper or dial
 Bridge. Both transports list `list_folders`, `search_mail`, `get_message`,
 `get_thread`, `list_attachments` and `select_digest_candidates`. Local stdio
 also lists `prepare_forward` and, unless writes are off, the triage tools
-that `writes.scopes` grants in [step 7](#7-mail-writes). Resources and prompts are absent. The first
+that `writes.groups` grants in [step 7](#7-mail-writes). Resources and prompts are absent. The first
 `tools/call`, even `list_folders`, is the first helper run, Bridge connection
 and live read.
 
@@ -330,24 +330,23 @@ configured, `send_mail`, `send_mail_with_attachments`, `reply_mail`,
 `create_draft`, `edit_draft` and `discard_draft`, which need no SMTP settings (see
 [MCP.md](MCP.md#create_draft), [MCP.md](MCP.md#edit_draft) and [MCP.md](MCP.md#discard_draft)), and `save_attachment` when
 `attachments.exportDir` is set (see
-[Save attachments on the Croton host](#save-attachments-on-the-croton-host)). An HTTP client paired with `mail.seen` lists
-`mark_read` and `mark_unread`, one paired with `mail.star` lists
-`star_mail` and `unstar_mail`, one paired with `mail.move` lists
-`move_mail`, one paired with `mail.restore` lists `restore_from_trash`, one
-paired with `mail.spam` lists `mark_spam` and `unmark_spam`, one
-paired with `mail.label_apply` lists `apply_label`, one
-paired with `mail.label_remove` lists `remove_label`, one
-paired with `mail.draft` lists `create_draft`, one paired with
-`mail.draft_edit` lists `edit_draft`, one paired with
-`mail.draft_discard` lists `discard_draft`, one paired with
-`mail.attachment_export` lists `save_attachment` when `attachments.exportDir`
-is set, and one paired with `mail.forward`,
-`mail.send`, `mail.send_attachments`, `mail.reply`,
-`mail.reply_attachments`, `mail.forward_attachments`, `mail.reply_all` or
-`mail.draft_send` lists `send_forward`, `send_mail`,
-`send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`,
-`forward_with_attachments`, `reply_all_mail` or `send_draft`
-when forward SMTP settings are configured (see [MCP.md](MCP.md#terminal-paired-loopback-http)).
+[Save attachments on the Croton host](#save-attachments-on-the-croton-host)).
+
+HTTP clients pair for mail groups rather than tools. One paired with
+`mail.read` lists the six reads. One paired with `mail.organize` lists
+`mark_read`, `mark_unread`, `star_mail`, `unstar_mail`, `move_mail`,
+`restore_from_trash`, `mark_spam`, `unmark_spam`, `apply_label`,
+`remove_label`, `create_draft`, `edit_draft` and `discard_draft`, and
+`save_attachment` when `attachments.exportDir` is set. One paired with
+`mail.send` lists `send_forward`, `send_mail`, `send_mail_with_attachments`,
+`reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`,
+`reply_all_mail` and `send_draft` when forward SMTP settings are configured
+(see [MCP.md](MCP.md#terminal-paired-loopback-http)). Request every group the
+client needs when pairing: a tool that later joins an approved group, such as
+`save_attachment` after you name an export directory, needs no new pairing,
+but a group you did not approve does. A client paired before groups for any
+write needs one fresh pairing; its earlier grant is refused rather than
+widened. A client paired before groups for reads only keeps reading.
 
 Remote Archive and Trash stay off unless you opt in explicitly:
 
@@ -355,8 +354,8 @@ Remote Archive and Trash stay off unless you opt in explicitly:
 "writes": {"enabled": true}
 ```
 
-Only then can an HTTP client pair with `mail.archive` to list `archive_mail`
-or with `mail.trash` to list `trash_mail`. Stdio is unaffected.
+Only then does an HTTP client paired with `mail.organize` also list
+`archive_mail` and `trash_mail`. Stdio is unaffected.
 
 To make both transports read-only, set:
 
@@ -369,49 +368,44 @@ reads. A non-boolean `enabled`, including null, stops startup. Each process
 reads the setting only at startup, so restart every stdio session and the HTTP
 listener after changing it.
 
-### Limit local writes by action
+### Limit local writes by group
 
-To narrow stdio writes, add a `scopes` list to the same section:
+To narrow stdio writes, add a `groups` list to the same section:
 
 ```json
-"writes": {"enabled": true, "scopes": ["mail.seen", "mail.archive"]}
+"writes": {"enabled": true, "groups": ["mail.organize"]}
 ```
 
-| Scope | Stdio tools |
+| Group | Stdio tools |
 | --- | --- |
-| `mail.seen` | `mark_read`, `mark_unread` |
-| `mail.star` | `star_mail`, `unstar_mail` |
-| `mail.move` | `move_mail` |
-| `mail.archive` | `archive_mail` |
-| `mail.trash` | `trash_mail` |
-| `mail.restore` | `restore_from_trash` |
-| `mail.spam` | `mark_spam`, `unmark_spam` |
-| `mail.label_apply` | `apply_label` |
-| `mail.label_remove` | `remove_label` |
-| `mail.forward` | `send_forward` |
-| `mail.send` | `send_mail` |
-| `mail.send_attachments` | `send_mail_with_attachments` |
-| `mail.reply` | `reply_mail` |
-| `mail.reply_attachments` | `reply_mail_with_attachments` |
-| `mail.forward_attachments` | `forward_with_attachments` |
-| `mail.reply_all` | `reply_all_mail` |
-| `mail.draft_send` | `send_draft` |
-| `mail.draft` | `create_draft` |
-| `mail.draft_edit` | `edit_draft` |
-| `mail.draft_discard` | `discard_draft` |
-| `mail.attachment_export` | `save_attachment` |
+| `mail.organize` | `mark_read`, `mark_unread`, `star_mail`, `unstar_mail`, `move_mail`, `archive_mail`, `trash_mail`, `restore_from_trash`, `mark_spam`, `unmark_spam`, `apply_label`, `remove_label`, `create_draft`, `edit_draft`, `discard_draft`, `save_attachment` |
+| `mail.send` | `send_forward`, `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail`, `send_draft` |
 
-Omitting `scopes` allows every supported local write; an empty list allows
-none. A nonempty list allows only the writers it names; the others are
-neither listed nor callable, and a call by name fails as an unknown tool
-before any Bridge or SMTP connection. Reads and `prepare_forward` are
-unchanged. `"enabled": false` takes precedence over any list. A null or
-non-array value, a non-string, duplicate, unknown or differently cased name,
-or a wildcard stops startup. Croton reads the list only at startup, so
-restart each stdio session after changing it.
+Omitting `groups` allows every eligible local writer; an empty list allows
+none. A nonempty list allows only the writers of the groups it names; the
+others are neither listed nor callable, and a call by name fails as an
+unknown tool before any Bridge or SMTP connection. A named group still lists
+only the writers its settings make available, such as `save_attachment` with
+`attachments.exportDir`. Reads and `prepare_forward` are unchanged.
+`"enabled": false` takes precedence over any list. A null or non-array value,
+a non-string, duplicate, unknown or differently cased name, or a wildcard
+stops startup. Croton reads the list only at startup, so restart each stdio
+session after changing it.
+
+`writes.scopes` is retired, and a configuration that still names it stops
+startup. Replace it by hand: an empty `scopes` list becomes an empty `groups`
+list; name `mail.organize` if the old list named any of `mail.seen`,
+`mail.star`, `mail.move`, `mail.archive`, `mail.trash`, `mail.restore`,
+`mail.spam`, `mail.label_apply`, `mail.label_remove`, `mail.draft`,
+`mail.draft_edit`, `mail.draft_discard` or `mail.attachment_export`; and name
+`mail.send` if it named any of `mail.forward`, `mail.send`,
+`mail.send_attachments`, `mail.reply`, `mail.reply_attachments`,
+`mail.forward_attachments`, `mail.reply_all` or `mail.draft_send`. A group
+allows every writer in it, so the converted list may allow more than the old
+one did.
 
 The list is policy for every client launched with this configuration; it
-does not identify the calling app. `mail.forward` still needs forwarding
+does not identify the calling app. `send_forward` still needs forwarding
 configured, the preview, the confirmation and the daily limit. HTTP ignores
 the list: a paired client's writes follow its own grant.
 
@@ -441,8 +435,8 @@ umask 077 && mkdir -p /home/you/croton-exports
 The path must be absolute and clean, and not `/`, or startup stops. Croton
 never creates, repairs or empties the directory, and never removes or
 changes a file it did not create. With writes on, stdio lists
-`save_attachment` when `writes.scopes` allows `mail.attachment_export`, and an
-HTTP client can pair with `mail.attachment_export`. Each save adds one mode
+`save_attachment` when `writes.groups` allows `mail.organize`, and so does an
+HTTP client paired with `mail.organize`, without pairing again. Each save adds one mode
 `0600` file named `attachment-` and 32 hexadecimal digits; the sender's file
 name is not used. A save that fails with `cleanup_failed` leaves a hidden
 `.croton-` file; delete it. The directory holds at most 32 entries, so copy saved files
@@ -568,7 +562,7 @@ session to return to preview-only forwarding.
 
 A paired HTTP client can forward one message per call with `send_forward`
 (see [MCP.md](MCP.md#remote-send_forward)). It needs writes on, a terminal
-approval that includes `mail.forward`, and valid SMTP settings in the
+approval that includes `mail.send`, and valid SMTP settings in the
 listener's configuration. Leave `forward.enabled` false there: it controls
 only stdio, and the listener refuses it. With writes on, naming `smtpPort`
 makes the listener validate every SMTP setting at startup. A preview-only

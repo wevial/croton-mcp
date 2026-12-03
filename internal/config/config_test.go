@@ -233,19 +233,20 @@ func TestMailWritesConfig(t *testing.T) {
 	}
 }
 
-func TestLocalWriteScopesConfig(t *testing.T) {
+func TestGroupedWriteConfig(t *testing.T) {
 	t.Parallel()
 
-	every := []string{"mail.seen", "mail.move", "mail.archive", "mail.trash", "mail.forward", "mail.send", "mail.reply", "mail.draft", "mail.star", "mail.restore", "mail.spam", "mail.label_apply", "mail.label_remove", "mail.reply_all", "mail.draft_send", "mail.attachment_export", "mail.send_attachments", "mail.reply_attachments", "mail.forward_attachments", "mail.draft_edit", "mail.draft_discard"}
+	every := []string{"mail.organize", "mail.send"}
 	for _, testCase := range []struct {
 		name, writes string
 		omitted      bool
 		granted      []string
 	}{
 		{"omitted", `{}`, true, every},
-		{"empty", `{"scopes":[]}`, false, nil},
-		{"one", `{"scopes":["mail.trash"]}`, false, []string{"mail.trash"}},
-		{"all", `{"enabled":true,"scopes":["mail.draft_discard","mail.draft_edit","mail.forward_attachments","mail.reply_attachments","mail.send_attachments","mail.attachment_export","mail.draft_send","mail.reply_all","mail.label_remove","mail.label_apply","mail.spam","mail.restore","mail.star","mail.draft","mail.reply","mail.send","mail.forward","mail.trash","mail.archive","mail.move","mail.seen"]}`, false, every},
+		{"empty", `{"groups":[]}`, false, nil},
+		{"organize", `{"groups":["mail.organize"]}`, false, []string{"mail.organize"}},
+		{"send", `{"enabled":true,"groups":["mail.send"]}`, false, []string{"mail.send"}},
+		{"all", `{"groups":["mail.send","mail.organize"]}`, false, every},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
@@ -254,40 +255,46 @@ func TestLocalWriteScopesConfig(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
-			if (loaded.Writes.Scopes == nil) != testCase.omitted {
-				t.Fatalf("scopes = %v, want omitted %v", loaded.Writes.Scopes, testCase.omitted)
+			if (loaded.Writes.Groups == nil) != testCase.omitted {
+				t.Fatalf("groups = %v, want omitted %v", loaded.Writes.Groups, testCase.omitted)
 			}
-			for _, scope := range append(every, "mail.read", "mail.*", "*", "") {
-				if want := slices.Contains(testCase.granted, scope); loaded.Writes.Scopes.Grants(scope) != want {
-					t.Fatalf("grants %q = %v, want %v", scope, !want, want)
+			for _, group := range append(every, "mail.read", "mail.seen", "mail.*", "*", "") {
+				if want := slices.Contains(testCase.granted, group); loaded.Writes.Groups.Grants(group) != want {
+					t.Fatalf("grants %q = %v, want %v", group, !want, want)
 				}
 			}
 		})
 	}
 
 	for _, rejected := range []string{
-		`null`,
-		`"mail.seen"`,
-		`[1]`,
-		`["mail.seen","mail.seen"]`,
-		`["mail.seen","mail.move","mail.seen"]`,
-		`["mail.read"]`,
-		`["mail.seen","mail.sent"]`,
-		`[""]`,
-		`["Mail.Seen"]`,
-		`["mail.seen "]`,
-		`["*"]`,
-		`["mail.*"]`,
+		`{"groups":null}`,
+		`{"groups":"mail.organize"}`,
+		`{"groups":[1]}`,
+		`{"groups":["mail.organize","mail.organize"]}`,
+		`{"groups":["mail.send","mail.organize","mail.send"]}`,
+		`{"groups":["mail.read"]}`,
+		`{"groups":["mail.seen"]}`,
+		`{"groups":["mail.organize","mail.sent"]}`,
+		`{"groups":[""]}`,
+		`{"groups":["Mail.Organize"]}`,
+		`{"groups":["mail.send "]}`,
+		`{"groups":["*"]}`,
+		`{"groups":["mail.*"]}`,
+		// writes.scopes is retired: convert a list by hand rather than
+		// letting startup guess which groups it meant.
+		`{"scopes":[]}`,
+		`{"scopes":["mail.send"]}`,
+		`{"groups":["mail.send"],"scopes":["mail.send"]}`,
 	} {
 		t.Run(rejected, func(t *testing.T) {
 			t.Parallel()
 
-			loaded, err := Load(writeConfig(t, `{"imap":{},"writes":{"scopes":`+rejected+`}}`))
+			loaded, err := Load(writeConfig(t, `{"imap":{},"writes":`+rejected+`}`))
 			if err != ErrConfigInvalid {
 				t.Fatalf("Load error = %v, want %v", err, ErrConfigInvalid)
 			}
-			if loaded.Writes.Scopes != nil {
-				t.Fatalf("rejected config returned scopes %v", *loaded.Writes.Scopes)
+			if loaded.Writes.Groups != nil {
+				t.Fatalf("rejected config returned groups %v", *loaded.Writes.Groups)
 			}
 		})
 	}

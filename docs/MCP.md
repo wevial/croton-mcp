@@ -76,41 +76,50 @@ IP. The Bridge connection uses the TLS pin or anchor in the Croton configuration
 The protected resource metadata and the `401` challenge list every scope the
 configuration enables, the same `scopes_supported` list as the authorization
 server metadata, so a client that requests the advertised scopes asks for
-every enabled write. With writes off, they list only `mail.read`. An omitted
-authorization scope or a grant from before scope support allows the six read
-tools. Remote writes follow the owner’s `writes.enabled` setting, which
+every enabled group. Scopes name mail groups, not tools: `mail.read` covers
+the six read tools, `mail.organize` the writers that change mailbox state, and
+`mail.send` the writers that send mail. With writes off, the lists name only
+`mail.read`. Remote writes follow the owner’s `writes.enabled` setting, which
 is on unless the private config sets it to false (see
-[INSTALL.md](INSTALL.md#7-mail-writes)). With writes on, the client can
-request `scope=mail.read mail.seen` during pairing for the six reads plus
-`mark_read` and `mark_unread`, `mail.star` for `star_mail` and
-`unstar_mail`, `mail.move` for `move_mail`, `mail.restore` for
-`restore_from_trash`, `mail.spam` for `mark_spam` and `unmark_spam`,
-`mail.label_apply` for `apply_label` (see [`apply_label`](#apply_label)),
-`mail.label_remove` for `remove_label` (see [`remove_label`](#remove_label)),
-`mail.draft` for `create_draft` (see [`create_draft`](#create_draft)) and
-`mail.draft_edit` for `edit_draft` (see [`edit_draft`](#edit_draft)) and
-`mail.draft_discard` for `discard_draft` (see
+[INSTALL.md](INSTALL.md#7-mail-writes)). With writes on, they add
+`mail.organize`, and they add `mail.send` only when the configuration also
+names `forward.smtpPort`. An omitted authorization scope or a grant from
+before scope support allows the six read tools.
+
+`mail.organize` grants `mark_read`, `mark_unread`, `star_mail`,
+`unstar_mail`, `move_mail`, `restore_from_trash`, `mark_spam`,
+`unmark_spam`, `apply_label` (see [`apply_label`](#apply_label)),
+`remove_label` (see [`remove_label`](#remove_label)), `create_draft` (see
+[`create_draft`](#create_draft)), `edit_draft` (see
+[`edit_draft`](#edit_draft)) and `discard_draft` (see
 [`discard_draft`](#discard_draft)), which need no SMTP settings. Remote
-Archive and Trash are off unless the config explicitly sets
-`"writes": {"enabled": true}`; only then can a client also request
-`mail.archive` for `archive_mail` and `mail.trash` for `trash_mail`. When the
-configuration also names `forward.smtpPort`, `mail.forward` grants
-`send_forward` (see [Remote `send_forward`](#remote-send_forward)),
-`mail.send` grants `send_mail` (see [`send_mail`](#send_mail)),
-`mail.send_attachments` grants `send_mail_with_attachments` (see
-[`send_mail_with_attachments`](#send_mail_with_attachments)),
-`mail.reply` grants `reply_mail` (see [`reply_mail`](#reply_mail)),
-`mail.reply_attachments` grants `reply_mail_with_attachments` (see
+`archive_mail` and `trash_mail` join it only when the config explicitly sets
+`"writes": {"enabled": true}`, and `save_attachment` (see
+[`save_attachment`](#save_attachment)) only when it names
+`attachments.exportDir`. `mail.send` grants `send_forward` (see
+[Remote `send_forward`](#remote-send_forward)), `send_mail` (see
+[`send_mail`](#send_mail)), `send_mail_with_attachments` (see
+[`send_mail_with_attachments`](#send_mail_with_attachments)), `reply_mail`
+(see [`reply_mail`](#reply_mail)), `reply_mail_with_attachments` (see
 [`reply_mail_with_attachments`](#reply_mail_with_attachments)),
-`mail.forward_attachments` grants `forward_with_attachments` (see
-[`forward_with_attachments`](#forward_with_attachments)),
-`mail.reply_all` grants `reply_all_mail` (see
-[`reply_all_mail`](#reply_all_mail)) and `mail.draft_send` grants
-`send_draft` (see [`send_draft`](#send_draft)). When it names
-`attachments.exportDir`, `mail.attachment_export` grants `save_attachment`
-(see [`save_attachment`](#save_attachment)). A request for
-only write scopes grants just those tools. Unknown or disabled authorization
-scopes return `invalid_scope`.
+`forward_with_attachments` (see
+[`forward_with_attachments`](#forward_with_attachments)), `reply_all_mail`
+(see [`reply_all_mail`](#reply_all_mail)) and `send_draft` (see
+[`send_draft`](#send_draft)). A tool that joins a group the client already
+holds needs no new pairing: naming an export directory, for example, lists
+`save_attachment` for an existing `mail.organize` grant. A group the client
+never requested needs a new pairing. `mail.read` is independent of the write
+groups, so a request for only write groups grants just their tools. Unknown
+or disabled authorization scopes, including the per-tool scopes of earlier
+releases, return `invalid_scope`.
+
+Grants approved before mail groups named one scope per tool. Croton records
+which grants it approved for groups and never maps an earlier per-tool scope
+to a group, not even `mail.send`, which is spelled like one. An earlier code,
+access token or refresh token that holds any write scope is refused, with
+`invalid_grant` at the token endpoint and `401` at the MCP endpoint, so its
+client pairs once more and requests the groups it needs. An earlier
+read-only grant keeps its reads and gains nothing.
 
 Remote `move_mail` is narrower than on stdio. Its destination must be exactly
 INBOX or a `Folders/` folder that passes the `move_mail` rules under
@@ -131,40 +140,32 @@ refused. If that `LIST` shows only a mailbox named Archive, several
 `\Archive` holders, a nonselectable one or a refused holder, the UID being
 checked and every later UID are `unsupported`. Earlier outcomes, such
 as `not_found` for a missing UID, are kept.
-A `mail.move` grant never reaches it.
 
-Remote `trash_mail` is the stdio tool with its own `mail.trash` scope, kept
-apart from Move and Archive because mail in Trash may later be deleted by
-the account's retention. It takes no destination and moves only to the one
-selectable mailbox that the writing session's fresh `LIST` marks `\Trash`,
-under the same rules and refusals as remote `archive_mail`. It never deletes,
-expunges or empties anything. A `mail.move` or `mail.archive` grant never
-reaches it.
+Remote `trash_mail` is the stdio tool. Mail in Trash may later be deleted by
+the account's retention, so, like `archive_mail`, it needs the explicit
+switch. It takes no destination and moves only to the one selectable mailbox
+that the writing session's fresh `LIST` marks `\Trash`, under the same rules
+and refusals as remote `archive_mail`. It never deletes, expunges or empties
+anything.
 
-Remote `restore_from_trash` is the stdio tool with its own `mail.restore`
-scope. A `mail.read`, `mail.move` or `mail.trash` grant, alone or together,
-never reaches it. Its source must be the one selectable mailbox the writing
+Remote `restore_from_trash` is the stdio tool. Its source must be the one selectable mailbox the writing
 session's fresh `LIST` marks `\Trash`, and its destination follows the remote
 `move_mail` rules: exactly INBOX or an ordinary `Folders/` folder. See
 **Triage writes** for both checks.
 
-Remote `mark_spam` and `unmark_spam` are the stdio tools with their own
-`mail.spam` scope. No other grant, alone or together, reaches them. Neither
-takes a destination: `mark_spam` moves from INBOX or an ordinary `Folders/`
+Remote `mark_spam` and `unmark_spam` are the stdio tools. Neither takes a
+destination: `mark_spam` moves from INBOX or an ordinary `Folders/`
 folder to the one `\Junk` mailbox, and `unmark_spam` moves from that mailbox
 to INBOX. They move only the selected messages; they change no sender
 allow or block list and promise no provider training. See **Triage writes**.
 
-Remote `apply_label` is the stdio tool with its own `mail.label_apply` scope.
-No other grant, alone or together, reaches it. It takes one opaque
+Remote `apply_label` is the stdio tool. It takes one opaque
 `messageId` and one exact `Labels/` name and sends at most one `UID COPY`, to
 that label only. See [`apply_label`](#apply_label).
 
-Remote `remove_label` is the stdio tool with its own `mail.label_remove`
-scope. No other grant, `mail.label_apply` included, reaches it. It takes one
-opaque `messageId` issued in a `Labels/` view and sends at most one
-`UID STORE` of `\Deleted` and one `UID EXPUNGE`, both for that view's UID
-only. See [`remove_label`](#remove_label).
+Remote `remove_label` is the stdio tool. It takes one opaque `messageId`
+issued in a `Labels/` view and sends at most one `UID STORE` of `\Deleted`
+and one `UID EXPUNGE`, both for that view's UID only. See [`remove_label`](#remove_label).
 
 The client owns tool approval, including **Always allow**. Each triage write
 call takes the exact mailbox, UIDVALIDITY and UIDs described under **Triage
@@ -190,15 +191,15 @@ A competing write from any paired client receives `busy` while one write is
 in flight. An IMAP write already issued may have applied even if its
 reply was lost. Croton reports that UID as unknown and never replays it.
 
-The switch changes availability, not authorization: a bearer still needs the
-exact `mail.seen`, `mail.star`, `mail.move`, `mail.archive`, `mail.trash`,
-`mail.restore`, `mail.spam`, `mail.label_apply`, `mail.label_remove`, `mail.forward`, `mail.send`, `mail.send_attachments`, `mail.reply`, `mail.reply_attachments`, `mail.forward_attachments`, `mail.reply_all`, `mail.draft_send`, `mail.draft`, `mail.draft_edit`, `mail.draft_discard` or `mail.attachment_export` scope, and no existing grant gains it. Restarting the listener with
-`"writes": {"enabled": false}` removes every HTTP writer, and restarting it with
-`writes.enabled` omitted removes `archive_mail` and `trash_mail`, including for
-previously issued tokens, which keep their other scopes. Removing
-`forward.smtpPort` removes `send_forward`, `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail` and `send_draft` the same way, and removing
-`attachments.exportDir` removes `save_attachment`. The same setting
-controls stdio writes.
+The switch changes availability, not authorization: a bearer still needs
+`mail.organize` or `mail.send` for the writer's group, and no existing grant
+gains a group. Restarting the listener with `"writes": {"enabled": false}`
+removes every HTTP writer, and restarting it with `writes.enabled` omitted
+removes `archive_mail` and `trash_mail`, including for previously issued
+tokens, which keep their groups. Removing `forward.smtpPort` removes
+`mail.send` and its writers the same way, and removing
+`attachments.exportDir` removes `save_attachment`. The same setting controls
+stdio writes.
 
 ### Remote `send_forward`
 
@@ -484,16 +485,16 @@ Each successful preview replaces the previous handle in that stdio session.
 The handle binds the envelope, preview and serialized message for two minutes
 on the same authenticated Bridge connection. Reconnecting or restarting
 invalidates it. Authored and quoted text share the same size limit. In the
-default preview-only configuration, with writes off, or when `writes.scopes`
-omits `mail.forward`, the catalog omits `send_forward`.
+default preview-only configuration, with writes off, or when `writes.groups`
+omits `mail.send`, the catalog omits `send_forward`.
 Croton sizes the preview using a compact JSON-RPC 2.0 `tools/call` with
 numeric ID 1, name `send_forward`, the returned object as `arguments` and
 a final newline. Oversize previews fail with `bounds_exceeded`.
 
 ### `send_forward` (opt-in, local stdio)
 
-With `forward.enabled` set to true, writes on and `mail.forward` granted by
-any `writes.scopes` list, pass the handle and complete, unchanged
+With `forward.enabled` set to true, writes on and `mail.send` granted by
+`writes.groups`, pass the handle and complete, unchanged
 preview to `send_forward`. A trusted client must show the full preview and
 obtain explicit approval for that call in the same turn. Keep auto-approval
 off. The form requires `accept` with one boolean `confirm` set to `true`.
@@ -509,7 +510,7 @@ outcomes, see [Send one approved forward through local Bridge](INSTALL.md#send-o
 ### `send_mail`
 
 `send_mail` sends one new plain-text message in a single call over stdio or
-HTTP. It needs writes on, `mail.send` granted by the stdio `writes.scopes`
+HTTP. It needs writes on, `mail.send` granted by the stdio `writes.groups`
 list or the HTTP grant, and Bridge SMTP settings: `forward.smtpPort`,
 `forward.stateDir` and the optional SMTP TLS fields, as for remote
 `send_forward`. `forward.stateDir` must be an absolute path, initialized
@@ -583,15 +584,13 @@ yourself.
 
 `send_mail_with_attachments` sends one new message with the caller's plain
 text and one to three attachments already in this mailbox, in a single call
-over stdio or HTTP. It needs writes on, its own `mail.send_attachments`
-scope, granted by the stdio `writes.scopes` list or the HTTP grant, and the
-Bridge SMTP settings that [`send_mail`](#send_mail) needs. A `mail.send`
-grant, alone or with any other send scope, never reaches it, and no existing
-grant gains it. Otherwise the catalog omits it and a call by name is refused
-before Bridge: stdio returns an unknown tool error and HTTP returns
-`access_denied`. When a restart removes the SMTP settings or turns writes
-off, the listener neither advertises nor honours `mail.send_attachments`, so
-an existing grant loses it: a bearer left with no scope is refused with HTTP
+over stdio or HTTP. It needs writes on, `mail.send` granted by the stdio
+`writes.groups` list or the HTTP grant, and the Bridge SMTP settings that
+[`send_mail`](#send_mail) needs. Otherwise the catalog omits it and a call by
+name is refused before Bridge: stdio returns an unknown tool error and HTTP
+returns `access_denied`. When a restart removes the SMTP settings or turns
+writes off, the listener neither advertises nor honours `mail.send`, so an
+existing grant loses it: a bearer left with no scope is refused with HTTP
 `401` before MCP dispatch, and one that keeps another scope, such as
 `mail.read`, gets `access_denied` when it calls the writer.
 
@@ -650,11 +649,10 @@ yourself.
 ### `reply_mail`
 
 `reply_mail` sends one plain-text reply to one selected message in a single
-call over stdio or HTTP. It needs writes on, `mail.reply` granted by the
-stdio `writes.scopes` list or the HTTP grant, and the Bridge SMTP settings
+call over stdio or HTTP. It needs writes on, `mail.send` granted by the
+stdio `writes.groups` list or the HTTP grant, and the Bridge SMTP settings
 that [`send_mail`](#send_mail) needs. It is listed, omitted and refused by
-name under the same rules as `send_mail`; neither `mail.send` nor
-`mail.forward` grants it.
+name under the same rules as `send_mail`.
 
 | Argument | Rule |
 | --- | --- |
@@ -708,12 +706,9 @@ composed messages and forwards count together.
 
 `reply_mail_with_attachments` sends one reply to one selected message with
 the caller's plain text and one to three attachments already in this
-mailbox, in a single call over stdio or HTTP. It needs writes on, its own
-`mail.reply_attachments` scope, granted by the stdio `writes.scopes` list or
-the HTTP grant, and the Bridge SMTP settings that [`send_mail`](#send_mail)
-needs. A `mail.reply` or `mail.send_attachments` grant, alone or with any
-other send scope, never reaches it, and no existing grant gains it. It is
-listed, omitted, refused by name and withdrawn on restart under the rules of
+mailbox, in a single call over stdio or HTTP. It needs writes on,
+`mail.send` granted by the stdio `writes.groups` list or the HTTP grant, and
+the Bridge SMTP settings that [`send_mail`](#send_mail) needs. It is listed, omitted, refused by name and withdrawn on restart under the rules of
 [`send_mail_with_attachments`](#send_mail_with_attachments). `reply_mail`
 itself still sends text only.
 
@@ -765,11 +760,10 @@ after `unknown` Croton never resends; check Sent yourself.
 
 `forward_with_attachments` forwards one message inline as plain text with one
 to three of that message's own attachments, in a single call over stdio or
-HTTP. It needs writes on, its own `mail.forward_attachments` scope, granted
-by the stdio `writes.scopes` list or the HTTP grant, and the Bridge SMTP
-settings that [`send_mail`](#send_mail) needs; stdio does not need
-`forward.enabled`. A `mail.forward` grant, alone or with any other send
-scope, never reaches it, and no existing grant gains it. It is listed,
+HTTP. It needs writes on, `mail.send` granted by the stdio `writes.groups`
+list or the HTTP grant, and the Bridge SMTP settings that
+[`send_mail`](#send_mail) needs; stdio does not need `forward.enabled`. It is
+listed,
 omitted, refused by name and withdrawn on restart under the rules of
 [`send_mail_with_attachments`](#send_mail_with_attachments).
 `prepare_forward` and `send_forward` are unchanged and never attach a part.
@@ -827,10 +821,9 @@ none, and after `unknown` Croton never resends; check Sent yourself.
 
 `reply_all_mail` sends one plain-text reply to everyone on one selected
 message in a single call over stdio or HTTP. It needs writes on,
-`mail.reply_all` granted by the stdio `writes.scopes` list or the HTTP
-grant, and the Bridge SMTP settings that [`send_mail`](#send_mail) needs.
-It is listed, omitted and refused by name under the same rules as
-`send_mail`; neither `mail.reply`, `mail.send` nor `mail.forward` grants it.
+`mail.send` granted by the stdio `writes.groups` list or the HTTP grant, and
+the Bridge SMTP settings that [`send_mail`](#send_mail) needs. It is listed,
+omitted and refused by name under the same rules as `send_mail`.
 
 | Argument | Rule |
 | --- | --- |
@@ -898,11 +891,11 @@ are those of [`send_mail`](#send_mail). Each call spends one slot.
 ### `send_draft`
 
 `send_draft` sends one selected plain-text draft in a single call over stdio
-or HTTP. It needs writes on, `mail.draft_send` granted by the stdio
-`writes.scopes` list or the HTTP grant, and the Bridge SMTP settings that
+or HTTP. It needs writes on, `mail.send` granted by the stdio
+`writes.groups` list or the HTTP grant, and the Bridge SMTP settings that
 [`send_mail`](#send_mail) needs. It is listed, omitted and refused by name
-under the same rules as `send_mail`; neither `mail.draft`, `mail.send` nor
-any other scope grants it.
+under the same rules as `send_mail`; `mail.organize`, which saves drafts,
+does not grant it.
 
 | Argument | Rule |
 | --- | --- |
@@ -964,9 +957,9 @@ it again; remove it yourself once you have checked Sent.
 `create_draft` saves one new plain-text message to the account's Drafts
 mailbox in a single call over stdio or HTTP. It never sends it; see
 [`send_draft`](#send_draft). It needs
-writes on and `mail.draft` granted by the stdio `writes.scopes` list or the
-HTTP grant. It needs no SMTP settings: `forward` settings, `mail.send` and
-`mail.reply` neither grant nor remove it. Otherwise the catalog omits
+writes on and `mail.organize` granted by the stdio `writes.groups` list or
+the HTTP grant. It needs no SMTP settings: `forward` settings and `mail.send`
+neither grant nor remove it. Otherwise the catalog omits
 `create_draft` and a call by name is refused before Bridge: stdio returns an
 unknown tool error and HTTP returns `access_denied`.
 
@@ -1025,8 +1018,8 @@ command runs under `imap.commandTimeoutMs`.
 `edit_draft` replaces one selected plain-text draft in a single call over
 stdio or HTTP: it saves a complete replacement to Drafts, then moves the
 selected original to Trash. It is not an in-place or atomic edit, and it
-never sends. It needs writes on and `mail.draft_edit` granted by the stdio
-`writes.scopes` list or the HTTP grant. It needs no SMTP settings. Neither `mail.draft`, `mail.trash` nor any other scope grants it.
+never sends. It needs writes on and `mail.organize` granted by the stdio
+`writes.groups` list or the HTTP grant. It needs no SMTP settings.
 Otherwise the catalog omits `edit_draft` and a call by name is refused
 before Bridge: stdio returns an unknown tool error and HTTP returns
 `access_denied`.
@@ -1135,10 +1128,9 @@ slowest group, such as a Trash search after the other reads.
 `discard_draft` discards one selected draft in a single call over stdio or
 HTTP by moving it to Trash with one native `UID MOVE`. Discarding is
 reversible: Croton never deletes mail permanently, and the draft can be
-moved back from Trash. It needs writes on and `mail.draft_discard` granted
-by the stdio `writes.scopes` list or the HTTP grant. It needs no SMTP
-settings. Neither `mail.draft`, `mail.draft_edit`, `mail.draft_send`,
-`mail.trash` nor any other scope grants it. Otherwise the catalog omits
+moved back from Trash. It needs writes on and `mail.organize` granted by the
+stdio `writes.groups` list or the HTTP grant. It needs no SMTP settings.
+Otherwise the catalog omits
 `discard_draft` and a call by name is refused before Bridge: stdio returns
 an unknown tool error and HTTP returns `access_denied`.
 
@@ -1246,10 +1238,12 @@ a path or a URL, and it never delivers the file to the client's device: the
 owner retrieves and clears exported files on the host. It needs writes on,
 `attachments.exportDir` in the private configuration (see
 [INSTALL.md](INSTALL.md#save-attachments-on-the-croton-host)) and
-`mail.attachment_export` granted by the stdio `writes.scopes` list or the
-HTTP grant. Otherwise the catalog omits `save_attachment` and a call by name
-is refused before Bridge: stdio returns an unknown tool error and HTTP
-returns `access_denied`.
+`mail.organize` granted by the stdio `writes.groups` list or the HTTP grant.
+Naming the directory makes it available to an existing `mail.organize` grant
+without a new pairing. Otherwise the catalog omits `save_attachment` and a
+call by name is refused before Bridge: stdio returns an unknown tool error,
+and HTTP returns `access_denied` without `mail.organize` or an unknown tool
+error without an export directory.
 
 The only argument is `partId` (required), from `list_attachments`, at most
 1366 bytes. The field name is case-sensitive, and any other field, such as a
@@ -1361,14 +1355,10 @@ two counters are mailbox STATUS values, not the number of matches examined.
 On stdio, unless the configuration sets `"writes": {"enabled": false}`,
 twelve more tools are registered, with `readOnlyHint: false` and
 `openWorldHint: false`. With writes off, they do not exist and Croton sends no
-write. A `writes.scopes` list registers only the tools it grants: `mail.seen`
-for `mark_read` and `mark_unread`, `mail.star` for `star_mail` and
-`unstar_mail`, `mail.spam` for `mark_spam` and `unmark_spam`,
-`mail.label_apply` for `apply_label`, `mail.label_remove` for
-`remove_label`, `mail.move`,
-`mail.archive`, `mail.trash` and `mail.restore` for the matching tool. Calling any other writer by name fails as
-an unknown tool before Bridge is contacted (see
-[INSTALL.md](INSTALL.md#limit-local-writes-by-action)). Croton
+write. A `writes.groups` list registers them only when it names
+`mail.organize`. Calling an unregistered writer by name fails as an unknown
+tool before Bridge is contacted (see
+[INSTALL.md](INSTALL.md#limit-local-writes-by-group)). Croton
 never sends or deletes mail, copies only to add a label with
 [`apply_label`](#apply_label), and stores `\Deleted` and expunges only to
 remove one label with [`remove_label`](#remove_label).

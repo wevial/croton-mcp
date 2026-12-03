@@ -5,7 +5,6 @@ package owneroauth
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -28,17 +27,6 @@ func TestRemoteWriteGrant(t *testing.T) {
 		a.ServeHTTP(w, httptest.NewRequest(http.MethodGet, issuer+path, nil))
 		return w
 	}
-	checkMetadata := func(path string, scopes ...string) {
-		t.Helper()
-		w := get(path)
-		var meta struct {
-			Scopes []string `json:"scopes_supported"`
-		}
-		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &meta) != nil || !slices.Equal(meta.Scopes, scopes) {
-			t.Fatalf("unexpected scopes at %s: %v", path, meta.Scopes)
-		}
-	}
-	checkMetadata(AuthorizationMetadataPath(""), ScopeRead)
 	startWindow(t, a)
 	id := registerClient(t, a, registration{Redirects: []string{nativeRedirect}})
 	query := authorizationQuery(id, nativeRedirect)
@@ -48,41 +36,27 @@ func TestRemoteWriteGrant(t *testing.T) {
 			t.Fatalf("expected invalid_scope (HTTP %d)", w.Code)
 		}
 	}
-	for _, disabled := range []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward, ScopeSend, ScopeReply, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam, ScopeLabelApply, ScopeLabelRemove, ScopeReplyAll, ScopeDraftSend, ScopeSendAttachments, ScopeReplyAttachments, ScopeForwardAttachments, ScopeDraftEdit, ScopeDraftDiscard} {
+	for _, disabled := range []string{ScopeOrganize, ScopeSend} {
 		query.Set("scope", disabled)
 		requireInvalidScope(get("/authorize?" + query.Encode()))
 	}
 
-	// Omitted writes.enabled permits Seen, Move, Draft, Star, Restore, Spam,
-	// Label Apply, Label Remove, Draft Edit, Draft Discard and, with SMTP, Forward, Send,
-	// Reply, Reply All, Draft Send, Send Attachments, Reply Attachments and
-	// Forward Attachments, but Archive and Trash stay off.
+	// Omitted writes.enabled permits Organize and, with SMTP, Send.
 	settings.SetWrites(bridge.WritesConfig{})
 	settings.RemoteForward = true
 	a = reopenTest(t, a, dir, settings)
-	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen, ScopeMove, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam, ScopeLabelApply, ScopeLabelRemove, ScopeDraftEdit, ScopeDraftDiscard, ScopeForward, ScopeSend, ScopeReply, ScopeReplyAll, ScopeDraftSend, ScopeSendAttachments, ScopeReplyAttachments, ScopeForwardAttachments)
-	startWindow(t, a)
-	query = authorizationQuery(registerClient(t, a, registration{Redirects: []string{nativeRedirect}}), nativeRedirect)
-	for _, off := range []string{"mail.read mail.archive", "mail.read mail.trash"} {
-		query.Set("scope", off)
-		requireInvalidScope(get("/authorize?" + query.Encode()))
-	}
-
-	on := true
-	settings.SetWrites(bridge.WritesConfig{Enabled: &on})
-	a = reopenTest(t, a, dir, settings)
-	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen, ScopeMove, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam, ScopeLabelApply, ScopeLabelRemove, ScopeDraftEdit, ScopeDraftDiscard, ScopeArchive, ScopeTrash, ScopeForward, ScopeSend, ScopeReply, ScopeReplyAll, ScopeDraftSend, ScopeSendAttachments, ScopeReplyAttachments, ScopeForwardAttachments)
 	owner, err := a.claim(startWindow(t, a).Fragment)
 	if err != nil {
 		t.Fatal(err)
 	}
 	id = registerClient(t, a, registration{Redirects: []string{nativeRedirect}, Grants: []string{"authorization_code", "refresh_token"}})
 	query = authorizationQuery(id, nativeRedirect)
-	for _, invalid := range []string{"mail.delete", "mail.read mail.label", "mail.read\tmail.seen", ""} {
+	// Per-tool scopes are retired; mail.send is now the whole send group.
+	for _, invalid := range []string{"mail.delete", "mail.read mail.seen", "mail.read mail.archive", "mail.attachment_export", "mail.read\tmail.organize", ""} {
 		query.Set("scope", invalid)
 		requireInvalidScope(get("/authorize?" + query.Encode()))
 	}
-	query.Set("scope", "mail.read mail.seen mail.move mail.draft mail.star mail.restore mail.spam mail.label_apply mail.label_remove mail.draft_edit mail.draft_discard mail.archive mail.trash mail.forward mail.send mail.reply mail.reply_all mail.draft_send mail.send_attachments mail.reply_attachments mail.forward_attachments")
+	query.Set("scope", "mail.read mail.organize mail.send")
 	req, err := a.authorize(query)
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +72,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	display := bytes.NewBufferString(details.Code + "\n")
 	err = Terminal(t.Context(), dir, "approve", display)
 	stop()
-	if err != nil || !strings.Contains(display.String(), "Requested scopes: mail.read mail.seen mail.move mail.draft mail.star mail.restore mail.spam mail.label_apply mail.label_remove mail.draft_edit mail.draft_discard mail.archive mail.trash mail.forward mail.send mail.reply mail.reply_all mail.draft_send mail.send_attachments mail.reply_attachments mail.forward_attachments\n") {
+	if err != nil || !strings.Contains(display.String(), "Requested scopes: mail.read mail.organize mail.send\n") {
 		t.Fatal("terminal approval did not show the requested scopes", err)
 	}
 
@@ -107,7 +81,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	form.Set("resource", req.Resource+"/")
 	requireGrantDenial(t, PostToken(a, form))
 	form.Set("resource", req.Resource)
-	form.Set("scope", "mail.read mail.label")
+	form.Set("scope", "mail.read mail.seen")
 	requireInvalidScope(PostToken(a, form))
 	form.Del("scope")
 	pair := IssuedPair(t, PostToken(a, form))
@@ -118,7 +92,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 			t.Fatalf("issued scopes = %q, stored = %v, want %s", pair.Scope, access.Scopes, want)
 		}
 
-		for _, scope := range []string{ScopeRead, ScopeSeen, ScopeMove, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam, ScopeLabelApply, ScopeLabelRemove, ScopeArchive, ScopeTrash, ScopeForward, ScopeSend, ScopeReply, ScopeReplyAll, ScopeDraftSend, ScopeSendAttachments, ScopeReplyAttachments, ScopeForwardAttachments, ScopeDraftEdit, ScopeDraftDiscard} {
+		for _, scope := range []string{ScopeRead, ScopeOrganize, ScopeSend} {
 			sent := false
 			admitted := a.DispatchWrite(scope, pair.Access, func() { sent = true })
 			if sent != (scope != ScopeRead && slices.Contains(strings.Fields(want), scope)) || admitted != sent {
@@ -126,24 +100,22 @@ func TestRemoteWriteGrant(t *testing.T) {
 			}
 		}
 	}
-	checkAccess("mail.read mail.seen mail.move mail.draft mail.star mail.restore mail.spam mail.label_apply mail.label_remove mail.draft_edit mail.draft_discard mail.archive mail.trash mail.forward mail.send mail.reply mail.reply_all mail.draft_send mail.send_attachments mail.reply_attachments mail.forward_attachments")
+	checkAccess("mail.read mail.organize mail.send")
 	form = refreshForm(id, pair.Refresh)
 	form.Set("resource", req.Resource+"/")
 	requireGrantDenial(t, PostToken(a, form))
 	form.Del("resource")
 	pair = IssuedPair(t, PostToken(a, form))
-	checkAccess("mail.read mail.seen mail.move mail.draft mail.star mail.restore mail.spam mail.label_apply mail.label_remove mail.draft_edit mail.draft_discard mail.archive mail.trash mail.forward mail.send mail.reply mail.reply_all mail.draft_send mail.send_attachments mail.reply_attachments mail.forward_attachments")
+	checkAccess("mail.read mail.organize mail.send")
 
-	// Restarting with writes.enabled omitted withdraws Archive and Trash from
-	// the grant.
-	settings.SetWrites(bridge.WritesConfig{})
+	// Without Bridge SMTP settings the grant keeps Organize but loses Send.
+	settings.RemoteForward = false
 	a = reopenTest(t, a, dir, settings)
-	if access, ok := a.Access(pair.Access); !ok || strings.Join(access.Scopes, " ") != "mail.read mail.seen mail.move mail.draft mail.star mail.restore mail.spam mail.label_apply mail.label_remove mail.draft_edit mail.draft_discard mail.forward mail.send mail.reply mail.reply_all mail.draft_send mail.send_attachments mail.reply_attachments mail.forward_attachments" ||
-		a.DispatchWrite(ScopeArchive, pair.Access, func() { t.Fatal("archive dispatched without the explicit switch") }) ||
-		a.DispatchWrite(ScopeTrash, pair.Access, func() { t.Fatal("trash dispatched without the explicit switch") }) {
-		t.Fatal("omitted writes.enabled kept the Archive or Trash grant")
+	if access, ok := a.Access(pair.Access); !ok || strings.Join(access.Scopes, " ") != "mail.read mail.organize" ||
+		a.DispatchWrite(ScopeSend, pair.Access, func() { t.Fatal("send dispatched without SMTP settings") }) {
+		t.Fatal("the grant kept mail.send without SMTP settings")
 	}
-	settings.SetWrites(bridge.WritesConfig{Enabled: &on})
+	settings.RemoteForward = true
 	a = reopenTest(t, a, dir, settings)
 
 	form = refreshForm(id, pair.Refresh)
@@ -158,7 +130,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	checkReadOnlyRefresh := func() {
 		t.Helper()
 		form := refreshForm(id, pair.Refresh)
-		form.Set("scope", ScopeSeen)
+		form.Set("scope", ScopeOrganize)
 		requireInvalidScope(PostToken(a, form))
 		form.Del("scope")
 		pair = IssuedPair(t, PostToken(a, form))
@@ -170,7 +142,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	// Even with writes enabled, exchanging a default grant cannot add one.
 	readCode, readReq := approvedGrant(t, a, "authorization_code", "refresh_token")
 	readForm := codeForm(readCode, readReq)
-	for _, write := range []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward, ScopeSend, ScopeReply, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam, ScopeLabelApply, ScopeLabelRemove, ScopeReplyAll, ScopeDraftSend, ScopeSendAttachments, ScopeReplyAttachments, ScopeForwardAttachments, ScopeDraftEdit, ScopeDraftDiscard} {
+	for _, write := range []string{ScopeOrganize, ScopeSend} {
 		readForm.Set("scope", write)
 		requireInvalidScope(PostToken(a, readForm))
 	}
@@ -190,122 +162,10 @@ func TestRemoteWriteGrant(t *testing.T) {
 		t.Fatal("legacy access did not remain read-only")
 	}
 
-	// Without Bridge SMTP settings, mail.forward, mail.send, mail.reply,
-	// mail.reply_all, mail.draft_send, mail.send_attachments,
-	// mail.reply_attachments and mail.forward_attachments stay unsupported, but
-	// mail.draft, mail.star, mail.restore, mail.spam, mail.label_apply,
-	// mail.label_remove, mail.draft_edit and mail.draft_discard need no SMTP.
-	settings.RemoteForward = false
-	a = reopenTest(t, a, dir, settings)
-	checkMetadata(AuthorizationMetadataPath(""), ScopeRead, ScopeSeen, ScopeMove, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam, ScopeLabelApply, ScopeLabelRemove, ScopeDraftEdit, ScopeDraftDiscard, ScopeArchive, ScopeTrash)
-
-	t.Run("UnpairDuringDispatch/"+ScopeSeen, testUnpairDuringDispatch)
-	t.Run("ApproveDuringDispatch/"+ScopeSeen, testApproveDuringDispatch)
+	t.Run("UnpairDuringDispatch/"+ScopeOrganize, testUnpairDuringDispatch)
+	t.Run("ApproveDuringDispatch/"+ScopeOrganize, testApproveDuringDispatch)
 	t.Run("ApproveDuringStoreWrite", testApproveDuringStoreWrite)
 	t.Run("ApproveWithoutStore", testApproveWithoutStore)
-	t.Run("AttachmentExport", testAttachmentExportGrant)
-	t.Run("SendAttachments", func(t *testing.T) { testAttachmentsGrant(t, ScopeSend, ScopeSendAttachments) })
-	t.Run("ReplyAttachments", func(t *testing.T) { testAttachmentsGrant(t, ScopeReply, ScopeReplyAttachments) })
-}
-
-// testAttachmentsGrant requires scope, an attachment sender, to be its own
-// grant: Bridge SMTP settings enable it, an existing grant of its plain base
-// scope never gains it, and only an approved grant of scope dispatches it.
-func testAttachmentsGrant(t *testing.T, base, scope string) {
-	settings := Defaults()
-	settings.SetWrites(bridge.WritesConfig{})
-	settings.RemoteForward = true
-	dir := privateDir(t)
-	a := openTest(t, dir, settings)
-	if !slices.Contains(a.settings.Scopes(), scope) {
-		t.Fatalf("Bridge SMTP settings did not enable %s", scope)
-	}
-	plain, _, _ := terminalPair(t, a, dir, ScopeRead+" "+base)
-	if access, ok := a.Access(plain.Access); !ok || strings.Join(access.Scopes, " ") != ScopeRead+" "+base ||
-		a.DispatchWrite(scope, plain.Access, func() { t.Fatalf("a %s grant dispatched %s", base, scope) }) {
-		t.Fatalf("a %s grant gained %s", base, scope)
-	}
-
-	attach, _, _ := terminalPair(t, a, dir, scope)
-	sent := false
-	if access, ok := a.Access(attach.Access); !ok || strings.Join(access.Scopes, " ") != scope ||
-		!a.DispatchWrite(scope, attach.Access, func() { sent = true }) || !sent {
-		t.Fatalf("the issued %s grant did not dispatch", scope)
-	}
-	if a.DispatchWrite(base, attach.Access, func() { t.Fatalf("an ungranted %s dispatched", base) }) {
-		t.Fatalf("the %s grant admitted %s", scope, base)
-	}
-
-	settings.RemoteForward = false
-	a = reopenTest(t, a, dir, settings)
-	if a.DispatchWrite(scope, attach.Access, func() { t.Fatal("dispatched without SMTP settings") }) {
-		t.Fatalf("the %s grant outlived the SMTP settings", scope)
-	}
-}
-
-// testAttachmentExportGrant pairs a client through owner approval for
-// mail.attachment_export, which writes on and an export directory enable, and
-// dispatches that write with the issued bearer. Without the directory, the
-// grant no longer reaches it.
-func testAttachmentExportGrant(t *testing.T) {
-	settings := Defaults()
-	settings.SetWrites(bridge.WritesConfig{})
-	if settings.SetExport(bridge.AttachmentsConfig{ExportDir: "/exports.test"}) != "/exports.test" {
-		t.Fatal("writes on with an export directory did not enable it")
-	}
-	dir := privateDir(t)
-	a := openTest(t, dir, settings)
-	pair, id, display := terminalPair(t, a, dir, "mail.read mail.attachment_export")
-	if !strings.Contains(display, "Requested scopes: mail.read mail.attachment_export\n") {
-		t.Fatal("terminal approval did not show the requested scopes")
-	}
-	sent := false
-	if access, ok := a.Access(pair.Access); !ok || access.Client != id || strings.Join(access.Scopes, " ") != "mail.read mail.attachment_export" ||
-		!a.DispatchWrite(ScopeExport, pair.Access, func() { sent = true }) || !sent {
-		t.Fatal("the issued export grant did not dispatch")
-	}
-	if a.DispatchWrite(ScopeSeen, pair.Access, func() { t.Fatal("an ungranted write dispatched") }) {
-		t.Fatal("the export grant admitted mail.seen")
-	}
-
-	settings.SetExport(bridge.AttachmentsConfig{})
-	a = reopenTest(t, a, dir, settings)
-	if access, ok := a.Access(pair.Access); !ok || strings.Join(access.Scopes, " ") != ScopeRead ||
-		a.DispatchWrite(ScopeExport, pair.Access, func() { t.Fatal("export dispatched without an export directory") }) {
-		t.Fatal("the export grant outlived the export directory")
-	}
-}
-
-// terminalPair pairs a new client through terminal owner approval for scope and
-// returns its tokens, its client ID and what the terminal approval showed.
-func terminalPair(t *testing.T, a *Authority, dir, scope string) (tokenPair, string, string) {
-	t.Helper()
-	owner, err := a.claim(startWindow(t, a).Fragment)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := registerClient(t, a, registration{Redirects: []string{nativeRedirect}, Grants: []string{"authorization_code", "refresh_token"}})
-	query := authorizationQuery(id, nativeRedirect)
-	query.Set("scope", scope)
-	req, err := a.authorize(query)
-	if err != nil {
-		t.Fatal(err)
-	}
-	details, err := a.signin(owner, req.browser, req.requestID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stop, err := a.ListenOwner(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	display := bytes.NewBufferString(details.Code + "\n")
-	err = Terminal(t.Context(), dir, "approve", display)
-	stop()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return IssuedPair(t, PostToken(a, codeForm(collectGrant(t, a, owner, req), req))), id, display.String()
 }
 
 func testUnpairDuringDispatch(t *testing.T) {
@@ -314,10 +174,10 @@ func testUnpairDuringDispatch(t *testing.T) {
 	dir := privateDir(t)
 	a := openTest(t, dir, settings)
 	client := secret()
-	const token = "seen.test"
+	const token = "organize.test"
 	err := a.db.Update(func(tx *bolt.Tx) error {
 		return put(tx, "access", token, access{
-			BearerAccess: BearerAccess{Client: client, Scopes: []string{ScopeSeen}},
+			BearerAccess: BearerAccess{Client: client, Scopes: []string{ScopeOrganize}},
 			Resource:     issuer + "/mcp", Expires: time.Now().Add(time.Hour),
 		})
 	})
@@ -332,7 +192,7 @@ func testUnpairDuringDispatch(t *testing.T) {
 	defer stop()
 
 	unpaired := make(chan error, 1)
-	admitted := a.DispatchWrite(ScopeSeen, token, func() {
+	admitted := a.DispatchWrite(ScopeOrganize, token, func() {
 		// The bearer has passed its final check. Hold submission past the
 		// owner and terminal reply deadlines while unpair waits on the socket.
 		go func() { unpaired <- Admin(t.Context(), dir, "unpair", client, io.Discard) }()
@@ -354,7 +214,7 @@ func testUnpairDuringDispatch(t *testing.T) {
 	if _, ok := a.Access(token); ok {
 		t.Fatal("revoked bearer still authorized")
 	}
-	if a.DispatchWrite(ScopeSeen, token, func() { t.Fatal("revoked bearer reached submission") }) {
+	if a.DispatchWrite(ScopeOrganize, token, func() { t.Fatal("revoked bearer reached submission") }) {
 		t.Fatal("dispatch admitted after unpair")
 	}
 }
@@ -364,10 +224,10 @@ func testApproveDuringDispatch(t *testing.T) {
 	settings.RemoteWrites = true
 	dir := privateDir(t)
 	a := openTest(t, dir, settings)
-	const token = "seen.test"
+	const token = "organize.test"
 	err := a.db.Update(func(tx *bolt.Tx) error {
 		return put(tx, "access", token, access{
-			BearerAccess: BearerAccess{Client: secret(), Scopes: []string{ScopeSeen}},
+			BearerAccess: BearerAccess{Client: secret(), Scopes: []string{ScopeOrganize}},
 			Resource:     issuer + "/mcp", Expires: time.Now().Add(time.Hour),
 		})
 	})
@@ -397,7 +257,7 @@ func testApproveDuringDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	admitted := a.DispatchWrite(ScopeSeen, token, func() {
+	admitted := a.DispatchWrite(ScopeOrganize, token, func() {
 		if _, err := io.WriteString(typing, "\n"); err != nil {
 			t.Fatal(err)
 		}

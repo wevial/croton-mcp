@@ -78,70 +78,51 @@ type AuditConfig struct {
 // Absent or true makes eligible writes available, except that HTTP Archive
 // and Trash need an explicit true; false keeps both transports read-only. It never
 // approves an individual call or grants an HTTP scope.
-// Scopes narrows stdio writes only; HTTP grants stay independent of it.
+// Groups narrows stdio writes only; HTTP grants stay independent of it.
 type WritesConfig struct {
 	Enabled *bool        `json:"enabled,omitempty"`
-	Scopes  *WriteScopes `json:"scopes,omitempty"`
+	Groups  *WriteGroups `json:"groups,omitempty"`
 }
 
 func (cfg WritesConfig) On() bool {
 	return cfg.Enabled == nil || *cfg.Enabled
 }
 
-// Local write scopes use the HTTP scope identifiers for the same actions.
+// Local write groups use the HTTP scope identifiers for the same tools.
 const (
-	WriteScopeSeen               = "mail.seen"
-	WriteScopeMove               = "mail.move"
-	WriteScopeArchive            = "mail.archive"
-	WriteScopeTrash              = "mail.trash"
-	WriteScopeForward            = "mail.forward"
-	WriteScopeSend               = "mail.send"
-	WriteScopeReply              = "mail.reply"
-	WriteScopeDraft              = "mail.draft"
-	WriteScopeStar               = "mail.star"
-	WriteScopeRestore            = "mail.restore"
-	WriteScopeSpam               = "mail.spam"
-	WriteScopeLabelApply         = "mail.label_apply"
-	WriteScopeLabelRemove        = "mail.label_remove"
-	WriteScopeReplyAll           = "mail.reply_all"
-	WriteScopeDraftSend          = "mail.draft_send"
-	WriteScopeExport             = "mail.attachment_export"
-	WriteScopeSendAttachments    = "mail.send_attachments"
-	WriteScopeReplyAttachments   = "mail.reply_attachments"
-	WriteScopeForwardAttachments = "mail.forward_attachments"
-	WriteScopeDraftEdit          = "mail.draft_edit"
-	WriteScopeDraftDiscard       = "mail.draft_discard"
+	WriteGroupOrganize = "mail.organize"
+	WriteGroupSend     = "mail.send"
 )
 
-var writeScopes = []string{WriteScopeSeen, WriteScopeMove, WriteScopeArchive, WriteScopeTrash, WriteScopeForward, WriteScopeSend, WriteScopeReply, WriteScopeDraft, WriteScopeStar, WriteScopeRestore, WriteScopeSpam, WriteScopeLabelApply, WriteScopeLabelRemove, WriteScopeReplyAll, WriteScopeDraftSend, WriteScopeExport, WriteScopeSendAttachments, WriteScopeReplyAttachments, WriteScopeForwardAttachments, WriteScopeDraftEdit, WriteScopeDraftDiscard}
+var writeGroups = []string{WriteGroupOrganize, WriteGroupSend}
 
-// WriteScopes is the owner's list of local write actions. Nil grants every
-// supported action; an empty list grants none.
-type WriteScopes []string
+// WriteGroups is the owner's list of local write groups. Nil grants every
+// group; an empty list grants none.
+type WriteGroups []string
 
-// UnmarshalJSON accepts only an array of distinct, exactly spelled scopes.
-func (scopes *WriteScopes) UnmarshalJSON(data []byte) error {
+// UnmarshalJSON accepts only an array of distinct, exactly spelled groups.
+func (groups *WriteGroups) UnmarshalJSON(data []byte) error {
 	var names []string
-	if err := json.Unmarshal(data, &names); err != nil || names == nil || !WriteScopes(names).valid() {
+	if err := json.Unmarshal(data, &names); err != nil || names == nil || !WriteGroups(names).valid() {
 		return errorCode(CodeInvalidConfig)
 	}
 
-	*scopes = names
+	*groups = names
 	return nil
 }
 
-func (scopes WriteScopes) valid() bool {
-	for index, scope := range scopes {
-		if !slices.Contains(writeScopes, scope) || slices.Contains(scopes[:index], scope) {
+func (groups WriteGroups) valid() bool {
+	for index, group := range groups {
+		if !slices.Contains(writeGroups, group) || slices.Contains(groups[:index], group) {
 			return false
 		}
 	}
 	return true
 }
 
-// Grants reports whether the list, or its absence, grants one known scope.
-func (scopes *WriteScopes) Grants(scope string) bool {
-	return slices.Contains(writeScopes, scope) && (scopes == nil || slices.Contains(*scopes, scope))
+// Grants reports whether the list, or its absence, grants one known group.
+func (groups *WriteGroups) Grants(group string) bool {
+	return slices.Contains(writeGroups, group) && (groups == nil || slices.Contains(*groups, group))
 }
 
 const (
@@ -295,7 +276,7 @@ func ValidateConfig(input Config) (ValidatedConfig, error) {
 		return ValidatedConfig{}, err
 	}
 
-	if input.Writes.Scopes != nil && !input.Writes.Scopes.valid() {
+	if input.Writes.Groups != nil && !input.Writes.Groups.valid() {
 		return ValidatedConfig{}, errorCode(CodeInvalidConfig)
 	}
 
