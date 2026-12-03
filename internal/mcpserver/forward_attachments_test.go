@@ -200,6 +200,7 @@ func TestForwardWithAttachments(t *testing.T) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			f.structure = strings.TrimSuffix(f.structure, ` "mixed" NIL NIL NIL NIL)`) + " " + entity + ` "mixed" NIL NIL NIL NIL)`
+			f.mimeFields["5.MIME"] = "Content-Type: message/rfc822\r\n"
 		}
 		withEmbedded(embedded)
 		p := newSMTPPeer(t, "", "")
@@ -214,10 +215,12 @@ func TestForwardWithAttachments(t *testing.T) {
 
 		// One session reads the source and then only the two selected
 		// sections, each with BODY.PEEK in the order given, so \Seen is
-		// unchanged and neither the unselected section 3 nor any section of
-		// the embedded message 5 is ever fetched.
+		// unchanged and the unselected section 3 is never fetched. Of the
+		// inline embedded message 5, only the MIME header that declares it
+		// is read, never any section beneath it.
 		log, _ := f.takeLog()
-		want := slices.Concat(sourceRead, []string{sectionPeek("4", len(encoded[2])), sectionPeek("2", len(encoded[0]))})
+		want := slices.Concat(sourceRead[:5], []string{"UID FETCH 1 (UID BODY.PEEK[5.MIME])"}, sourceRead[5:],
+			[]string{sectionPeek("4", len(encoded[2])), sectionPeek("2", len(encoded[0]))})
 		if got := commandLines(log); !slices.Equal(got, want) {
 			t.Fatalf("Bridge commands = %q, want %q", got, want)
 		}
@@ -269,7 +272,7 @@ func TestForwardWithAttachments(t *testing.T) {
 		requireNoHostileNames(t, "the audit log", audit.String())
 
 		// With an attachment disposition, the embedded message is still an
-		// omitted attached message, not a file, and is still never fetched.
+		// omitted attached message, not a file, and nothing of it is read.
 		f.setForward(payloads...)
 		withEmbedded(strings.Replace(embedded, `"rfc822" NIL NIL NIL NIL)`, `"rfc822" NIL ("attachment" ("filename" "fwd.eml")) NIL NIL)`, 1))
 		requireForwardOutcome(t, callTool(t, session, forwardAttachmentsTool, args), "accepted", 1, 1)
@@ -423,6 +426,24 @@ func TestForwardWithAttachments(t *testing.T) {
 		requireToolError(t, callTool(t, session, forwardAttachmentsTool, forwardAttachArgs(f.id, ids[0])), errUnsupported)
 		requireCommands("an inline multipart/rfc822 container", structureRead...)
 		requireNoSMTP("an inline multipart/rfc822 container")
+
+		// A malformed inline multipart/rfc822 without a boundary, whose
+		// empty-boundary delimiters Gluon still splits into a second plain
+		// section, has the BODYSTRUCTURE of an embedded message. Its own MIME
+		// header does not declare one, so it is refused before any text is
+		// read.
+		const malformed = `(("text" "plain" ("charset" "utf-8") NIL NIL "8bit" 6 1 NIL NIL NIL NIL) "rfc822" NIL NIL NIL NIL)`
+		f.mu.Lock()
+		f.structure = strings.TrimSuffix(structure, ` "mixed" NIL NIL NIL NIL)`) + " " + malformed + ` "mixed" NIL NIL NIL NIL)`
+		f.mimeFields["5.MIME"] = "Content-Type: multipart/rfc822\r\n"
+		f.mu.Unlock()
+		requireToolError(t, callTool(t, session, forwardAttachmentsTool, forwardAttachArgs(f.id, ids[0])), errUnsupported)
+		f.mu.Lock()
+		delete(f.mimeFields, "5.MIME")
+		f.mu.Unlock()
+		requireCommands("a malformed inline multipart/rfc822", slices.Concat(structureRead, []string{"UID FETCH 1 (UID BODY.PEEK[HEADER])",
+			"UID FETCH 1 (UID BODY.PEEK[1.MIME])", "UID FETCH 1 (UID BODY.PEEK[5.MIME])"})...)
+		requireNoSMTP("a malformed inline multipart/rfc822")
 
 		// An incomplete plain section is refused before any part is read.
 		f.mu.Lock()

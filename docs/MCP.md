@@ -431,8 +431,11 @@ Files and attached messages require explicit `text_only: true` consent.
 An embedded message with a multipart body, which Bridge reports as
 `multipart/rfc822` without a `boundary` parameter, counts as an attached
 message. A `multipart/rfc822` container that declares a boundary is an
-ordinary multipart, so an inline one is refused. Their content is never
-fetched.
+ordinary multipart, so an inline one is refused. An inline entity in
+Bridge's embedded-message form also needs its own MIME header to declare
+`message/rfc822` or `message/global`. Croton reads that header with the
+other inline headers and refuses any other declaration before reading the
+text. Their content is never fetched.
 
 An ID issued before the Bridge session reopened as another login returns
 `stale_id` before any Bridge read for it. The tool uses one read-only Bridge

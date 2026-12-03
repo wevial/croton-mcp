@@ -230,11 +230,18 @@ func (plan *forwardSelection) visit(structure bodyStructure, path []int, parent 
 	// Gluon, behind Bridge, renders an embedded message with a multipart
 	// body as multipart/rfc822 with the embedded entity's own parameters,
 	// which never declare a boundary. A sender-declared multipart/rfc822
-	// container keeps its boundary and is an ordinary multipart.
+	// container keeps its boundary and is an ordinary multipart, but a
+	// malformed one without a boundary has the same BODYSTRUCTURE.
+	rendered := false
 	if part, ok := structure.(*multiPartStructure); ok && part.Extended != nil && !forwardFileParam(params, "boundary") {
-		nested = nested || entity.mediaType == "multipart/rfc822" || entity.mediaType == "multipart/global"
+		rendered = entity.mediaType == "multipart/rfc822" || entity.mediaType == "multipart/global"
 	}
-	if nested && (attached || (parent == mixed && plan.section != nil)) {
+	if (nested || rendered) && (attached || (parent == mixed && plan.section != nil)) {
+		// Inline, only its MIME header shows that it declares an embedded
+		// message, so readHeaders checks that header and nothing beneath it.
+		if rendered && !attached {
+			plan.inline = append(plan.inline, inlineEntity{part: path, mediaType: "message/" + strings.TrimPrefix(entity.mediaType, "multipart/")})
+		}
 		plan.omissions.AttachedMessages++
 		return nil
 	}
