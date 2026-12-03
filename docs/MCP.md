@@ -585,8 +585,12 @@ session reopened as another login passes the local checks and returns
 confirmed the current login, which may log in to Bridge again, and has
 already read any earlier selected part. A changed UIDVALIDITY or missing UID
 returns `stale_id` after `EXAMINE`, a section no
-longer savable returns `unsupported`, and each section is read with one
-`BODY.PEEK`, so Seen state is unchanged, within the same per-part limits.
+longer savable returns `unsupported`, and each section is read only with
+`BODY.PEEK`, so Seen state is unchanged, within the same per-part limits. As
+for `save_attachment`, that is usually one `BODY.PEEK`. If a flag update for
+the message displaces the section, Croton sends one more on the same session,
+but only while the part's read budget leaves room for the whole section. A
+section read this way can still be sent.
 Their decoded total may be at most 96 KiB; Croton stops reading at the part
 that exceeds it and returns `bounds_exceeded`. Nothing is read from the export
 directory, and nothing is saved there. Any refusal comes before SMTP. A read
@@ -606,8 +610,13 @@ returned.
 
 Annotations, approval, the HTTP bearer checks and write slot, the shared
 daily quota, the outcomes and the never-resend rule are those of `send_mail`.
-Each call spends one slot. After `unknown`, the slot stays spent and Croton
-never resends; check Sent yourself.
+Croton reserves the call's one slot only at submission, after every argument
+check, every selected part is read and the MIME is fixed, and immediately
+before SMTP. A refusal before that point spends no slot. That includes a
+duplicate, stale, unsupported or oversize selection and a failed read, so a
+corrected call can still use the last slot. Once reserved, the slot stays
+spent whatever the outcome. After `unknown`, Croton never resends; check Sent
+yourself.
 
 ### `reply_mail`
 
