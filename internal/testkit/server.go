@@ -460,6 +460,14 @@ func (server *Server) handle(rawConnection net.Conn, connectionID int) {
 
 		if session != nil {
 			if fault := server.claimFault(command, authenticated); fault != nil {
+				if fault.selector.Refuse {
+					keep := server.writeLine(writer, tagged(tag, "NO [SERVERBUG] fault without applying")) == nil
+					fault.finish()
+					if !keep {
+						return
+					}
+					continue
+				}
 				lines := server.runFault(session, command, tag)
 				if fault.selector.Truncate && len(lines) > 0 {
 					last := len(lines) - 1

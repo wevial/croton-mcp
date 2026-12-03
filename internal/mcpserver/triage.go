@@ -61,6 +61,7 @@ type Triage interface {
 	Restorer
 	Spammer
 	Labeler
+	LabelRemover
 	Move(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string) ([]bridge.TriageResult, error)
 }
 

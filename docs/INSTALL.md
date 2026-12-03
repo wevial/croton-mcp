@@ -323,7 +323,7 @@ One owner setting, `writes.enabled` in the private configuration, controls
 mail writes over both stdio and HTTP. Omitted or true, stdio also lists
 `mark_read`, `mark_unread`, `star_mail`, `unstar_mail`, `move_mail`,
 `archive_mail`, `trash_mail`, `restore_from_trash`, `mark_spam`,
-`unmark_spam` and `apply_label` (see
+`unmark_spam`, `apply_label` and `remove_label` (see
 [MCP.md](MCP.md#triage-writes)), plus `send_forward` when forwarding is
 configured, `send_mail`, `send_mail_with_attachments`, `reply_mail`,
 `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail` and `send_draft` when `forward.smtpPort` and `forward.stateDir` are valid (see [MCP.md](MCP.md#send_mail)),
@@ -336,6 +336,7 @@ configured, `send_mail`, `send_mail_with_attachments`, `reply_mail`,
 `move_mail`, one paired with `mail.restore` lists `restore_from_trash`, one
 paired with `mail.spam` lists `mark_spam` and `unmark_spam`, one
 paired with `mail.label_apply` lists `apply_label`, one
+paired with `mail.label_remove` lists `remove_label`, one
 paired with `mail.draft` lists `create_draft`, one paired with
 `mail.draft_edit` lists `edit_draft`, one paired with
 `mail.draft_discard` lists `discard_draft`, one paired with
@@ -386,6 +387,7 @@ To narrow stdio writes, add a `scopes` list to the same section:
 | `mail.restore` | `restore_from_trash` |
 | `mail.spam` | `mark_spam`, `unmark_spam` |
 | `mail.label_apply` | `apply_label` |
+| `mail.label_remove` | `remove_label` |
 | `mail.forward` | `send_forward` |
 | `mail.send` | `send_mail` |
 | `mail.send_attachments` | `send_mail_with_attachments` |

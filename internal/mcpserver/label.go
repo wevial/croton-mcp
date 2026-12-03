@@ -69,3 +69,62 @@ func runApplyLabel(ctx context.Context, deps Options, arguments json.RawMessage)
 	}
 	return &result, ""
 }
+
+const removeLabelTool = "remove_label"
+
+// LabelRemover removes the one label whose Labels/ view an opaque ID selects,
+// with one UID STORE of \Deleted and one UID EXPUNGE of that view's UID. The
+// message keeps its folder, persistent flags and other labels.
+type LabelRemover interface {
+	RemoveLabel(ctx context.Context, identifier string) (bridge.TriageResult, error)
+}
+
+type removeLabelInput struct {
+	MessageID string `json:"messageId"`
+}
+
+// removeLabelResult reports the STORE and UID EXPUNGE Croton sent. Every
+// refusal before the STORE is a tool error instead.
+type removeLabelResult struct {
+	Outcome string `json:"outcome"`
+	Code    string `json:"code,omitempty"`
+}
+
+// removeLabelToolDefinition is remove_label on both transports.
+func removeLabelToolDefinition() triageTool {
+	return triageTool{
+		toolDefinition: toolDefinition{
+			name:        removeLabelTool,
+			description: "Remove one existing label from one message: the opaque messageId must come from that label's own Labels/ view, as search_mail issues it there. Marks that view's UID \\Deleted with one UID STORE, then removes only that UID with one UID EXPUNGE, which Bridge turns into removing that one label; the message keeps its folder, persistent flags and other labels. Never deletes mail or a label, never takes another mailbox, and never retries or clears a marker after a failure. Call only for an exact payload the user approved.",
+			schema: objectSchema(map[string]json.RawMessage{
+				"messageId": stringSchema(maxMessageIDArgumentBytes),
+			}, []string{"messageId"}),
+			run: runRemoveLabel,
+		},
+		destructive: true,
+	}
+}
+
+func runRemoveLabel(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
+	var input removeLabelInput
+	if !decodeArguments(arguments, &input) || !validMessageIdentifier(input.MessageID) {
+		return nil, errInvalidArgument
+	}
+	if deps.labelRemover == nil {
+		return nil, errUnavailable
+	}
+
+	outcome, err := deps.labelRemover.RemoveLabel(ctx, input.MessageID)
+	if err != nil {
+		return nil, mapAdapterError(err)
+	}
+
+	result := removeLabelResult{Outcome: bridge.OutcomePartial}
+	if outcome.Outcome != bridge.OutcomePartial {
+		result.Outcome = sanitizeTriageOutcome(outcome.Outcome)
+	}
+	if outcome.Code != "" {
+		result.Code = mapAdapterError(&bridge.Error{Code: outcome.Code})
+	}
+	return &result, ""
+}

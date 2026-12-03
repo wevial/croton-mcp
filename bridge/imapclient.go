@@ -40,12 +40,14 @@ var errIMAPInputLimit = errors.New("IMAP response exceeds input budget")
 
 // bridgeSession intentionally exposes only Croton-owned operations. The
 // concrete go-imap client never escapes this file. SelectSource, StoreSeen,
-// StoreFlagged, MoveUID, CopyUID and AppendDraft are the only mutating
-// surfaces: a read-write selection of the source mailbox, a single-UID
-// incremental STORE of only \Seen or only \Flagged and a single-UID native
-// MOVE, reached only from the opt-in triage path, EditDraft and DiscardDraft,
-// a single-UID COPY, reached only from ApplyLabel, and one \Draft APPEND,
-// reached only from AppendDraft and EditDraft.
+// StoreFlagged, MoveUID, CopyUID, StoreDeleted, ExpungeUID and AppendDraft are
+// the only mutating surfaces: a read-write selection of the source mailbox, a
+// single-UID incremental STORE of only \Seen or only \Flagged and a
+// single-UID native MOVE, reached only from the opt-in triage path, EditDraft
+// and DiscardDraft, a single-UID COPY, reached only from ApplyLabel, a
+// single-UID STORE of only \Deleted followed by a UID EXPUNGE of that UID,
+// reached only from RemoveLabel, and one \Draft APPEND, reached only from
+// AppendDraft and EditDraft.
 type bridgeSession interface {
 	Authenticate(context.Context, Credentials) error
 	List(context.Context, int) ([]Folder, error)
@@ -66,6 +68,9 @@ type bridgeSession interface {
 	SupportsMove() bool
 	MoveUID(context.Context, uint32, string) (bool, error)
 	CopyUID(context.Context, uint32, string, uint32) error
+	SupportsUIDPlus() bool
+	StoreDeleted(context.Context, uint32) error
+	ExpungeUID(context.Context, uint32) error
 	AppendDraft(context.Context, string, string) (bool, error)
 	Logout(context.Context) error
 	Abort() error
@@ -363,7 +368,7 @@ func (session *imapSession) MoveUID(ctx context.Context, uid uint32, destination
 // a definite refusal with nothing sent.
 func (session *imapSession) dispatchMove(ctx context.Context, uid uint32, destination string) (bool, error) {
 	moved := false
-	err := session.dispatchArmed(ctx, "UID MOVE", uid, func() func() error {
+	err := session.dispatchArmed(ctx, "UID MOVE "+strconv.FormatUint(uint64(uid), 10), true, func() func() error {
 		cmd := session.client.Move(imap.UIDSetNum(imap.UID(uid)), destination)
 		return func() error {
 			data, err := cmd.Wait()
@@ -387,15 +392,13 @@ func (session *imapSession) dispatchMove(ctx context.Context, uid uint32, destin
 // answer OK to a UID COPY of a UID that is gone and copy nothing, and resolves
 // destination again, so an OK without a COPYUID naming uid, the destination
 // generation uidValidity and one destination UID fails as CodeIMAPProtocol.
-// go-imap completes a command before it reads the tagged line's end, so a
-// NOOP after the OK is a decoder-ordering barrier: it completes only once that
-// line was whole, and fails if the connection ended inside it.
+// It completes only after a whole tagged OK.
 func (session *imapSession) CopyUID(ctx context.Context, uid uint32, destination string, uidValidity uint32) error {
 	if uid == 0 || destination == "" || uidValidity == 0 {
 		return errorCode(CodeIMAPProtocol)
 	}
 
-	err := session.dispatchArmed(ctx, "UID COPY", uid, func() func() error {
+	err := session.dispatchArmed(ctx, "UID COPY "+strconv.FormatUint(uint64(uid), 10), true, func() func() error {
 		cmd := session.client.Copy(imap.UIDSetNum(imap.UID(uid)), destination)
 		return func() error {
 			data, err := cmd.Wait()
@@ -415,6 +418,13 @@ func (session *imapSession) CopyUID(ctx context.Context, uid uint32, destination
 		return err
 	}
 
+	return session.barrier(ctx)
+}
+
+// barrier sends one NOOP after a write's OK. go-imap completes a command
+// before it reads the tagged line's end, so the NOOP completes only once that
+// line was whole, and fails if the connection ended inside it.
+func (session *imapSession) barrier(ctx context.Context) error {
 	return session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
 		if err := session.client.Noop().Wait(); err != nil {
 			var imapError *imap.Error
@@ -427,11 +437,82 @@ func (session *imapSession) CopyUID(ctx context.Context, uid uint32, destination
 	})
 }
 
+// settle is barrier for a write whose OK was already read, so a NO to the
+// NOOP is never mistaken for a refusal of that write.
+func (session *imapSession) settle(ctx context.Context) error {
+	err := session.barrier(ctx)
+	var imapError *imap.Error
+	if errors.As(err, &imapError) {
+		return errorCode(CodeIMAPProtocol)
+	}
+	return err
+}
+
+// SupportsUIDPlus reports whether the authenticated server advertises UID
+// EXPUNGE, through UIDPLUS or IMAP4rev2.
+func (session *imapSession) SupportsUIDPlus() bool {
+	return session.client.Caps().Has(imap.CapUIDPlus)
+}
+
+// StoreDeleted sends exactly one "UID STORE <uid> +FLAGS.SILENT (\Deleted)"
+// through the guard, so nothing else, including an EXPUNGE, can leave the
+// session while it is in flight. It completes only after a whole tagged OK.
+func (session *imapSession) StoreDeleted(ctx context.Context, uid uint32) error {
+	if uid == 0 {
+		return errorCode(CodeIMAPProtocol)
+	}
+
+	store := &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagDeleted}}
+	line := "UID STORE " + strconv.FormatUint(uint64(uid), 10) + ` +FLAGS.SILENT (\Deleted)`
+	err := session.dispatchArmed(ctx, line, false, func() func() error {
+		return session.client.Store(imap.UIDSetNum(imap.UID(uid)), store, nil).Close
+	})
+	if err != nil {
+		return err
+	}
+
+	return session.settle(ctx)
+}
+
+// ExpungeUID sends exactly one "UID EXPUNGE <uid>" through the guard, never a
+// plain EXPUNGE, so no other \Deleted message in the selected mailbox is
+// removed. An OK that reports no expunged message removed nothing of this
+// call's and fails as CodeIMAPProtocol. It completes only after a whole
+// tagged OK.
+func (session *imapSession) ExpungeUID(ctx context.Context, uid uint32) error {
+	if uid == 0 || !session.SupportsUIDPlus() {
+		return errorCode(CodeUnsupported)
+	}
+
+	line := "UID EXPUNGE " + strconv.FormatUint(uint64(uid), 10)
+	err := session.dispatchArmed(ctx, line, false, func() func() error {
+		cmd := session.client.UIDExpunge(imap.UIDSetNum(imap.UID(uid)))
+		return func() error {
+			expunged := 0
+			for cmd.Next() != 0 {
+				expunged++
+			}
+			if err := cmd.Close(); err != nil {
+				return err
+			}
+			if expunged == 0 {
+				return errorCode(CodeIMAPProtocol)
+			}
+			return nil
+		}
+	})
+	if err != nil {
+		return err
+	}
+
+	return session.settle(ctx)
+}
+
 // dispatchArmed arms the guard for one command line, issues it through the
 // write dispatch and waits for its completion. A tripped guard means nothing
 // was sent.
-func (session *imapSession) dispatchArmed(ctx context.Context, command string, uid uint32, issue func() func() error) error {
-	session.guard.arm(command, uid)
+func (session *imapSession) dispatchArmed(ctx context.Context, command string, mailbox bool, issue func() func() error) error {
+	session.guard.arm(command, mailbox)
 
 	err := session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
 		var wait func() error
@@ -1935,27 +2016,29 @@ func (scanner *sectionScanner) endString() {
 var errDispatchRefused = errors.New("IMAP write outside the armed command")
 
 // dispatchGuardConn enforces a one-command write allowlist. While armed it
-// forwards exactly one write, which must be one complete
-// "<tag> <command> <uid> <mailbox>" line for the armed command, UID MOVE or
-// UID COPY. Any other write, including a COPY/STORE/EXPUNGE fallback of a
-// MOVE, a capability refresh, a second command or a split or literal-bearing
-// line, is refused without forwarding a byte and closes the connection.
-// Disarmed, it is a pass-through.
+// forwards exactly one write, which must be one complete line: the tag and
+// the armed command, followed by a mailbox for UID MOVE or UID COPY, or
+// nothing more for the exact UID STORE and UID EXPUNGE lines RemoveLabel
+// sends. Any other write, including a COPY/STORE/EXPUNGE fallback of a MOVE,
+// a plain EXPUNGE, a capability refresh, a second command or a split or
+// literal-bearing line, is refused without forwarding a byte and closes the
+// connection. Disarmed, it is a pass-through.
 type dispatchGuardConn struct {
 	net.Conn
 	mu      sync.Mutex
 	armed   bool
 	used    bool
 	tripped bool
-	prefix  string
+	command string
+	mailbox bool
 }
 
-func (connection *dispatchGuardConn) arm(command string, uid uint32) {
+func (connection *dispatchGuardConn) arm(command string, mailbox bool) {
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
 
 	connection.armed, connection.used, connection.tripped = true, false, false
-	connection.prefix = command + " " + strconv.FormatUint(uint64(uid), 10) + " "
+	connection.command, connection.mailbox = command, mailbox
 }
 
 // disarm reports whether a write was refused while armed.
@@ -1970,7 +2053,7 @@ func (connection *dispatchGuardConn) disarm() bool {
 func (connection *dispatchGuardConn) Write(buffer []byte) (int, error) {
 	connection.mu.Lock()
 	if connection.armed {
-		if connection.tripped || connection.used || !armedLine(buffer, connection.prefix) {
+		if connection.tripped || connection.used || !armedLine(buffer, connection.command, connection.mailbox) {
 			connection.tripped = true
 			connection.mu.Unlock()
 			_ = connection.Conn.Close()
@@ -1983,22 +2066,26 @@ func (connection *dispatchGuardConn) Write(buffer []byte) (int, error) {
 	return connection.Conn.Write(buffer)
 }
 
-// armedLine accepts only "<tag> " + prefix + "<mailbox>\r\n" with no other
-// line break and no literal, whose body would need a second write.
-func armedLine(buffer []byte, prefix string) bool {
+// armedLine accepts only "<tag> " + command + "\r\n", or with mailbox set
+// "<tag> " + command + " <mailbox>\r\n", with no other line break and no
+// literal, whose body would need a second write.
+func armedLine(buffer []byte, command string, mailbox bool) bool {
 	line := string(buffer)
 	body, complete := strings.CutSuffix(line, "\r\n")
 	if !complete || strings.ContainsAny(body, "\r\n") {
 		return false
 	}
 
-	tag, command, found := strings.Cut(body, " ")
+	tag, sent, found := strings.Cut(body, " ")
 	if !found || tag == "" {
 		return false
 	}
+	if !mailbox {
+		return sent == command
+	}
 
-	mailbox, native := strings.CutPrefix(command, prefix)
-	return native && mailbox != "" && !strings.HasSuffix(mailbox, "}")
+	name, native := strings.CutPrefix(sent, command+" ")
+	return native && name != "" && !strings.HasSuffix(name, "}")
 }
 
 type deadlineConn struct {

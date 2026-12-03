@@ -5,9 +5,9 @@ import "fmt"
 // MutationFault selects one stateful mutation for a one-shot fault. The
 // fixture applies the target, then drops the connection without writing any
 // response line, unless No asks for a tagged NO or Truncate for a cut reply
-// instead.
+// instead. Refuse answers NO without applying the target.
 type MutationFault struct {
-	// Command is "UID STORE", "UID MOVE" or "UID COPY".
+	// Command is "UID STORE", "UID MOVE", "UID COPY" or "UID EXPUNGE".
 	Command string
 	// UIDs is the exact UID set operand as sent, for example "2" or "1:3".
 	UIDs string
@@ -21,6 +21,9 @@ type MutationFault struct {
 	// connection after the tagged line's carriage return, before its line
 	// feed.
 	Truncate bool
+	// Refuse answers the target with a tagged NO without applying it and
+	// keeps the connection open.
+	Refuse bool
 }
 
 // FaultHandle observes one armed fault.
@@ -38,8 +41,10 @@ func (server *Server) InjectFault(fault MutationFault) (*FaultHandle, error) {
 		return nil, errNotStateful
 	}
 
-	if fault.Command != "UID STORE" && fault.Command != "UID MOVE" && fault.Command != "UID COPY" {
-		return nil, fmt.Errorf("testkit: fault command %q must be UID STORE, UID MOVE or UID COPY", fault.Command)
+	switch fault.Command {
+	case "UID STORE", "UID MOVE", "UID COPY", "UID EXPUNGE":
+	default:
+		return nil, fmt.Errorf("testkit: fault command %q must be UID STORE, UID MOVE, UID COPY or UID EXPUNGE", fault.Command)
 	}
 
 	handle := &FaultHandle{selector: fault, finished: make(chan struct{})}

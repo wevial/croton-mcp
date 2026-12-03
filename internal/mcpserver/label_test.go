@@ -2,6 +2,8 @@ package mcpserver
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -183,7 +185,7 @@ func requireLabelHints(t *testing.T, session *mcp.ClientSession) {
 var labelTokens = map[string]owneroauth.BearerAccess{
 	"clientless.test": {Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeLabelApply}},
 	"reader.test":     {Client: "r", Scopes: []string{owneroauth.ScopeRead}},
-	"others.test":     {Client: "o", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeMove, owneroauth.ScopeArchive, owneroauth.ScopeTrash, owneroauth.ScopeRestore, owneroauth.ScopeSeen, owneroauth.ScopeStar, owneroauth.ScopeSpam}},
+	"others.test":     {Client: "o", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeMove, owneroauth.ScopeArchive, owneroauth.ScopeTrash, owneroauth.ScopeRestore, owneroauth.ScopeSeen, owneroauth.ScopeStar, owneroauth.ScopeSpam, owneroauth.ScopeLabelRemove}},
 	"label.test":      {Client: "x", Scopes: []string{owneroauth.ScopeLabelApply}},
 	"labelread.test":  {Client: "y", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeLabelApply}},
 }
@@ -205,7 +207,7 @@ func TestApplyMailLabel(t *testing.T) {
 		}{
 			{"writes off with mail.label_apply", `{"enabled":false,"scopes":["mail.label_apply"]}`, nil},
 			{"read-only", `{"scopes":[]}`, nil},
-			{"every other scope", `{"scopes":["mail.seen","mail.star","mail.move","mail.archive","mail.trash","mail.restore","mail.spam"]}`, nonLabelTriage},
+			{"every other scope", `{"scopes":["mail.seen","mail.star","mail.move","mail.archive","mail.trash","mail.restore","mail.spam","mail.label_remove"]}`, nonLabelTriage},
 			{"mail.label_apply", `{"scopes":["mail.label_apply"]}`, []string{applyLabelTool}},
 			{"every scope", `{}`, triageTools},
 		} {
@@ -825,6 +827,507 @@ func TestApplyMailLabel(t *testing.T) {
 			waitFor(t, fault.Finished(), "held COPY connection closed")
 			requireCopies(t, server, 0, `UID COPY 104 "Labels/Work"`)
 			requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 104))
+		})
+	})
+}
+
+// unlabelSeeds is labelSeeds on a server that advertises UIDPLUS, with label
+// views whose UIDs collide with INBOX's. Labels/Clash holds INBOX 102's
+// message at UID 102, beside an unrelated message already marked \Deleted at
+// UID 101 and a \Recent one at UID 103. Labels/Kept holds INBOX 102's
+// message at UID 102 too, as its other label. Labels/Tagged holds a message
+// with a keyword Bridge's flag reset would clear, and the \Junk Labels/Spam
+// holds one message.
+func unlabelSeeds() *testkit.StatefulOptions {
+	seeds := labelSeeds()
+	seeds.UIDPlus = true
+	inbox := seeds.Mailboxes[0].Messages
+	for index := range seeds.Mailboxes {
+		if seeds.Mailboxes[index].Name == "Labels/Spam" {
+			seeds.Mailboxes[index].Messages = []testkit.MessageSeed{{UID: 1, Body: inbox[4].Body}}
+		}
+	}
+	seeds.Mailboxes = append(seeds.Mailboxes,
+		testkit.MailboxSeed{Name: "Labels/Clash", UIDValidity: 9030, Messages: []testkit.MessageSeed{
+			{UID: 101, Flags: []string{`\Seen`, `\Deleted`}, Body: inbox[2].Body},
+			{UID: 102, Flags: []string{`\Flagged`, `\Seen`}, Body: inbox[1].Body},
+			{UID: 103, Flags: []string{`\Flagged`, `\Recent`}, Body: inbox[3].Body},
+		}},
+		testkit.MailboxSeed{Name: "Labels/Kept", UIDValidity: 9031, Messages: []testkit.MessageSeed{{UID: 102, Flags: []string{`\Flagged`, `\Seen`}, Body: inbox[1].Body}}},
+		testkit.MailboxSeed{Name: "Labels/Tagged", UIDValidity: 9032, Messages: []testkit.MessageSeed{{UID: 1, Flags: []string{`\Seen`, "$Synthetic"}, Body: inbox[5].Body}}},
+	)
+	return seeds
+}
+
+func unlabelArgs(id string) map[string]any {
+	return map[string]any{"messageId": id}
+}
+
+func requireUnlabelOutcome(t *testing.T, result *mcp.CallToolResult, want string) {
+	t.Helper()
+	var got removeLabelResult
+	decodeResult(t, result, &got)
+	outcome, code, _ := strings.Cut(want, ":")
+	if got != (removeLabelResult{Outcome: outcome, Code: code}) {
+		t.Fatalf("result = %+v, want %s", got, want)
+	}
+}
+
+// requireUnlabelWire checks every command after the first skip: only reads,
+// plus exactly the wanted read-write SELECT, UID STORE and UID EXPUNGE lines,
+// so never a MOVE, COPY, plain EXPUNGE or any other STORE.
+func requireUnlabelWire(t *testing.T, server *testkit.Server, skip int, want ...string) {
+	t.Helper()
+	reads := []string{"CAPABILITY", "LOGIN", "EXAMINE", "LIST", "STATUS", "UID SEARCH", "UID FETCH", "NOOP"}
+	var writes []string
+	for _, recorded := range server.Commands()[skip:] {
+		command := testkit.ParseTranscriptCommand(recorded)
+		switch {
+		case !command.TLS:
+			t.Fatalf("plaintext command at sequence %d", command.Sequence)
+		case command.Verb == "SELECT" || command.Verb == "UID STORE" || command.Verb == "UID EXPUNGE":
+			_, sent, _ := strings.Cut(command.Raw, " ")
+			writes = append(writes, sent)
+		case !slices.Contains(reads, command.Verb):
+			t.Fatalf("unexpected %s at sequence %d", command.Verb, command.Sequence)
+		}
+	}
+	if !slices.Equal(writes, want) {
+		t.Fatalf("write sequence = %q, want %q", writes, want)
+	}
+}
+
+// unlabelWrites is the wire sequence of one removal of uid from label.
+func unlabelWrites(label string, uid uint32) []string {
+	return []string{
+		fmt.Sprintf("SELECT %q", label),
+		fmt.Sprintf(`UID STORE %d +FLAGS.SILENT (\Deleted)`, uid),
+		fmt.Sprintf("UID EXPUNGE %d", uid),
+	}
+}
+
+// wantMarked is before with \Recent cleared in label, as the read-write
+// SELECT does, and uid there marked \Deleted.
+func wantMarked(before []testkit.MailboxState, label string, uid uint32) []testkit.MailboxState {
+	want := withoutRecent(before, label)
+	view := slices.IndexFunc(want, func(mailbox testkit.MailboxState) bool { return mailbox.Name == label })
+	index := slices.IndexFunc(want[view].Messages, func(message testkit.MessageState) bool { return message.UID == uid })
+	want[view].Messages[index].Flags = append(slices.Clone(want[view].Messages[index].Flags), `\Deleted`)
+	return want
+}
+
+// wantUnlabeled is before with \Recent cleared in label and uid gone from it
+// alone. Every folder, every other label view and every other message of
+// label, \Deleted or not, keep their UIDs and flags.
+func wantUnlabeled(before []testkit.MailboxState, label string, uid uint32) []testkit.MailboxState {
+	want := withoutRecent(before, label)
+	view := slices.IndexFunc(want, func(mailbox testkit.MailboxState) bool { return mailbox.Name == label })
+	want[view].Messages = slices.DeleteFunc(want[view].Messages, func(message testkit.MessageState) bool { return message.UID == uid })
+	return want
+}
+
+// requireUnlabelHints checks that remove_label, when listed, is marked as a
+// destructive, non-idempotent, closed-world write.
+func requireUnlabelHints(t *testing.T, session *mcp.ClientSession) {
+	t.Helper()
+	list, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range list.Tools {
+		if tool.Name != removeLabelTool {
+			continue
+		}
+		hints := tool.Annotations
+		if hints.ReadOnlyHint || hints.DestructiveHint == nil || !*hints.DestructiveHint || hints.IdempotentHint || hints.OpenWorldHint == nil || *hints.OpenWorldHint {
+			t.Fatalf("%s hints = %+v", tool.Name, hints)
+		}
+	}
+}
+
+var unlabelTokens = map[string]owneroauth.BearerAccess{
+	"clientless.test":  {Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeLabelRemove}},
+	"reader.test":      {Client: "r", Scopes: []string{owneroauth.ScopeRead}},
+	"others.test":      {Client: "o", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeMove, owneroauth.ScopeArchive, owneroauth.ScopeTrash, owneroauth.ScopeRestore, owneroauth.ScopeSeen, owneroauth.ScopeStar, owneroauth.ScopeSpam, owneroauth.ScopeLabelApply}},
+	"unlabel.test":     {Client: "x", Scopes: []string{owneroauth.ScopeLabelRemove}},
+	"unlabelread.test": {Client: "y", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeLabelRemove}},
+}
+
+func authorizeUnlabelToken(token string) (owneroauth.BearerAccess, bool) {
+	grant, ok := unlabelTokens[token]
+	return grant, ok
+}
+
+// unlabelEndpoint is an HTTP endpoint whose write dispatch admits only the
+// first allow submissions of an authorized bearer.
+func unlabelEndpoint(t *testing.T, adapter *bridge.Adapter, allow int32) *httptest.Server {
+	t.Helper()
+	var dispatches atomic.Int32
+	server := httptest.NewUnstartedServer(nil)
+	handler, err := NewHTTP("http://"+server.Listener.Addr().String(), "", nil, false, adapter, func(scope, token string, send func()) bool {
+		if grant, ok := authorizeUnlabelToken(token); !ok || grant.Client == "" || !grant.Scopes.Has(scope) || dispatches.Add(1) > allow {
+			return false
+		}
+		send()
+		return true
+	}, nil, "", nil, 10*time.Second, authorizeUnlabelToken, http.NotFoundHandler())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Config.Handler = handler
+	server.Start()
+	t.Cleanup(server.Close)
+	return server
+}
+
+var nonUnlabelTriage = slices.DeleteFunc(slices.Clone(triageTools), func(name string) bool { return name == removeLabelTool })
+
+func TestRemoveMailLabel(t *testing.T) {
+	t.Run("Refuse", func(t *testing.T) {
+		// Framed stdio lists remove_label only when the loaded owner
+		// configuration has writes on and grants mail.label_remove.
+		for _, tc := range []struct {
+			name, writes string
+			want         []string
+		}{
+			{"writes off with mail.label_remove", `{"enabled":false,"scopes":["mail.label_remove"]}`, nil},
+			{"read-only", `{"scopes":[]}`, nil},
+			{"every other scope", `{"scopes":["mail.seen","mail.star","mail.move","mail.archive","mail.trash","mail.restore","mail.spam","mail.label_apply"]}`, nonUnlabelTriage},
+			{"mail.label_remove", `{"scopes":["mail.label_remove"]}`, []string{removeLabelTool}},
+			{"every scope", `{}`, triageTools},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: unlabelSeeds()})
+				session := connectFramedStdio(t, adapter, tc.writes)
+				requireCatalog(t, session, slices.Concat(readTools, tc.want)...)
+				requireUnlabelHints(t, session)
+				if !slices.Contains(tc.want, removeLabelTool) {
+					requireUnknownWriters(t, session, removeLabelTool)
+					if len(server.Commands()) != 0 {
+						t.Fatal("an unlisted remove_label reached Bridge")
+					}
+					return
+				}
+
+				id := labelIDs(t, adapter, "Labels/Clash")[102]
+				before := server.Snapshot()
+				mark := len(server.Commands())
+				requireUnlabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(id)), "applied")
+				requireUnlabelWire(t, server, mark, unlabelWrites("Labels/Clash", 102)...)
+				requireState(t, server, wantUnlabeled(before, "Labels/Clash", 102))
+			})
+		}
+
+		// HTTP lists and dispatches it only for an identified client's exact
+		// mail.label_remove grant, and only with writes on. No other grant,
+		// mail.label_apply included, reaches it.
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: unlabelSeeds()})
+		clash := labelIDs(t, adapter, "Labels/Clash")
+		before := server.Snapshot()
+		mark := len(server.Commands())
+		disabled := seenEndpoint(t, adapter, false, nil, authorizeUnlabelToken)
+		endpoint := seenEndpoint(t, adapter, true, nil, authorizeUnlabelToken)
+		for _, tc := range []struct {
+			writes         bool
+			token, version string
+			want           []string
+		}{
+			{false, "unlabel.test", "2026-07-28", nil},
+			{false, "unlabelread.test", "2025-11-25", readTools},
+			{true, "clientless.test", "2026-07-28", readTools},
+			{true, "reader.test", "2026-07-28", readTools},
+			{true, "others.test", "2025-11-25", slices.Concat(readTools, nonUnlabelTriage)},
+			{true, "unlabel.test", "2025-11-25", []string{removeLabelTool}},
+			{true, "unlabelread.test", "2026-07-28", slices.Concat(readTools, []string{removeLabelTool})},
+		} {
+			target := disabled
+			if tc.writes {
+				target = endpoint
+			}
+			session := seenClient(t, target, tc.token, tc.version)
+			requireCatalog(t, session, tc.want...)
+			requireUnlabelHints(t, session)
+			if !slices.Contains(tc.want, removeLabelTool) {
+				requireToolError(t, callTool(t, session, removeLabelTool, unlabelArgs(clash[102])), errAccessDenied)
+			}
+		}
+		if len(server.Commands()) != mark {
+			t.Fatal("an unauthorized remove_label reached Bridge")
+		}
+		session := seenClient(t, endpoint, "unlabel.test", "2026-07-28")
+		_, other := startIntegrationAdapter(t, testkit.Options{Stateful: unlabelSeeds()})
+		foreign := labelIDs(t, other, "Labels/Clash")[102]
+		sources := []string{
+			labelIDs(t, adapter, "INBOX")[102],
+			labelIDs(t, adapter, "Folders/Existing")[501],
+			labelIDs(t, adapter, "Corbeille")[301],
+			labelIDs(t, adapter, "Folders/Outbox")[701],
+			labelIDs(t, adapter, "All Mail")[801],
+			labelIDs(t, adapter, "Labels/Spam")[1],
+		}
+		tagged := labelIDs(t, adapter, "Labels/Tagged")[1]
+		kept := labelIDs(t, adapter, "Labels/Kept")[102]
+		mark = len(server.Commands())
+
+		// Malformed requests fail before Bridge, and the caller can name no
+		// mailbox, label or UID.
+		for _, args := range []map[string]any{
+			{},
+			unlabelArgs(""),
+			{"messageId": clash[102], "mailbox": "Labels/Clash"},
+			{"messageId": clash[102], "label": "Labels/Clash"},
+			{"messageId": clash[102], "uid": 102},
+		} {
+			requireToolError(t, callTool(t, session, removeLabelTool, args), errInvalidArgument)
+		}
+		// Only an ID this adapter issued, for its account, selects a message.
+		requireToolError(t, callTool(t, session, removeLabelTool, unlabelArgs("m")), errStaleID)
+		requireToolError(t, callTool(t, session, removeLabelTool, unlabelArgs(foreign)), errStaleID)
+		// The ID must come from an exact, role-free Labels/ view: one from
+		// INBOX, an ordinary folder, Trash, a \Sent folder, the \All view or a
+		// \Junk label is refused, so no folder UID is ever marked.
+		for _, id := range sources {
+			requireToolError(t, callTool(t, session, removeLabelTool, unlabelArgs(id)), errUnsupported)
+		}
+		// Bridge resets the message's flags when the removal syncs, so one
+		// with a keyword it would clear is refused.
+		requireToolError(t, callTool(t, session, removeLabelTool, unlabelArgs(tagged)), errUnsupported)
+		// A UID gone from the view and a replaced generation are stale.
+		if err := server.RemoveMessage("Labels/Clash", 103); err != nil {
+			t.Fatal(err)
+		}
+		requireToolError(t, callTool(t, session, removeLabelTool, unlabelArgs(clash[103])), errStaleID)
+		if err := server.ReplaceUIDValidity("Labels/Kept", 9099); err != nil {
+			t.Fatal(err)
+		}
+		requireToolError(t, callTool(t, session, removeLabelTool, unlabelArgs(kept)), errStaleID)
+		// A view that carries a system role at the call is refused.
+		if err := server.SetMailboxAttributes("Labels/Clash", `\Trash`); err != nil {
+			t.Fatal(err)
+		}
+		requireToolError(t, callTool(t, session, removeLabelTool, unlabelArgs(clash[102])), errUnsupported)
+		if err := server.SetMailboxAttributes("Labels/Clash"); err != nil {
+			t.Fatal(err)
+		}
+		requireUnlabelWire(t, server, mark)
+		want := wantUnlabeled(before, "Labels/Clash", 103)
+		want[slices.IndexFunc(want, func(mailbox testkit.MailboxState) bool { return mailbox.Name == "Labels/Kept" })].UIDValidity = 9099
+		requireState(t, server, want)
+
+		// The verified selection permits the marked call.
+		requireUnlabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(clash[102])), "applied")
+		requireUnlabelWire(t, server, mark, unlabelWrites("Labels/Clash", 102)...)
+		requireState(t, server, wantUnlabeled(want, "Labels/Clash", 102))
+
+		// Without UIDPLUS, a UID EXPUNGE could not name the one UID, so the
+		// call is refused before the read-write SELECT.
+		t.Run("MissingUIDPlus", func(t *testing.T) {
+			seeds := unlabelSeeds()
+			seeds.UIDPlus = false
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+			session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+			id := labelIDs(t, adapter, "Labels/Clash")[102]
+			before := server.Snapshot()
+			mark := len(server.Commands())
+
+			requireToolError(t, callTool(t, session, removeLabelTool, unlabelArgs(id)), errUnsupported)
+			requireUnlabelWire(t, server, mark)
+			requireState(t, server, before)
+		})
+
+		// The view's label role is checked again after the read-write SELECT,
+		// just before the STORE: a view that gains the Trash or Drafts role,
+		// from which Bridge deletes mail permanently, gets no STORE. The second
+		// UID SEARCH is the UID check after the SELECT.
+		for _, role := range []string{`\Trash`, `\Drafts`} {
+			t.Run("RoleDriftBeforeStore"+role, func(t *testing.T) {
+				var armed atomic.Bool
+				var searches atomic.Int32
+				var server *testkit.Server
+				var want []testkit.MailboxState
+				seeds := unlabelSeeds()
+				seeds.BeforeUIDSearch = func() {
+					if armed.Load() && searches.Add(1) == 2 {
+						if err := server.SetMailboxAttributes("Labels/Clash", role); err != nil {
+							t.Error(err)
+						}
+						want = withoutRecent(server.Snapshot(), "Labels/Clash")
+					}
+				}
+				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+				session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+				id := labelIDs(t, adapter, "Labels/Clash")[102]
+				mark := len(server.Commands())
+				armed.Store(true)
+
+				requireToolError(t, callTool(t, session, removeLabelTool, unlabelArgs(id)), errUnsupported)
+				requireUnlabelWire(t, server, mark, `SELECT "Labels/Clash"`)
+				requireState(t, server, want)
+			})
+		}
+
+		// A bearer revoked during the read-only checks is refused before the
+		// read-write SELECT, so even \Recent is unchanged.
+		t.Run("RevokedBeforeSelect", func(t *testing.T) {
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: unlabelSeeds()})
+			id := labelIDs(t, adapter, "Labels/Clash")[102]
+			before := server.Snapshot()
+			mark := len(server.Commands())
+
+			requireToolError(t, callTool(t, seenClient(t, unlabelEndpoint(t, adapter, 0), "unlabel.test", "2026-07-28"), removeLabelTool, unlabelArgs(id)), errAccessDenied)
+			requireUnlabelWire(t, server, mark)
+			requireState(t, server, before)
+		})
+	})
+
+	t.Run("Wire", func(t *testing.T) {
+		// Each removal is one read-write SELECT of the view, one UID STORE of
+		// \Deleted alone and one UID EXPUNGE of that UID. INBOX 102 and
+		// Labels/Kept 102, the same message's folder and other label at the
+		// same UID number, and Labels/Clash 101, already \Deleted, are kept.
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: unlabelSeeds()})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		clash := labelIDs(t, adapter, "Labels/Clash")
+		kept := labelIDs(t, adapter, "Labels/Kept")[102]
+		before := server.Snapshot()
+		mark := len(server.Commands())
+
+		requireUnlabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(clash[102])), "applied")
+		want := wantUnlabeled(before, "Labels/Clash", 102)
+		requireState(t, server, want)
+		requireUnlabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(clash[103])), "applied")
+		want = wantUnlabeled(want, "Labels/Clash", 103)
+		requireState(t, server, want)
+		requireUnlabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(kept)), "applied")
+		want = wantUnlabeled(want, "Labels/Kept", 102)
+		requireState(t, server, want)
+		requireUnlabelWire(t, server, mark, slices.Concat(
+			unlabelWrites("Labels/Clash", 102),
+			unlabelWrites("Labels/Clash", 103),
+			unlabelWrites("Labels/Kept", 102),
+		)...)
+		inbox := want[slices.IndexFunc(want, func(mailbox testkit.MailboxState) bool { return mailbox.Name == "INBOX" })]
+		if !slices.ContainsFunc(inbox.Messages, func(message testkit.MessageState) bool { return message.UID == 102 }) {
+			t.Fatal("the source folder lost the message")
+		}
+		left := want[slices.IndexFunc(want, func(mailbox testkit.MailboxState) bool { return mailbox.Name == "Labels/Clash" })]
+		if len(left.Messages) != 1 || left.Messages[0].UID != 101 || !slices.Contains(left.Messages[0].Flags, `\Deleted`) {
+			t.Fatal("an unrelated \\Deleted UID was not kept")
+		}
+
+		// A removed label leaves the ID stale, and nothing is sent again.
+		mark = len(server.Commands())
+		requireToolError(t, callTool(t, session, removeLabelTool, unlabelArgs(clash[102])), errStaleID)
+		requireUnlabelWire(t, server, mark)
+		requireState(t, server, want)
+	})
+
+	t.Run("Uncertain", func(t *testing.T) {
+		logins := func(server *testkit.Server) (count int) {
+			for _, recorded := range server.Commands() {
+				if testkit.ParseTranscriptCommand(recorded).Verb == "LOGIN" {
+					count++
+				}
+			}
+			return count
+		}
+
+		// A lost, cut or late reply at either boundary is unknown, ends the
+		// session and is never replayed: after a lost STORE no EXPUNGE is
+		// sent. A refused STORE sends no EXPUNGE. An acknowledged marker
+		// whose EXPUNGE is refused is partial, and the marker is left.
+		marked := func(before []testkit.MailboxState) []testkit.MailboxState {
+			return wantMarked(before, "Labels/Clash", 102)
+		}
+		removed := func(before []testkit.MailboxState) []testkit.MailboxState {
+			return wantUnlabeled(before, "Labels/Clash", 102)
+		}
+		unmarked := func(before []testkit.MailboxState) []testkit.MailboxState {
+			return withoutRecent(before, "Labels/Clash")
+		}
+		for _, tc := range []struct {
+			name  string
+			fault testkit.MutationFault
+			want  string
+			// writes is how much of the removal of Labels/Clash 102 is sent.
+			writes int
+			state  func([]testkit.MailboxState) []testkit.MailboxState
+		}{
+			{"StoreDropped", testkit.MutationFault{Command: "UID STORE", UIDs: "102"}, "unknown:unavailable", 2, marked},
+			{"StoreTruncated", testkit.MutationFault{Command: "UID STORE", UIDs: "102", Truncate: true}, "unknown:unavailable", 2, marked},
+			{"StoreRefused", testkit.MutationFault{Command: "UID STORE", UIDs: "102", Refuse: true}, "refused:unavailable", 2, unmarked},
+			{"ExpungeDropped", testkit.MutationFault{Command: "UID EXPUNGE", UIDs: "102"}, "unknown:unavailable", 3, removed},
+			{"ExpungeTruncated", testkit.MutationFault{Command: "UID EXPUNGE", UIDs: "102", Truncate: true}, "unknown:unavailable", 3, removed},
+			{"ExpungeRefused", testkit.MutationFault{Command: "UID EXPUNGE", UIDs: "102", Refuse: true}, "partial:unavailable", 3, marked},
+			{"ExpungeRefusedAfterApply", testkit.MutationFault{Command: "UID EXPUNGE", UIDs: "102", No: true}, "partial:unavailable", 3, removed},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: unlabelSeeds()})
+				session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+				clash := labelIDs(t, adapter, "Labels/Clash")
+				before := server.Snapshot()
+				mark := len(server.Commands())
+				fault, err := server.InjectFault(tc.fault)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				requireUnlabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(clash[102])), tc.want)
+				waitFor(t, fault.Finished(), "faulted reply")
+				want := tc.state(before)
+				requireState(t, server, want)
+
+				// The next call logs in again and never replays 102 or
+				// clears its marker.
+				first := logins(server)
+				requireUnlabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(clash[103])), "applied")
+				if logins(server) != first+1 {
+					t.Fatal("the faulted session was reused")
+				}
+				requireState(t, server, wantUnlabeled(want, "Labels/Clash", 103))
+				requireUnlabelWire(t, server, mark, slices.Concat(unlabelWrites("Labels/Clash", 102)[:tc.writes], unlabelWrites("Labels/Clash", 103))...)
+			})
+		}
+
+		// Bridge holds a reply past the request deadline: unknown, with no
+		// EXPUNGE after a held STORE.
+		for _, tc := range []struct {
+			command string
+			writes  int
+			state   func([]testkit.MailboxState) []testkit.MailboxState
+		}{
+			{"UID STORE", 2, marked},
+			{"UID EXPUNGE", 3, removed},
+		} {
+			t.Run("Held "+tc.command, func(t *testing.T) {
+				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: unlabelSeeds()})
+				id := labelIDs(t, adapter, "Labels/Clash")[102]
+				before := server.Snapshot()
+				mark := len(server.Commands())
+				fault, err := server.InjectFault(testkit.MutationFault{Command: tc.command, UIDs: "102", Hold: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeUnlabelToken, 3*time.Second), "unlabel.test", "2026-07-28")
+
+				requireUnlabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(id)), "unknown:timed_out")
+				waitFor(t, fault.Finished(), "held connection closed")
+				requireUnlabelWire(t, server, mark, unlabelWrites("Labels/Clash", 102)[:tc.writes]...)
+				requireState(t, server, tc.state(before))
+			})
+		}
+
+		// A bearer revoked after the acknowledged STORE sends no EXPUNGE: the
+		// result is partial and the marker is left.
+		t.Run("RevokedBeforeExpunge", func(t *testing.T) {
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: unlabelSeeds()})
+			id := labelIDs(t, adapter, "Labels/Clash")[102]
+			before := server.Snapshot()
+			mark := len(server.Commands())
+
+			requireUnlabelOutcome(t, callTool(t, seenClient(t, unlabelEndpoint(t, adapter, 2), "unlabel.test", "2026-07-28"), removeLabelTool, unlabelArgs(id)), "partial:access_denied")
+			requireUnlabelWire(t, server, mark, unlabelWrites("Labels/Clash", 102)[:2]...)
+			requireState(t, server, marked(before))
 		})
 	})
 }

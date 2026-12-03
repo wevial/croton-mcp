@@ -38,12 +38,15 @@ func TestIMAPDependencyAndMutationMethodsStayInsideFacade(t *testing.T) {
 			}
 		}
 		if filepath.Base(sourcePath) == "imapclient.go" {
-			// Store is reachable only through StoreSeen and StoreFlagged: one
-			// UID, \Seen only or \Flagged only.
+			// Store is reachable only through StoreSeen, StoreFlagged and
+			// StoreDeleted: one UID, \Seen only, \Flagged only or, guarded,
+			// \Deleted only.
 			// Move is reachable only through dispatchMove: one UID, guarded
 			// so go-imap's COPY/STORE/EXPUNGE fallback cannot reach the wire.
 			// Copy is reachable only through CopyUID: one UID, guarded so
 			// only that one UID COPY line can reach the wire.
+			// UIDExpunge is reachable only through ExpungeUID: one UID,
+			// guarded so only that one UID EXPUNGE line can reach the wire.
 			// Append is reachable only through AppendDraft: one message, the
 			// \Draft flag only, to the mailbox AppendDraft's caller resolved.
 			allowedClientMethods := map[string]bool{
@@ -58,6 +61,7 @@ func TestIMAPDependencyAndMutationMethodsStayInsideFacade(t *testing.T) {
 				"Store":        true,
 				"Move":         true,
 				"Copy":         true,
+				"UIDExpunge":   true,
 				"Append":       true,
 				"UIDSearch":    true,
 				"Fetch":        true,

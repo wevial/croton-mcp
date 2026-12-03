@@ -359,7 +359,7 @@ func (p *httpProcess) checkDiscovery(t *testing.T) {
 	issuer := p.origin + p.basePath
 	metadataPath := "/.well-known/oauth-protected-resource" + p.basePath + "/mcp"
 	headers, _ := p.request(t, "GET", p.basePath+"/mcp", "", "", http.StatusUnauthorized)
-	if headers.Get("WWW-Authenticate") != `Bearer resource_metadata="`+p.origin+metadataPath+`", scope="mail.read mail.seen mail.move mail.draft mail.star mail.restore mail.spam mail.label_apply mail.draft_edit mail.draft_discard"` {
+	if headers.Get("WWW-Authenticate") != `Bearer resource_metadata="`+p.origin+metadataPath+`", scope="mail.read mail.seen mail.move mail.draft mail.star mail.restore mail.spam mail.label_apply mail.label_remove mail.draft_edit mail.draft_discard"` {
 		t.Fatal("incorrect resource metadata URL in bearer challenge")
 	}
 
@@ -869,7 +869,7 @@ func TestAttachmentExportConfig(t *testing.T) {
 
 	p := startHTTP(t, path, nil)
 	headers, _ := p.request(t, "GET", "/mcp", "", "", http.StatusUnauthorized)
-	if !strings.HasSuffix(headers.Get("WWW-Authenticate"), ` mail.spam mail.label_apply mail.draft_edit mail.draft_discard mail.attachment_export"`) {
+	if !strings.HasSuffix(headers.Get("WWW-Authenticate"), ` mail.spam mail.label_apply mail.label_remove mail.draft_edit mail.draft_discard mail.attachment_export"`) {
 		t.Fatal("bearer challenge omits mail.attachment_export")
 	}
 	paired := approveClient(t, p, "mail.read", "mail.attachment_export")

@@ -102,6 +102,7 @@ const (
 	WriteScopeRestore            = "mail.restore"
 	WriteScopeSpam               = "mail.spam"
 	WriteScopeLabelApply         = "mail.label_apply"
+	WriteScopeLabelRemove        = "mail.label_remove"
 	WriteScopeReplyAll           = "mail.reply_all"
 	WriteScopeDraftSend          = "mail.draft_send"
 	WriteScopeExport             = "mail.attachment_export"
@@ -112,7 +113,7 @@ const (
 	WriteScopeDraftDiscard       = "mail.draft_discard"
 )
 
-var writeScopes = []string{WriteScopeSeen, WriteScopeMove, WriteScopeArchive, WriteScopeTrash, WriteScopeForward, WriteScopeSend, WriteScopeReply, WriteScopeDraft, WriteScopeStar, WriteScopeRestore, WriteScopeSpam, WriteScopeLabelApply, WriteScopeReplyAll, WriteScopeDraftSend, WriteScopeExport, WriteScopeSendAttachments, WriteScopeReplyAttachments, WriteScopeForwardAttachments, WriteScopeDraftEdit, WriteScopeDraftDiscard}
+var writeScopes = []string{WriteScopeSeen, WriteScopeMove, WriteScopeArchive, WriteScopeTrash, WriteScopeForward, WriteScopeSend, WriteScopeReply, WriteScopeDraft, WriteScopeStar, WriteScopeRestore, WriteScopeSpam, WriteScopeLabelApply, WriteScopeLabelRemove, WriteScopeReplyAll, WriteScopeDraftSend, WriteScopeExport, WriteScopeSendAttachments, WriteScopeReplyAttachments, WriteScopeForwardAttachments, WriteScopeDraftEdit, WriteScopeDraftDiscard}
 
 // WriteScopes is the owner's list of local write actions. Nil grants every
 // supported action; an empty list grants none.

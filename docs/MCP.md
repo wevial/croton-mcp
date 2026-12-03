@@ -86,6 +86,7 @@ request `scope=mail.read mail.seen` during pairing for the six reads plus
 `unstar_mail`, `mail.move` for `move_mail`, `mail.restore` for
 `restore_from_trash`, `mail.spam` for `mark_spam` and `unmark_spam`,
 `mail.label_apply` for `apply_label` (see [`apply_label`](#apply_label)),
+`mail.label_remove` for `remove_label` (see [`remove_label`](#remove_label)),
 `mail.draft` for `create_draft` (see [`create_draft`](#create_draft)) and
 `mail.draft_edit` for `edit_draft` (see [`edit_draft`](#edit_draft)) and
 `mail.draft_discard` for `discard_draft` (see
@@ -159,16 +160,22 @@ No other grant, alone or together, reaches it. It takes one opaque
 `messageId` and one exact `Labels/` name and sends at most one `UID COPY`, to
 that label only. See [`apply_label`](#apply_label).
 
+Remote `remove_label` is the stdio tool with its own `mail.label_remove`
+scope. No other grant, `mail.label_apply` included, reaches it. It takes one
+opaque `messageId` issued in a `Labels/` view and sends at most one
+`UID STORE` of `\Deleted` and one `UID EXPUNGE`, both for that view's UID
+only. See [`remove_label`](#remove_label).
+
 The client owns tool approval, including **Always allow**. Each triage write
 call takes the exact mailbox, UIDVALIDITY and UIDs described under **Triage
 writes**. `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail`,
-`send_draft`, `create_draft`, `edit_draft`, `discard_draft` and
-`apply_label` take the arguments under
+`send_draft`, `create_draft`, `edit_draft`, `discard_draft`, `apply_label`
+and `remove_label` take the arguments under
 [Remote `send_forward`](#remote-send_forward), [`send_mail`](#send_mail),
 [`reply_mail`](#reply_mail), [`reply_all_mail`](#reply_all_mail),
 [`send_draft`](#send_draft), [`create_draft`](#create_draft),
-[`edit_draft`](#edit_draft), [`discard_draft`](#discard_draft) and
-[`apply_label`](#apply_label) instead. For a triage write, the
+[`edit_draft`](#edit_draft), [`discard_draft`](#discard_draft),
+[`apply_label`](#apply_label) and [`remove_label`](#remove_label) instead. For a triage write, the
 server checks the bearer at tool dispatch and again after confirming each
 UID is present (and, for a move, archive, trash, restore or spam move, its
 source and destination),
@@ -185,7 +192,7 @@ reply was lost. Croton reports that UID as unknown and never replays it.
 
 The switch changes availability, not authorization: a bearer still needs the
 exact `mail.seen`, `mail.star`, `mail.move`, `mail.archive`, `mail.trash`,
-`mail.restore`, `mail.spam`, `mail.label_apply`, `mail.forward`, `mail.send`, `mail.send_attachments`, `mail.reply`, `mail.reply_attachments`, `mail.forward_attachments`, `mail.reply_all`, `mail.draft_send`, `mail.draft`, `mail.draft_edit`, `mail.draft_discard` or `mail.attachment_export` scope, and no existing grant gains it. Restarting the listener with
+`mail.restore`, `mail.spam`, `mail.label_apply`, `mail.label_remove`, `mail.forward`, `mail.send`, `mail.send_attachments`, `mail.reply`, `mail.reply_attachments`, `mail.forward_attachments`, `mail.reply_all`, `mail.draft_send`, `mail.draft`, `mail.draft_edit`, `mail.draft_discard` or `mail.attachment_export` scope, and no existing grant gains it. Restarting the listener with
 `"writes": {"enabled": false}` removes every HTTP writer, and restarting it with
 `writes.enabled` omitted removes `archive_mail` and `trash_mail`, including for
 previously issued tokens, which keep their other scopes. Removing
@@ -1352,17 +1359,19 @@ two counters are mailbox STATUS values, not the number of matches examined.
 ## Triage writes
 
 On stdio, unless the configuration sets `"writes": {"enabled": false}`,
-eleven more tools are registered, with `readOnlyHint: false` and
+twelve more tools are registered, with `readOnlyHint: false` and
 `openWorldHint: false`. With writes off, they do not exist and Croton sends no
 write. A `writes.scopes` list registers only the tools it grants: `mail.seen`
 for `mark_read` and `mark_unread`, `mail.star` for `star_mail` and
 `unstar_mail`, `mail.spam` for `mark_spam` and `unmark_spam`,
-`mail.label_apply` for `apply_label`, `mail.move`,
+`mail.label_apply` for `apply_label`, `mail.label_remove` for
+`remove_label`, `mail.move`,
 `mail.archive`, `mail.trash` and `mail.restore` for the matching tool. Calling any other writer by name fails as
 an unknown tool before Bridge is contacted (see
 [INSTALL.md](INSTALL.md#limit-local-writes-by-action)). Croton
-never sends, deletes, expunges or removes labels, and copies only to add a
-label with [`apply_label`](#apply_label).
+never sends or deletes mail, copies only to add a label with
+[`apply_label`](#apply_label), and stores `\Deleted` and expunges only to
+remove one label with [`remove_label`](#remove_label).
 
 | Tool | Write | Hints |
 | --- | --- | --- |
@@ -1377,8 +1386,10 @@ label with [`apply_label`](#apply_label).
 | `mark_spam` | `UID MOVE` to the `\Junk` mailbox | destructive |
 | `unmark_spam` | `UID MOVE <uid> INBOX` from the `\Junk` mailbox | destructive |
 | `apply_label` | `UID COPY <uid> <label>` to one `Labels/` mailbox | not idempotent, not destructive |
+| `remove_label` | `UID STORE <uid> +FLAGS.SILENT (\Deleted)`, then `UID EXPUNGE <uid>`, in one `Labels/` view | not idempotent, destructive |
 
-Each STORE adds or removes its one flag only: `\Seen`, `\Flagged` and every
+Each STORE adds or removes its one flag only, and `remove_label`'s only adds
+`\Deleted`: `\Seen`, `\Flagged` and every
 other flag a message already has are otherwise left as they are. No tool takes
 a flag argument.
 
@@ -1389,7 +1400,7 @@ user approved.
 
 ### Arguments
 
-All but `apply_label` take exactly `mailbox`, `uidvalidity` (positive 32-bit) and `uids`
+All but `apply_label` and `remove_label` take exactly `mailbox`, `uidvalidity` (positive 32-bit) and `uids`
 (1 to 50 distinct positive 32-bit UIDs); `move_mail` and `restore_from_trash`
 also take `destination`. There is no approval, ordinal or opaque-ID argument. A missing,
 null, zero, out-of-range, duplicate or unknown value fails the request with
@@ -1575,6 +1586,81 @@ again for the COPY, so a replacement label that takes the name after the last
 `STATUS` receives the message. Croton cannot prevent that; it detects it only
 after the write, from a `COPYUID` naming another UIDVALIDITY, and reports
 `unknown` with no replay.
+
+### `remove_label`
+
+`remove_label` removes one existing label from one message and moves
+nothing. It takes exactly `messageId`, an opaque ID that `search_mail` or
+another read issued in that label's own `Labels/` view, as `list_folders`
+shows it. There is no `mailbox`, `label` or UID argument: Croton never
+translates a folder UID into a label UID and never takes another mailbox
+from the caller or from mail content. A missing, empty or unknown argument
+fails with `invalid_argument` before any IMAP command. Croton never deletes
+mail or a label, and never removes a folder, Trash or Drafts membership.
+
+With the pinned Bridge v3.27.2, Gluon keeps `\Deleted` per mailbox, so the
+STORE marks only the label view's UID, and a `UID EXPUNGE` there asks Bridge
+to remove the message from that one mailbox, which for a user label is one
+Proton unlabel of that label. The message keeps its folder, its other labels
+and their UIDs. Bridge deletes mail permanently only when it is expunged from
+Trash or Drafts, which is why the view must be a user label each time Croton
+checks.
+
+On one session, under the shared write slot:
+
+1. The ID's view is opened with `EXAMINE` and its fresh UIDVALIDITY
+   compared. An ID this process did not issue, one whose account is not the
+   account that issued it, a changed generation, an emptied view or a UID no
+   longer present fails with `stale_id`.
+2. Bridge must advertise `UIDPLUS`, so the expunge can name the one UID and
+   never another `\Deleted` message in the view. Without it the call fails
+   with `unsupported`.
+3. One fresh `LIST "" "*"` must show the view is exactly one selectable,
+   `/`-delimited entry under `Labels/` without `\Sent`, `\Drafts`, `\Junk`,
+   `\Archive`, `\Trash` or `\Important`. INBOX, a `Folders/` folder, Trash,
+   `All Mail`, a role-carrying label and every other view fail with
+   `unsupported`, with nothing written.
+4. Bridge resets a message's flags from Proton once a label change syncs, as
+   for [`apply_label`](#apply_label), so Croton reads the message's `FLAGS`
+   in the view, and one that also carries a keyword, `\Draft` or only one of
+   the forwarded pair fails with `unsupported`.
+5. Only then is the view selected read-write, which Bridge requires for the
+   STORE and which clears Bridge's `\Recent` flags in that view. The
+   generation and UID are checked again, and a last fresh `LIST` must still
+   show the exact user label, or the call fails with `stale_id` or
+   `unsupported` with no STORE.
+6. One `UID STORE <uid> +FLAGS.SILENT (\Deleted)` is sent, then, once its
+   complete tagged OK is read, one `UID EXPUNGE <uid>`. Each goes through the
+   same one-command dispatch guard as a native MOVE, so no other command,
+   including a plain `EXPUNGE`, can leave the session while it is in flight.
+   Croton follows each OK with one `NOOP`, which completes only once that
+   line has ended.
+
+A remote bearer is checked at dispatch, as the read-write `SELECT` is
+submitted, as the STORE is submitted and again as the EXPUNGE is submitted.
+A denial before the STORE is `access_denied` with nothing written. Once the
+STORE is sent, the result is `{"outcome": ..., "code": ...}`:
+
+- `applied`: both returned a complete tagged OK, and the EXPUNGE reported a
+  removed message.
+- `refused`: the STORE was answered NO or BAD (`unavailable`). No EXPUNGE is
+  sent.
+- `partial`: the STORE returned OK, but the EXPUNGE was answered NO or BAD
+  (`unavailable`) or was not sent because the bearer was denied
+  (`access_denied`). The view keeps the message marked `\Deleted` and Croton
+  does not clear it. Bridge unlabels through Proton before it answers, so
+  even after a NO the label may be gone once Bridge syncs.
+- `unknown`: anything else, such as a dropped connection (`unavailable`),
+  even inside an otherwise complete tagged OK before its final newline, or
+  an expired command deadline (`timed_out`), at either write. After an
+  uncertain STORE no EXPUNGE is sent. An OK to the EXPUNGE that reports no
+  removed message (`unavailable`) removed nothing of this call's, as when
+  another client cleared the marker first.
+
+Neither write is ever replayed or undone, and after any outcome but
+`applied` or a denial, which sends nothing, the session is discarded. Run a fresh read before any new call. Another client
+that stores a flag Proton does not hold after Croton reads `FLAGS` still has
+it cleared when the removal syncs, and Croton cannot prevent that.
 
 ## Errors
 
