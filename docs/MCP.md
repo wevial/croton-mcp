@@ -590,7 +590,11 @@ longer savable returns `unsupported`, and each section is read with one
 Their decoded total may be at most 96 KiB; Croton stops reading at the part
 that exceeds it and returns `bounds_exceeded`. Nothing is read from the export
 directory, and nothing is saved there. Any refusal comes before SMTP. A read
-that reopens the Bridge session returns `unavailable`.
+that reopens the Bridge session keeps the reader's outcome: a replay that
+would exceed the read limits returns `bounds_exceeded`, as for
+`save_attachment`, and any other read error returns its own code. If every
+selected part is read but the session changed while reading, submission
+refuses the message with `unavailable`.
 
 Within the call, Croton fixes the envelope and the complete MIME before SMTP:
 the `send_mail` header with a `multipart/mixed` body of the text as
