@@ -191,7 +191,6 @@ type forwardSelection struct {
 	files []string
 }
 
-// omitFile counts the entity at path as a file.
 func (plan *forwardSelection) omitFile(path []int) {
 	plan.omissions.Files++
 	plan.files = append(plan.files, (&attachmentLeaf{part: path}).section())
