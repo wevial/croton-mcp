@@ -874,9 +874,11 @@ section, so a section declared over 384 KiB, or a 7bit section over 256 KiB,
 returns `bounds_exceeded` before it is read. Otherwise one `BODY.PEEK`
 partial fetch reads that section, so the message's Seen state is unchanged.
 It asks for one octet more than declared, and a longer section, including
-any octet of a section declared empty, returns `bounds_exceeded`; a literal
-one is refused by its announced length before any of it is read. So is a
-displaced section longer than declared. Croton fetches the section again after a flag update, or on a new
+any octet of a section declared empty, returns `bounds_exceeded`. A longer
+literal is refused by its announced length, so Croton neither decodes nor
+saves any of it, though its IMAP client may already have buffered octets of
+it, which count toward the total. So is a displaced section longer than
+declared. Croton fetches the section again after a flag update, or on a new
 connection after a drop, only while the total still leaves that room;
 otherwise the call returns `bounds_exceeded`. Base64 must decode strictly,
 ignoring only line breaks; one whose decoded size would exceed 256 KiB
