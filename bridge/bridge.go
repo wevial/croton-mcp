@@ -11,8 +11,10 @@ type sessionFactory func(context.Context) (bridgeSession, error)
 
 // Adapter serializes a single authenticated IMAP session. Its only IMAP
 // writes are the opt-in, Seen-only SetSeen, Flagged-only SetFlagged, native
-// Move, the single label COPY of ApplyLabel and the \Drafts AppendDraft;
-// every other IMAP operation is read-only.
+// Move, the single label COPY of ApplyLabel and the \Drafts AppendDraft.
+// ApplyLabel's read-write SELECT of the source, which COPY requires, also
+// clears that mailbox's \Recent flags, even when no COPY follows; every other
+// IMAP operation is read-only.
 type Adapter struct {
 	config  ValidatedConfig
 	factory sessionFactory
