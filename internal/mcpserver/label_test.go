@@ -21,7 +21,8 @@ import (
 // \Junk, an ordinary Folders/Work, a \Sent Folders/Outbox, an \All view and a
 // message in the \Trash mailbox. Every message carries the Proton ID header
 // Bridge sets, except INBOX 110, which has none, and INBOX 109, which has two,
-// and INBOX 102 to 108 are \Recent.
+// INBOX 101 and 103 carry the $Synthetic keyword and INBOX 102 to 108 are
+// \Recent.
 func labelSeeds() *testkit.StatefulOptions {
 	seeds := triageSeeds()
 	for index := range seeds.Mailboxes {
@@ -36,6 +37,9 @@ func labelSeeds() *testkit.StatefulOptions {
 	inbox[8].Body = "X-Pm-Internal-Id: synthetic-109a==\r\nX-Pm-Internal-Id: synthetic-109b==\r\n" + inbox[8].Body
 	for index := range inbox[1:8] {
 		inbox[index+1].Flags = append(inbox[index+1].Flags, `\Recent`)
+	}
+	for _, index := range []int{0, 2} {
+		inbox[index].Flags = append(inbox[index].Flags, "$Synthetic")
 	}
 	inbox101 := inbox[0]
 	inbox101.UID = 1
@@ -324,7 +328,8 @@ func TestApplyMailLabel(t *testing.T) {
 		requireState(t, server, before)
 
 		// One UID COPY to the verified label each: INBOX 101 keeps its UID,
-		// flags and Labels/Travel copy, and Folders/Existing keeps 501.
+		// system flags, keyword and Labels/Travel copy, and Folders/Existing
+		// keeps 501.
 		requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(inbox[101], "Labels/Work")), "applied")
 		want := wantLabeled(before, "INBOX", "Labels/Work", 101)
 		requireState(t, server, want)
