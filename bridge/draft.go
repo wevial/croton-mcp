@@ -221,22 +221,36 @@ func readPlainDraft(ctx context.Context, session bridgeSession, uid uint32, boun
 	}
 
 	limit := min(bounds.MaxHeaderBytes, MaxForwardMIMEBytes-int(section.size)-1)
-	raw, err := session.fetchMIMEHeader(ctx, uid, nil, limit)
+	raw, err := readDraftHeader(ctx, session, uid, limit)
 	if err != nil {
 		return plainDraft{}, err
 	}
-	if headerTerminatorEnd(raw) != len(raw) {
-		return plainDraft{}, errorCode(CodeIMAPProtocol)
-	}
-	if _, truncated := boundedHeaderCount(raw, defaultMaxHeaderCount); truncated {
-		return plainDraft{}, errorCode(CodeBoundsExceeded)
-	}
 	message, err := mail.ReadMessage(bytes.NewReader(raw))
-	if err != nil || !wellFormedFields(raw) || !(inlineEntity{mediaType: "text/plain"}).validHeader(message.Header, section) {
+	if err != nil || !(inlineEntity{mediaType: "text/plain"}).validHeader(message.Header, section) {
 		return plainDraft{}, errorCode(CodeUnsupported)
 	}
 
 	return plainDraft{raw: raw, message: message, section: section, limit: limit}, nil
+}
+
+// readDraftHeader reads, by PEEK, the complete root header of the draft at
+// uid in the selected mailbox, in at most limit octets. Every line must be a
+// field or continuation.
+func readDraftHeader(ctx context.Context, session bridgeSession, uid uint32, limit int) ([]byte, error) {
+	raw, err := session.fetchMIMEHeader(ctx, uid, nil, limit)
+	if err != nil {
+		return nil, err
+	}
+	if headerTerminatorEnd(raw) != len(raw) {
+		return nil, errorCode(CodeIMAPProtocol)
+	}
+	if _, truncated := boundedHeaderCount(raw, defaultMaxHeaderCount); truncated {
+		return nil, errorCode(CodeBoundsExceeded)
+	}
+	if !wellFormedFields(raw) {
+		return nil, errorCode(CodeUnsupported)
+	}
+	return raw, nil
 }
 
 // text reads the draft's whole body by PEEK, one octet past its declared
@@ -349,46 +363,135 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, messag
 		}
 		return edit, nil
 	}
-	edit.Original, _ = adapter.moveUID(ctx, session, id.UID, func(listing []listedMailbox) (string, bool) {
-		target, ok := draftEditRoles(listing, id.Mailbox)
-		return target, ok && target == trash
-	}, true)
-	// Bridge can label the original Trash and still answer NO when removing
-	// its Drafts label fails, so a tagged NO leaves its place unknown.
-	if edit.Original.Outcome == OutcomeRefused && edit.Original.Code == CodeIMAPCommand {
-		edit.Original.Outcome = OutcomeUnknown
-	}
+	edit.Original = adapter.trashDraft(ctx, session, id, trash)
 	return edit, nil
 }
 
-// selectEditedDraft checks the roles and selects the draft's mailbox
-// read-write on session, then confirms the UID, reads the original whole, as
-// readPlainDraft and its text do, and runs checkTrashCopy. It returns the
-// Drafts and Trash mailbox names and the original's Message-ID.
-func (adapter *Adapter) selectEditedDraft(ctx context.Context, session bridgeSession, id messageIDPayload) (string, string, string, error) {
-	if !session.SupportsMove() {
-		return "", "", "", errorCode(CodeUnsupported)
-	}
-	listing, err := session.ListMailboxes(ctx, "*", adapter.config.Bounds.MaxFolderResults)
+// DiscardDraft moves one selected draft to Trash with one native UID MOVE.
+// Discarding is reversible: it never deletes, expunges, copies or stores a
+// flag, and never empties Trash.
+//
+// On the session that will write, the ID must have been issued for the
+// current account, the server must advertise native MOVE, and a fresh LIST
+// must show a unique selectable \Drafts holder holding the ID's mailbox and a
+// different unique \Trash holder, under the rules of
+// resolveAttributeDestination. SELECT then confirms the UIDVALIDITY, a
+// nonempty Drafts and the UID, the draft's complete root header must hold one
+// well-formed Message-ID, and checkTrashCopy must find no copy of it in Trash.
+// Any failure so far is returned and nothing is written.
+//
+// The MOVE follows the same checks as EditDraft's, through the write guard.
+// It returns OutcomeApplied only for an OK whose COPYUID names the draft as
+// moved. Any MOVE sent without that confirmation, including a tagged NO, is
+// OutcomeUnknown and drops the session; it is never repeated and nothing
+// else is tried. Every other ending wrote nothing and is returned as an
+// error.
+func (adapter *Adapter) DiscardDraft(ctx context.Context, identifier string) (string, error) {
+	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
-		return "", "", "", err
+		return "", err
 	}
-	trash, ok := draftEditRoles(listing, id.Mailbox)
-	if !ok {
-		return "", "", "", errorCode(CodeUnsupported)
-	}
-	drafts, _ := resolveAttributeDestination(listing, `\Drafts`)
 
-	snapshot, err := session.SelectSource(ctx, drafts)
+	if err := adapter.acquire(ctx); err != nil {
+		return "", err
+	}
+	defer func() { adapter.gate <- struct{}{} }()
+
+	var session bridgeSession
+	var trash string
+	// Only the reads before the MOVE are replayed, and only once.
+	for attempt := 0; ; attempt++ {
+		readContext, cancel := adapter.operationContext(ctx)
+		session, err = adapter.sessionForOperation(readContext)
+		switch {
+		case err != nil:
+		case !sessionOpen(adapter.connectionClosed):
+			// A session Bridge already closed no longer reports MOVE.
+			err = errorCode(CodeBridgeUnreachable)
+		default:
+			trash, err = adapter.selectDiscardedDraft(readContext, session, id)
+		}
+		if err == errPreflightBounds {
+			err = errorCode(CodeBoundsExceeded)
+		}
+		err = mapIMAPError(readContext, err)
+		retry := attempt == 0 && adapter.canReplay(readContext, err)
+		cancel()
+		if err == nil {
+			break
+		}
+		if session != nil && (retry || adapter.invalidatesSession(err)) {
+			adapter.invalidate(session)
+		}
+		if !retry {
+			return "", err
+		}
+	}
+
+	result := adapter.trashDraft(ctx, session, id, trash)
+	switch result.Outcome {
+	case OutcomeApplied:
+		return OutcomeApplied, nil
+	case OutcomeUnknown:
+		// Never reuse a session with a MOVE whose effect is uncertain.
+		adapter.invalidate(session)
+		return OutcomeUnknown, nil
+	}
+	if result.Code == CodeMessageNotFound {
+		return "", errorCode(CodeStaleMessageID)
+	}
+	return "", errorCode(result.Code)
+}
+
+// selectDiscardedDraft checks the roles and selects the draft as
+// selectTrashableDraft does, reads its root header for its Message-ID and runs
+// checkTrashCopy. It returns the Trash mailbox name.
+func (adapter *Adapter) selectDiscardedDraft(ctx context.Context, session bridgeSession, id messageIDPayload) (string, error) {
+	// This session may have reopened as another login since the ID was issued.
+	if id.Account != adapter.account {
+		return "", errorCode(CodeStaleMessageID)
+	}
+	drafts, trash, err := adapter.selectTrashableDraft(ctx, session, id)
 	if err != nil {
-		return "", "", "", err
+		return "", err
 	}
-	// Gluon fails a UID search in an empty mailbox, so an empty Drafts is
-	// stale before any search.
-	if snapshot.UIDValidity != id.UIDValidity || snapshot.Messages == 0 {
-		return "", "", "", errorCode(CodeStaleMessageID)
+	raw, err := readDraftHeader(ctx, session, id.UID, adapter.config.Bounds.MaxHeaderBytes)
+	if err != nil {
+		return "", err
 	}
-	if err := requireMessageUID(ctx, session, id.UID); err != nil {
+	messageID, err := draftMessageID(raw)
+	if err != nil {
+		return "", err
+	}
+	if err := checkTrashCopy(ctx, session, id, drafts, trash, messageID); err != nil {
+		return "", err
+	}
+	return trash, nil
+}
+
+// trashDraft issues the one native UID MOVE of the draft to trash after
+// prepareMove rechecks its UID and, from a fresh LIST, that the same Drafts
+// and Trash mailboxes still hold their roles. Bridge can label the draft
+// Trash and still answer NO when removing its Drafts label fails, so a tagged
+// NO leaves its place unknown, as does an OK whose COPYUID does not name it.
+func (adapter *Adapter) trashDraft(ctx context.Context, session bridgeSession, id messageIDPayload, trash string) TriageResult {
+	result, _ := adapter.moveUID(ctx, session, id.UID, func(listing []listedMailbox) (string, bool) {
+		target, ok := draftEditRoles(listing, id.Mailbox)
+		return target, ok && target == trash
+	}, true)
+	if result.Outcome == OutcomeRefused && result.Code == CodeIMAPCommand {
+		result.Outcome = OutcomeUnknown
+	}
+	return result
+}
+
+// selectEditedDraft checks the roles and selects the draft as
+// selectTrashableDraft does, reads the original whole, as readPlainDraft and
+// its text do, and runs checkTrashCopy. It returns the Drafts and Trash
+// mailbox names and the original's Message-ID.
+func (adapter *Adapter) selectEditedDraft(ctx context.Context, session bridgeSession, id messageIDPayload) (string, string, string, error) {
+	drafts, trash, err := adapter.selectTrashableDraft(ctx, session, id)
+	if err != nil {
 		return "", "", "", err
 	}
 	plain, err := readPlainDraft(ctx, session, id.UID, adapter.config.Bounds)
@@ -398,20 +501,64 @@ func (adapter *Adapter) selectEditedDraft(ctx context.Context, session bridgeSes
 	if _, err := plain.text(ctx, session, id.UID); err != nil {
 		return "", "", "", err
 	}
-	// Without one well-formed Message-ID, a copy in Trash cannot be ruled out.
-	values := rawHeaderFields(plain.raw, "Message-ID")
-	if len(values) != 1 {
-		return "", "", "", errorCode(CodeUnsupported)
-	}
-	messageID, ok := replyParentID(values[0])
-	if !ok {
-		return "", "", "", errorCode(CodeUnsupported)
+	messageID, err := draftMessageID(plain.raw)
+	if err != nil {
+		return "", "", "", err
 	}
 	if err := checkTrashCopy(ctx, session, id, drafts, trash, messageID); err != nil {
 		return "", "", "", err
 	}
 
 	return drafts, trash, messageID, nil
+}
+
+// selectTrashableDraft requires native MOVE and, from a fresh LIST, the
+// draft's mailbox to be the one Drafts and a different mailbox the one Trash,
+// under draftEditRoles. It then selects Drafts read-write on session and
+// confirms the UIDVALIDITY, that Drafts is not empty and the UID. It returns
+// the Drafts and Trash mailbox names.
+func (adapter *Adapter) selectTrashableDraft(ctx context.Context, session bridgeSession, id messageIDPayload) (string, string, error) {
+	if !session.SupportsMove() {
+		return "", "", errorCode(CodeUnsupported)
+	}
+	listing, err := session.ListMailboxes(ctx, "*", adapter.config.Bounds.MaxFolderResults)
+	if err != nil {
+		return "", "", err
+	}
+	trash, ok := draftEditRoles(listing, id.Mailbox)
+	if !ok {
+		return "", "", errorCode(CodeUnsupported)
+	}
+	drafts, _ := resolveAttributeDestination(listing, `\Drafts`)
+
+	snapshot, err := session.SelectSource(ctx, drafts)
+	if err != nil {
+		return "", "", err
+	}
+	// Gluon fails a UID search in an empty mailbox, so an empty Drafts is
+	// stale before any search.
+	if snapshot.UIDValidity != id.UIDValidity || snapshot.Messages == 0 {
+		return "", "", errorCode(CodeStaleMessageID)
+	}
+	if err := requireMessageUID(ctx, session, id.UID); err != nil {
+		return "", "", err
+	}
+
+	return drafts, trash, nil
+}
+
+// draftMessageID returns the one well-formed Message-ID of a draft's root
+// header. Without it, a copy in Trash cannot be ruled out.
+func draftMessageID(raw []byte) (string, error) {
+	values := rawHeaderFields(raw, "Message-ID")
+	if len(values) != 1 {
+		return "", errorCode(CodeUnsupported)
+	}
+	messageID, ok := replyParentID(values[0])
+	if !ok {
+		return "", errorCode(CodeUnsupported)
+	}
+	return messageID, nil
 }
 
 // checkTrashCopy refuses with CodeUnsupported when the Trash mailbox shows a

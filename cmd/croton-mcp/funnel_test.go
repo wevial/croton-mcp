@@ -33,7 +33,7 @@ cd "${0%/*}"
 # Snapshot Croton's own probe result as soon as the publication command starts.
 if [ "$1 ${2-}" = 'funnel --bg' ]; then
   base=$(cat base-path)
-  expected="GET $4$base/mcp croton.tail.test 401 Bearer resource_metadata=\"https://croton.tail.test/.well-known/oauth-protected-resource$base/mcp\", scope=\"mail.read mail.seen mail.move mail.draft mail.star mail.restore mail.spam mail.draft_edit\""
+  expected="GET $4$base/mcp croton.tail.test 401 Bearer resource_metadata=\"https://croton.tail.test/.well-known/oauth-protected-resource$base/mcp\", scope=\"mail.read mail.seen mail.move mail.draft mail.star mail.restore mail.spam mail.draft_edit mail.draft_discard\""
   if [ ! -f probe-response ] || ! IFS= read -r response < probe-response || [ "$response" != "$expected" ]; then
     printf '%s\n' 'publication started before Croton received the expected bearer challenge' >> calls
   fi
