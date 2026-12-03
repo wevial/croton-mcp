@@ -208,7 +208,8 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 	adapter.AuditGate(auditor.Gate)
 	// Runs after Close, so its gate line is written too.
 	defer waitForCleanup(auditor.Flush)
-	defer func() { _ = adapter.Close() }()
+	// Close queues a gate line, which waits while a stalled stderr has a full backlog.
+	defer waitForCleanup(func() { _ = adapter.Close() })
 
 	options := mcpserver.Options{Mail: adapter, Triage: adapter, Forward: mcpserver.NewForwardPreviews(adapter), Audit: auditor, Writes: loaded.Writes.On(), WriteScopes: loaded.Writes.Scopes, ExportDir: loaded.Attachments.ExportDir}
 	options.Forward.Submission = loaded.Forward

@@ -404,8 +404,28 @@ func TestOversizeStdioFrameFailsClosedWithoutContentLeak(t *testing.T) {
 	if strings.Contains(stderr.String(), secret) || strings.Contains(stderr.String(), "mail.test") {
 		t.Fatalf("oversize frame leaked content: %q", stderr.String())
 	}
-	if got := strings.TrimSpace(stderr.String()); got != "croton-mcp: server unavailable" {
-		t.Fatalf("stderr = %q, want static server failure", got)
+	// Closing the adapter logs one metadata-only gate line beside the static failure.
+	lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
+	var static int
+	for _, line := range lines {
+		if line == "croton-mcp: server unavailable" {
+			static++
+			continue
+		}
+		var event map[string]any
+		if err := json.Unmarshal([]byte(line), &event); err != nil || event["event"] != "bridge_gate" || event["operation"] != "close" {
+			t.Fatalf("stderr line = %q, want static server failure or close gate line", line)
+		}
+		for key := range event {
+			switch key {
+			case "event", "operation", "outcome", "wait_us", "hold_us":
+			default:
+				t.Fatalf("close gate key %q not allowlisted: %q", key, line)
+			}
+		}
+	}
+	if static != 1 || len(lines) > 2 {
+		t.Fatalf("stderr = %q, want one static server failure and at most one close gate line", stderr.String())
 	}
 }
 
