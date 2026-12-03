@@ -63,7 +63,7 @@ type bridgeSession interface {
 	StoreFlagged(context.Context, uint32, bool) error
 	SupportsMove() bool
 	MoveUID(context.Context, uint32, string) error
-	CopyUID(context.Context, uint32, string) error
+	CopyUID(context.Context, uint32, string, uint32) error
 	AppendDraft(context.Context, string, string) (bool, error)
 	Logout(context.Context) error
 	Abort() error
@@ -368,11 +368,11 @@ func (session *imapSession) dispatchMove(ctx context.Context, uid uint32, destin
 // CopyUID sends exactly one UID COPY of a single UID through the same guard,
 // armed for "<tag> UID COPY <uid> ..." alone. Nothing else, including a
 // STORE or EXPUNGE, can leave the session while it is in flight. A server may
-// answer OK to a UID COPY of a UID that is gone and copy nothing, so an OK
-// without a COPYUID naming uid and one destination UID fails as
-// CodeIMAPProtocol.
-func (session *imapSession) CopyUID(ctx context.Context, uid uint32, destination string) error {
-	if uid == 0 || destination == "" {
+// answer OK to a UID COPY of a UID that is gone and copy nothing, and resolves
+// destination again, so an OK without a COPYUID naming uid, the destination
+// generation uidValidity and one destination UID fails as CodeIMAPProtocol.
+func (session *imapSession) CopyUID(ctx context.Context, uid uint32, destination string, uidValidity uint32) error {
+	if uid == 0 || destination == "" || uidValidity == 0 {
 		return errorCode(CodeIMAPProtocol)
 	}
 
@@ -385,7 +385,7 @@ func (session *imapSession) CopyUID(ctx context.Context, uid uint32, destination
 			}
 			copied := data.SourceUIDs
 			created := data.DestUIDs
-			if data.UIDValidity == 0 || len(copied) != 1 || copied[0] != (imap.UIDRange{Start: imap.UID(uid), Stop: imap.UID(uid)}) ||
+			if data.UIDValidity != uidValidity || len(copied) != 1 || copied[0] != (imap.UIDRange{Start: imap.UID(uid), Stop: imap.UID(uid)}) ||
 				len(created) != 1 || created[0].Start == 0 || created[0].Start != created[0].Stop {
 				return errorCode(CodeIMAPProtocol)
 			}

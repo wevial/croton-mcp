@@ -458,32 +458,59 @@ func TestApplyMailLabel(t *testing.T) {
 			requireState(t, server, before)
 		})
 
-		// The folder empties after it is examined again, before the UID
-		// search that Bridge then answers NO, the second with an empty label.
-		t.Run("EmptiedBeforeUIDCheck", func(t *testing.T) {
-			var armed atomic.Bool
-			var searches atomic.Int32
-			var server *testkit.Server
-			var want []testkit.MailboxState
-			seeds := labelSeeds()
-			seeds.RefuseEmptyUIDSearch = true
-			seeds.BeforeUIDSearch = func() {
-				if armed.Load() && searches.Add(1) == 2 {
-					if err := server.RemoveMessage("Folders/Existing", 501); err != nil {
-						t.Error(err)
+		// The folder empties after it is examined, before a UID search that
+		// Bridge then answers NO: with an empty label, the first is the
+		// initial UID check and the second the read-only recheck.
+		for _, search := range []int32{1, 2} {
+			t.Run(fmt.Sprintf("EmptiedBeforeUIDCheck%d", search), func(t *testing.T) {
+				var armed atomic.Bool
+				var searches atomic.Int32
+				var server *testkit.Server
+				var want []testkit.MailboxState
+				seeds := labelSeeds()
+				seeds.RefuseEmptyUIDSearch = true
+				seeds.BeforeUIDSearch = func() {
+					if armed.Load() && searches.Add(1) == search {
+						if err := server.RemoveMessage("Folders/Existing", 501); err != nil {
+							t.Error(err)
+						}
+						want = server.Snapshot()
 					}
-					want = server.Snapshot()
+				}
+				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+				session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeLabelToken), "label.test", "2026-07-28")
+				id := labelIDs(t, adapter, "Folders/Existing")[501]
+				mark := len(server.Commands())
+				armed.Store(true)
+
+				requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Work")), errStaleID)
+				requireCopies(t, server, mark)
+				requireState(t, server, want)
+			})
+		}
+
+		// Another mailbox takes the label's name after the last STATUS, so
+		// Bridge copies into it and its COPYUID names another generation than
+		// the one checked: the result is unknown, not applied, and the COPY is
+		// not replayed.
+		t.Run("LabelReplacedAtCopy", func(t *testing.T) {
+			var server *testkit.Server
+			seeds := labelSeeds()
+			seeds.BeforeUIDCopy = func() {
+				if err := server.ReplaceUIDValidity("Labels/Work", 9099); err != nil {
+					t.Error(err)
 				}
 			}
 			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
 			session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeLabelToken), "label.test", "2026-07-28")
-			id := labelIDs(t, adapter, "Folders/Existing")[501]
+			id := labelIDs(t, adapter, "INBOX")[102]
+			want := server.Snapshot()
+			want[slices.IndexFunc(want, func(mailbox testkit.MailboxState) bool { return mailbox.Name == "Labels/Work" })].UIDValidity = 9099
 			mark := len(server.Commands())
-			armed.Store(true)
 
-			requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Work")), errStaleID)
-			requireCopies(t, server, mark)
-			requireState(t, server, want)
+			requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Work")), "unknown:unavailable")
+			requireCopies(t, server, mark, `UID COPY 102 "Labels/Work"`)
+			requireState(t, server, wantLabeled(want, "INBOX", "Labels/Work", 102))
 		})
 
 		// A label over 250 messages is checked without a HEADER search, which

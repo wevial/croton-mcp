@@ -963,7 +963,9 @@ On one session, under the shared write slot, every check is read-only:
 1. The ID's source is opened with `EXAMINE` and its fresh UIDVALIDITY
    compared. An ID this process did not issue, one whose account is not the
    account that issued it, a changed generation, an emptied source or a UID
-   no longer present fails with `stale_id`.
+   no longer present fails with `stale_id`, including a source emptied before
+   the UID search, which Bridge answers with NO and a read-only `STATUS`
+   then shows empty.
 2. One fresh `LIST "" "*"` must show the source is exactly INBOX or a
    `Folders/` folder without `\Sent`, `\Drafts`, `\Junk`, `\Archive` or
    `\Trash`. A label view, `All Mail`, Trash and every other source fail
@@ -1018,19 +1020,24 @@ checked at dispatch, as the read-write `SELECT` is submitted and again as
 the COPY is submitted; a denial is `access_denied` with no COPY sent. Once the COPY is sent, the result is
 `{"outcome": ..., "code": ...}`:
 
-- `applied`: the COPY returned OK with a `COPYUID` naming the message's UID
-  and one new label UID.
+- `applied`: the COPY returned OK with a `COPYUID` naming the message's UID,
+  the label UIDVALIDITY the checks verified and one new label UID.
 - `unknown`: anything else. Bridge applies the label through Proton before it
   updates its own state, so even a NO or BAD (`unavailable`) may follow an
   applied label, as may a dropped connection (`unavailable`) or an expired
   command deadline (`timed_out`). An OK without that `COPYUID`
   (`unavailable`) may have copied nothing, as when another client moved the
-  message after the last UID check. The session is discarded and the COPY is
-  never replayed. Run a fresh read before any new call.
+  message after the last UID check. An OK whose `COPYUID` names another label
+  UIDVALIDITY (`unavailable`) went to a mailbox that took the label's name
+  after the last `STATUS`. The session is discarded and the COPY is never
+  replayed. Run a fresh read before any new call.
 
 Croton's check and Bridge's COPY are separate steps. A label change from
 another Proton client that Bridge syncs between them can still make Bridge
 remove and re-add that label, and a failed re-add then leaves it removed.
+Bridge also resolves the label name again for the COPY, so a mailbox that
+takes the name between the last `STATUS` and the COPY receives the message;
+Croton detects that only from the `COPYUID` and reports `unknown`.
 
 ## Errors
 

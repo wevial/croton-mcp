@@ -51,11 +51,14 @@ const maxLabelCandidates = 50
 // the source's generation and UID are rechecked read-only, and for a remote
 // call only while its bearer is authorized, is the source selected
 // read-write, as Bridge requires for COPY, which clears its \Recent flags.
-// A stale ID fails as CodeStaleMessageID and any other mismatch as
-// CodeUnsupported, with nothing written. A sent COPY is reported, never
-// replayed: applied on an OK whose COPYUID names the source UID, otherwise
-// unknown, because Bridge applies the label through Proton before it can
-// still answer NO, and an OK without that COPYUID may have copied nothing.
+// A stale ID, including one whose source emptied after it was opened, fails
+// as CodeStaleMessageID and any other mismatch as CodeUnsupported, with
+// nothing written. A sent COPY is reported, never replayed: applied on an OK
+// whose COPYUID names the source UID and the label generation the checks
+// verified, otherwise unknown, because Bridge applies the label through
+// Proton before it can still answer NO, an OK without that COPYUID may have
+// copied nothing, and one naming another generation went to whichever
+// mailbox took the label's name after the last check.
 func (adapter *Adapter) ApplyLabel(ctx context.Context, identifier, label string) (TriageResult, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
@@ -81,19 +84,11 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifier, label string
 		return TriageResult{}, errorCode(CodeStaleMessageID)
 	}
 
-	target, refusal, _ := adapter.prepareMove(ctx, session, id.UID, func(listing []listedMailbox) (string, bool) {
-		if _, ok := resolveOrdinaryDestination(listing, id.Mailbox); !ok {
-			return "", false
-		}
-		return resolveLabel(listing, label)
-	})
-	if target == "" {
-		if refusal.Code == CodeMessageNotFound {
-			return TriageResult{}, errorCode(CodeStaleMessageID)
-		}
-		return TriageResult{}, errorCode(refusal.Code)
+	target, err := adapter.resolveLabelTarget(ctx, session, id, label)
+	if err != nil {
+		return TriageResult{}, err
 	}
-	membership, err := adapter.prepareLabelCopy(ctx, session, id, target)
+	membership, generation, err := adapter.prepareLabelCopy(ctx, session, id, target)
 	if err != nil {
 		return TriageResult{}, err
 	}
@@ -104,7 +99,7 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifier, label string
 	operationContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
 
-	err = session.CopyUID(operationContext, id.UID, target)
+	err = session.CopyUID(operationContext, id.UID, target, generation)
 	if err == nil {
 		return TriageResult{UID: id.UID, Outcome: OutcomeApplied}, nil
 	}
@@ -122,17 +117,61 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifier, label string
 	}
 
 	// The COPY may or may not have applied, even after a tagged NO or an OK
-	// without the source UID's COPYUID. Drop the
+	// without the source UID's COPYUID into the verified generation. Drop the
 	// session so the in-flight command cannot complete later, and never
 	// replay it.
 	return TriageResult{UID: id.UID, Outcome: OutcomeUnknown, Code: CodeOf(err)}, nil
 }
 
+// resolveLabelTarget confirms the ID's UID in its source, then resolves the
+// exact label from one fresh LIST that also shows an ordinary source.
+func (adapter *Adapter) resolveLabelTarget(ctx context.Context, session bridgeSession, id messageIDPayload, label string) (string, error) {
+	operationContext, cancel := adapter.operationContext(ctx)
+	defer cancel()
+
+	if err := requireSourceUID(operationContext, session, id); err != nil {
+		if CodeOf(err) == CodeStaleMessageID {
+			return "", err
+		}
+		adapter.invalidate(session)
+		return "", mapIMAPError(operationContext, err)
+	}
+	listing, err := session.ListMailboxes(operationContext, "*", adapter.config.Bounds.MaxFolderResults)
+	if err != nil {
+		adapter.invalidate(session)
+		return "", mapIMAPError(operationContext, err)
+	}
+	if _, ok := resolveOrdinaryDestination(listing, id.Mailbox); !ok {
+		return "", errorCode(CodeUnsupported)
+	}
+	target, ok := resolveLabel(listing, label)
+	if !ok {
+		return "", errorCode(CodeUnsupported)
+	}
+	return target, nil
+}
+
+// requireSourceUID confirms the ID's UID in the open source. Bridge answers NO
+// to a UID SEARCH in an empty mailbox, so a NO for a source a read-only STATUS
+// then shows empty, as when its last message left after it was opened, is a
+// stale ID.
+func requireSourceUID(ctx context.Context, session bridgeSession, id messageIDPayload) error {
+	err := requireMessageUID(ctx, session, id.UID)
+	if err == nil || CodeOf(err) == CodeStaleMessageID || CodeOf(mapIMAPError(ctx, err)) != CodeIMAPCommand {
+		return err
+	}
+	if status, statusErr := session.Status(ctx, id.Mailbox); statusErr == nil && status.Messages == 0 {
+		return errorCode(CodeStaleMessageID)
+	}
+	return err
+}
+
 // prepareLabelCopy returns the membership outcome ApplyLabel reports without a
 // COPY. Otherwise it rechecks the label's generation, and the source's
 // generation and UID before and after selecting it read-write, so the COPY
-// that follows has the same source and label.
-func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSession, id messageIDPayload, label string) (string, error) {
+// that follows has the same source and label, and returns the verified label
+// generation the COPY's completion must name.
+func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSession, id messageIDPayload, label string) (string, uint32, error) {
 	operationContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
 	abandon := func(err error) error {
@@ -160,45 +199,45 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 
 	metadata, err := session.UIDFetchMetadata(operationContext, id.Mailbox, []uint32{id.UID}, adapter.config.Bounds.MaxHeaderBytes)
 	if err != nil {
-		return "", abandon(err)
+		return "", 0, abandon(err)
 	}
 	if len(metadata) != 1 || metadata[0].Size < 1 {
-		return "", abandon(errorCode(CodeIMAPProtocol))
+		return "", 0, abandon(errorCode(CodeIMAPProtocol))
 	}
 	protonID, err := protonIDOf(id.UID)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 
 	view, err := session.Examine(operationContext, label)
 	if err != nil {
-		return "", abandon(err)
+		return "", 0, abandon(err)
 	}
 	if view.Messages > 0 {
 		candidates, more, err := session.UIDSearchSize(operationContext, metadata[0].Size, maxLabelCandidates)
 		if CodeOf(err) == CodeBoundsExceeded {
 			// The SEARCH response outgrew its bound mid-read.
 			adapter.invalidate(session)
-			return OutcomeLabelStateUnknown, nil
+			return OutcomeLabelStateUnknown, 0, nil
 		}
 		if err != nil {
-			return "", abandon(err)
+			return "", 0, abandon(err)
 		}
 		for _, uid := range candidates {
 			candidate, err := protonIDOf(uid)
 			if CodeOf(err) == CodeBoundsExceeded {
 				// A candidate header over its bound cannot be ruled out.
-				return OutcomeLabelStateUnknown, nil
+				return OutcomeLabelStateUnknown, 0, nil
 			}
 			if err != nil {
-				return "", err
+				return "", 0, err
 			}
 			if candidate == protonID {
-				return OutcomeAlreadyLabelled, nil
+				return OutcomeAlreadyLabelled, 0, nil
 			}
 		}
 		if more {
-			return OutcomeLabelStateUnknown, nil
+			return OutcomeLabelStateUnknown, 0, nil
 		}
 	}
 
@@ -206,6 +245,8 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 	// resolves the name again, so the label's generation is compared before
 	// the read-write SELECT, which clears \Recent, and again last, just
 	// before the COPY. A changed generation leaves the named label unchecked.
+	// One taking the name after the last STATUS can still receive the COPY,
+	// so its COPYUID must name this generation.
 	recheckLabel := func() (string, error) {
 		status, err := session.Status(operationContext, label)
 		if err != nil {
@@ -231,16 +272,9 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 		if snapshot.UIDValidity != id.UIDValidity || snapshot.Messages == 0 {
 			return errorCode(CodeStaleMessageID)
 		}
-		if err := requireMessageUID(operationContext, session, id.UID); err != nil {
+		if err := requireSourceUID(operationContext, session, id); err != nil {
 			if CodeOf(err) == CodeStaleMessageID {
 				return err
-			}
-			// Bridge answers NO to a UID SEARCH in an empty mailbox, so a
-			// NO for a source emptied since it was opened is a stale ID.
-			if CodeOf(mapIMAPError(operationContext, err)) == CodeIMAPCommand {
-				if status, statusErr := session.Status(operationContext, id.Mailbox); statusErr == nil && status.Messages == 0 {
-					return errorCode(CodeStaleMessageID)
-				}
 			}
 			return abandon(err)
 		}
@@ -248,15 +282,16 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 	}
 
 	if outcome, err := recheckLabel(); outcome != "" || err != nil {
-		return outcome, err
+		return outcome, 0, err
 	}
 	if err := recheck(session.Examine); err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if err := recheck(session.SelectSource); err != nil {
-		return "", err
+		return "", 0, err
 	}
-	return recheckLabel()
+	outcome, err := recheckLabel()
+	return outcome, view.UIDValidity, err
 }
 
 // validateLabel bounds the decoded name. Unlike a move destination, '*' and
