@@ -1613,9 +1613,9 @@ On one session, under the shared write slot:
    compared. An ID this process did not issue, one whose account is not the
    account that issued it, a changed generation, an emptied view or a UID no
    longer present fails with `stale_id`.
-2. Bridge must advertise `UIDPLUS`, so the expunge can name the one UID and
-   never another `\Deleted` message in the view. Without it the call fails
-   with `unsupported`.
+2. Bridge must advertise `UIDPLUS` itself, so the expunge can name the one
+   UID and never another `\Deleted` message in the view. Without it the call
+   fails with `unsupported`, even when `IMAP4rev2` implies `UID EXPUNGE`.
 3. One fresh `LIST "" "*"` must show the view is exactly one selectable,
    `/`-delimited entry under `Labels/` without `\Sent`, `\Drafts`, `\Junk`,
    `\Archive`, `\Trash` or `\Important`. INBOX, a `Folders/` folder, Trash,
@@ -1635,7 +1635,11 @@ On one session, under the shared write slot:
    STORE and which clears Bridge's `\Recent` flags in that view. The
    generation and UID are checked again, and a last fresh `LIST` must still
    show the exact user label, or the call fails with `stale_id` or
-   `unsupported` with no STORE.
+   `unsupported` with no STORE. go-imap returns that `LIST` before it reads
+   its tagged line's end, so one `NOOP` follows, as in step 6, and the STORE
+   is sent only once that line is known to have ended. A `LIST` reply that
+   is cut or stalls before then fails with `unavailable` or `timed_out`,
+   with no STORE.
 6. One `UID STORE <uid> +FLAGS.SILENT (\Deleted)` is sent, then, once its
    complete tagged OK is read, one `UID EXPUNGE <uid>`. Each goes through the
    same one-command dispatch guard as a native MOVE, so no other command,
@@ -1664,9 +1668,11 @@ STORE is sent, the result is `{"outcome": ..., "code": ...}`:
 - `applied`: both returned a complete tagged OK, and the fresh `UID SEARCH`
   of the view, with its tagged reply complete, no longer finds the UID.
 - `refused`: the STORE was answered with a complete NO or BAD
-  (`unavailable`). No EXPUNGE is sent.
+  (`unavailable`), even if its `NOOP` then stalled past the deadline. No
+  EXPUNGE is sent.
 - `partial`: the STORE returned a complete OK, but the EXPUNGE was answered
-  with a complete NO or BAD (`unavailable`), was not sent because the bearer
+  with a complete NO or BAD (`unavailable`), even if its `NOOP` then stalled
+  past the deadline, was not sent because the bearer
   was denied (`access_denied`), or was not sent because the connection ended
   or stalled before the STORE's `NOOP` got a whole answer (`unavailable` or
   `timed_out`). The marker was acknowledged but the removal was not

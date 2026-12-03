@@ -23,9 +23,10 @@ const OutcomePartial = "partial"
 // Proton unlabel of that label: the message keeps its folder and other
 // labels. Bridge deletes messages permanently only when expunged from Trash or
 // Drafts, so the view must be one selectable, role-free Labels/ entry on a
-// fresh LIST, both before the read-write SELECT and again just before the
-// STORE. The server must advertise UIDPLUS, so the EXPUNGE names the one UID
-// and never another \Deleted message in the view. Bridge resets the
+// fresh LIST, both before the read-write SELECT and again, with its reply
+// whole, just before the STORE. The server must advertise UIDPLUS itself, not
+// only IMAP4rev2, so the EXPUNGE names the one UID and never another \Deleted
+// message in the view. Bridge resets the
 // message's flags from Proton when the label syncs, so a message with a flag
 // that reset would change is refused as CodeUnsupported.
 //
@@ -85,14 +86,15 @@ func (adapter *Adapter) storeDeleted(ctx context.Context, session bridgeSession,
 		// The marker was acknowledged, but the session ended after it, so
 		// no EXPUNGE follows.
 		adapter.invalidate(session)
-		return TriageResult{UID: uid, Outcome: OutcomePartial, Code: CodeOf(mapIMAPError(operationContext, err))}, true, nil
+		return TriageResult{UID: uid, Outcome: OutcomePartial, Code: CodeOf(err)}, true, nil
 	}
 	// Nothing is sent when the write dispatch or the guard refuses, so
 	// either is a request error.
 	if CodeOf(err) == CodeAccessDenied {
 		return TriageResult{}, true, err
 	}
-	err = mapIMAPError(operationContext, err)
+	// The session classified err under this deadline, so a whole NO stays
+	// a refusal even when its confirming NOOP outlasted the deadline.
 	adapter.invalidate(session)
 	switch CodeOf(err) {
 	case CodeUnsupported:
@@ -136,7 +138,7 @@ func (adapter *Adapter) expungeLabel(ctx context.Context, session bridgeSession,
 	if CodeOf(err) == CodeAccessDenied {
 		return TriageResult{UID: id.UID, Outcome: OutcomePartial, Code: CodeAccessDenied}
 	}
-	err = mapIMAPError(operationContext, err)
+	// As for the STORE, err keeps the session's classification.
 	adapter.invalidate(session)
 	switch CodeOf(err) {
 	case CodeUnsupported:
@@ -155,7 +157,8 @@ func (adapter *Adapter) expungeLabel(ctx context.Context, session bridgeSession,
 
 // prepareUnlabel confirms, read-only, the ID's UID in an exact label view and
 // flags Bridge's reset keeps, then selects the view read-write and confirms
-// its generation, UID and exact label listing again just before the STORE.
+// its generation, UID and exact label listing again, with that listing's
+// reply whole, just before the STORE.
 func (adapter *Adapter) prepareUnlabel(ctx context.Context, session bridgeSession, id messageIDPayload) error {
 	operationContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
@@ -219,5 +222,13 @@ func (adapter *Adapter) prepareUnlabel(ctx context.Context, session bridgeSessio
 	if err := requireUID(); err != nil {
 		return err
 	}
-	return requireLabel()
+	if err := requireLabel(); err != nil {
+		return err
+	}
+	// go-imap returns the LIST before it reads its tagged line's end, so
+	// the STORE waits until Settle shows that line was whole.
+	if err := session.Settle(operationContext); err != nil {
+		return abandon(err)
+	}
+	return nil
 }

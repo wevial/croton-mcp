@@ -486,10 +486,12 @@ func (session *imapSession) Settle(ctx context.Context) error {
 	return err
 }
 
-// SupportsUIDPlus reports whether the authenticated server advertises UID
-// EXPUNGE, through UIDPLUS or IMAP4rev2.
+// SupportsUIDPlus reports whether the authenticated server advertises UIDPLUS
+// itself. go-imap's CapSet.Has also implies it from IMAP4rev2, which is not
+// that advertisement.
 func (session *imapSession) SupportsUIDPlus() bool {
-	return session.client.Caps().Has(imap.CapUIDPlus)
+	_, advertised := session.client.Caps()[imap.CapUIDPlus]
+	return advertised
 }
 
 // StoreDeleted sends exactly one "UID STORE <uid> +FLAGS.SILENT (\Deleted)"

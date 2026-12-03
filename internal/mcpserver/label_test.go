@@ -1083,21 +1083,25 @@ func TestRemoveMailLabel(t *testing.T) {
 		requireUnlabelWire(t, server, mark, unlabelWrites("Labels/Clash", 102)...)
 		requireState(t, server, wantUnlabeled(want, "Labels/Clash", 102))
 
-		// Without UIDPLUS, a UID EXPUNGE could not name the one UID, so the
-		// call is refused before the read-write SELECT.
-		t.Run("MissingUIDPlus", func(t *testing.T) {
-			seeds := unlabelSeeds()
-			seeds.UIDPlus = false
-			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
-			session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
-			id := labelIDs(t, adapter, "Labels/Clash")[102]
-			before := server.Snapshot()
-			mark := len(server.Commands())
+		// Without an explicit UIDPLUS, a UID EXPUNGE could not be relied on
+		// to name the one UID, so the call is refused before the read-write
+		// SELECT, even when IMAP4rev2 implies UID EXPUNGE.
+		for _, rev2 := range []bool{false, true} {
+			t.Run(fmt.Sprintf("MissingUIDPlus/IMAP4rev2=%v", rev2), func(t *testing.T) {
+				seeds := unlabelSeeds()
+				seeds.UIDPlus = false
+				seeds.IMAP4rev2 = rev2
+				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+				session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+				id := labelIDs(t, adapter, "Labels/Clash")[102]
+				before := server.Snapshot()
+				mark := len(server.Commands())
 
-			requireToolError(t, callTool(t, session, removeLabelTool, unlabelArgs(id)), errUnsupported)
-			requireUnlabelWire(t, server, mark)
-			requireState(t, server, before)
-		})
+				requireToolError(t, callTool(t, session, removeLabelTool, unlabelArgs(id)), errUnsupported)
+				requireUnlabelWire(t, server, mark)
+				requireState(t, server, before)
+			})
+		}
 
 		// The view's label role is checked again after the read-write SELECT,
 		// just before the STORE: a view that gains the Trash or Drafts role,
@@ -1127,6 +1131,48 @@ func TestRemoveMailLabel(t *testing.T) {
 				requireToolError(t, callTool(t, session, removeLabelTool, unlabelArgs(id)), errUnsupported)
 				requireUnlabelWire(t, server, mark, `SELECT "Labels/Clash"`)
 				requireState(t, server, want)
+			})
+		}
+
+		// go-imap returns the final LIST before it reads its tagged line's
+		// end, so one whose tagged OK is cut before its line feed, or held
+		// there past the request deadline, gets no STORE.
+		for _, tc := range []struct {
+			name, want string
+			hold       bool
+		}{
+			{"FinalListTruncated", errUnavailable, false},
+			{"FinalListHeld", errTimedOut, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var armed atomic.Bool
+				var searches atomic.Int32
+				var server *testkit.Server
+				var fault atomic.Pointer[testkit.FaultHandle]
+				seeds := unlabelSeeds()
+				seeds.BeforeUIDSearch = func() {
+					if armed.Load() && searches.Add(1) == 2 {
+						handle, err := server.InjectFault(testkit.MutationFault{Command: "LIST", Truncate: true, Hold: tc.hold})
+						if err != nil {
+							t.Error(err)
+						}
+						fault.Store(handle)
+					}
+				}
+				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+				session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeUnlabelToken, 3*time.Second), "unlabel.test", "2026-07-28")
+				id := labelIDs(t, adapter, "Labels/Clash")[102]
+				before := server.Snapshot()
+				mark := len(server.Commands())
+				armed.Store(true)
+
+				requireToolError(t, callTool(t, session, removeLabelTool, unlabelArgs(id)), tc.want)
+				if fault.Load() == nil {
+					t.Fatal("no LIST fault was armed")
+				}
+				waitFor(t, fault.Load().Finished(), "faulted LIST")
+				requireUnlabelWire(t, server, mark, `SELECT "Labels/Clash"`)
+				requireState(t, server, withoutRecent(before, "Labels/Clash"))
 			})
 		}
 
@@ -1236,6 +1282,10 @@ func TestRemoveMailLabel(t *testing.T) {
 		removed := func(before []testkit.MailboxState) []testkit.MailboxState {
 			return wantUnlabeled(before, "Labels/Clash", 102)
 		}
+		// Each removal's first NOOP settles the final LIST before the STORE.
+		// A NO to it still shows that reply whole, so each fault below follows
+		// one that refuses it and lands on the boundary it names.
+		settled := testkit.MutationFault{Command: "NOOP", Refuse: true}
 		for _, tc := range []struct {
 			name  string
 			fault testkit.MutationFault
@@ -1263,6 +1313,9 @@ func TestRemoveMailLabel(t *testing.T) {
 				clash := labelIDs(t, adapter, "Labels/Clash")
 				before := server.Snapshot()
 				mark := len(server.Commands())
+				if _, err := server.InjectFault(settled); err != nil {
+					t.Fatal(err)
+				}
 				fault, err := server.InjectFault(tc.fault)
 				if err != nil {
 					t.Fatal(err)
@@ -1309,7 +1362,7 @@ func TestRemoveMailLabel(t *testing.T) {
 				before := server.Snapshot()
 				mark := len(server.Commands())
 				var faults []*testkit.FaultHandle
-				for _, selector := range tc.faults {
+				for _, selector := range slices.Concat([]testkit.MutationFault{settled}, tc.faults) {
 					fault, err := server.InjectFault(selector)
 					if err != nil {
 						t.Fatal(err)
@@ -1379,6 +1432,44 @@ func TestRemoveMailLabel(t *testing.T) {
 
 				requireLabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(id)), "unknown:timed_out")
 				waitFor(t, fault.Finished(), "held connection closed")
+				requireUnlabelWire(t, server, mark, unlabelWrites("Labels/Clash", 102)[:tc.writes]...)
+				requireState(t, server, tc.state(before))
+			})
+		}
+
+		// A whole NO keeps its meaning when the NOOP confirming it is held
+		// past the request deadline: a refused STORE is refused and sends no
+		// EXPUNGE, and a refused EXPUNGE after an acknowledged marker is
+		// partial.
+		held := testkit.MutationFault{Command: "NOOP", Hold: true}
+		for _, tc := range []struct {
+			name, want string
+			faults     []testkit.MutationFault
+			writes     int
+			state      func([]testkit.MailboxState) []testkit.MailboxState
+		}{
+			{"StoreRefusedConfirmationHeld", "refused:unavailable", []testkit.MutationFault{settled, {Command: "UID STORE", UIDs: "102", Refuse: true}, held}, 2, unmarked},
+			{"ExpungeRefusedConfirmationHeld", "partial:unavailable", []testkit.MutationFault{settled, settled, {Command: "UID EXPUNGE", UIDs: "102", Refuse: true}, held}, 3, marked},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: unlabelSeeds()})
+				id := labelIDs(t, adapter, "Labels/Clash")[102]
+				before := server.Snapshot()
+				mark := len(server.Commands())
+				var faults []*testkit.FaultHandle
+				for _, selector := range tc.faults {
+					fault, err := server.InjectFault(selector)
+					if err != nil {
+						t.Fatal(err)
+					}
+					faults = append(faults, fault)
+				}
+				session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeUnlabelToken, 3*time.Second), "unlabel.test", "2026-07-28")
+
+				requireLabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(id)), tc.want)
+				for _, fault := range faults {
+					waitFor(t, fault.Finished(), "faulted reply")
+				}
 				requireUnlabelWire(t, server, mark, unlabelWrites("Labels/Clash", 102)[:tc.writes]...)
 				requireState(t, server, tc.state(before))
 			})

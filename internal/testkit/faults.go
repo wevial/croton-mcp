@@ -2,23 +2,25 @@ package testkit
 
 import "fmt"
 
-// MutationFault selects one stateful mutation, NOOP or UID SEARCH for a
+// MutationFault selects one stateful mutation, NOOP, UID SEARCH or LIST for a
 // one-shot fault. The fixture applies the target, then drops the connection
 // without writing any response line, unless No asks for a tagged NO or
 // Truncate for a cut reply instead. Refuse answers NO without applying the
 // target, and with Truncate cuts that NO before its line feed.
 type MutationFault struct {
-	// Command is "UID STORE", "UID MOVE", "UID COPY", "UID EXPUNGE", "NOOP"
-	// or "UID SEARCH". A NOOP has no target: it is dropped without a reply,
-	// refused with Refuse, or with Truncate answered by part of an untagged
-	// line, cut before its line feed. A UID SEARCH is only truncated: its
-	// whole result is written and its tagged OK cut before its line feed.
+	// Command is "UID STORE", "UID MOVE", "UID COPY", "UID EXPUNGE",
+	// "NOOP", "UID SEARCH" or "LIST". A NOOP has no target: it is dropped
+	// or held without a reply, refused with Refuse, or with Truncate answered
+	// by part of an untagged line, cut before its line feed. A UID SEARCH or
+	// LIST is only truncated: its whole result is written and its tagged OK
+	// cut before its line feed, and a LIST may then be held.
 	Command string
 	// UIDs is the exact UID set operand as sent, for example "2" or "1:3",
-	// and empty for NOOP and UID SEARCH, which match the next such command.
+	// and empty for NOOP, UID SEARCH and LIST, which match the next such
+	// command.
 	UIDs string
 	// Hold keeps the connection open and silent until the client closes it,
-	// instead of dropping it after the target applies.
+	// instead of dropping it after the target applies or its reply is cut.
 	Hold bool
 	// No answers the applied target with a tagged NO and keeps the
 	// connection open, as Bridge can after Proton accepted the change.
@@ -51,15 +53,19 @@ func (server *Server) InjectFault(fault MutationFault) (*FaultHandle, error) {
 	switch fault.Command {
 	case "UID STORE", "UID MOVE", "UID COPY", "UID EXPUNGE":
 	case "NOOP":
-		if fault.Hold || fault.No || fault.UIDs != "" {
-			return nil, fmt.Errorf("testkit: a NOOP fault may only drop, refuse or truncate")
+		if fault.No || fault.UIDs != "" {
+			return nil, fmt.Errorf("testkit: a NOOP fault may only drop, hold, refuse or truncate")
 		}
 	case "UID SEARCH":
 		if !fault.Truncate || fault.Hold || fault.No || fault.Refuse || fault.UIDs != "" {
 			return nil, fmt.Errorf("testkit: a UID SEARCH fault may only truncate")
 		}
+	case "LIST":
+		if !fault.Truncate || fault.No || fault.Refuse || fault.UIDs != "" {
+			return nil, fmt.Errorf("testkit: a LIST fault may only truncate, then hold")
+		}
 	default:
-		return nil, fmt.Errorf("testkit: fault command %q must be UID STORE, UID MOVE, UID COPY, UID EXPUNGE, NOOP or UID SEARCH", fault.Command)
+		return nil, fmt.Errorf("testkit: fault command %q must be UID STORE, UID MOVE, UID COPY, UID EXPUNGE, NOOP, UID SEARCH or LIST", fault.Command)
 	}
 
 	handle := &FaultHandle{selector: fault, finished: make(chan struct{})}
@@ -104,6 +110,9 @@ func (server *Server) runFault(session *statefulSession, command Command, tag st
 	arguments, err := tokenizeArguments(command.Raw)
 	if err != nil {
 		return nil
+	}
+	if command.Name == "LIST" {
+		return server.statefulList(tag, arguments)
 	}
 	return server.statefulUID(session, tag, arguments)
 }

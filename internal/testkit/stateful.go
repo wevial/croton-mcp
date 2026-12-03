@@ -25,6 +25,9 @@ type StatefulOptions struct {
 	// \Deleted alone and UID EXPUNGE. As in Gluon, \Deleted and UIDs are per
 	// mailbox, so an expunge removes only the selected mailbox's message.
 	UIDPlus bool
+	// IMAP4rev2 also advertises IMAP4rev2, which implies UID EXPUNGE, and
+	// leaves UIDPLUS to UIDPlus alone.
+	IMAP4rev2 bool
 	// BeforeUIDSearch runs before the fixture answers an authenticated UID SEARCH.
 	BeforeUIDSearch func()
 	// BeforeUIDCopy runs before the fixture answers an authenticated UID COPY.
@@ -451,6 +454,9 @@ func (server *Server) serveStateful(session *statefulSession, writer *bufio.Writ
 		}
 
 		capabilities := "* CAPABILITY IMAP4rev1 AUTH=PLAIN"
+		if server.options.Stateful.IMAP4rev2 {
+			capabilities += " IMAP4rev2"
+		}
 		if server.stateful.move {
 			capabilities += " MOVE"
 		}
