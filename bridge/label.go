@@ -27,14 +27,6 @@ const protonIDHeader = "X-Pm-Internal-Id"
 
 var protonMessageID = regexp.MustCompile(`^[A-Za-z0-9_=-]{1,256}$`)
 
-// maxLabelCandidates bounds the label messages whose header the membership
-// check reads. Bridge reads the full literal of every message a HEADER search
-// covers, so the check narrows the label by exact size, which Bridge answers
-// from stored sizes, and reads only the first of those headers, up to this
-// bound. A label holding more messages of that size, none of them the source,
-// is reported as OutcomeLabelStateUnknown rather than read further.
-const maxLabelCandidates = 50
-
 // ApplyLabel adds one exact existing label to the message an opaque ID
 // selects, with one UID COPY into that label's Labels/ view. It never sends a
 // MOVE, STORE or EXPUNGE, and never copies to a folder, so the message keeps
@@ -214,7 +206,12 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 		return "", 0, abandon(err)
 	}
 	if view.Messages > 0 {
-		candidates, more, err := session.UIDSearchSize(operationContext, metadata[0].Size, maxLabelCandidates)
+		// Bridge reads the full literal of every message a HEADER search
+		// covers, so the label is narrowed by exact size, which Bridge answers
+		// from stored sizes, and only the first headers of that size, up to
+		// the search bound, are read. Any further candidate leaves the label's
+		// state unknown.
+		candidates, more, err := session.UIDSearchSize(operationContext, metadata[0].Size, adapter.config.Bounds.MaxSearchResults)
 		if CodeOf(err) == CodeBoundsExceeded {
 			// The SEARCH response outgrew its bound mid-read.
 			adapter.invalidate(session)

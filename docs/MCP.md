@@ -982,11 +982,12 @@ On one session, under the shared write slot, every check is read-only:
    and `SMALLER` for messages of exactly that size, which Bridge answers
    without reading any message. It never searches the label by header,
    which would make Bridge read every message in it, and reads the
-   `X-Pm-Internal-Id` of at most the first 50 same-size messages Bridge
-   lists, so a label of any size is checked. A message found there gets no
-   COPY and the result is `{"outcome": "already_labelled"}`. A label with
-   more than 50 messages of that size that does not show the message among
-   those 50, a same-size search response over its read bound, or a
+   `X-Pm-Internal-Id` of at most the first `bounds.maxSearchResults`
+   same-size messages Bridge lists, so a label of any size is checked. A
+   message found there gets no COPY and the result is
+   `{"outcome": "already_labelled"}`. A label with more messages of that
+   size than `bounds.maxSearchResults` that does not show the message among
+   the first ones read, a same-size search response over its read bound, or a
    same-size message whose header is over `bounds.maxHeaderBytes`, gets no
    COPY and the result is `{"outcome": "label_state_unknown"}`. An
    `X-Pm-Internal-Id` that is missing, repeated or malformed fails with

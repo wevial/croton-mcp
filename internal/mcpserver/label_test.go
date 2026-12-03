@@ -598,6 +598,49 @@ func TestApplyMailLabel(t *testing.T) {
 			requireCopies(t, server, mark, `UID COPY 101 "Labels/Big"`)
 			requireState(t, server, want)
 		})
+
+		// The check reads no more headers than the configured
+		// bounds.maxSearchResults. With a bound of 1, Labels/Pair holds two
+		// same-size decoys of Folders/Existing 501, so after reading the first
+		// header its state is reported unknown with no COPY, while
+		// Labels/Single holds one and 501 is applied there.
+		t.Run("ConfiguredBound", func(t *testing.T) {
+			seeds := labelSeeds()
+			body := seeds.Mailboxes[1].Messages[0].Body
+			decoy := func(uid uint32) testkit.MessageSeed {
+				return testkit.MessageSeed{UID: uid, Body: strings.Replace(body, "synthetic-501==", fmt.Sprintf("synthetic-9%02d==", uid), 1)}
+			}
+			seeds.Mailboxes = append(seeds.Mailboxes,
+				testkit.MailboxSeed{Name: "Labels/Pair", UIDValidity: 9015, Messages: []testkit.MessageSeed{decoy(1), decoy(2)}},
+				testkit.MailboxSeed{Name: "Labels/Single", UIDValidity: 9016, Messages: []testkit.MessageSeed{decoy(1)}},
+			)
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds}, bridge.BoundsPatch{MaxSearchResults: bridge.Int(1)})
+			session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeLabelToken), "label.test", "2026-07-28")
+			id := labelIDs(t, adapter, "Folders/Existing")[501]
+			before := server.Snapshot()
+			mark := len(server.Commands())
+
+			requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Pair")), "label_state_unknown")
+			requireCopies(t, server, mark)
+			requireState(t, server, before)
+			open, fetched := "", 0
+			for _, recorded := range server.Commands()[mark:] {
+				command := testkit.ParseTranscriptCommand(recorded)
+				switch {
+				case command.Verb == "EXAMINE":
+					open = command.Raw
+				case command.Verb == "UID FETCH" && strings.Contains(open, "Labels/Pair"):
+					fetched++
+				}
+			}
+			if fetched != 1 {
+				t.Fatalf("read %d label headers with a search bound of 1, want 1", fetched)
+			}
+
+			requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Single")), "applied")
+			requireCopies(t, server, mark, `UID COPY 501 "Labels/Single"`)
+			requireState(t, server, wantLabeled(before, "Folders/Existing", "Labels/Single", 501))
+		})
 	})
 
 	t.Run("Unknown", func(t *testing.T) {
