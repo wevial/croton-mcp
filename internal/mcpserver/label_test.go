@@ -365,6 +365,35 @@ func TestApplyMailLabel(t *testing.T) {
 		requireCopies(t, server, mark)
 		requireState(t, server, want)
 
+		// A source replaced during the label scan is found stale by a
+		// read-only recheck, before the read-write SELECT that would clear
+		// its \Recent flags. The second UID SEARCH is Labels/Travel's size
+		// search.
+		t.Run("ChangedDuringScan", func(t *testing.T) {
+			var armed atomic.Bool
+			var searches atomic.Int32
+			var server *testkit.Server
+			seeds := labelSeeds()
+			seeds.BeforeUIDSearch = func() {
+				if armed.Load() && searches.Add(1) == 2 {
+					if err := server.ReplaceUIDValidity("INBOX", 7099); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+			session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeLabelToken), "label.test", "2026-07-28")
+			id := labelIDs(t, adapter, "INBOX")[102]
+			want := server.Snapshot()
+			want[0].UIDValidity = 7099
+			mark := len(server.Commands())
+			armed.Store(true)
+
+			requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Travel")), errStaleID)
+			requireCopies(t, server, mark)
+			requireState(t, server, want)
+		})
+
 		// Moving the last message out of a folder leaves its ID stale, though
 		// Bridge answers NO to a UID SEARCH in the emptied folder. An empty
 		// label needs no search.

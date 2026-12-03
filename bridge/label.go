@@ -46,8 +46,9 @@ const maxLabelCandidates = 50
 // Proton ID. Bridge re-adds a label
 // it already holds by first removing it through Proton, so a held label is
 // reported as OutcomeAlreadyLabelled without a COPY, and a label the bounded
-// check cannot settle as OutcomeLabelStateUnknown without one. Only then, and for a
-// remote call only while its bearer is authorized, is the source selected
+// check cannot settle as OutcomeLabelStateUnknown without one. Only then, once
+// the source's generation and UID are rechecked read-only, and for a remote
+// call only while its bearer is authorized, is the source selected
 // read-write, as Bridge requires for COPY, which clears its \Recent flags.
 // A stale ID fails as CodeStaleMessageID and any other mismatch as
 // CodeUnsupported, with nothing written. A sent COPY is reported, never
@@ -125,8 +126,8 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifier, label string
 }
 
 // prepareLabelCopy returns the membership outcome ApplyLabel reports without a
-// COPY. Otherwise it selects the source read-write and rechecks its generation
-// and UID, so the COPY that follows has the same source.
+// COPY. Otherwise it rechecks the source's generation and UID before and after
+// selecting it read-write, so the COPY that follows has the same source.
 func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSession, id messageIDPayload, label string) (string, error) {
 	operationContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
@@ -197,25 +198,33 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 		}
 	}
 
-	// The read-write SELECT clears \Recent, so a remote call sends it only
-	// through its write dispatch. The COPY dispatch checks again.
-	snapshot, err := session.SelectSource(operationContext, id.Mailbox)
-	if CodeOf(err) == CodeAccessDenied {
+	// The source may have changed during the scan, and the read-write SELECT
+	// clears its \Recent flags even for a stale ID, so it is rechecked
+	// read-only first. The SELECT is sent only through a remote call's write
+	// dispatch, and the COPY dispatch checks again.
+	recheck := func(open func(context.Context, string) (mailboxSnapshot, error)) error {
+		snapshot, err := open(operationContext, id.Mailbox)
+		if CodeOf(err) == CodeAccessDenied {
+			return err
+		}
+		if err != nil {
+			return abandon(err)
+		}
+		if snapshot.UIDValidity != id.UIDValidity || snapshot.Messages == 0 {
+			return errorCode(CodeStaleMessageID)
+		}
+		if err := requireMessageUID(operationContext, session, id.UID); err != nil {
+			if CodeOf(err) == CodeStaleMessageID {
+				return err
+			}
+			return abandon(err)
+		}
+		return nil
+	}
+	if err := recheck(session.Examine); err != nil {
 		return "", err
 	}
-	if err != nil {
-		return "", abandon(err)
-	}
-	if snapshot.UIDValidity != id.UIDValidity || snapshot.Messages == 0 {
-		return "", errorCode(CodeStaleMessageID)
-	}
-	if err := requireMessageUID(operationContext, session, id.UID); err != nil {
-		if CodeOf(err) == CodeStaleMessageID {
-			return "", err
-		}
-		return "", abandon(err)
-	}
-	return "", nil
+	return "", recheck(session.SelectSource)
 }
 
 // validateLabel bounds the decoded name. Unlike a move destination, '*' and

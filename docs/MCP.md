@@ -989,18 +989,23 @@ On one session, under the shared write slot, every check is read-only:
    COPY and the result is `{"outcome": "label_state_unknown"}`. An
    `X-Pm-Internal-Id` that is missing, repeated or malformed fails with
    `unsupported`.
-5. Only then is the source selected read-write, which Bridge requires for
+5. The source is `EXAMINE`d again and its generation and UID checked, so a
+   message another client moved or changed during step 4 fails with
+   `stale_id`.
+6. Only then is the source selected read-write, which Bridge requires for
    COPY and which clears Bridge's `\Recent` flags in that mailbox. A remote
    call submits that `SELECT` through the same authorization check as the
    COPY, so it is sent only while the bearer is authorized; a call that ends
-   in steps 1 to 4 or is denied here leaves them. The generation and UID are checked
+   in steps 1 to 5 or is denied here leaves them. The generation and UID are checked
    again, and one `UID COPY <uid> <label>` is sent through the same
    one-command dispatch guard as a native MOVE, so no other command can leave
    the session while it is in flight. There is no MOVE, STORE, EXPUNGE or
-   COPY to a folder: the message keeps its folder, UID, other flags and other
-   labels.
+   COPY to a folder: the message keeps its folder, UID, persistent flags and
+   other labels.
 
-Every failure above is a tool error and writes nothing. A remote bearer is
+Every failure above is a tool error and sends no COPY. One that follows the
+read-write `SELECT`, such as a source changed in between or a timeout during
+the last UID check, may already have cleared `\Recent` in the source. A remote bearer is
 checked at dispatch, as the read-write `SELECT` is submitted and again as
 the COPY is submitted; a denial is `access_denied` with no COPY sent. Once the COPY is sent, the result is
 `{"outcome": ..., "code": ...}`:
