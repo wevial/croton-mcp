@@ -859,18 +859,20 @@ including files the owner has not cleared, returns `bounds_exceeded`.
 Croton confirms the generation and UID with `EXAMINE`, reads a fresh extended
 `BODYSTRUCTURE` within the `bounds.maxMimeParts` and depth limits, and requires
 the same section to be savable still; otherwise the call returns
-`unsupported`. A section declared over 384 KiB, or a 7bit section over
-256 KiB, returns `bounds_exceeded` before it is read. Otherwise one
-`BODY.PEEK` partial fetch reads that section, so the message's Seen state is
-unchanged. It asks for one octet more than declared but never reads past the
-declaration: a longer section, including any octet of a section declared
-empty, returns `bounds_exceeded` from its literal's announced length. One
-call reads at most 384 KiB of section data in total, charged by each
-literal's announced length before any of it is read. That includes a section
-displaced by a flag update for the message, which Croton reads only to
-discard, and a section read before Bridge dropped the connection. Croton
-fetches the section again after such a flag update, or on a new connection
-after the drop, only while that total leaves room for the whole section;
+`unsupported`. One call reads at most 384 KiB from Bridge while it fetches
+the section, counting every octet before it is parsed: the response around
+the section, quoted or literal section data, a section displaced by a flag
+update for the message, which Croton reads only to discard, and a section
+read before Bridge dropped the connection. Croton sends a fetch only while
+that total leaves room for the whole section and 4 KiB of response around
+it, so a section declared over 380 KiB, or a 7bit section over 256 KiB,
+returns `bounds_exceeded` before it is read. Otherwise one `BODY.PEEK`
+partial fetch reads that section, so the message's Seen state is unchanged.
+It asks for one octet more than declared, and a longer section, including
+any octet of a section declared empty, returns `bounds_exceeded`; a literal
+one is refused by its announced length before any of it is read. So is a
+displaced section longer than declared. Croton fetches the section again after a flag update, or on a new
+connection after a drop, only while the total still leaves that room;
 otherwise the call returns `bounds_exceeded`. Base64 must decode strictly,
 ignoring only line breaks; one whose decoded size would exceed 256 KiB
 returns `bounds_exceeded` before it is decoded. 7bit must contain no NUL or

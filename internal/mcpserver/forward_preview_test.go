@@ -89,13 +89,17 @@ type forwardFixture struct {
 
 	// The next flagsFirst numbered PEEKs are each answered after a FLAGS-only
 	// update for the same UID, which go-imap takes as the reply and so drains
-	// the section after it. The next dropFirst close the connection after
-	// their literal, before the tagged completion. While metering, served
-	// counts the section octets answered, and those past
-	// bridge.MaxAttachmentEncodedBytes are held back until the client has
-	// waited a second for them instead of closing the connection.
-	flagsFirst, dropFirst, served int
-	metering                      bool
+	// the section after it; the next longFirst of those drained sections
+	// carry one octet more. The next dropFirst close the connection after
+	// their section, before the tagged completion. quoted answers sections as
+	// quoted strings rather than literals, and whole answers the whole body,
+	// ignoring the partial range. While metering, served counts the section
+	// octets answered. The first one past bridge.MaxAttachmentEncodedBytes is
+	// sent at once with those before it, and the rest of the reply is held
+	// back. That octet is counted only if the client then waits a second for
+	// more, as it does once it has read it, instead of closing the connection.
+	flagsFirst, longFirst, dropFirst, served int
+	metering, quoted, whole                  bool
 }
 
 type sessionCommand struct {
@@ -371,6 +375,9 @@ func (f *forwardFixture) reply(command string) string {
 		return "BAD"
 	}
 	n, _ := strconv.Atoi(match[2])
+	if f.whole {
+		return f.body
+	}
 	return f.body[:min(n, len(f.body))]
 }
 
@@ -382,37 +389,50 @@ func (f *forwardFixture) section(conn net.Conn, reader *bufio.Reader, session in
 	if f.flagsFirst > 0 {
 		f.flagsFirst--
 		update = "* 1 FETCH (UID 1 FLAGS ())\r\n"
+		if f.longFirst > 0 {
+			f.longFirst--
+			content += "A"
+		}
 	}
 	drop := f.dropFirst > 0
 	if drop {
 		f.dropFirst--
 	}
-	sent := len(content)
+	open, end := fmt.Sprintf("{%d}\r\n", len(content)), ")\r\n"
+	if f.quoted {
+		open, end = `"`, `")`+"\r\n"
+	}
+	sent, held := len(content), false
 	if f.metering {
-		sent = max(0, min(sent, bridge.MaxAttachmentEncodedBytes-f.served))
-		f.served += sent
+		sent = min(sent, max(0, bridge.MaxAttachmentEncodedBytes-f.served+1))
+		held = f.served+sent > bridge.MaxAttachmentEncodedBytes
+		if !held {
+			f.served += sent
+		}
 	}
 	f.mu.Unlock()
 
-	if _, err := fmt.Fprintf(conn, "%s* 1 FETCH (UID 1 BODY[%s]<0> {%d}\r\n%s", update, part, len(content), content[:sent]); err != nil {
+	if _, err := fmt.Fprintf(conn, "%s* 1 FETCH (UID 1 BODY[%s]<0> %s%s", update, part, open, content[:sent]); err != nil {
 		return false
 	}
-	if sent < len(content) {
+	if held {
 		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
 		_, err := reader.Peek(1)
 		_ = conn.SetReadDeadline(time.Time{})
+		f.mu.Lock()
 		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			f.served += sent - 1
+			f.mu.Unlock()
 			f.end(session)
 			return false
 		}
-		f.mu.Lock()
-		f.served += len(content) - sent
+		f.served += len(content)
 		f.mu.Unlock()
 		if _, err := io.WriteString(conn, content[sent:]); err != nil {
 			return false
 		}
 	}
-	if _, err := io.WriteString(conn, ")\r\n"); err != nil || drop {
+	if _, err := io.WriteString(conn, end); err != nil || drop {
 		return false
 	}
 	_, err := fmt.Fprintf(conn, "%s OK done\r\n", tag)

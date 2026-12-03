@@ -519,16 +519,25 @@ func TestSaveAttachment(t *testing.T) {
 		requireSaved(t, save(listPart(t, session, f.id)), dir, len(payload))
 		takeExports(t, dir)
 
-		// A section of exactly 384 KiB saves: 256 KiB in 21 844 base64 lines
-		// of 16 characters and a final line of 24, joined by CRLF.
+		// While a section is fetched, every octet Croton reads counts against
+		// one 384 KiB budget per save, response framing included, and a FETCH
+		// is sent only while the budget leaves the section 4 KiB of response
+		// overhead. A section of 380 KiB, the most that leaves, saves: 256 KiB
+		// in 11 603 base64 lines of 16 characters and 8 194 of 20, joined by
+		// CRLF.
+		fetchable := bridge.MaxAttachmentEncodedBytes - 4<<10
 		limit := exportPayload(bridge.MaxAttachmentBytes)
 		encoded := base64.StdEncoding.EncodeToString(limit)
 		var lines []string
-		for len(encoded) > 24 {
-			lines, encoded = append(lines, encoded[:16]), encoded[16:]
+		for len(encoded) > 0 {
+			width := 16
+			if len(lines) >= 11603 {
+				width = 20
+			}
+			lines, encoded = append(lines, encoded[:width]), encoded[width:]
 		}
-		exact := strings.Join(append(lines, encoded), "\r\n")
-		if len(lines) != 21844 || len(exact) != bridge.MaxAttachmentEncodedBytes {
+		exact := strings.Join(lines, "\r\n")
+		if len(lines) != 11603+8194 || len(exact) != fetchable {
 			t.Fatalf("limit fixture has %d lines and %d octets", len(lines), len(exact))
 		}
 		f.setAttachment(leafStructure("base64", "attachment", len(exact)), exact)
@@ -539,21 +548,20 @@ func TestSaveAttachment(t *testing.T) {
 		}
 
 		// A FLAGS-only update for the same UID ahead of the section displaces
-		// it, and go-imap drains the section. Every section literal of one
-		// save, drained, retried or replayed after a reconnect, shares one
-		// 384 KiB budget charged by its announced length before it is read.
-		// The fixture holds back section octets past 384 KiB until the client
-		// waits for them, so served exceeds 384 KiB only if more was read.
-		meter := func(flagsFirst, dropFirst int) {
+		// it, and go-imap drains the section. Reads for the drained section, a
+		// retry and a replay after a reconnect share the save's budget. The
+		// fixture sends the first section octet past 384 KiB at once and holds
+		// back the rest, so served exceeds 384 KiB only if the client read it.
+		meter := func(flagsFirst, longFirst, dropFirst int) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
-			f.flagsFirst, f.dropFirst, f.served, f.metering = flagsFirst, dropFirst, 0, true
+			f.flagsFirst, f.longFirst, f.dropFirst, f.served, f.metering = flagsFirst, longFirst, dropFirst, 0, true
 		}
 		requireMetered := func(label string) {
 			t.Helper()
 			f.mu.Lock()
 			served := f.served
-			f.metering = false
+			f.metering, f.quoted, f.whole = false, false, false
 			f.mu.Unlock()
 			if served > bridge.MaxAttachmentEncodedBytes {
 				t.Fatalf("%s read %d section octets, want at most %d", label, served, bridge.MaxAttachmentEncodedBytes)
@@ -562,45 +570,47 @@ func TestSaveAttachment(t *testing.T) {
 		// A small displaced section is fetched again and saved.
 		f.setAttachment(leafStructure("base64", "attachment", len(body)), body)
 		partID = listPart(t, session, f.id)
-		meter(1, 0)
+		meter(1, 0, 0)
 		name = requireSaved(t, save(partID), dir, len(payload))
 		requireCommands("a displaced section", slices.Concat(structureRead, structureRead, []string{peek(len(body)), peek(len(body))})...)
 		requireMetered("a displaced section")
 		if files := takeExports(t, dir); !bytes.Equal(files[name], payload) || len(files) != 1 {
 			t.Fatal("a displaced section was not saved after its retry")
 		}
-		// One at the limit is drained whole and leaves nothing for a retry,
-		// which is not sent.
+		// One displaced reply longer than its declaration refuses the save,
+		// though the section fetched again would match it.
+		meter(1, 1, 0)
+		requireToolError(t, save(partID), errBoundsExceeded)
+		requireCommands("a longer small displaced section", slices.Concat(structureRead, []string{peek(len(body))})...)
+		requireMetered("a longer small displaced section")
+		requireNoExport(t, dir, "a longer small displaced section")
+		// One at the limit is drained whole and leaves too little for a
+		// retry, which is not sent.
 		f.setAttachment(leafStructure("base64", "attachment", len(exact)), exact)
 		partID = listPart(t, session, f.id)
-		meter(1, 0)
+		meter(1, 0, 0)
 		requireToolError(t, save(partID), errBoundsExceeded)
 		requireCommands("a displaced section at the limit", slices.Concat(structureRead, structureRead, []string{peek(len(exact))})...)
 		requireMetered("a displaced section at the limit")
 		requireNoExport(t, dir, "a displaced section at the limit")
-		// A displaced reply one octet longer than its 384 KiB declaration is
-		// refused by its announced length, before go-imap drains any of it.
-		f.set(multiStructure("mixed", plainStructure("Hello"), leafStructure("base64", "attachment", len(exact))), "2", exact+"A")
-		f.takeLog()
-		partID = listPart(t, session, f.id)
-		meter(1, 0)
+		// A displaced literal longer than declared is refused by its announced
+		// length, before go-imap drains any of it.
+		meter(1, 1, 0)
 		requireToolError(t, save(partID), errBoundsExceeded)
-		requireCommands("a longer displaced section", slices.Concat(structureRead, structureRead, []string{peek(len(exact))})...)
+		requireCommands("a longer displaced section", slices.Concat(structureRead, []string{peek(len(exact))})...)
 		requireMetered("a longer displaced section")
 		requireNoExport(t, dir, "a longer displaced section")
 		// After Bridge drops the connection following a section at the limit,
 		// the replay on a new connection rechecks the message but sends no
 		// second FETCH, while a small section is fetched again and saved.
-		f.setAttachment(leafStructure("base64", "attachment", len(exact)), exact)
-		partID = listPart(t, session, f.id)
-		meter(0, 1)
+		meter(0, 0, 1)
 		requireToolError(t, save(partID), errBoundsExceeded)
-		requireCommands("a dropped section at the limit", slices.Concat(structureRead, structureRead, []string{peek(len(exact))}, structureRead)...)
+		requireCommands("a dropped section at the limit", slices.Concat(structureRead, []string{peek(len(exact))}, structureRead)...)
 		requireMetered("a dropped section at the limit")
 		requireNoExport(t, dir, "a dropped section at the limit")
 		f.setAttachment(leafStructure("base64", "attachment", len(body)), body)
 		partID = listPart(t, session, f.id)
-		meter(0, 1)
+		meter(0, 0, 1)
 		name = requireSaved(t, save(partID), dir, len(payload))
 		requireCommands("a dropped section", slices.Concat(structureRead, structureRead, []string{peek(len(body))}, structureRead, []string{peek(len(body))})...)
 		requireMetered("a dropped section")
@@ -608,10 +618,45 @@ func TestSaveAttachment(t *testing.T) {
 			t.Fatal("a dropped section was not saved after its replay")
 		}
 
-		// A section declared over 384 KiB, or a 7bit one over 256 KiB, is
+		// go-imap reads a quoted section whole before Croton sees it, so only
+		// the budget bounds it. A quoted section within its declaration
+		// saves. One declared at 384 KiB is not fetched. Neither is the octet
+		// past 384 KiB of a quoted reply that ignores its partial range.
+		quote := func(whole bool) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.quoted, f.whole = true, whole
+		}
+		unwrapped := base64.StdEncoding.EncodeToString(payload)
+		f.setAttachment(leafStructure("base64", "attachment", len(unwrapped)), unwrapped)
+		meter(0, 0, 0)
+		quote(false)
+		name = requireSaved(t, save(listPart(t, session, f.id)), dir, len(payload))
+		requireCommands("a quoted section", slices.Concat(structureRead, structureRead, []string{peek(len(unwrapped))})...)
+		requireMetered("a quoted section")
+		if files := takeExports(t, dir); !bytes.Equal(files[name], payload) || len(files) != 1 {
+			t.Fatal("a quoted section was not saved")
+		}
+		over := strings.Repeat("A", bridge.MaxAttachmentEncodedBytes+1)
+		f.setAttachment(leafStructure("base64", "attachment", bridge.MaxAttachmentEncodedBytes), over)
+		meter(0, 0, 0)
+		quote(false)
+		requireToolError(t, save(listPart(t, session, f.id)), errBoundsExceeded)
+		requireMetered("a quoted section at 384 KiB")
+		requireCommands("a quoted section at 384 KiB", slices.Concat(structureRead, structureRead)...)
+		requireNoExport(t, dir, "a quoted section at 384 KiB")
+		f.setAttachment(leafStructure("base64", "attachment", fetchable), over)
+		meter(0, 0, 0)
+		quote(true)
+		requireToolError(t, save(listPart(t, session, f.id)), errBoundsExceeded)
+		requireMetered("a quoted overrun")
+		requireCommands("a quoted overrun", slices.Concat(structureRead, structureRead, []string{peek(fetchable)})...)
+		requireNoExport(t, dir, "a quoted overrun")
+
+		// A section declared over 380 KiB, or a 7bit one over 256 KiB, is
 		// refused before it is read.
 		for _, leaf := range []string{
-			leafStructure("base64", "attachment", bridge.MaxAttachmentEncodedBytes+1),
+			leafStructure("base64", "attachment", fetchable+1),
 			leafStructure("7bit", "attachment", bridge.MaxAttachmentBytes+1),
 		} {
 			f.setAttachment(leaf, "")
@@ -622,13 +667,13 @@ func TestSaveAttachment(t *testing.T) {
 		// Base64 one octet under that bound is read whole, and refused before
 		// decoding because it would decode to over 256 KiB, as is a smaller
 		// section that decodes to one byte over.
-		edge := strings.Repeat("A", bridge.MaxAttachmentEncodedBytes-4) + "\r\n\n"
+		edge := strings.Repeat("A", fetchable-4) + "\r\n\n"
 		f.setAttachment(leafStructure("base64", "attachment", len(edge)), edge)
 		requireToolError(t, save(listPart(t, session, f.id)), errBoundsExceeded)
 		requireCommands("an encoded edge", slices.Concat(structureRead, structureRead, []string{peek(len(edge))})...)
 		requireNoExport(t, dir, "an encoded edge")
 		large := wrappedBase64(exportPayload(bridge.MaxAttachmentBytes + 1))
-		if len(large) > bridge.MaxAttachmentEncodedBytes {
+		if len(large) > fetchable {
 			t.Fatal("oversize decoded fixture exceeds the encoded bound")
 		}
 		f.setAttachment(leafStructure("base64", "attachment", len(large)), large)
