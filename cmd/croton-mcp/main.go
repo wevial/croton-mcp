@@ -205,11 +205,31 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 	if err != nil {
 		return err
 	}
-	adapter.AuditGate(auditor.Gate)
-	// Runs after Close, so its gate line is written too.
-	defer waitForCleanup(auditor.Flush)
-	// Close queues a gate line, which waits while a stalled stderr has a full backlog.
-	defer waitForCleanup(func() { _ = adapter.Close() })
+	// Close sends its gate line after logout, so the line marks logout done.
+	loggedOut := make(chan struct{})
+	adapter.AuditGate(func(timing bridge.GateTiming) {
+		if timing.Operation == "close" {
+			close(loggedOut)
+		}
+		auditor.Gate(timing)
+	})
+	// Logout keeps its command timeout. Queuing the close line, which waits
+	// while a stalled stderr has a full backlog, and the flush share one second.
+	defer func() {
+		closed := make(chan struct{})
+		go func() {
+			_ = adapter.Close()
+			close(closed)
+		}()
+		select {
+		case <-loggedOut:
+		case <-closed:
+		}
+		waitForCleanup(func() {
+			<-closed
+			auditor.Flush()
+		})
+	}()
 
 	options := mcpserver.Options{Mail: adapter, Triage: adapter, Forward: mcpserver.NewForwardPreviews(adapter), Audit: auditor, Writes: loaded.Writes.On(), WriteScopes: loaded.Writes.Scopes, ExportDir: loaded.Attachments.ExportDir}
 	options.Forward.Submission = loaded.Forward
