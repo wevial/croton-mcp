@@ -44,16 +44,18 @@ type Options struct {
 	labeler  Labeler
 	// Forward enables inline preview only in the local stdio session.
 	Forward *ForwardPreviews
-	// smtp registers the remote send_forward, send_mail, reply_mail,
-	// reply_all_mail and send_draft. Only NewHTTP sets it, and Mail then also
-	// reads and submits forwards, composed mail, replies and drafts.
+	// smtp registers the remote send_forward, send_mail,
+	// send_mail_with_attachments, reply_mail, reply_all_mail and send_draft.
+	// Only NewHTTP sets it, and Mail then also reads and submits forwards,
+	// composed mail, selected attachments, replies and drafts.
 	smtp *bridge.ForwardConfig
 	// drafts registers the remote create_draft. Only NewHTTP sets it.
 	drafts *bridge.Adapter
 	Audit  *Auditor
 	// Writes is the owner's writes.enabled switch. Without it, neither Triage,
-	// create_draft nor a configured send_forward, send_mail, reply_mail,
-	// reply_all_mail or send_draft is listed or callable.
+	// create_draft nor a configured send_forward, send_mail,
+	// send_mail_with_attachments, reply_mail, reply_all_mail or send_draft is
+	// listed or callable.
 	Writes bool
 	// WriteScopes is the owner's writes.scopes list, loaded at startup. It
 	// narrows the stdio writers that Writes allows; nil allows all of them.
@@ -87,6 +89,7 @@ var localWriteScopes = map[string]string{
 	createDraftTool:      bridge.WriteScopeDraft,
 	sendDraftTool:        bridge.WriteScopeDraftSend,
 	saveAttachmentTool:   bridge.WriteScopeExport,
+	sendAttachmentsTool:  bridge.WriteScopeSendAttachments,
 }
 
 // localWrite reports whether the launched configuration grants a stdio writer.
@@ -140,6 +143,9 @@ func New(options Options) *Server {
 			if options.localWrite(sendMailTool) {
 				registerSendMail(sdkServer, options, options.Forward.adapter, cfg)
 			}
+			if options.localWrite(sendAttachmentsTool) {
+				registerSendAttachments(sdkServer, options, options.Forward.adapter, cfg)
+			}
 			if options.localWrite(replyMailTool) {
 				registerReplyMail(sdkServer, options, options.Forward.adapter, cfg)
 			}
@@ -155,6 +161,7 @@ func New(options Options) *Server {
 		registerRemoteForward(sdkServer, options)
 		mail, _ := options.Mail.(*bridge.Adapter)
 		registerSendMail(sdkServer, options, mail, *options.smtp)
+		registerSendAttachments(sdkServer, options, mail, *options.smtp)
 		registerReplyMail(sdkServer, options, mail, *options.smtp)
 		registerReplyAllMail(sdkServer, options, mail, *options.smtp)
 		registerSendDraft(sdkServer, options, mail, *options.smtp)

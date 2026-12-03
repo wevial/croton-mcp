@@ -70,6 +70,9 @@ type forwardFixture struct {
 	id                      string
 	config                  bridge.Config
 
+	// bodies, when set, serves a section's own body in place of body.
+	bodies map[string]string
+
 	// listing answers LIST "" "*". log keeps every authenticated command
 	// line on receipt, with its connection, and ended each connection the
 	// client closed. appended keeps only complete APPEND literals, each
@@ -233,6 +236,7 @@ func (f *forwardFixture) set(structure, section, body string, otherSections ...s
 	defer f.mu.Unlock()
 	f.structure, f.body = structure, body
 	f.sections = append([]string{section}, otherSections...)
+	f.bodies = nil
 	f.mimeFields = map[string]string{"HEADER": plainMIME}
 	f.commands = nil
 }
@@ -424,10 +428,14 @@ func (f *forwardFixture) reply(command string) string {
 		return "BAD"
 	}
 	n, _ := strconv.Atoi(match[2])
-	if f.whole {
-		return f.body
+	body := f.body
+	if part, ok := f.bodies[match[1]]; ok {
+		body = part
 	}
-	return f.body[:min(n, len(f.body))]
+	if f.whole {
+		return body
+	}
+	return body[:min(n, len(body))]
 }
 
 // section answers a numbered PEEK of part with content and reports whether
