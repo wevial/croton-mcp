@@ -32,7 +32,7 @@ func TestOwnerOAuthRefreshFlow(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	settings.Now = func() time.Time { return now }
 	a, client, pair := owneroauth.PairedRefreshFixture(t, settings)
-	handler, err := mcpserver.NewHTTP(origin, "", nil, false, folders{}, nil, nil, "", nil, time.Second, a.Access, a)
+	handler, err := mcpserver.NewHTTP(origin, settings, false, folders{}, nil, nil, "", nil, time.Second, a.Access, a)
 	if err != nil {
 		t.Fatal(err)
 	}

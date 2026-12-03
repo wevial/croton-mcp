@@ -133,10 +133,11 @@ func registerTools(server *mcp.Server, options Options) {
 		}, makeHandler(definition, options))
 	}
 
-	// Stdio lists only the writers the owner's scopes grant. HTTP registers the
-	// Seen and Flagged writers, the folder-only move_mail, archive_mail,
-	// trash_mail, restore_from_trash, mark_spam, unmark_spam, apply_label and
-	// remove_label and checks each bearer's grant at dispatch.
+	// Stdio lists only the writers the owner's groups grant. HTTP registers the
+	// Seen and Flagged writers, the folder-only move_mail, the explicitly
+	// enabled archive_mail and trash_mail, restore_from_trash, mark_spam,
+	// unmark_spam, apply_label and remove_label and checks each bearer's grant
+	// at dispatch.
 	var definitions []triageTool
 	if options.Triage != nil {
 		for _, definition := range slices.Concat(seenToolDefinitions(), starToolDefinitions(), moveToolDefinitions(), spamToolDefinitions(), []triageTool{applyLabelToolDefinition(), removeLabelToolDefinition()}) {

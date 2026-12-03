@@ -5,97 +5,16 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"github.com/wevial/croton-mcp/internal/testkit"
 )
 
-var archiveTokens = map[string]owneroauth.BearerAccess{
-	"archive.test":            {Client: "x", Scopes: []string{owneroauth.ScopeArchive}},
-	"every.test":              {Client: "e", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeSeen, owneroauth.ScopeMove, owneroauth.ScopeArchive}},
-	"clientless-archive.test": {Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeArchive}},
-}
-
-func authorizeArchiveToken(token string) (owneroauth.BearerAccess, bool) {
-	if grant, ok := archiveTokens[token]; ok {
-		return grant, true
-	}
-	return authorizeMoveToken(token)
-}
-
 func TestRemoteArchive(t *testing.T) {
 	t.Run("Access", func(t *testing.T) {
-		remote, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
-		endpoint := seenEndpoint(t, adapter, true, nil, authorizeArchiveToken)
-		args := triageArgs([]uint32{101}, "")
-		for _, tc := range []struct {
-			token string
-			want  []string
-		}{
-			{"legacy.test", readTools},
-			{"reader.test", readTools},
-			{"seen.test", seenTools},
-			{"both.test", slices.Concat(readTools, seenTools)},
-			{"move.test", []string{"move_mail"}},
-			{"all.test", slices.Concat(readTools, seenTools, []string{"move_mail"})},
-			{"clientless-archive.test", readTools},
-			{"archive.test", []string{"archive_mail"}},
-			{"every.test", slices.Concat(readTools, seenTools, []string{"move_mail", "archive_mail"})},
-		} {
-			session := seenClient(t, endpoint, tc.token, "2026-07-28")
-			requireCatalog(t, session, tc.want...)
-			if !slices.Contains(tc.want, "archive_mail") {
-				requireToolError(t, callTool(t, session, "archive_mail", args), errAccessDenied)
-			}
-		}
-
-		list, err := seenClient(t, endpoint, "archive.test", "2025-11-25").ListTools(t.Context(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		hints := list.Tools[0].Annotations
+		_, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
+		hints := listedTool(t, seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2025-11-25"), "archive_mail").Annotations
 		if hints.ReadOnlyHint || hints.DestructiveHint == nil || !*hints.DestructiveHint || hints.IdempotentHint || hints.OpenWorldHint == nil || *hints.OpenWorldHint {
 			t.Fatalf("archive_mail annotations = %+v, want a destructive, non-idempotent closed-world write", hints)
-		}
-
-		disabled := seenEndpoint(t, adapter, false, nil, authorizeArchiveToken)
-		session := seenClient(t, disabled, "archive.test", "2026-07-28")
-		requireCatalog(t, session)
-		requireToolError(t, callTool(t, session, "archive_mail", args), errAccessDenied)
-		session = seenClient(t, disabled, "every.test", "2026-07-28")
-		requireCatalog(t, session, readTools...)
-		requireToolError(t, callTool(t, session, "archive_mail", args), errAccessDenied)
-
-		// The listener maps writes.enabled through owneroauth.Settings, and its
-		// bearer check applies the effective scopes. Omitting the setting keeps
-		// Seen and Move but leaves remote Archive off.
-		on, off := true, false
-		for _, tc := range []struct {
-			name   string
-			writes bridge.WritesConfig
-			want   []string
-		}{
-			{"Omitted", bridge.WritesConfig{}, slices.Concat(readTools, seenTools, []string{"move_mail"})},
-			{"False", bridge.WritesConfig{Enabled: &off}, readTools},
-			{"True", bridge.WritesConfig{Enabled: &on}, slices.Concat(readTools, seenTools, []string{"move_mail", "archive_mail"})},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				var settings owneroauth.Settings
-				settings.SetWrites(tc.writes)
-				access := func(token string) (owneroauth.BearerAccess, bool) {
-					grant, ok := authorizeArchiveToken(token)
-					grant.Scopes = settings.EffectiveScopes(grant.Scopes)
-					return grant, ok && len(grant.Scopes) > 0
-				}
-				session := seenClient(t, seenEndpoint(t, adapter, settings.RemoteWrites, nil, access), "every.test", "2026-07-28")
-				requireCatalog(t, session, tc.want...)
-				if !slices.Contains(tc.want, "archive_mail") {
-					requireToolError(t, callTool(t, session, "archive_mail", args), errAccessDenied)
-				}
-			})
-		}
-		if len(remote.Commands()) != 0 {
-			t.Fatal("unauthorized archive reached Bridge")
 		}
 
 		// A bearer revoked after admission is refused at the MOVE dispatch.
@@ -104,13 +23,13 @@ func TestRemoteArchive(t *testing.T) {
 			if revoked.Load() {
 				return owneroauth.BearerAccess{}, false
 			}
-			return authorizeArchiveToken(token)
+			return authorizeGroupToken(token)
 		}
 		seeds := triageSeeds()
 		seeds.BeforeUIDSearch = func() { revoked.Store(true) }
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
 		before := server.Snapshot()
-		session = seenClient(t, seenEndpoint(t, adapter, true, nil, access), "archive.test", "2026-07-28")
+		session := seenClient(t, seenEndpoint(t, adapter, true, nil, access), "organize.test", "2026-07-28")
 		requireToolError(t, callTool(t, session, "archive_mail", triageArgs([]uint32{101, 103}, "")), errAccessDenied)
 		requireWrites(t, server, "UID MOVE")
 		requireState(t, server, before)
@@ -118,7 +37,7 @@ func TestRemoteArchive(t *testing.T) {
 
 	t.Run("Wire", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
-		session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeArchiveToken), "archive.test", "2026-07-28")
+		session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2026-07-28")
 		before := server.Snapshot()
 
 		stale := triageArgs([]uint32{101}, "")
@@ -158,7 +77,7 @@ func TestRemoteArchive(t *testing.T) {
 					seeds := triageSeeds()
 					seeds.Mailboxes = tc.mailboxes(seeds.Mailboxes)
 					server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
-					session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeArchiveToken), "archive.test", "2026-07-28")
+					session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2026-07-28")
 					before := server.Snapshot()
 
 					uids := []uint32{101, 103}

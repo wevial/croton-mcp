@@ -16,7 +16,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/forwardpolicy"
-	"github.com/wevial/croton-mcp/internal/owneroauth"
 )
 
 // The subject folds across several encoded words and the text keeps a tab,
@@ -26,18 +25,6 @@ const (
 	draftText     = "First line\nSecond\tline\n\nLast"
 	draftsMailbox = "Entwürfe"
 )
-
-var draftSendTokens = map[string]owneroauth.BearerAccess{
-	"draftsend.test":     {Client: "e", Scopes: []string{owneroauth.ScopeDraftSend}},
-	"draftsendread.test": {Client: "f", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeDraftSend}},
-}
-
-func authorizeDraftSendToken(token string) (owneroauth.BearerAccess, bool) {
-	if grant, ok := draftSendTokens[token]; ok {
-		return grant, true
-	}
-	return authorizeDraftToken(token)
-}
 
 func sendDraftArgs(id, to, subject, text string) map[string]any {
 	return map[string]any{"messageId": id, "to": to, "subject": subject, "text": text}
@@ -123,34 +110,19 @@ func TestSendDraft(t *testing.T) {
 		p := newSMTPPeer(t, "", "")
 		args := sendDraftArgs(id, forwardTo, draftSubject, draftText)
 
-		// Stdio lists send_draft only with writes on, mail.draft_send and
-		// SMTP settings. Neither mail.draft nor mail.send grants it.
-		stdio := func(writes bool, scopes *bridge.WriteScopes, cfg bridge.ForwardConfig) *mcp.ClientSession {
+		// Stdio under mail.send lists send_draft only with valid SMTP
+		// settings.
+		send := bridge.WriteGroups{bridge.WriteGroupSend}
+		stdio := func(cfg bridge.ForwardConfig) *mcp.ClientSession {
 			store := NewForwardPreviews(f.store.adapter)
 			store.Submission = cfg
-			return connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: writes, WriteScopes: scopes})
+			return connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: true, WriteGroups: &send})
 		}
-		unconfigured := p.config
-		unconfigured.SMTPPort = 0
-		for _, tc := range []struct {
-			writes bool
-			scopes *bridge.WriteScopes
-			cfg    bridge.ForwardConfig
-			want   []string
-		}{
-			{false, nil, p.config, nil},
-			{false, &bridge.WriteScopes{bridge.WriteScopeDraftSend}, p.config, nil},
-			{true, &bridge.WriteScopes{bridge.WriteScopeDraft, bridge.WriteScopeSend}, p.config, []string{createDraftTool, sendMailTool}},
-			{true, &bridge.WriteScopes{bridge.WriteScopeDraftSend}, unconfigured, nil},
-		} {
-			session := stdio(tc.writes, tc.scopes, tc.cfg)
-			requireCatalog(t, session, slices.Concat(stdioReads, tc.want)...)
-			requireUnknownWriters(t, session, sendDraftTool)
-		}
-		local := stdio(true, &bridge.WriteScopes{bridge.WriteScopeDraftSend}, p.config)
-		requireCatalog(t, local, slices.Concat(stdioReads, []string{sendDraftTool})...)
+		invalid := p.config
+		invalid.StateDir = ""
+		requireUnknownWriters(t, stdio(invalid), sendDraftTool)
+		local := stdio(p.config)
 		requireSendHints(t, local, sendDraftTool)
-		requireUnknownWriters(t, local, createDraftTool, sendMailTool)
 		f.requireNoBridge(t, "an unavailable send_draft")
 		if p.connections.Load() != 0 {
 			t.Fatal("an unavailable send_draft reached SMTP")
@@ -158,42 +130,10 @@ func TestSendDraft(t *testing.T) {
 		requireRemoteOutcome(t, callTool(t, local, sendDraftTool, args), "accepted")
 		f.requireDraftReads(t, 1)
 
-		// Over HTTP only mail.draft_send lists or calls it, and only with
-		// writes on and SMTP settings.
-		endpoint := forwardEndpoint(t, f, p.config, nil, authorizeDraftSendToken)
-		for _, tc := range []struct {
-			token string
-			want  []string
-		}{
-			{"reader.test", readTools},
-			{"send.test", []string{sendMailTool}},
-			{"draft.test", []string{createDraftTool}},
-			{"reply.test", []string{replyMailTool}},
-			{"draftsend.test", []string{sendDraftTool}},
-			{"draftsendread.test", slices.Concat(readTools, []string{sendDraftTool})},
-		} {
-			session := seenClient(t, endpoint, tc.token, "2026-07-28")
-			requireCatalog(t, session, tc.want...)
-			if !slices.Contains(tc.want, sendDraftTool) {
-				requireToolError(t, callTool(t, session, sendDraftTool, args), errAccessDenied)
-			}
-		}
-		session := seenClient(t, endpoint, "draftsend.test", "2026-07-28")
-		requireToolError(t, callTool(t, session, createDraftTool, draftArgs(draftSubject, draftText)), errAccessDenied)
-		requireToolError(t, callTool(t, session, sendMailTool, sendArgs(forwardTo, draftSubject, draftText)), errAccessDenied)
-		requireSendHints(t, seenClient(t, endpoint, "draftsend.test", "2025-11-25"), sendDraftTool)
-		// Without SMTP settings, or with writes off, no grant reaches it.
-		off := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeDraftSendToken, 10*time.Second), "draftsendread.test", "2026-07-28")
-		requireCatalog(t, off, readTools...)
-		requireUnknownWriters(t, off, sendDraftTool)
-		off = seenClient(t, timedEndpoint(t, f.store.adapter, false, &p.config, nil, authorizeDraftSendToken, 10*time.Second), "draftsendread.test", "2026-07-28")
-		requireCatalog(t, off, readTools...)
-		requireToolError(t, callTool(t, off, sendDraftTool, args), errAccessDenied)
-		f.requireNoBridge(t, "an unauthorized send_draft")
-		if p.connections.Load() != 1 {
-			t.Fatal("an unauthorized send_draft reached SMTP")
-		}
-		requireRemoteOutcome(t, callTool(t, session, sendDraftTool, args), "accepted")
+		// So does HTTP for a send grant.
+		endpoint := forwardEndpoint(t, f, p.config, nil, authorizeGroupToken)
+		requireSendHints(t, seenClient(t, endpoint, "send.test", "2025-11-25"), sendDraftTool)
+		requireRemoteOutcome(t, callTool(t, seenClient(t, endpoint, "send.test", "2026-07-28"), sendDraftTool, args), "accepted")
 		f.requireDraftReads(t, 1)
 		if p.connections.Load() != 2 || p.data.Load() != 2 {
 			t.Fatal("expected one submission per transport")
@@ -204,7 +144,7 @@ func TestSendDraft(t *testing.T) {
 		f, id := draftSendFixture(t, bridge.BoundsPatch{})
 		p := newSMTPPeer(t, "", "")
 		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeDraftSendToken), "draftsend.test", "2026-07-28")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeGroupToken), "send.test", "2026-07-28")
 
 		// A draft from another client may name its recipient with a display
 		// name and a differently cased domain, and use 8bit text.
@@ -289,7 +229,7 @@ func TestSendDraft(t *testing.T) {
 		f, id := draftSendFixture(t, bridge.BoundsPatch{})
 		p := newSMTPPeer(t, "", "")
 		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeDraftSendToken), "draftsend.test", "2026-07-28")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeGroupToken), "send.test", "2026-07-28")
 		args := sendDraftArgs(id, forwardTo, draftSubject, draftText)
 
 		// Malformed or oversize input stops before Bridge.
@@ -451,7 +391,7 @@ func TestSendDraft(t *testing.T) {
 		}
 		narrow.setRaw(long, plain, "Hello")
 		narrow.takeLog()
-		cut := seenClient(t, forwardEndpoint(t, narrow, p.config, nil, authorizeDraftSendToken), "draftsend.test", "2026-07-28")
+		cut := seenClient(t, forwardEndpoint(t, narrow, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
 		prefix := strings.Repeat("\u20ac", 170) // the 510-byte decoded prefix of 540 bytes
 		requireToolError(t, callTool(t, cut, sendDraftTool, sendDraftArgs(narrowID, forwardTo, prefix, "Hello")), errBoundsExceeded)
 		narrow.requireNoWrite(t)
@@ -466,7 +406,7 @@ func TestSendDraft(t *testing.T) {
 		lost := newSMTPPeer(t, "", "lost final reply")
 		requireForwardSetup(t, forwardpolicy.SetLimit(lost.config, forwardLogin, 1))
 		audit.Reset()
-		session = seenClient(t, forwardEndpoint(t, f, lost.config, NewAuditor(&audit), authorizeDraftSendToken), "draftsend.test", "2026-07-28")
+		session = seenClient(t, forwardEndpoint(t, f, lost.config, NewAuditor(&audit), authorizeGroupToken), "send.test", "2026-07-28")
 		requireRemoteOutcome(t, callTool(t, session, sendDraftTool, args), "unknown")
 		if got := <-lost.deliveries; got.to != rcptLines(forwardTo) {
 			t.Fatal("the unknown send had a different envelope")

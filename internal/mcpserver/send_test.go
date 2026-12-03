@@ -23,18 +23,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-var sendTokens = map[string]owneroauth.BearerAccess{
-	"send.test":     {Client: "m", Scopes: []string{owneroauth.ScopeSend}},
-	"sendboth.test": {Client: "b", Scopes: []string{owneroauth.ScopeForward, owneroauth.ScopeSend}},
-}
-
-func authorizeSendToken(token string) (owneroauth.BearerAccess, bool) {
-	if grant, ok := sendTokens[token]; ok {
-		return grant, true
-	}
-	return authorizeForwardToken(token)
-}
-
 func sendArgs(to, subject, text string) map[string]any {
 	return map[string]any{"to": to, "subject": subject, "text": text}
 }
@@ -62,34 +50,17 @@ func TestSendMail(t *testing.T) {
 		f := plainForwardFixture(t)
 		p := newSMTPPeer(t, "", "")
 
-		// Stdio lists send_mail only with writes on, mail.send and SMTP settings.
-		stdio := func(writes bool, scopes *bridge.WriteScopes, cfg bridge.ForwardConfig) *mcp.ClientSession {
+		// Stdio under mail.send lists send_mail only with valid SMTP settings.
+		send := bridge.WriteGroups{bridge.WriteGroupSend}
+		stdio := func(cfg bridge.ForwardConfig) *mcp.ClientSession {
 			store := NewForwardPreviews(f.store.adapter)
 			store.Submission = cfg
-			return connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: writes, WriteScopes: scopes})
+			return connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: true, WriteGroups: &send})
 		}
-		unconfigured := p.config
-		unconfigured.SMTPPort = 0
 		invalid := p.config
 		invalid.StateDir = ""
-		for _, tc := range []struct {
-			name   string
-			writes bool
-			scopes *bridge.WriteScopes
-			cfg    bridge.ForwardConfig
-			want   []string
-		}{
-			{"writes off", false, nil, p.config, nil},
-			{"missing scope", true, &bridge.WriteScopes{bridge.WriteScopeForward}, p.config, []string{sendForwardTool}},
-			{"no SMTP", true, &bridge.WriteScopes{bridge.WriteScopeSend}, unconfigured, nil},
-			{"invalid SMTP", true, &bridge.WriteScopes{bridge.WriteScopeSend}, invalid, nil},
-		} {
-			session := stdio(tc.writes, tc.scopes, tc.cfg)
-			requireCatalog(t, session, slices.Concat(stdioReads, tc.want)...)
-			requireUnknownWriters(t, session, sendMailTool)
-		}
-		local := stdio(true, &bridge.WriteScopes{bridge.WriteScopeSend}, p.config)
-		requireCatalog(t, local, slices.Concat(stdioReads, []string{sendMailTool})...)
+		requireUnknownWriters(t, stdio(invalid), sendMailTool)
+		local := stdio(p.config)
 		requireSendHints(t, local, sendMailTool)
 		if f.commandCount() != 0 || p.connections.Load() != 0 {
 			t.Fatal("an unavailable send_mail reached Bridge")
@@ -97,39 +68,9 @@ func TestSendMail(t *testing.T) {
 		// connectTestClient declares no elicitation, so a form would fail.
 		requireRemoteOutcome(t, callTool(t, local, sendMailTool, args), "accepted")
 
-		endpoint := forwardEndpoint(t, f, p.config, nil, authorizeSendToken)
-		for _, tc := range []struct {
-			token string
-			want  []string
-		}{
-			{"reader.test", readTools},
-			{"forward.test", []string{sendForwardTool}},
-			{"everything.test", slices.Concat(readTools, seenTools, []string{"move_mail", sendForwardTool})},
-			{"send.test", []string{sendMailTool}},
-			{"sendboth.test", []string{sendForwardTool, sendMailTool}},
-		} {
-			session := seenClient(t, endpoint, tc.token, "2026-07-28")
-			requireCatalog(t, session, tc.want...)
-			if !slices.Contains(tc.want, sendMailTool) {
-				requireToolError(t, callTool(t, session, sendMailTool, args), errAccessDenied)
-			}
-		}
-		requireToolError(t, callTool(t, seenClient(t, endpoint, "send.test", "2026-07-28"), sendForwardTool, f.arguments(false)), errAccessDenied)
-		requireSendHints(t, seenClient(t, endpoint, "send.test", "2025-11-25"), sendMailTool)
-
-		// Writes off, or no SMTP settings, leave no remote send_mail at all.
-		disabled := timedEndpoint(t, f.store.adapter, false, &p.config, nil, authorizeSendToken, 10*time.Second)
-		session := seenClient(t, disabled, "send.test", "2026-07-28")
-		requireCatalog(t, session)
-		requireToolError(t, callTool(t, session, sendMailTool, args), errAccessDenied)
-		session = seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeSendToken, 10*time.Second), "send.test", "2026-07-28")
-		requireCatalog(t, session)
-		requireUnknownWriters(t, session, sendMailTool)
-		if f.commandCount() != 0 || p.connections.Load() != 1 {
-			t.Fatal("an unauthorized send_mail reached Bridge")
-		}
-
 		// The client's approval is the only one, including Always allow.
+		endpoint := forwardEndpoint(t, f, p.config, nil, authorizeGroupToken)
+		requireSendHints(t, seenClient(t, endpoint, "send.test", "2025-11-25"), sendMailTool)
 		var forms atomic.Int32
 		for _, version := range []string{"2026-07-28", "2025-11-25"} {
 			requireRemoteOutcome(t, callTool(t, forwardClient(t, endpoint, "send.test", version, &forms), sendMailTool, args), "accepted")
@@ -143,7 +84,7 @@ func TestSendMail(t *testing.T) {
 		f := plainForwardFixture(t)
 		p := newSMTPPeer(t, "", "")
 		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeSendToken), "send.test", "2026-07-28")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeGroupToken), "send.test", "2026-07-28")
 
 		subject := "Status\tReady " + strings.Repeat("Résumé ✓ ", (maxSendSubjectBytes-13)/len("Résumé ✓ "))
 		subject += strings.Repeat("s", maxSendSubjectBytes-len(subject))
@@ -240,7 +181,7 @@ func TestSendMail(t *testing.T) {
 		// A session that closes while Bridge holds the RCPT reply stops the
 		// message before DATA.
 		held := newSMTPPeer(t, "", holdRcpt)
-		heldSession := seenClient(t, forwardEndpoint(t, f, held.config, nil, authorizeSendToken), "send.test", "2026-07-28")
+		heldSession := seenClient(t, forwardEndpoint(t, f, held.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
 		heldDone := make(chan *mcp.CallToolResult, 1)
 		go func() {
 			result, _ := heldSession.CallTool(t.Context(), &mcp.CallToolParams{Name: sendMailTool, Arguments: args})
@@ -268,8 +209,8 @@ func TestSendMail(t *testing.T) {
 		guardedCfg := guarded.config
 		guardedCfg.Enabled = false
 		server := httptest.NewUnstartedServer(nil)
-		handler, err := NewHTTP("http://"+server.Listener.Addr().String(), "", nil, false, f.store.adapter, func(scope, token string, send func()) bool {
-			if grant, ok := authorizeSendToken(token); !ok || !grant.Scopes.Has(scope) {
+		handler, err := NewHTTP("http://"+server.Listener.Addr().String(), owneroauth.Settings{RemoteWrites: true}, false, f.store.adapter, func(group, token string, send func()) bool {
+			if grant, ok := authorizeGroupToken(token); !ok || !grant.Scopes.Has(group) {
 				return false
 			}
 			if guarded.data.Load() != 0 {
@@ -277,7 +218,7 @@ func TestSendMail(t *testing.T) {
 			}
 			send()
 			return true
-		}, &guardedCfg, "", nil, 10*time.Second, authorizeSendToken, http.NotFoundHandler())
+		}, &guardedCfg, "", nil, 10*time.Second, authorizeGroupToken, http.NotFoundHandler())
 		requireForwardSetup(t, err)
 		server.Config.Handler = handler
 		server.Start()
@@ -315,7 +256,7 @@ func TestSendMail(t *testing.T) {
 		f := plainForwardFixture(t)
 		p := newSMTPPeer(t, "", "")
 		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 1))
-		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeSendToken), "sendboth.test", "2026-07-28")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
 		requireRemoteOutcome(t, callTool(t, session, sendForwardTool, f.arguments(false)), "accepted")
 		requireToolError(t, callTool(t, session, sendMailTool, args), "quota_reached")
 		if p.connections.Load() != 1 {
@@ -333,7 +274,7 @@ func TestSendMail(t *testing.T) {
 		requireForwardSetup(t, forwardpolicy.SetLimit(free.config, forwardLogin, 1))
 		store := NewForwardPreviews(adapter)
 		store.Submission = free.config
-		local := connectTestClient(t, Options{Mail: adapter, Forward: store, Writes: true, WriteScopes: &bridge.WriteScopes{bridge.WriteScopeSend}})
+		local := connectTestClient(t, Options{Mail: adapter, Forward: store, Writes: true, WriteGroups: &bridge.WriteGroups{bridge.WriteGroupSend}})
 		lock, err := os.Open(free.config.StateDir)
 		requireForwardSetup(t, err)
 		requireForwardSetup(t, unix.Flock(int(lock.Fd()), unix.LOCK_EX))
@@ -360,7 +301,7 @@ func TestSendMail(t *testing.T) {
 		lost := newSMTPPeer(t, "", "lost final reply")
 		requireForwardSetup(t, forwardpolicy.SetLimit(lost.config, forwardLogin, 1))
 		var audit bytes.Buffer
-		session = seenClient(t, forwardEndpoint(t, f, lost.config, NewAuditor(&audit), authorizeSendToken), "send.test", "2026-07-28")
+		session = seenClient(t, forwardEndpoint(t, f, lost.config, NewAuditor(&audit), authorizeGroupToken), "send.test", "2026-07-28")
 		requireRemoteOutcome(t, callTool(t, session, sendMailTool, args), "unknown")
 		if lost.connections.Load() != 1 || lost.data.Load() != 1 || len(lost.deliveries) != 1 {
 			t.Fatal("expected one submission attempt and no retry")
@@ -380,9 +321,9 @@ func TestSendMail(t *testing.T) {
 
 func authorizeRolesToken(token string) (owneroauth.BearerAccess, bool) {
 	if token == "roles.test" {
-		return owneroauth.BearerAccess{Client: "r", Scopes: []string{owneroauth.ScopeSend, owneroauth.ScopeReply}}, true
+		return owneroauth.BearerAccess{Client: "r", Scopes: []string{owneroauth.ScopeSend}}, true
 	}
-	return authorizeReplyToken(token)
+	return authorizeGroupToken(token)
 }
 
 // rolesArgs returns send_mail or reply_mail arguments for f's message with

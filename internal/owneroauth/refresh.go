@@ -26,6 +26,7 @@ type tokenPair struct {
 // hashes and a hash for each consumed refresh token.
 type refreshFamily struct {
 	Scopes          oauth2.Arguments
+	Grouped         bool
 	Resource        string
 	Access, Refresh []byte
 	Expires         time.Time
@@ -107,7 +108,11 @@ func (a *Authority) refresh(ctx context.Context, form url.Values) (tokenPair, er
 			return families.DeleteBucket(key)
 		}
 
-		s.enabled = a.settings.EffectiveScopes(s.family.Scopes)
+		// A retired write grant needs a fresh pairing whatever scope it requests.
+		if retired(s.family.Scopes, s.family.Grouped) {
+			return errDenied
+		}
+		s.enabled = a.settings.EffectiveScopes(s.family.Scopes, s.family.Grouped)
 		req := oauth2.NewAccessRequest(&oauth2.DefaultSession{})
 		req.Client = s.client
 		req.GrantTypes = oauth2.Arguments{"refresh_token"}
@@ -216,8 +221,8 @@ func (s *refreshTx) RotateRefreshToken(ctx context.Context, id, signature string
 
 func (s *refreshTx) CreateAccessTokenSession(_ context.Context, signature string, req oauth2.Requester) error {
 	record := access{
-		BearerAccess: BearerAccess{Client: s.client.ID, Scopes: req.GetGrantedScopes()},
-		Resource:     s.family.Resource, Expires: req.GetSession().GetExpiresAt(oauth2.AccessToken),
+		BearerAccess: BearerAccess{Client: s.client.ID, Scopes: req.GetGrantedScopes()}, Grouped: s.family.Grouped,
+		Resource: s.family.Resource, Expires: req.GetSession().GetExpiresAt(oauth2.AccessToken),
 	}
 	return putRecord(s.bucket.Tx().Bucket([]byte("access")), []byte(signature), record)
 }

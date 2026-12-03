@@ -28,19 +28,6 @@ const draftListing = "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n" +
 	"* LIST (\\HasNoChildren \\Sent) \"/\" \"Sent\"\r\n" +
 	"* LIST (\\Noselect \\HasChildren) \"/\" \"Folders\"\r\n"
 
-var draftTokens = map[string]owneroauth.BearerAccess{
-	"draft.test":     {Client: "d", Scopes: []string{owneroauth.ScopeDraft}},
-	"draftread.test": {Client: "w", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeDraft}},
-	"draftanon.test": {Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeDraft}},
-}
-
-func authorizeDraftToken(token string) (owneroauth.BearerAccess, bool) {
-	if grant, ok := draftTokens[token]; ok {
-		return grant, true
-	}
-	return authorizeReplyToken(token)
-}
-
 func draftArgs(subject, text string) map[string]any {
 	return map[string]any{"subject": subject, "text": text}
 }
@@ -153,102 +140,29 @@ func TestCreateDraft(t *testing.T) {
 		p := newSMTPPeer(t, "", "")
 		args := draftArgs("Hello", "Text")
 
-		// Stdio lists create_draft with writes on and mail.draft, with or
-		// without SMTP settings, and never for mail.send alone.
-		stdio := func(writes bool, scopes *bridge.WriteScopes, cfg bridge.ForwardConfig) *mcp.ClientSession {
-			store := NewForwardPreviews(f.store.adapter)
-			store.Submission = cfg
-			return connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: writes, WriteScopes: scopes})
-		}
-		for _, tc := range []struct {
-			name   string
-			writes bool
-			scopes *bridge.WriteScopes
-			cfg    bridge.ForwardConfig
-			want   []string
-		}{
-			{"writes off", false, nil, p.config, nil},
-			{"writes off with mail.draft", false, &bridge.WriteScopes{bridge.WriteScopeDraft}, bridge.ForwardConfig{}, nil},
-			{"read-only", true, &bridge.WriteScopes{}, p.config, nil},
-			{"send and reply only", true, &bridge.WriteScopes{bridge.WriteScopeSend, bridge.WriteScopeReply}, p.config, []string{sendMailTool, replyMailTool}},
-			{"mail.draft with SMTP", true, &bridge.WriteScopes{bridge.WriteScopeDraft}, p.config, []string{createDraftTool}},
-		} {
-			session := stdio(tc.writes, tc.scopes, tc.cfg)
-			requireCatalog(t, session, slices.Concat(stdioReads, tc.want)...)
-			if !slices.Contains(tc.want, createDraftTool) {
-				requireUnknownWriters(t, session, createDraftTool)
-			}
-		}
-		f.requireNoBridge(t, "listing")
-		if p.connections.Load() != 0 {
-			t.Fatal("listing reached SMTP")
-		}
-		// With only mail.draft, a direct stdio call saves one draft whether
+		// Under mail.organize, a direct stdio call saves one draft whether
 		// SMTP settings are absent, valid, or enabled for forwarding.
+		organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
 		enabled := p.config
 		enabled.Enabled = true
 		for _, cfg := range []bridge.ForwardConfig{{}, p.config, enabled} {
-			local := stdio(true, &bridge.WriteScopes{bridge.WriteScopeDraft}, cfg)
-			requireCatalog(t, local, slices.Concat(stdioReads, []string{createDraftTool})...)
+			store := NewForwardPreviews(f.store.adapter)
+			store.Submission = cfg
+			local := connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: true, WriteGroups: &organize})
 			requireDraftHints(t, local)
-			requireUnknownWriters(t, local, sendForwardTool, sendMailTool, replyMailTool)
 			// connectTestClient declares no elicitation, so a form would fail.
 			requireRemoteOutcome(t, callTool(t, local, createDraftTool, args), "accepted")
 			f.requireOneAppend(t)
 		}
-		if p.connections.Load() != 0 {
-			t.Fatal("a stdio draft reached SMTP")
-		}
 
-		// HTTP admits only an identified client's exact mail.draft grant, and
-		// needs no SMTP settings.
-		endpoint := timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeDraftToken, 10*time.Second)
-		for _, tc := range []struct {
-			token string
-			want  []string
-		}{
-			{"reader.test", readTools},
-			{"send.test", nil},
-			{"reply.test", nil},
-			{"draftanon.test", readTools},
-			{"draft.test", []string{createDraftTool}},
-			{"draftread.test", slices.Concat(readTools, []string{createDraftTool})},
-		} {
-			session := seenClient(t, endpoint, tc.token, "2026-07-28")
-			requireCatalog(t, session, tc.want...)
-			if !slices.Contains(tc.want, createDraftTool) {
-				requireToolError(t, callTool(t, session, createDraftTool, args), errAccessDenied)
-			}
-		}
-		requireToolError(t, callTool(t, seenClient(t, endpoint, "draft.test", "2026-07-28"), sendMailTool, sendArgs(forwardTo, "Hello", "Text")), errAccessDenied)
-		requireDraftHints(t, seenClient(t, endpoint, "draft.test", "2025-11-25"))
-
-		// Writes off leaves no remote create_draft, with or without SMTP.
-		for _, forward := range []*bridge.ForwardConfig{nil, &p.config} {
-			disabled := timedEndpoint(t, f.store.adapter, false, forward, nil, authorizeDraftToken, 10*time.Second)
-			session := seenClient(t, disabled, "draft.test", "2026-07-28")
-			requireCatalog(t, session)
-			requireToolError(t, callTool(t, session, createDraftTool, args), errAccessDenied)
-		}
-		f.requireNoBridge(t, "an unauthorized create_draft")
-		if p.connections.Load() != 0 {
-			t.Fatal("an unauthorized create_draft reached SMTP")
-		}
-
-		// The client's approval is the only one, including Always allow, and
-		// SMTP settings never route a draft to SMTP.
+		// HTTP needs no SMTP settings. The client's approval is the only one,
+		// including Always allow, and SMTP settings never route a draft to SMTP.
 		var forms atomic.Int32
-		withSMTP := forwardEndpoint(t, f, p.config, nil, authorizeDraftToken)
-		// SMTP settings never let mail.send or mail.reply reach create_draft.
-		for _, tc := range []struct{ token, tool string }{{"send.test", sendMailTool}, {"reply.test", replyMailTool}} {
-			session := seenClient(t, withSMTP, tc.token, "2026-07-28")
-			requireCatalog(t, session, tc.tool)
-			requireToolError(t, callTool(t, session, createDraftTool, args), errAccessDenied)
-		}
-		f.requireNoBridge(t, "a mail.send or mail.reply create_draft")
-		for _, server := range []*httptest.Server{endpoint, withSMTP} {
+		endpoint := timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeGroupToken, 10*time.Second)
+		requireDraftHints(t, seenClient(t, endpoint, "organize.test", "2025-11-25"))
+		for _, server := range []*httptest.Server{endpoint, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken)} {
 			for _, version := range []string{"2026-07-28", "2025-11-25"} {
-				requireRemoteOutcome(t, callTool(t, forwardClient(t, server, "draft.test", version, &forms), createDraftTool, args), "accepted")
+				requireRemoteOutcome(t, callTool(t, forwardClient(t, server, "organize.test", version, &forms), createDraftTool, args), "accepted")
 				f.requireOneAppend(t)
 			}
 		}
@@ -261,7 +175,7 @@ func TestCreateDraft(t *testing.T) {
 		f := draftFixture(t)
 		p := newSMTPPeer(t, "", "")
 		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeDraftToken), "draft.test", "2026-07-28")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeGroupToken), "organize.test", "2026-07-28")
 
 		// The ticket fixes these ceilings in bytes, independent of the code.
 		const subjectBytes, textBytes = 512, 16384
@@ -415,7 +329,7 @@ func TestCreateDraft(t *testing.T) {
 	t.Run("Outcome", func(t *testing.T) {
 		f := draftFixture(t)
 		p := newSMTPPeer(t, "", "")
-		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeDraftToken), "draft.test", "2026-07-28")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "organize.test", "2026-07-28")
 		args := draftArgs("Hello", "Text")
 
 		// Bridge's tagged OK, even with UIDPLUS data, reports only acceptance.
@@ -451,7 +365,7 @@ func TestCreateDraft(t *testing.T) {
 		requireRemoteOutcome(t, callTool(t, session, createDraftTool, args), bridge.OutcomeUnknown)
 		_, dropped := f.requireOneAppend(t)
 		setReply("hang")
-		hung := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeDraftToken, time.Second), "draft.test", "2026-07-28")
+		hung := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeGroupToken, time.Second), "organize.test", "2026-07-28")
 		requireRemoteOutcome(t, callTool(t, hung, createDraftTool, args), bridge.OutcomeUnknown)
 		_, held := f.requireOneAppend(t)
 		f.requireEnded(t, held)
@@ -468,18 +382,18 @@ func TestCreateDraft(t *testing.T) {
 		// incomplete, so Bridge stores nothing.
 		var dispatches atomic.Int32
 		server := httptest.NewUnstartedServer(nil)
-		handler, err := NewHTTP("http://"+server.Listener.Addr().String(), "", nil, false, f.store.adapter, func(scope, token string, send func()) bool {
-			if grant, ok := authorizeDraftToken(token); !ok || !grant.Scopes.Has(scope) || dispatches.Add(1) > 1 {
+		handler, err := NewHTTP("http://"+server.Listener.Addr().String(), owneroauth.Settings{RemoteWrites: true}, false, f.store.adapter, func(group, token string, send func()) bool {
+			if grant, ok := authorizeGroupToken(token); !ok || !grant.Scopes.Has(group) || dispatches.Add(1) > 1 {
 				return false
 			}
 			send()
 			return true
-		}, nil, "", nil, 10*time.Second, authorizeDraftToken, http.NotFoundHandler())
+		}, nil, "", nil, 10*time.Second, authorizeGroupToken, http.NotFoundHandler())
 		requireForwardSetup(t, err)
 		server.Config.Handler = handler
 		server.Start()
 		t.Cleanup(server.Close)
-		requireToolError(t, callTool(t, seenClient(t, server, "draft.test", "2026-07-28"), createDraftTool, args), errAccessDenied)
+		requireToolError(t, callTool(t, seenClient(t, server, "organize.test", "2026-07-28"), createDraftTool, args), errAccessDenied)
 		f.requireEnded(t, f.requireIncompleteAppend(t))
 		if dispatches.Load() != 2 {
 			t.Fatal("the guard did not decide the final byte")
@@ -491,8 +405,8 @@ func TestCreateDraft(t *testing.T) {
 		requireForwardSetup(t, err)
 		f.takeLog()
 		closer := httptest.NewUnstartedServer(nil)
-		handler, err = NewHTTP("http://"+closer.Listener.Addr().String(), "", nil, false, f.store.adapter, func(scope, token string, send func()) bool {
-			if grant, ok := authorizeDraftToken(token); !ok || !grant.Scopes.Has(scope) {
+		handler, err = NewHTTP("http://"+closer.Listener.Addr().String(), owneroauth.Settings{RemoteWrites: true}, false, f.store.adapter, func(group, token string, send func()) bool {
+			if grant, ok := authorizeGroupToken(token); !ok || !grant.Scopes.Has(group) {
 				return false
 			}
 			f.mu.Lock()
@@ -505,12 +419,12 @@ func TestCreateDraft(t *testing.T) {
 			}
 			send()
 			return true
-		}, nil, "", nil, 10*time.Second, authorizeDraftToken, http.NotFoundHandler())
+		}, nil, "", nil, 10*time.Second, authorizeGroupToken, http.NotFoundHandler())
 		requireForwardSetup(t, err)
 		closer.Config.Handler = handler
 		closer.Start()
 		t.Cleanup(closer.Close)
-		requireToolError(t, callTool(t, seenClient(t, closer, "draft.test", "2026-07-28"), createDraftTool, args), errUnavailable)
+		requireToolError(t, callTool(t, seenClient(t, closer, "organize.test", "2026-07-28"), createDraftTool, args), errUnavailable)
 		if log, appended := f.takeLog(); !slices.Equal(commandLines(log), []string{`LIST "" "*"`}) || len(appended) != 0 {
 			t.Fatalf("Bridge commands = %v after the session closed before APPEND", log)
 		}

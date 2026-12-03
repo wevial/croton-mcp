@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"github.com/wevial/croton-mcp/internal/testkit"
 )
 
@@ -36,118 +35,36 @@ func restoreArgs(uids []uint32, destination string) map[string]any {
 	return map[string]any{"mailbox": "Corbeille", "uidvalidity": 7100, "uids": uids, "destination": destination}
 }
 
-var restoreTokens = map[string]owneroauth.BearerAccess{
-	"clientless.test":  {Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeRestore}},
-	"reader.test":      {Client: "r", Scopes: []string{owneroauth.ScopeRead}},
-	"move.test":        {Client: "m", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeMove}},
-	"trash.test":       {Client: "t", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeTrash}},
-	"movetrash.test":   {Client: "b", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeMove, owneroauth.ScopeTrash}},
-	"restore.test":     {Client: "x", Scopes: []string{owneroauth.ScopeRestore}},
-	"restoreread.test": {Client: "y", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeRestore}},
-}
-
-func authorizeRestoreToken(token string) (owneroauth.BearerAccess, bool) {
-	grant, ok := restoreTokens[token]
-	return grant, ok
-}
-
-// requireRestoreHint checks that restore_from_trash, when listed, is marked as
-// a destructive, non-idempotent, closed-world write.
+// requireRestoreHint checks that restore_from_trash is listed as a
+// destructive, non-idempotent, closed-world write.
 func requireRestoreHint(t *testing.T, session *mcp.ClientSession) {
 	t.Helper()
-	list, err := session.ListTools(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tool := range list.Tools {
-		if tool.Name != restoreFromTrashTool {
-			continue
-		}
-		hints := tool.Annotations
-		if hints.ReadOnlyHint || hints.DestructiveHint == nil || !*hints.DestructiveHint || hints.IdempotentHint || hints.OpenWorldHint == nil || *hints.OpenWorldHint {
-			t.Fatalf("%s hints = %+v", tool.Name, hints)
-		}
+	hints := listedTool(t, session, restoreFromTrashTool).Annotations
+	if hints.ReadOnlyHint || hints.DestructiveHint == nil || !*hints.DestructiveHint || hints.IdempotentHint || hints.OpenWorldHint == nil || *hints.OpenWorldHint {
+		t.Fatalf("%s hints = %+v", restoreFromTrashTool, hints)
 	}
 }
 
 func TestRestoreFromTrash(t *testing.T) {
 	t.Run("Access", func(t *testing.T) {
-		// Framed stdio lists restore_from_trash only when the loaded owner
-		// configuration has writes on and grants mail.restore.
-		for _, tc := range []struct {
-			name, writes string
-			want         []string
-		}{
-			{"writes off with mail.restore", `{"enabled":false,"scopes":["mail.restore"]}`, nil},
-			{"read-only", `{"scopes":[]}`, nil},
-			{"move and trash", `{"scopes":["mail.move","mail.trash"]}`, []string{"move_mail", "trash_mail"}},
-			{"mail.restore", `{"scopes":["mail.restore"]}`, []string{"restore_from_trash"}},
-			{"every scope", `{}`, triageTools},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: restoreSeeds()})
-				session := connectFramedStdio(t, adapter, tc.writes)
-				requireCatalog(t, session, slices.Concat(readTools, tc.want)...)
-				requireRestoreHint(t, session)
-				if !slices.Contains(tc.want, "restore_from_trash") {
-					requireUnknownWriters(t, session, "restore_from_trash")
-					if len(server.Commands()) != 0 {
-						t.Fatal("an unlisted restore reached Bridge")
-					}
-					return
-				}
-
-				before := server.Snapshot()
-				uids := []uint32{301}
-				requireOutcomes(t, callTool(t, session, "restore_from_trash", restoreArgs(uids, "INBOX")), uids, "applied")
-				requireState(t, server, wantMovedFrom(before, "Corbeille", "INBOX", uids...))
-			})
-		}
-
-		// HTTP lists and dispatches it only for an identified client's exact
-		// mail.restore grant, and only with writes on. Read, Move and Trash
-		// grants, alone or together, never reach it.
+		// Framed stdio under a loaded owner configuration and HTTP for an
+		// organize grant both list and dispatch restore_from_trash.
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: restoreSeeds()})
 		before := server.Snapshot()
-		disabled := seenEndpoint(t, adapter, false, nil, authorizeRestoreToken)
-		endpoint := seenEndpoint(t, adapter, true, nil, authorizeRestoreToken)
-		for _, tc := range []struct {
-			writes         bool
-			token, version string
-			want           []string
-		}{
-			{false, "restore.test", "2026-07-28", nil},
-			{false, "restoreread.test", "2025-11-25", readTools},
-			{true, "clientless.test", "2026-07-28", readTools},
-			{true, "reader.test", "2026-07-28", readTools},
-			{true, "move.test", "2026-07-28", slices.Concat(readTools, []string{"move_mail"})},
-			{true, "trash.test", "2026-07-28", slices.Concat(readTools, []string{"trash_mail"})},
-			{true, "movetrash.test", "2025-11-25", slices.Concat(readTools, []string{"move_mail", "trash_mail"})},
-			{true, "restore.test", "2025-11-25", []string{"restore_from_trash"}},
-			{true, "restoreread.test", "2026-07-28", slices.Concat(readTools, []string{"restore_from_trash"})},
-		} {
-			target := disabled
-			if tc.writes {
-				target = endpoint
-			}
-			session := seenClient(t, target, tc.token, tc.version)
-			requireCatalog(t, session, tc.want...)
-			requireRestoreHint(t, session)
-			if !slices.Contains(tc.want, "restore_from_trash") {
-				requireToolError(t, callTool(t, session, "restore_from_trash", restoreArgs([]uint32{301}, "INBOX")), errAccessDenied)
-			}
-		}
-		if len(server.Commands()) != 0 {
-			t.Fatal("an unauthorized restore reached Bridge")
-		}
-		uids := []uint32{302}
-		requireOutcomes(t, callTool(t, seenClient(t, endpoint, "restore.test", "2026-07-28"), "restore_from_trash", restoreArgs(uids, "Folders/Existing")), uids, "applied")
-		requireState(t, server, wantMovedFrom(before, "Corbeille", "Folders/Existing", uids...))
+		session := connectFramedStdio(t, adapter, `{"groups":["mail.organize"]}`)
+		requireRestoreHint(t, session)
+		requireOutcomes(t, callTool(t, session, "restore_from_trash", restoreArgs([]uint32{301}, "INBOX")), []uint32{301}, "applied")
+		want := wantMovedFrom(before, "Corbeille", "INBOX", 301)
+
+		session = seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2025-11-25")
+		requireRestoreHint(t, session)
+		requireOutcomes(t, callTool(t, session, "restore_from_trash", restoreArgs([]uint32{302}, "Folders/Existing")), []uint32{302}, "applied")
+		requireState(t, server, wantMovedFrom(want, "Corbeille", "Folders/Existing", 302))
 	})
 
 	t.Run("Wire", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: restoreSeeds()})
-		session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeRestoreToken), "restoreread.test", "2026-07-28")
+		session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "both.test", "2026-07-28")
 		before := server.Snapshot()
 
 		// A stale generation fails whole; a missing destination is invalid.
@@ -204,7 +121,7 @@ func TestRestoreFromTrash(t *testing.T) {
 					seeds := restoreSeeds()
 					seeds.Mailboxes = tc.mailboxes(seeds.Mailboxes)
 					server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
-					session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeRestoreToken), "restore.test", "2026-07-28")
+					session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2026-07-28")
 					before := server.Snapshot()
 
 					args := restoreArgs([]uint32{301, 302}, "INBOX")
@@ -234,7 +151,7 @@ func TestRestoreFromTrash(t *testing.T) {
 					seeds := restoreSeeds()
 					seeds.Mailboxes = tc.mailboxes(seeds.Mailboxes)
 					server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
-					session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeRestoreToken), "restore.test", "2026-07-28")
+					session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2026-07-28")
 					before := server.Snapshot()
 
 					args := restoreArgs([]uint32{301}, "INBOX")
@@ -259,7 +176,7 @@ func TestRestoreFromTrash(t *testing.T) {
 					}
 				}
 				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
-				session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeRestoreToken), "restore.test", "2026-07-28")
+				session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2026-07-28")
 				before := server.Snapshot()
 
 				uids := []uint32{301, 302, 303}
@@ -277,7 +194,7 @@ func TestRestoreFromTrash(t *testing.T) {
 			seeds := restoreSeeds()
 			seeds.Move = false
 			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
-			session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeRestoreToken), "restore.test", "2026-07-28")
+			session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2026-07-28")
 			before := server.Snapshot()
 
 			uids := []uint32{301, 302}
@@ -323,7 +240,7 @@ func TestRestoreFromTrash(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeRestoreToken, 3*time.Second), "restore.test", "2026-07-28")
+			session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeGroupToken, 3*time.Second), "organize.test", "2026-07-28")
 
 			uids := []uint32{302, 304, 306}
 			requireOutcomes(t, callTool(t, session, "restore_from_trash", restoreArgs(uids, "INBOX")), uids, "applied", "unknown:timed_out", "not_attempted")

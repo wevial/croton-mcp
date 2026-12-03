@@ -489,7 +489,7 @@ func TestTailnetOwnerPairing(t *testing.T) {
 		}
 
 		// Write scopes need terminal approval even with remote writes enabled.
-		for _, scope := range []string{ScopeRead + " " + ScopeSeen, ScopeSeen} {
+		for _, scope := range []string{ScopeRead + " " + ScopeOrganize, ScopeOrganize} {
 			p = f.signIn(t, scope)
 			if strings.Contains(p.approvePage, "/owner/approve") {
 				t.Fatal("offered tailnet approval for write scopes")
@@ -573,7 +573,7 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		// Write scopes cannot start here, and the refusal keeps the slot's request.
 		_, id := publicRegister(f.a)
 		q := authorizationQuery(id, p.redirect)
-		q.Set("scope", ScopeRead+" "+ScopeSeen)
+		q.Set("scope", ScopeRead+" "+ScopeOrganize)
 		if w := publicRequest(f.a, "GET", "/authorize?"+q.Encode(), nil, nil, nil); w.Code != http.StatusForbidden {
 			t.Fatal("unattended request for write scopes")
 		}

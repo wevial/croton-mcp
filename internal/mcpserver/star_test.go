@@ -4,14 +4,12 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/config"
-	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"github.com/wevial/croton-mcp/internal/stdioframe"
 	"github.com/wevial/croton-mcp/internal/testkit"
 )
@@ -31,34 +29,14 @@ func starSeeds() *testkit.StatefulOptions {
 	return seeds
 }
 
-var starTokens = map[string]owneroauth.BearerAccess{
-	"legacy.test":   {Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeStar}},
-	"reader.test":   {Client: "r", Scopes: []string{owneroauth.ScopeRead}},
-	"seen.test":     {Client: "s", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeSeen}},
-	"star.test":     {Client: "t", Scopes: []string{owneroauth.ScopeStar}},
-	"starread.test": {Client: "b", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeStar}},
-}
-
-func authorizeStarToken(token string) (owneroauth.BearerAccess, bool) {
-	grant, ok := starTokens[token]
-	return grant, ok
-}
-
 // requireStarHints checks that both star writers are marked as idempotent,
 // non-destructive, closed-world writes.
 func requireStarHints(t *testing.T, session *mcp.ClientSession) {
 	t.Helper()
-	list, err := session.ListTools(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tool := range list.Tools {
-		if !slices.Contains(starTools, tool.Name) {
-			continue
-		}
-		hints := tool.Annotations
+	for _, name := range starTools {
+		hints := listedTool(t, session, name).Annotations
 		if hints.ReadOnlyHint || hints.DestructiveHint == nil || *hints.DestructiveHint || !hints.IdempotentHint || hints.OpenWorldHint == nil || *hints.OpenWorldHint {
-			t.Fatalf("%s hints = %+v", tool.Name, hints)
+			t.Fatalf("%s hints = %+v", name, hints)
 		}
 	}
 }
@@ -80,7 +58,7 @@ func connectFramedStdio(t *testing.T, adapter *bridge.Adapter, writes string) *m
 		t.Fatal(err)
 	}
 
-	server := New(Options{Mail: adapter, Triage: adapter, Writes: loaded.Writes.On(), WriteScopes: loaded.Writes.Scopes})
+	server := New(Options{Mail: adapter, Triage: adapter, Writes: loaded.Writes.On(), WriteGroups: loaded.Writes.Groups})
 	local, remote := net.Pipe()
 	serverSession, err := server.sdk.Connect(t.Context(), stdioframe.NewTransport(local, local), nil)
 	if err != nil {
@@ -98,83 +76,22 @@ func connectFramedStdio(t *testing.T, adapter *bridge.Adapter, writes string) *m
 
 func TestStarMail(t *testing.T) {
 	t.Run("Access", func(t *testing.T) {
-		// Framed stdio lists the star writers only when the loaded owner
-		// configuration has writes on and grants mail.star.
-		for _, tc := range []struct {
-			name, writes string
-			want         []string
-		}{
-			{"writes off", `{"enabled":false}`, nil},
-			{"writes off with mail.star", `{"enabled":false,"scopes":["mail.star"]}`, nil},
-			{"read-only", `{"scopes":[]}`, nil},
-			{"seen only", `{"scopes":["mail.seen"]}`, []string{"mark_read", "mark_unread"}},
-			{"mail.star", `{"scopes":["mail.star"]}`, []string{"star_mail", "unstar_mail"}},
-			{"every scope", `{}`, []string{"apply_label", "archive_mail", "mark_read", "mark_spam", "mark_unread", "move_mail", "remove_label", "restore_from_trash", "star_mail", "trash_mail", "unmark_spam", "unstar_mail"}},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: starSeeds()})
-				session := connectFramedStdio(t, adapter, tc.writes)
-				requireCatalog(t, session, slices.Concat(readTools, tc.want)...)
-				requireStarHints(t, session)
-				if !slices.Contains(tc.want, "star_mail") {
-					requireUnknownWriters(t, session, "star_mail", "unstar_mail")
-					if len(server.Commands()) != 0 {
-						t.Fatal("an unlisted star writer reached Bridge")
-					}
-					return
-				}
-
-				before := server.Snapshot()
-				uids := []uint32{101}
-				requireOutcomes(t, callTool(t, session, "star_mail", triageArgs(uids, "")), uids, "applied")
-				requireState(t, server, wantFlag(before, `\Flagged`, true, uids...))
-			})
-		}
-
-		// HTTP lists and dispatches them only for an identified client's
-		// mail.star grant, and only with writes on.
+		// Framed stdio under a loaded owner configuration and HTTP for an
+		// organize grant both list and dispatch the star writers.
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: starSeeds()})
 		before := server.Snapshot()
-		disabled := seenEndpoint(t, adapter, false, nil, authorizeStarToken)
-		endpoint := seenEndpoint(t, adapter, true, nil, authorizeStarToken)
-		for _, tc := range []struct {
-			writes         bool
-			token, version string
-			want           []string
-		}{
-			{false, "star.test", "2026-07-28", nil},
-			{false, "starread.test", "2025-11-25", readTools},
-			{true, "legacy.test", "2025-11-25", readTools},
-			{true, "legacy.test", "2026-07-28", readTools},
-			{true, "reader.test", "2026-07-28", readTools},
-			{true, "seen.test", "2026-07-28", slices.Concat(readTools, seenTools)},
-			{true, "star.test", "2025-11-25", starTools},
-			{true, "starread.test", "2026-07-28", slices.Concat(readTools, starTools)},
-		} {
-			target := disabled
-			if tc.writes {
-				target = endpoint
-			}
-			session := seenClient(t, target, tc.token, tc.version)
-			requireCatalog(t, session, tc.want...)
-			requireStarHints(t, session)
-			if !slices.Contains(tc.want, "star_mail") {
-				for _, name := range starTools {
-					requireToolError(t, callTool(t, session, name, triageArgs([]uint32{101}, "")), errAccessDenied)
-				}
-			}
-		}
-		if len(server.Commands()) != 0 {
-			t.Fatal("an unauthorized star call reached Bridge")
-		}
-		uids := []uint32{103}
-		requireOutcomes(t, callTool(t, seenClient(t, endpoint, "star.test", "2026-07-28"), "star_mail", triageArgs(uids, "")), uids, "applied")
-		requireState(t, server, wantFlag(before, `\Flagged`, true, uids...))
+		session := connectFramedStdio(t, adapter, `{"groups":["mail.organize"]}`)
+		requireStarHints(t, session)
+		requireOutcomes(t, callTool(t, session, "star_mail", triageArgs([]uint32{101}, "")), []uint32{101}, "applied")
+		session = seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2025-11-25")
+		requireStarHints(t, session)
+		requireOutcomes(t, callTool(t, session, "star_mail", triageArgs([]uint32{103}, "")), []uint32{103}, "applied")
+		requireState(t, server, wantFlag(before, `\Flagged`, true, 101, 103))
 	})
 
 	t.Run("Wire", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: starSeeds()})
-		session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeStarToken), "starread.test", "2026-07-28")
+		session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "both.test", "2026-07-28")
 		before := server.Snapshot()
 
 		// A stale generation or an absent UID sends no STORE.
@@ -240,7 +157,7 @@ func TestStarMail(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeStarToken, 3*time.Second), "star.test", "2026-07-28")
+			session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeGroupToken, 3*time.Second), "organize.test", "2026-07-28")
 
 			uids := []uint32{102, 104, 106}
 			requireOutcomes(t, callTool(t, session, "unstar_mail", triageArgs(uids, "")), uids, "applied", "unknown:timed_out", "not_attempted")

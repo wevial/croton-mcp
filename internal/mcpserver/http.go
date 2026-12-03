@@ -31,15 +31,16 @@ type httpDispatch struct {
 }
 
 // NewHTTP mounts a scoped SDK server and the owner's OAuth endpoints on
-// the exact configured origin. Only the Seen and Flagged writers, the
-// ordinary-folder move_mail, archive_mail, trash_mail, restore_from_trash,
+// the exact configured origin, under settings.BasePath. Only the Seen and
+// Flagged writers, the ordinary-folder move_mail, restore_from_trash,
 // mark_spam, unmark_spam, apply_label, remove_label, create_draft,
-// edit_draft and discard_draft over a
-// Bridge adapter, with forward SMTP settings, send_forward, send_mail,
-// send_mail_with_attachments, reply_mail, reply_mail_with_attachments,
-// forward_with_attachments, reply_all_mail and send_draft and, with an export
-// directory, save_attachment can be registered over HTTP.
-func NewHTTP(origin, basePath string, scopes []string, public bool, mail Mail, dispatchWrite func(scope, token string, send func()) bool, forward *bridge.ForwardConfig, exportDir string, audit *Auditor, timeout time.Duration, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
+// edit_draft and discard_draft over a Bridge adapter, with explicitly
+// enabled writes archive_mail and trash_mail, with forward SMTP settings,
+// send_forward, send_mail, send_mail_with_attachments, reply_mail,
+// reply_mail_with_attachments, forward_with_attachments, reply_all_mail and
+// send_draft and, with an export directory, save_attachment can be
+// registered over HTTP.
+func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail, dispatchWrite func(group, token string, send func()) bool, forward *bridge.ForwardConfig, exportDir string, audit *Auditor, timeout time.Duration, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" || authorize == nil || oauth == nil || timeout <= 0 {
 		return nil, errors.New("HTTP authorizer unavailable")
@@ -77,6 +78,9 @@ func NewHTTP(origin, basePath string, scopes []string, public bool, mail Mail, d
 		if !seenOK || !starOK || !moveOK || !archiveOK || !trashOK || !restoreOK || !spamOK || !labelOK || !unlabelOK || forward != nil && !adapterOK {
 			return nil, errors.New("HTTP mail writers unavailable")
 		}
+		if !settings.ExplicitWrites {
+			archiver, trasher = nil, nil
+		}
 		smtp, drafts = forward, adapter
 		if exportDir != "" {
 			if attachments, _ = mail.(AttachmentReader); attachments == nil {
@@ -86,7 +90,23 @@ func NewHTTP(origin, basePath string, scopes []string, public bool, mail Mail, d
 	}
 
 	server := New(Options{Mail: mail, seen: seen, starrer: starrer, folders: folders, archiver: archiver, trasher: trasher, restorer: restorer, spammer: spammer, labeler: labeler, labelRemover: labelRemover, smtp: smtp, drafts: drafts, ExportDir: exportDir, attachments: attachments, Audit: audit})
-	server.sdk.AddReceivingMiddleware(scopedTools(dispatchWrite, authorize, audit))
+	// offered reports whether New registered a writer, so a cached call to one
+	// this configuration leaves out, such as archive_mail without the explicit
+	// switch, is denied and audited like an ungranted one.
+	offered := func(name string) bool {
+		switch name {
+		case archiveMailTool:
+			return archiver != nil
+		case trashMailTool:
+			return trasher != nil
+		case saveAttachmentTool:
+			return attachments != nil
+		case createDraftTool, editDraftTool, discardDraftTool:
+			return drafts != nil
+		}
+		return mailGroups[name] != bridge.WriteGroupSend || smtp != nil
+	}
+	server.sdk.AddReceivingMiddleware(scopedTools(dispatchWrite, offered, authorize, audit))
 	// The SDK deliberately detaches legacy sessions from the POST context.
 	// Restore its deadline and shutdown signal for Bridge operations on every version.
 	server.sdk.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
@@ -122,8 +142,8 @@ func NewHTTP(origin, basePath string, scopes []string, public bool, mail Mail, d
 		PropagateRequestCancellation: true,
 	})
 
-	mcpPath := basePath + "/mcp"
-	challenge := owneroauth.Challenge(origin, basePath, scopes)
+	mcpPath := settings.BasePath + "/mcp"
+	challenge := owneroauth.Challenge(origin, settings.BasePath, settings.Scopes())
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origins := r.Header.Values("Origin")
@@ -195,36 +215,8 @@ func NewHTTP(origin, basePath string, scopes []string, public bool, mail Mail, d
 	}), nil
 }
 
-// writeScopes maps each HTTP writer to the one grant that admits it.
-var writeScopes = map[string]string{
-	markReadTool:           owneroauth.ScopeSeen,
-	markUnreadTool:         owneroauth.ScopeSeen,
-	starMailTool:           owneroauth.ScopeStar,
-	unstarMailTool:         owneroauth.ScopeStar,
-	moveMailTool:           owneroauth.ScopeMove,
-	archiveMailTool:        owneroauth.ScopeArchive,
-	trashMailTool:          owneroauth.ScopeTrash,
-	restoreFromTrashTool:   owneroauth.ScopeRestore,
-	markSpamTool:           owneroauth.ScopeSpam,
-	unmarkSpamTool:         owneroauth.ScopeSpam,
-	applyLabelTool:         owneroauth.ScopeLabelApply,
-	removeLabelTool:        owneroauth.ScopeLabelRemove,
-	sendForwardTool:        owneroauth.ScopeForward,
-	sendMailTool:           owneroauth.ScopeSend,
-	replyMailTool:          owneroauth.ScopeReply,
-	replyAllMailTool:       owneroauth.ScopeReplyAll,
-	createDraftTool:        owneroauth.ScopeDraft,
-	sendDraftTool:          owneroauth.ScopeDraftSend,
-	saveAttachmentTool:     owneroauth.ScopeExport,
-	sendAttachmentsTool:    owneroauth.ScopeSendAttachments,
-	replyAttachmentsTool:   owneroauth.ScopeReplyAttachments,
-	forwardAttachmentsTool: owneroauth.ScopeForwardAttachments,
-	editDraftTool:          owneroauth.ScopeDraftEdit,
-	discardDraftTool:       owneroauth.ScopeDraftDiscard,
-}
-
 // All paired clients of this account share one write slot.
-func scopedTools(dispatchWrite func(scope, token string, send func()) bool, authorize func(string) (owneroauth.BearerAccess, bool), audit *Auditor) mcp.Middleware {
+func scopedTools(dispatchWrite func(group, token string, send func()) bool, offered func(string) bool, authorize func(string) (owneroauth.BearerAccess, bool), audit *Auditor) mcp.Middleware {
 	writeSlot := make(chan struct{}, 1)
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
@@ -239,8 +231,8 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, auth
 			}
 			access, valid := authorize(dispatch.token)
 			allowed := func(name string) bool {
-				if scope, write := writeScopes[name]; write {
-					return valid && access.Client != "" && dispatchWrite != nil && access.Scopes.Has(scope)
+				if group, write := mailGroups[name]; write {
+					return valid && access.Client != "" && dispatchWrite != nil && offered(name) && access.Scopes.Has(group)
 				}
 				return valid && access.Scopes.Has(owneroauth.ScopeRead)
 			}
@@ -259,7 +251,7 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, auth
 			}
 
 			name := req.(*mcp.CallToolRequest).Params.Name
-			if scope, write := writeScopes[name]; write {
+			if group, write := mailGroups[name]; write {
 				if !allowed(name) {
 					audit.ToolCall(name, "error", errAccessDenied, false)
 					return errorResult(errAccessDenied), nil
@@ -273,7 +265,7 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, auth
 				}
 
 				ctx = bridge.WithWriteDispatch(ctx, func(send func()) bool {
-					return dispatchWrite(scope, dispatch.token, send)
+					return dispatchWrite(group, dispatch.token, send)
 				})
 			} else if !allowed(name) {
 				return errorResult(errAccessDenied), nil

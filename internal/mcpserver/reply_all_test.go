@@ -2,21 +2,14 @@ package mcpserver
 
 import (
 	"bytes"
-	"encoding/json"
 	"mime"
-	"net/http"
-	"net/http/httptest"
 	"net/mail"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
-	"github.com/wevial/croton-mcp/internal/owneroauth"
 )
 
 // replyAllHeader folds To and Cc, names the login in both, repeats
@@ -42,56 +35,30 @@ const (
 // another address, since aliases are not inferred.
 var replyAllCc = []string{"first@copy.test", "second@copy.test", "third@copy.test", "owner+tag@bridge.test", "fourth@copy.test"}
 
-var replyAllTokens = map[string]owneroauth.BearerAccess{
-	"replyall.test":     {Client: "a", Scopes: []string{owneroauth.ScopeReplyAll}},
-	"replyallread.test": {Client: "b", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeReplyAll}},
-}
-
-func authorizeReplyAllToken(token string) (owneroauth.BearerAccess, bool) {
-	if grant, ok := replyAllTokens[token]; ok {
-		return grant, true
-	}
-	return authorizeReplyToken(token)
-}
-
 func replyAllArgs(id, to string, cc []string, text string) map[string]any {
 	return map[string]any{"messageId": id, "to": to, "cc": cc, "text": text}
 }
 
 func TestReplyAllMail(t *testing.T) {
-	t.Run("Scope", func(t *testing.T) {
+	t.Run("Access", func(t *testing.T) {
 		f := plainForwardFixture(t)
 		f.setHeader(replyAllSimple)
 		p := newSMTPPeer(t, "", "")
 		args := replyAllArgs(f.id, "source@sender.test", []string{}, "Thanks")
 
-		// Stdio lists reply_all_mail only with writes on, mail.reply_all and
-		// SMTP settings. mail.reply never grants it.
-		stdio := func(writes bool, scopes *bridge.WriteScopes, cfg bridge.ForwardConfig) *mcp.ClientSession {
+		// Stdio under mail.send lists reply_all_mail only with valid SMTP
+		// settings.
+		send := bridge.WriteGroups{bridge.WriteGroupSend}
+		stdio := func(cfg bridge.ForwardConfig) *mcp.ClientSession {
 			store := NewForwardPreviews(f.store.adapter)
 			store.Submission = cfg
-			return connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: writes, WriteScopes: scopes})
+			return connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: true, WriteGroups: &send})
 		}
-		unconfigured := p.config
-		unconfigured.SMTPPort = 0
-		for _, tc := range []struct {
-			writes bool
-			scopes *bridge.WriteScopes
-			cfg    bridge.ForwardConfig
-			want   []string
-		}{
-			{false, nil, p.config, nil},
-			{true, &bridge.WriteScopes{bridge.WriteScopeReply}, p.config, []string{replyMailTool}},
-			{true, &bridge.WriteScopes{bridge.WriteScopeReplyAll}, unconfigured, nil},
-		} {
-			session := stdio(tc.writes, tc.scopes, tc.cfg)
-			requireCatalog(t, session, slices.Concat(stdioReads, tc.want)...)
-			requireUnknownWriters(t, session, replyAllMailTool)
-		}
-		local := stdio(true, &bridge.WriteScopes{bridge.WriteScopeReplyAll}, p.config)
-		requireCatalog(t, local, slices.Concat(stdioReads, []string{replyAllMailTool})...)
+		invalid := p.config
+		invalid.StateDir = ""
+		requireUnknownWriters(t, stdio(invalid), replyAllMailTool)
+		local := stdio(p.config)
 		requireSendHints(t, local, replyAllMailTool)
-		requireUnknownWriters(t, local, replyMailTool)
 		if f.commandCount() != 0 || p.connections.Load() != 0 {
 			t.Fatal("an unavailable reply_all_mail reached Bridge")
 		}
@@ -99,89 +66,12 @@ func TestReplyAllMail(t *testing.T) {
 		f.requireHeaderPeek(t, 1)
 		f.resetCommands()
 
-		// Over HTTP only mail.reply_all lists or calls it.
-		endpoint := forwardEndpoint(t, f, p.config, nil, authorizeReplyAllToken)
-		for _, tc := range []struct {
-			token string
-			want  []string
-		}{
-			{"reader.test", readTools},
-			{"send.test", []string{sendMailTool}},
-			{"reply.test", []string{replyMailTool}},
-			{"replyread.test", slices.Concat(readTools, []string{replyMailTool})},
-			{"replyall.test", []string{replyAllMailTool}},
-			{"replyallread.test", slices.Concat(readTools, []string{replyAllMailTool})},
-		} {
-			session := seenClient(t, endpoint, tc.token, "2026-07-28")
-			requireCatalog(t, session, tc.want...)
-			if !slices.Contains(tc.want, replyAllMailTool) {
-				requireToolError(t, callTool(t, session, replyAllMailTool, args), errAccessDenied)
-			}
-		}
-		session := seenClient(t, endpoint, "replyall.test", "2026-07-28")
-		requireToolError(t, callTool(t, session, replyMailTool, replyArgs(f.id, "source@sender.test", "Thanks")), errAccessDenied)
-		requireSendHints(t, seenClient(t, endpoint, "replyall.test", "2025-11-25"), replyAllMailTool)
-		session = seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeReplyAllToken, 10*time.Second), "replyall.test", "2026-07-28")
-		requireCatalog(t, session)
-		requireUnknownWriters(t, session, replyAllMailTool)
-		if f.commandCount() != 0 || p.connections.Load() != 1 {
-			t.Fatal("an unauthorized reply_all_mail reached Bridge")
-		}
-		session = seenClient(t, endpoint, "replyall.test", "2026-07-28")
-		requireRemoteOutcome(t, callTool(t, session, replyAllMailTool, args), "accepted")
+		// So does HTTP for a send grant.
+		endpoint := forwardEndpoint(t, f, p.config, nil, authorizeGroupToken)
+		requireSendHints(t, seenClient(t, endpoint, "send.test", "2025-11-25"), replyAllMailTool)
+		requireRemoteOutcome(t, callTool(t, seenClient(t, endpoint, "send.test", "2026-07-28"), replyAllMailTool, args), "accepted")
 		if p.connections.Load() != 2 || p.data.Load() != 2 {
 			t.Fatal("expected one remote submission")
-		}
-
-		// The advertised registry offers mail.reply_all only with writes on
-		// and SMTP settings, in both metadata documents and the challenge.
-		const origin = "https://127.0.0.1:8787"
-		root, err := filepath.EvalSymlinks("/tmp")
-		requireForwardSetup(t, err)
-		parent, err := os.MkdirTemp(root, "croton-oauth-*")
-		requireForwardSetup(t, err)
-		t.Cleanup(func() { _ = os.RemoveAll(parent) })
-		on, off := true, false
-		for i, tc := range []struct {
-			writes    bridge.WritesConfig
-			smtp      bool
-			supported bool
-		}{
-			{bridge.WritesConfig{Enabled: &off}, true, false},
-			{bridge.WritesConfig{}, false, false},
-			{bridge.WritesConfig{Enabled: &on}, false, false},
-			{bridge.WritesConfig{}, true, true},
-			{bridge.WritesConfig{Enabled: &on}, true, true},
-		} {
-			settings := owneroauth.Defaults()
-			settings.SetWrites(tc.writes)
-			settings.RemoteForward = tc.smtp
-			scopes := settings.Scopes()
-			if scopes.Has(owneroauth.ScopeReplyAll) != tc.supported {
-				t.Fatalf("case %d: registry %v", i, scopes)
-			}
-			a, err := owneroauth.Open(filepath.Join(parent, "state"+itoa(i)), origin, settings)
-			requireForwardSetup(t, err)
-			t.Cleanup(func() { _ = a.Close() })
-			for _, path := range []string{owneroauth.AuthorizationMetadataPath(""), owneroauth.ResourceMetadataPath("")} {
-				w := httptest.NewRecorder()
-				a.ServeHTTP(w, httptest.NewRequest(http.MethodGet, origin+path, nil))
-				var meta struct {
-					Scopes []string `json:"scopes_supported"`
-				}
-				if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &meta) != nil || !slices.Equal(meta.Scopes, scopes) {
-					t.Fatalf("case %d: %s scopes %v, want %v", i, path, meta.Scopes, scopes)
-				}
-			}
-			handler, err := NewHTTP(origin, "", scopes, false, nil, nil, nil, "", nil, time.Second, a.Access, a)
-			requireForwardSetup(t, err)
-			w := httptest.NewRecorder()
-			handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, origin+"/mcp", strings.NewReader("{}")))
-			challenge := w.Header().Get("WWW-Authenticate")
-			if w.Code != http.StatusUnauthorized || challenge != owneroauth.Challenge(origin, "", scopes) ||
-				strings.Contains(challenge, owneroauth.ScopeReplyAll) != tc.supported {
-				t.Fatalf("case %d: challenge %q", i, challenge)
-			}
 		}
 	})
 
@@ -189,7 +79,7 @@ func TestReplyAllMail(t *testing.T) {
 		f := plainForwardFixture(t)
 		p := newSMTPPeer(t, "", "")
 		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeReplyAllToken), "replyall.test", "2026-07-28")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeGroupToken), "send.test", "2026-07-28")
 
 		cases := []struct {
 			header, to string
@@ -259,7 +149,7 @@ func TestReplyAllMail(t *testing.T) {
 		f.setHeader(replyAllHeader)
 		p := newSMTPPeer(t, "", "")
 		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeReplyAllToken), "replyall.test", "2026-07-28")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeGroupToken), "send.test", "2026-07-28")
 		args := replyAllArgs(f.id, replyAllTo, replyAllCc, "Thanks")
 
 		// Malformed, oversize or Bcc input stops before Bridge.

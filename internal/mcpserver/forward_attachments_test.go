@@ -15,21 +15,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/forwardpolicy"
-	"github.com/wevial/croton-mcp/internal/owneroauth"
 )
-
-var forwardAttachTokens = map[string]owneroauth.BearerAccess{
-	"fwdattach.test":     {Client: "w", Scopes: []string{owneroauth.ScopeForwardAttachments}},
-	"fwdattachread.test": {Client: "x", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeForwardAttachments}},
-	"fwdattachanon.test": {Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeForwardAttachments}},
-}
-
-func authorizeForwardAttachToken(token string) (owneroauth.BearerAccess, bool) {
-	if grant, ok := forwardAttachTokens[token]; ok {
-		return grant, true
-	}
-	return authorizeReplyAttachToken(token)
-}
 
 func forwardAttachArgs(id string, partIDs ...string) map[string]any {
 	return map[string]any{"messageId": id, "to": forwardTo, "text": "See attached", "partIds": partIDs, "omitUnselected": true}
@@ -83,106 +69,34 @@ func TestForwardWithAttachments(t *testing.T) {
 		f.setForward(payload)
 		args := forwardAttachArgs(f.id, f.partIDs(t)[0])
 		p := newSMTPPeer(t, "", "")
-		var sent int32
-		requireNoIO := func(label string) {
-			t.Helper()
-			f.requireNoBridgeCommands(t, label)
-			if p.connections.Load() != sent {
-				t.Fatalf("%s reached SMTP", label)
-			}
-		}
 
-		// Stdio lists forward_with_attachments only with writes on,
-		// mail.forward_attachments and valid SMTP settings. A plain Forward
-		// grant, alone or with every other send scope, leaves it out, and a
-		// call by name never reaches Bridge.
-		stdio := func(writes bool, scopes *bridge.WriteScopes, cfg bridge.ForwardConfig) *mcp.ClientSession {
+		// Stdio under mail.send lists forward_with_attachments only with
+		// valid SMTP settings, and a call by name never reaches Bridge.
+		send := bridge.WriteGroups{bridge.WriteGroupSend}
+		stdio := func(cfg bridge.ForwardConfig) *mcp.ClientSession {
 			store := NewForwardPreviews(f.store.adapter)
 			store.Submission = cfg
-			return connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: writes, WriteScopes: scopes})
+			return connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: true, WriteGroups: &send})
 		}
-		unconfigured := p.config
-		unconfigured.SMTPPort = 0
 		invalid := p.config
 		invalid.StateDir = ""
-		attach := &bridge.WriteScopes{bridge.WriteScopeForwardAttachments}
-		for _, tc := range []struct {
-			name   string
-			writes bool
-			scopes *bridge.WriteScopes
-			cfg    bridge.ForwardConfig
-			want   []string
-		}{
-			{"writes off", false, nil, p.config, nil},
-			{"writes off with the scope", false, attach, p.config, nil},
-			{"plain forward", true, &bridge.WriteScopes{bridge.WriteScopeForward}, p.config, []string{sendForwardTool}},
-			{"every other send", true, &bridge.WriteScopes{bridge.WriteScopeForward, bridge.WriteScopeSend, bridge.WriteScopeSendAttachments, bridge.WriteScopeReply, bridge.WriteScopeReplyAttachments, bridge.WriteScopeReplyAll, bridge.WriteScopeDraftSend},
-				p.config, []string{sendForwardTool, sendMailTool, sendAttachmentsTool, replyMailTool, replyAttachmentsTool, replyAllMailTool, sendDraftTool}},
-			{"no SMTP", true, attach, unconfigured, nil},
-			{"invalid SMTP", true, attach, invalid, nil},
-		} {
-			session := stdio(tc.writes, tc.scopes, tc.cfg)
-			requireCatalog(t, session, slices.Concat(stdioReads, tc.want)...)
-			requireUnknownWriters(t, session, forwardAttachmentsTool)
-			requireNoIO(tc.name)
-		}
-		local := stdio(true, attach, p.config)
-		requireCatalog(t, local, slices.Concat(stdioReads, []string{forwardAttachmentsTool})...)
+		requireUnknownWriters(t, stdio(invalid), forwardAttachmentsTool)
+		local := stdio(p.config)
 		requireSendHints(t, local, forwardAttachmentsTool)
-		requireNoIO("listing")
+		f.requireNoBridgeCommands(t, "listing")
+		if p.connections.Load() != 0 {
+			t.Fatal("listing reached SMTP")
+		}
 		requireForwardOutcome(t, callTool(t, local, forwardAttachmentsTool, args), "accepted", 0, 0)
 		if got := decodeAttached(t, (<-p.deliveries).message); len(got.attachments) != 1 || !bytes.Equal(got.attachments[0], payload) {
 			t.Fatal("stdio did not forward the selected attachment")
 		}
-		sent++
 		f.takeLog()
 
-		// Over HTTP only an identified client's exact
-		// mail.forward_attachments grant lists or calls it. Plain Forward,
-		// the other attachment grants and every other send grant, and a
-		// grant without a client, are refused before Bridge.
-		endpoint := forwardEndpoint(t, f, p.config, nil, authorizeForwardAttachToken)
-		for _, tc := range []struct {
-			token, version string
-			want           []string
-		}{
-			{"forward.test", "2026-07-28", []string{sendForwardTool}},
-			{"everything.test", "2025-11-25", slices.Concat(readTools, seenTools, []string{"move_mail", sendForwardTool})},
-			{"attach.test", "2026-07-28", []string{sendAttachmentsTool}},
-			{"replyattach.test", "2025-11-25", []string{replyAttachmentsTool}},
-			{"sends.test", "2025-11-25", slices.Concat(readTools, []string{sendForwardTool, sendMailTool, replyMailTool, replyAllMailTool, sendDraftTool})},
-			{"fwdattachanon.test", "2026-07-28", readTools},
-			{"fwdattach.test", "2025-11-25", []string{forwardAttachmentsTool}},
-			{"fwdattachread.test", "2026-07-28", slices.Concat(readTools, []string{forwardAttachmentsTool})},
-		} {
-			session := seenClient(t, endpoint, tc.token, tc.version)
-			requireCatalog(t, session, tc.want...)
-			if !slices.Contains(tc.want, forwardAttachmentsTool) {
-				requireToolError(t, callTool(t, session, forwardAttachmentsTool, args), errAccessDenied)
-				requireNoIO(tc.token)
-			}
-		}
-		requireSendHints(t, seenClient(t, endpoint, "fwdattach.test", "2026-07-28"), forwardAttachmentsTool)
-
-		// Writes off, or no SMTP settings, leave no remote writer at all.
-		disabled := seenClient(t, timedEndpoint(t, f.store.adapter, false, &p.config, nil, authorizeForwardAttachToken, 10*time.Second), "fwdattachread.test", "2026-07-28")
-		requireCatalog(t, disabled, readTools...)
-		requireToolError(t, callTool(t, disabled, forwardAttachmentsTool, args), errAccessDenied)
-		// The listener narrows each grant to the scopes the settings permit,
-		// so without SMTP the stored mail.forward_attachments is dropped.
-		var settings owneroauth.Settings
-		settings.SetWrites(bridge.WritesConfig{})
-		narrowed := func(token string) (owneroauth.BearerAccess, bool) {
-			grant, ok := authorizeForwardAttachToken(token)
-			grant.Scopes = settings.EffectiveScopes(grant.Scopes)
-			return grant, ok && len(grant.Scopes) > 0
-		}
-		unconfiguredHTTP := seenClient(t, timedEndpoint(t, f.store.adapter, settings.RemoteWrites, nil, nil, narrowed, 10*time.Second), "fwdattachread.test", "2026-07-28")
-		requireCatalog(t, unconfiguredHTTP, readTools...)
-		requireToolError(t, callTool(t, unconfiguredHTTP, forwardAttachmentsTool, args), errAccessDenied)
-		requireNoIO("a disabled remote writer")
-
-		requireForwardOutcome(t, callTool(t, seenClient(t, endpoint, "fwdattach.test", "2026-07-28"), forwardAttachmentsTool, args), "accepted", 0, 0)
+		// So does HTTP for a send grant.
+		endpoint := forwardEndpoint(t, f, p.config, nil, authorizeGroupToken)
+		requireSendHints(t, seenClient(t, endpoint, "send.test", "2026-07-28"), forwardAttachmentsTool)
+		requireForwardOutcome(t, callTool(t, seenClient(t, endpoint, "send.test", "2026-07-28"), forwardAttachmentsTool, args), "accepted", 0, 0)
 		if p.connections.Load() != 2 || p.data.Load() != 2 {
 			t.Fatal("expected one stdio and one remote submission")
 		}
@@ -205,7 +119,7 @@ func TestForwardWithAttachments(t *testing.T) {
 		withEmbedded(embedded)
 		p := newSMTPPeer(t, "", "")
 		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeForwardAttachToken), "fwdattach.test", "2026-07-28")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeGroupToken), "send.test", "2026-07-28")
 
 		// The original's From, To, Reply-To and Bcc all name other
 		// addresses, and the authored text imitates headers.
@@ -295,7 +209,7 @@ func TestForwardWithAttachments(t *testing.T) {
 		p := newSMTPPeer(t, "", "")
 		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 1))
 		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeForwardAttachToken), "fwdattach.test", "2026-07-28")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeGroupToken), "send.test", "2026-07-28")
 		requireNoSMTP := func(label string) {
 			t.Helper()
 			if p.connections.Load() != 0 {
@@ -353,7 +267,8 @@ func TestForwardWithAttachments(t *testing.T) {
 		} {
 			requireToolError(t, callTool(t, session, forwardAttachmentsTool, tc.args), tc.want)
 		}
-		requireToolError(t, callTool(t, session, sendForwardTool, forwardAttachArgs(f.id, ids[0])), errAccessDenied)
+		// The plain forward, in the same group, takes no partIds.
+		requireToolError(t, callTool(t, session, sendForwardTool, forwardAttachArgs(f.id, ids[0])), errInvalidArgument)
 		f.requireNoBridgeCommands(t, "a refused selection")
 		requireNoSMTP("a refused selection")
 
@@ -499,7 +414,7 @@ func TestForwardWithAttachments(t *testing.T) {
 		lost := newSMTPPeer(t, "", "lost final reply")
 		requireForwardSetup(t, forwardpolicy.SetLimit(lost.config, forwardLogin, 2))
 		var lostAudit bytes.Buffer
-		lostSession := seenClient(t, forwardEndpoint(t, f, lost.config, NewAuditor(&lostAudit), authorizeForwardAttachToken), "fwdattach.test", "2026-07-28")
+		lostSession := seenClient(t, forwardEndpoint(t, f, lost.config, NewAuditor(&lostAudit), authorizeGroupToken), "send.test", "2026-07-28")
 		requireForwardOutcome(t, callTool(t, lostSession, forwardAttachmentsTool, forwardAttachArgs(f.id, ids[1])), "unknown", 2, 0)
 		if got := decodeAttached(t, (<-lost.deliveries).message); len(got.attachments) != 1 || !bytes.Equal(got.attachments[0], payloads[1]) {
 			t.Fatal("the uncertain forward differs from the selection")
@@ -521,7 +436,7 @@ func TestForwardWithAttachments(t *testing.T) {
 		// makes the source and its parts stale on replay, before any section
 		// of the new login is sent.
 		otherPeer := newSMTPPeer(t, "", "")
-		otherSession := seenClient(t, forwardEndpoint(t, f, otherPeer.config, nil, authorizeForwardAttachToken), "fwdattach.test", "2026-07-28")
+		otherSession := seenClient(t, forwardEndpoint(t, f, otherPeer.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
 		f.takeLog()
 		f.login(t, "other@bridge.test")
 		f.mu.Lock()

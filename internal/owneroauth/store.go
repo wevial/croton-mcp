@@ -29,10 +29,9 @@ var (
 )
 
 type Settings struct {
-	RemoteWrites       bool   // owner config permits terminal grants of mail.seen, mail.move, mail.draft, mail.star, mail.restore, mail.spam, mail.label_apply, mail.label_remove, mail.draft_edit and mail.draft_discard
-	ExplicitWrites     bool   // owner config explicitly enabled writes, also permitting mail.archive and mail.trash
-	RemoteForward      bool   // with RemoteWrites, owner config names Bridge SMTP for mail.forward, mail.send, mail.reply, mail.reply_all, mail.draft_send, mail.send_attachments, mail.reply_attachments and mail.forward_attachments
-	RemoteExport       bool   // with RemoteWrites, owner config names attachments.exportDir for mail.attachment_export
+	RemoteWrites       bool   // owner config permits terminal grants of mail.organize
+	ExplicitWrites     bool   // owner config explicitly enabled writes, also making archive_mail and trash_mail available to mail.organize
+	RemoteForward      bool   // with RemoteWrites, owner config names Bridge SMTP for mail.send
 	BasePath           string // validated serve prefix, empty at the host root
 	BehindHTTPSProxy   bool   // owner configured an HTTPS origin for the loopback listener
 	PairingWindow      time.Duration
@@ -149,51 +148,30 @@ func digest(s string) []byte {
 	return sum[:]
 }
 
+// Each scope is one mail group: read for the read tools, organize and send
+// for the writers mapped to them.
 const (
-	ScopeRead               = "mail.read"
-	ScopeSeen               = "mail.seen"
-	ScopeMove               = "mail.move"
-	ScopeArchive            = "mail.archive"
-	ScopeTrash              = "mail.trash"
-	ScopeForward            = "mail.forward"
-	ScopeSend               = "mail.send"
-	ScopeReply              = "mail.reply"
-	ScopeDraft              = "mail.draft"
-	ScopeStar               = "mail.star"
-	ScopeRestore            = "mail.restore"
-	ScopeSpam               = "mail.spam"
-	ScopeLabelApply         = "mail.label_apply"
-	ScopeLabelRemove        = "mail.label_remove"
-	ScopeReplyAll           = "mail.reply_all"
-	ScopeDraftSend          = "mail.draft_send"
-	ScopeExport             = "mail.attachment_export"
-	ScopeSendAttachments    = "mail.send_attachments"
-	ScopeReplyAttachments   = "mail.reply_attachments"
-	ScopeForwardAttachments = "mail.forward_attachments"
-	ScopeDraftEdit          = "mail.draft_edit"
-	ScopeDraftDiscard       = "mail.draft_discard"
+	ScopeRead     = "mail.read"
+	ScopeOrganize = bridge.WriteGroupOrganize
+	ScopeSend     = bridge.WriteGroupSend
 )
 
-// writeScopes each admit exactly the HTTP writers mapped to them.
-var writeScopes = []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward, ScopeSend, ScopeReply, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam, ScopeLabelApply, ScopeLabelRemove, ScopeReplyAll, ScopeDraftSend, ScopeExport, ScopeSendAttachments, ScopeReplyAttachments, ScopeForwardAttachments, ScopeDraftEdit, ScopeDraftDiscard}
+var writeScopes = []string{ScopeOrganize, ScopeSend}
 
-// SetWrites applies the owner's writes.enabled. Omitted or true permits the
-// Seen, Move, Draft, Star, Restore, Spam, Label Apply, Label Remove, Draft
-// Edit and Draft Discard scopes.
-// Remote Archive and Trash are default-off: only an explicit true also permits
-// mail.archive and mail.trash.
+// SetWrites applies the owner's writes.enabled. Omitted or true permits
+// mail.organize. Remote Archive and Trash are default-off: only an explicit
+// true makes them available to mail.organize.
 func (s *Settings) SetWrites(writes bridge.WritesConfig) {
 	s.RemoteWrites = writes.On()
 	s.ExplicitWrites = writes.Enabled != nil && *writes.Enabled
 }
 
 // SetExport applies the owner's attachments section after SetWrites. With
-// writes on, a named export directory permits mail.attachment_export, and
-// SetExport returns the directory that HTTP save_attachment writes into;
-// otherwise it returns the empty string.
+// writes on, it returns the named export directory, which makes HTTP
+// save_attachment available to mail.organize; otherwise it returns the empty
+// string.
 func (s *Settings) SetExport(attachments bridge.AttachmentsConfig) string {
-	s.RemoteExport = s.RemoteWrites && attachments.ExportDir != ""
-	if !s.RemoteExport {
+	if !s.RemoteWrites {
 		return ""
 	}
 	return attachments.ExportDir
@@ -205,23 +183,28 @@ func (s Settings) Scopes() oauth2.Arguments {
 	if !s.RemoteWrites {
 		return oauth2.Arguments{ScopeRead}
 	}
-	scopes := oauth2.Arguments{ScopeRead, ScopeSeen, ScopeMove, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam, ScopeLabelApply, ScopeLabelRemove, ScopeDraftEdit, ScopeDraftDiscard}
-	if s.ExplicitWrites {
-		scopes = append(scopes, ScopeArchive, ScopeTrash)
-	}
+	scopes := oauth2.Arguments{ScopeRead, ScopeOrganize}
 	if s.RemoteForward {
-		scopes = append(scopes, ScopeForward, ScopeSend, ScopeReply, ScopeReplyAll, ScopeDraftSend, ScopeSendAttachments, ScopeReplyAttachments, ScopeForwardAttachments)
-	}
-	if s.RemoteExport {
-		scopes = append(scopes, ScopeExport)
+		scopes = append(scopes, ScopeSend)
 	}
 	return scopes
 }
 
+// retired reports whether a stored grant predates mail groups and names a
+// write. Its per-tool scopes cannot map to a group by name, mail.send
+// included, so it confers nothing until its client pairs again.
+func retired(stored oauth2.Arguments, grouped bool) bool {
+	return !grouped && slices.ContainsFunc(stored, func(scope string) bool { return scope != ScopeRead })
+}
+
 // EffectiveScopes narrows a stored grant to the scopes these settings permit.
-// A missing field in an older grant confers only read access. The current
-// config applies even to a code or token issued before the last restart.
-func (s Settings) EffectiveScopes(stored oauth2.Arguments) oauth2.Arguments {
+// A missing field in an older grant confers only read access, and a retired
+// write grant none. The current config applies even to a code or token issued
+// before the last restart.
+func (s Settings) EffectiveScopes(stored oauth2.Arguments, grouped bool) oauth2.Arguments {
+	if retired(stored, grouped) {
+		return nil
+	}
 	if stored == nil {
 		return oauth2.Arguments{ScopeRead}
 	}
@@ -245,8 +228,11 @@ func requestedScopes(raw string, allowed oauth2.Arguments) (oauth2.Arguments, er
 	return scopes, nil
 }
 
+// Grouped marks a record approved for mail groups. Older records name
+// per-tool scopes, one of them spelled like the mail.send group.
 type grant struct {
 	Scopes                                oauth2.Arguments
+	Grouped                               bool
 	Client, Redirect, Challenge, Resource string
 	Expires                               time.Time
 	Refresh                               bool
@@ -260,6 +246,7 @@ type BearerAccess struct {
 
 type access struct {
 	BearerAccess
+	Grouped  bool
 	Resource string
 	Expires  time.Time
 }
@@ -333,7 +320,7 @@ func (a *Authority) redeem(form url.Values) (tokenPair, error) {
 			return errDenied
 		}
 
-		scopes := a.settings.EffectiveScopes(g.Scopes)
+		scopes := a.settings.EffectiveScopes(g.Scopes, g.Grouped)
 		if len(scopes) == 0 {
 			return errDenied
 		}
@@ -360,7 +347,7 @@ func (a *Authority) redeem(form url.Values) (tokenPair, error) {
 			}
 			pair.Refresh = secret()
 			state := refreshFamily{
-				Scopes:   scopes,
+				Scopes: scopes, Grouped: g.Grouped,
 				Resource: resource, Access: digest(pair.Access), Refresh: digest(pair.Refresh),
 				Expires: now.Add(a.settings.RefreshIdleTimeout),
 			}
@@ -370,8 +357,8 @@ func (a *Authority) redeem(form url.Values) (tokenPair, error) {
 		}
 
 		return put(tx, "access", pair.Access, access{
-			BearerAccess: BearerAccess{Client: client, Scopes: scopes},
-			Resource:     resource, Expires: now.Add(a.settings.AccessLifetime),
+			BearerAccess: BearerAccess{Client: client, Scopes: scopes}, Grouped: g.Grouped,
+			Resource: resource, Expires: now.Add(a.settings.AccessLifetime),
 		})
 	})
 	if errors.Is(err, errDenied) || errors.Is(err, oauth2.ErrInvalidScope) {
@@ -385,7 +372,7 @@ func (a *Authority) redeem(form url.Values) (tokenPair, error) {
 }
 
 // DispatchWrite holds off unpair and token rotation until send has issued one
-// STORE or MOVE, or sent one message's final dot, under a write scope. The
+// STORE or MOVE, or sent one message's final dot, under a write group. The
 // caller waits for the Bridge reply after this returns.
 func (a *Authority) DispatchWrite(scope, token string, send func()) bool {
 	a.mu.Lock()
@@ -410,8 +397,8 @@ func (a *Authority) Access(token string) (BearerAccess, bool) {
 		}
 
 		bearer = record.BearerAccess
-		bearer.Scopes = a.settings.EffectiveScopes(record.Scopes)
-		if len(bearer.Scopes) == 0 || (bearer.Client == "" && bearer.Scopes.HasOneOf(writeScopes...)) {
+		bearer.Scopes = a.settings.EffectiveScopes(record.Scopes, record.Grouped)
+		if len(bearer.Scopes) == 0 {
 			return errDenied
 		}
 		return nil

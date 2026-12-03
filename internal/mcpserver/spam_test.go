@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"github.com/wevial/croton-mcp/internal/testkit"
 )
 
@@ -47,37 +46,16 @@ func junkArgs(uids ...uint32) map[string]any {
 	return spamArgs("Indésirables", 7200, uids...)
 }
 
-var spamTokens = map[string]owneroauth.BearerAccess{
-	"clientless.test": {Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeSpam}},
-	"reader.test":     {Client: "r", Scopes: []string{owneroauth.ScopeRead}},
-	"others.test":     {Client: "o", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeMove, owneroauth.ScopeArchive, owneroauth.ScopeTrash, owneroauth.ScopeRestore, owneroauth.ScopeSeen, owneroauth.ScopeStar}},
-	"spam.test":       {Client: "x", Scopes: []string{owneroauth.ScopeSpam}},
-	"spamread.test":   {Client: "y", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeSpam}},
-}
-
-func authorizeSpamToken(token string) (owneroauth.BearerAccess, bool) {
-	grant, ok := spamTokens[token]
-	return grant, ok
-}
-
 var spamTools = []string{"mark_spam", "unmark_spam"}
-var nonSpamTriage = []string{"archive_mail", "mark_read", "mark_unread", "move_mail", "restore_from_trash", "star_mail", "trash_mail", "unstar_mail"}
 
-// requireSpamHints checks that mark_spam and unmark_spam, when listed, are
-// marked as destructive, non-idempotent, closed-world writes.
+// requireSpamHints checks that mark_spam and unmark_spam are listed as
+// destructive, non-idempotent, closed-world writes.
 func requireSpamHints(t *testing.T, session *mcp.ClientSession) {
 	t.Helper()
-	list, err := session.ListTools(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tool := range list.Tools {
-		if !slices.Contains(spamTools, tool.Name) {
-			continue
-		}
-		hints := tool.Annotations
+	for _, name := range spamTools {
+		hints := listedTool(t, session, name).Annotations
 		if hints.ReadOnlyHint || hints.DestructiveHint == nil || !*hints.DestructiveHint || hints.IdempotentHint || hints.OpenWorldHint == nil || *hints.OpenWorldHint {
-			t.Fatalf("%s hints = %+v", tool.Name, hints)
+			t.Fatalf("%s hints = %+v", name, hints)
 		}
 	}
 }
@@ -85,82 +63,26 @@ func requireSpamHints(t *testing.T, session *mcp.ClientSession) {
 func spamSession(t *testing.T, seeds *testkit.StatefulOptions) (*testkit.Server, *mcp.ClientSession) {
 	t.Helper()
 	server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
-	return server, seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeSpamToken), "spam.test", "2026-07-28")
+	return server, seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2026-07-28")
 }
 
 func TestMailSpam(t *testing.T) {
 	t.Run("Access", func(t *testing.T) {
-		// Framed stdio lists both tools only when the loaded owner
-		// configuration has writes on and grants mail.spam.
-		for _, tc := range []struct {
-			name, writes string
-			want         []string
-		}{
-			{"writes off with mail.spam", `{"enabled":false,"scopes":["mail.spam"]}`, nil},
-			{"read-only", `{"scopes":[]}`, nil},
-			{"every other scope", `{"scopes":["mail.seen","mail.star","mail.move","mail.archive","mail.trash","mail.restore"]}`, nonSpamTriage},
-			{"mail.spam", `{"scopes":["mail.spam"]}`, spamTools},
-			{"every scope", `{}`, triageTools},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: spamSeeds()})
-				session := connectFramedStdio(t, adapter, tc.writes)
-				requireCatalog(t, session, slices.Concat(readTools, tc.want)...)
-				requireSpamHints(t, session)
-				if !slices.Contains(tc.want, "mark_spam") {
-					requireUnknownWriters(t, session, spamTools...)
-					if len(server.Commands()) != 0 {
-						t.Fatal("an unlisted spam write reached Bridge")
-					}
-					return
-				}
-
-				before := server.Snapshot()
-				requireOutcomes(t, callTool(t, session, "mark_spam", triageArgs([]uint32{101}, "")), []uint32{101}, "applied")
-				want := wantMovedFrom(before, "INBOX", junkWire, 101)
-				requireOutcomes(t, callTool(t, session, "unmark_spam", junkArgs(401)), []uint32{401}, "applied")
-				requireState(t, server, wantMovedFrom(want, junkWire, "INBOX", 401))
-			})
-		}
-
-		// HTTP lists and dispatches them only for an identified client's
-		// exact mail.spam grant, and only with writes on. No other grant,
-		// alone or together, reaches either.
+		// Framed stdio under a loaded owner configuration and HTTP for an
+		// organize grant both list and dispatch the spam writers.
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: spamSeeds()})
 		before := server.Snapshot()
-		disabled := seenEndpoint(t, adapter, false, nil, authorizeSpamToken)
-		endpoint := seenEndpoint(t, adapter, true, nil, authorizeSpamToken)
-		for _, tc := range []struct {
-			writes         bool
-			token, version string
-			want           []string
-		}{
-			{false, "spam.test", "2026-07-28", nil},
-			{false, "spamread.test", "2025-11-25", readTools},
-			{true, "clientless.test", "2026-07-28", readTools},
-			{true, "reader.test", "2026-07-28", readTools},
-			{true, "others.test", "2025-11-25", slices.Concat(readTools, nonSpamTriage)},
-			{true, "spam.test", "2025-11-25", spamTools},
-			{true, "spamread.test", "2026-07-28", slices.Concat(readTools, spamTools)},
-		} {
-			target := disabled
-			if tc.writes {
-				target = endpoint
-			}
-			session := seenClient(t, target, tc.token, tc.version)
-			requireCatalog(t, session, tc.want...)
-			requireSpamHints(t, session)
-			if !slices.Contains(tc.want, "mark_spam") {
-				requireToolError(t, callTool(t, session, "mark_spam", triageArgs([]uint32{101}, "")), errAccessDenied)
-				requireToolError(t, callTool(t, session, "unmark_spam", junkArgs(401)), errAccessDenied)
-			}
-		}
-		if len(server.Commands()) != 0 {
-			t.Fatal("an unauthorized spam write reached Bridge")
-		}
-		session := seenClient(t, endpoint, "spam.test", "2026-07-28")
+		session := connectFramedStdio(t, adapter, `{"groups":["mail.organize"]}`)
+		requireSpamHints(t, session)
+		requireOutcomes(t, callTool(t, session, "mark_spam", triageArgs([]uint32{101}, "")), []uint32{101}, "applied")
+		want := wantMovedFrom(before, "INBOX", junkWire, 101)
+		requireOutcomes(t, callTool(t, session, "unmark_spam", junkArgs(401)), []uint32{401}, "applied")
+		want = wantMovedFrom(want, junkWire, "INBOX", 401)
+
+		session = seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2025-11-25")
+		requireSpamHints(t, session)
 		requireOutcomes(t, callTool(t, session, "mark_spam", triageArgs([]uint32{102}, "")), []uint32{102}, "applied")
-		want := wantMovedFrom(before, "INBOX", junkWire, 102)
+		want = wantMovedFrom(want, "INBOX", junkWire, 102)
 		requireOutcomes(t, callTool(t, session, "unmark_spam", junkArgs(402)), []uint32{402}, "applied")
 		requireState(t, server, wantMovedFrom(want, junkWire, "INBOX", 402))
 	})
@@ -380,7 +302,7 @@ func TestMailSpam(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeSpamToken, 3*time.Second), "spam.test", "2026-07-28")
+			session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeGroupToken, 3*time.Second), "organize.test", "2026-07-28")
 
 			uids := []uint32{402, 404, 406}
 			requireOutcomes(t, callTool(t, session, "unmark_spam", junkArgs(uids...)), uids, "applied", "unknown:timed_out", "not_attempted")

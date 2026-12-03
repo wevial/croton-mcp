@@ -163,115 +163,32 @@ func withoutRecent(before []testkit.MailboxState, mailbox string) []testkit.Mail
 	return want
 }
 
-// requireLabelHints checks that name, when listed, is marked as a
-// non-idempotent, closed-world write that is destructive or additive.
+// requireLabelHints checks that name is listed as a non-idempotent,
+// closed-world write that is destructive or additive.
 func requireLabelHints(t *testing.T, session *mcp.ClientSession, name string, destructive bool) {
 	t.Helper()
-	list, err := session.ListTools(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tool := range list.Tools {
-		if tool.Name != name {
-			continue
-		}
-		hints := tool.Annotations
-		if hints.ReadOnlyHint || hints.DestructiveHint == nil || *hints.DestructiveHint != destructive || hints.IdempotentHint || hints.OpenWorldHint == nil || *hints.OpenWorldHint {
-			t.Fatalf("%s hints = %+v", tool.Name, hints)
-		}
+	hints := listedTool(t, session, name).Annotations
+	if hints.ReadOnlyHint || hints.DestructiveHint == nil || *hints.DestructiveHint != destructive || hints.IdempotentHint || hints.OpenWorldHint == nil || *hints.OpenWorldHint {
+		t.Fatalf("%s hints = %+v", name, hints)
 	}
 }
-
-var labelTokens = map[string]owneroauth.BearerAccess{
-	"clientless.test": {Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeLabelApply}},
-	"reader.test":     {Client: "r", Scopes: []string{owneroauth.ScopeRead}},
-	"others.test":     {Client: "o", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeMove, owneroauth.ScopeArchive, owneroauth.ScopeTrash, owneroauth.ScopeRestore, owneroauth.ScopeSeen, owneroauth.ScopeStar, owneroauth.ScopeSpam, owneroauth.ScopeLabelRemove}},
-	"label.test":      {Client: "x", Scopes: []string{owneroauth.ScopeLabelApply}},
-	"labelread.test":  {Client: "y", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeLabelApply}},
-}
-
-func authorizeLabelToken(token string) (owneroauth.BearerAccess, bool) {
-	grant, ok := labelTokens[token]
-	return grant, ok
-}
-
-var nonLabelTriage = slices.DeleteFunc(slices.Clone(triageTools), func(name string) bool { return name == applyLabelTool })
 
 func TestApplyMailLabel(t *testing.T) {
 	t.Run("Access", func(t *testing.T) {
-		// Framed stdio lists apply_label only when the loaded owner
-		// configuration has writes on and grants mail.label_apply.
-		for _, tc := range []struct {
-			name, writes string
-			want         []string
-		}{
-			{"writes off with mail.label_apply", `{"enabled":false,"scopes":["mail.label_apply"]}`, nil},
-			{"read-only", `{"scopes":[]}`, nil},
-			{"every other scope", `{"scopes":["mail.seen","mail.star","mail.move","mail.archive","mail.trash","mail.restore","mail.spam","mail.label_remove"]}`, nonLabelTriage},
-			{"mail.label_apply", `{"scopes":["mail.label_apply"]}`, []string{applyLabelTool}},
-			{"every scope", `{}`, triageTools},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
-				session := connectFramedStdio(t, adapter, tc.writes)
-				requireCatalog(t, session, slices.Concat(readTools, tc.want)...)
-				requireLabelHints(t, session, applyLabelTool, false)
-				if !slices.Contains(tc.want, applyLabelTool) {
-					requireUnknownWriters(t, session, applyLabelTool)
-					if len(server.Commands()) != 0 {
-						t.Fatal("an unlisted apply_label reached Bridge")
-					}
-					return
-				}
-
-				before := server.Snapshot()
-				id := labelIDs(t, adapter, "INBOX")[101]
-				requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Work")), "applied")
-				requireCopies(t, server, 0, `UID COPY 101 "Labels/Work"`)
-				requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 101))
-			})
-		}
-
-		// HTTP lists and dispatches it only for an identified client's exact
-		// mail.label_apply grant, and only with writes on. No other grant,
-		// alone or together, reaches it.
+		// Framed stdio under a loaded owner configuration and HTTP for an
+		// organize grant both list and dispatch apply_label.
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
 		before := server.Snapshot()
 		ids := labelIDs(t, adapter, "INBOX")
 		mark := len(server.Commands())
-		disabled := seenEndpoint(t, adapter, false, nil, authorizeLabelToken)
-		endpoint := seenEndpoint(t, adapter, true, nil, authorizeLabelToken)
-		for _, tc := range []struct {
-			writes         bool
-			token, version string
-			want           []string
-		}{
-			{false, "label.test", "2026-07-28", nil},
-			{false, "labelread.test", "2025-11-25", readTools},
-			{true, "clientless.test", "2026-07-28", readTools},
-			{true, "reader.test", "2026-07-28", readTools},
-			{true, "others.test", "2025-11-25", slices.Concat(readTools, nonLabelTriage)},
-			{true, "label.test", "2025-11-25", []string{applyLabelTool}},
-			{true, "labelread.test", "2026-07-28", slices.Concat(readTools, []string{applyLabelTool})},
-		} {
-			target := disabled
-			if tc.writes {
-				target = endpoint
-			}
-			session := seenClient(t, target, tc.token, tc.version)
-			requireCatalog(t, session, tc.want...)
-			requireLabelHints(t, session, applyLabelTool, false)
-			if !slices.Contains(tc.want, applyLabelTool) {
-				requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(ids[101], "Labels/Work")), errAccessDenied)
-			}
-		}
-		if len(server.Commands()) != mark {
-			t.Fatal("an unauthorized apply_label reached Bridge")
-		}
-		session := seenClient(t, endpoint, "label.test", "2026-07-28")
+		session := connectFramedStdio(t, adapter, `{"groups":["mail.organize"]}`)
+		requireLabelHints(t, session, applyLabelTool, false)
+		requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(ids[101], "Labels/Work")), "applied")
+		session = seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2026-07-28")
+		requireLabelHints(t, session, applyLabelTool, false)
 		requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(ids[102], "Labels/Work")), "applied")
-		requireCopies(t, server, mark, `UID COPY 102 "Labels/Work"`)
-		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 102))
+		requireCopies(t, server, mark, `UID COPY 101 "Labels/Work"`, `UID COPY 102 "Labels/Work"`)
+		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 101, 102))
 
 		// A bearer revoked during the read-only checks is refused before the
 		// read-write SELECT the COPY needs, so even \Recent is unchanged.
@@ -280,7 +197,7 @@ func TestApplyMailLabel(t *testing.T) {
 			if revoked.Load() {
 				return owneroauth.BearerAccess{}, false
 			}
-			return authorizeLabelToken(token)
+			return authorizeGroupToken(token)
 		}
 		seeds := labelSeeds()
 		seeds.BeforeUIDSearch = func() { revoked.Store(armed.Load()) }
@@ -288,7 +205,7 @@ func TestApplyMailLabel(t *testing.T) {
 		before = server.Snapshot()
 		ids = labelIDs(t, adapter, "INBOX")
 		armed.Store(true)
-		session = seenClient(t, seenEndpoint(t, adapter, true, nil, access), "label.test", "2026-07-28")
+		session = seenClient(t, seenEndpoint(t, adapter, true, nil, access), "organize.test", "2026-07-28")
 		requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(ids[101], "Labels/Work")), errAccessDenied)
 		requireCopies(t, server, 0)
 		requireState(t, server, before)
@@ -296,7 +213,7 @@ func TestApplyMailLabel(t *testing.T) {
 
 	t.Run("Wire", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
-		session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeLabelToken), "label.test", "2026-07-28")
+		session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2026-07-28")
 		inbox := labelIDs(t, adapter, "INBOX")
 		existing := labelIDs(t, adapter, "Folders/Existing")
 		sources := []string{
@@ -420,7 +337,7 @@ func TestApplyMailLabel(t *testing.T) {
 					}
 				}
 				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
-				session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeLabelToken), "label.test", "2026-07-28")
+				session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2026-07-28")
 				id := labelIDs(t, adapter, "INBOX")[102]
 				want := server.Snapshot()
 				replaced := slices.IndexFunc(want, func(mailbox testkit.MailboxState) bool { return mailbox.Name == tc.replaced })
@@ -473,7 +390,7 @@ func TestApplyMailLabel(t *testing.T) {
 				}
 			}
 			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
-			session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeLabelToken), "label.test", "2026-07-28")
+			session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2026-07-28")
 			id := labelIDs(t, adapter, "INBOX")[102]
 			mark := len(server.Commands())
 			armed.Store(true)
@@ -490,7 +407,7 @@ func TestApplyMailLabel(t *testing.T) {
 			seeds := labelSeeds()
 			seeds.RefuseEmptyUIDSearch = true
 			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
-			session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeLabelToken), "label.test", "2026-07-28")
+			session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2026-07-28")
 			id := labelIDs(t, adapter, "Folders/Existing")[501]
 			if _, err := adapter.Move(t.Context(), "Folders/Existing", 7002, []uint32{501}, "Folders/Work"); err != nil {
 				t.Fatal(err)
@@ -523,7 +440,7 @@ func TestApplyMailLabel(t *testing.T) {
 					}
 				}
 				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
-				session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeLabelToken), "label.test", "2026-07-28")
+				session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2026-07-28")
 				id := labelIDs(t, adapter, "Folders/Existing")[501]
 				mark := len(server.Commands())
 				armed.Store(true)
@@ -547,7 +464,7 @@ func TestApplyMailLabel(t *testing.T) {
 				}
 			}
 			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
-			session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeLabelToken), "label.test", "2026-07-28")
+			session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2026-07-28")
 			id := labelIDs(t, adapter, "INBOX")[102]
 			want := server.Snapshot()
 			want[slices.IndexFunc(want, func(mailbox testkit.MailboxState) bool { return mailbox.Name == "Labels/Work" })].UIDValidity = 9099
@@ -591,7 +508,7 @@ func TestApplyMailLabel(t *testing.T) {
 				testkit.MailboxSeed{Name: "Labels/Oversized", UIDValidity: 9014, Messages: []testkit.MessageSeed{{UID: 1, Body: oversized}}},
 			)
 			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
-			session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeLabelToken), "label.test", "2026-07-28")
+			session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2026-07-28")
 			id := labelIDs(t, adapter, "INBOX")[101]
 			largeID := labelIDs(t, adapter, "Folders/Large")[1]
 			before := server.Snapshot()
@@ -669,7 +586,7 @@ func TestApplyMailLabel(t *testing.T) {
 				testkit.MailboxSeed{Name: "Labels/Masked", UIDValidity: 9022, Messages: []testkit.MessageSeed{blank, {UID: 2, Body: body}}},
 			)
 			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds}, bridge.BoundsPatch{MaxSearchResults: bridge.Int(2)})
-			session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeLabelToken), "label.test", "2026-07-28")
+			session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2026-07-28")
 			id := labelIDs(t, adapter, "Folders/Existing")[501]
 			before := server.Snapshot()
 
@@ -821,7 +738,7 @@ func TestApplyMailLabel(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeLabelToken, 3*time.Second), "label.test", "2026-07-28")
+			session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeGroupToken, 3*time.Second), "organize.test", "2026-07-28")
 
 			requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(ids[104], "Labels/Work")), "unknown:timed_out")
 			waitFor(t, fault.Finished(), "held COPY connection closed")
@@ -912,19 +829,6 @@ func wantUnlabeled(before []testkit.MailboxState, label string, uid uint32) []te
 	return want
 }
 
-var unlabelTokens = map[string]owneroauth.BearerAccess{
-	"clientless.test":  {Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeLabelRemove}},
-	"reader.test":      {Client: "r", Scopes: []string{owneroauth.ScopeRead}},
-	"others.test":      {Client: "o", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeMove, owneroauth.ScopeArchive, owneroauth.ScopeTrash, owneroauth.ScopeRestore, owneroauth.ScopeSeen, owneroauth.ScopeStar, owneroauth.ScopeSpam, owneroauth.ScopeLabelApply}},
-	"unlabel.test":     {Client: "x", Scopes: []string{owneroauth.ScopeLabelRemove}},
-	"unlabelread.test": {Client: "y", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeLabelRemove}},
-}
-
-func authorizeUnlabelToken(token string) (owneroauth.BearerAccess, bool) {
-	grant, ok := unlabelTokens[token]
-	return grant, ok
-}
-
 // unlabelEndpoint is an HTTP endpoint whose write dispatch admits only the
 // first allow submissions of an authorized bearer, each sent once a non-nil
 // hold returns for its 1-based count.
@@ -932,8 +836,9 @@ func unlabelEndpoint(t *testing.T, adapter *bridge.Adapter, allow int32, hold fu
 	t.Helper()
 	var dispatches atomic.Int32
 	server := httptest.NewUnstartedServer(nil)
-	handler, err := NewHTTP("http://"+server.Listener.Addr().String(), "", nil, false, adapter, func(scope, token string, send func()) bool {
-		if grant, ok := authorizeUnlabelToken(token); !ok || grant.Client == "" || !grant.Scopes.Has(scope) {
+	settings := owneroauth.Settings{RemoteWrites: true}
+	handler, err := NewHTTP("http://"+server.Listener.Addr().String(), settings, false, adapter, func(group, token string, send func()) bool {
+		if grant, ok := authorizeGroupToken(token); !ok || grant.Client == "" || !grant.Scopes.Has(group) {
 			return false
 		}
 		count := dispatches.Add(1)
@@ -945,7 +850,7 @@ func unlabelEndpoint(t *testing.T, adapter *bridge.Adapter, allow int32, hold fu
 		}
 		send()
 		return true
-	}, nil, "", nil, 10*time.Second, authorizeUnlabelToken, http.NotFoundHandler())
+	}, nil, "", nil, 10*time.Second, authorizeGroupToken, http.NotFoundHandler())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -955,81 +860,28 @@ func unlabelEndpoint(t *testing.T, adapter *bridge.Adapter, allow int32, hold fu
 	return server
 }
 
-var nonUnlabelTriage = slices.DeleteFunc(slices.Clone(triageTools), func(name string) bool { return name == removeLabelTool })
-
 func TestRemoveMailLabel(t *testing.T) {
 	t.Run("Refuse", func(t *testing.T) {
-		// Framed stdio lists remove_label only when the loaded owner
-		// configuration has writes on and grants mail.label_remove.
-		for _, tc := range []struct {
-			name, writes string
-			want         []string
-		}{
-			{"writes off with mail.label_remove", `{"enabled":false,"scopes":["mail.label_remove"]}`, nil},
-			{"read-only", `{"scopes":[]}`, nil},
-			{"every other scope", `{"scopes":["mail.seen","mail.star","mail.move","mail.archive","mail.trash","mail.restore","mail.spam","mail.label_apply"]}`, nonUnlabelTriage},
-			{"mail.label_remove", `{"scopes":["mail.label_remove"]}`, []string{removeLabelTool}},
-			{"every scope", `{}`, triageTools},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: unlabelSeeds()})
-				session := connectFramedStdio(t, adapter, tc.writes)
-				requireCatalog(t, session, slices.Concat(readTools, tc.want)...)
-				requireLabelHints(t, session, removeLabelTool, true)
-				if !slices.Contains(tc.want, removeLabelTool) {
-					requireUnknownWriters(t, session, removeLabelTool)
-					if len(server.Commands()) != 0 {
-						t.Fatal("an unlisted remove_label reached Bridge")
-					}
-					return
-				}
+		// Framed stdio under a loaded owner configuration lists and
+		// dispatches remove_label.
+		t.Run("Stdio", func(t *testing.T) {
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: unlabelSeeds()})
+			session := connectFramedStdio(t, adapter, `{"groups":["mail.organize"]}`)
+			requireLabelHints(t, session, removeLabelTool, true)
+			id := labelIDs(t, adapter, "Labels/Clash")[102]
+			before := server.Snapshot()
+			mark := len(server.Commands())
+			requireLabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(id)), "applied")
+			requireUnlabelWire(t, server, mark, unlabelWrites("Labels/Clash", 102)...)
+			requireState(t, server, wantUnlabeled(before, "Labels/Clash", 102))
+		})
 
-				id := labelIDs(t, adapter, "Labels/Clash")[102]
-				before := server.Snapshot()
-				mark := len(server.Commands())
-				requireLabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(id)), "applied")
-				requireUnlabelWire(t, server, mark, unlabelWrites("Labels/Clash", 102)...)
-				requireState(t, server, wantUnlabeled(before, "Labels/Clash", 102))
-			})
-		}
-
-		// HTTP lists and dispatches it only for an identified client's exact
-		// mail.label_remove grant, and only with writes on. No other grant,
-		// mail.label_apply included, reaches it.
+		// HTTP lists it for an organize grant.
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: unlabelSeeds()})
 		clash := labelIDs(t, adapter, "Labels/Clash")
 		before := server.Snapshot()
-		mark := len(server.Commands())
-		disabled := seenEndpoint(t, adapter, false, nil, authorizeUnlabelToken)
-		endpoint := seenEndpoint(t, adapter, true, nil, authorizeUnlabelToken)
-		for _, tc := range []struct {
-			writes         bool
-			token, version string
-			want           []string
-		}{
-			{false, "unlabel.test", "2026-07-28", nil},
-			{false, "unlabelread.test", "2025-11-25", readTools},
-			{true, "clientless.test", "2026-07-28", readTools},
-			{true, "reader.test", "2026-07-28", readTools},
-			{true, "others.test", "2025-11-25", slices.Concat(readTools, nonUnlabelTriage)},
-			{true, "unlabel.test", "2025-11-25", []string{removeLabelTool}},
-			{true, "unlabelread.test", "2026-07-28", slices.Concat(readTools, []string{removeLabelTool})},
-		} {
-			target := disabled
-			if tc.writes {
-				target = endpoint
-			}
-			session := seenClient(t, target, tc.token, tc.version)
-			requireCatalog(t, session, tc.want...)
-			requireLabelHints(t, session, removeLabelTool, true)
-			if !slices.Contains(tc.want, removeLabelTool) {
-				requireToolError(t, callTool(t, session, removeLabelTool, unlabelArgs(clash[102])), errAccessDenied)
-			}
-		}
-		if len(server.Commands()) != mark {
-			t.Fatal("an unauthorized remove_label reached Bridge")
-		}
-		session := seenClient(t, endpoint, "unlabel.test", "2026-07-28")
+		session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2026-07-28")
+		requireLabelHints(t, session, removeLabelTool, true)
 		_, other := startIntegrationAdapter(t, testkit.Options{Stateful: unlabelSeeds()})
 		foreign := labelIDs(t, other, "Labels/Clash")[102]
 		sources := []string{
@@ -1042,7 +894,7 @@ func TestRemoveMailLabel(t *testing.T) {
 		}
 		tagged := labelIDs(t, adapter, "Labels/Tagged")[1]
 		kept := labelIDs(t, adapter, "Labels/Kept")[102]
-		mark = len(server.Commands())
+		mark := len(server.Commands())
 
 		// Malformed requests fail before Bridge, and the caller can name no
 		// mailbox, label or UID.
@@ -1174,7 +1026,7 @@ func TestRemoveMailLabel(t *testing.T) {
 					}
 				}
 				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
-				session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeUnlabelToken, 3*time.Second), "unlabel.test", "2026-07-28")
+				session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeGroupToken, 3*time.Second), "organize.test", "2026-07-28")
 				id := labelIDs(t, adapter, "Labels/Clash")[102]
 				before := server.Snapshot()
 				mark := len(server.Commands())
@@ -1198,7 +1050,7 @@ func TestRemoveMailLabel(t *testing.T) {
 			before := server.Snapshot()
 			mark := len(server.Commands())
 
-			requireToolError(t, callTool(t, seenClient(t, unlabelEndpoint(t, adapter, 0, nil), "unlabel.test", "2026-07-28"), removeLabelTool, unlabelArgs(id)), errAccessDenied)
+			requireToolError(t, callTool(t, seenClient(t, unlabelEndpoint(t, adapter, 0, nil), "organize.test", "2026-07-28"), removeLabelTool, unlabelArgs(id)), errAccessDenied)
 			requireUnlabelWire(t, server, mark)
 			requireState(t, server, before)
 		})
@@ -1466,7 +1318,7 @@ func TestRemoveMailLabel(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeUnlabelToken, 3*time.Second), "unlabel.test", "2026-07-28")
+				session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeGroupToken, 3*time.Second), "organize.test", "2026-07-28")
 
 				requireLabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(id)), "unknown:timed_out")
 				waitFor(t, fault.Finished(), "held connection closed")
@@ -1502,7 +1354,7 @@ func TestRemoveMailLabel(t *testing.T) {
 					}
 					faults = append(faults, fault)
 				}
-				session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeUnlabelToken, 3*time.Second), "unlabel.test", "2026-07-28")
+				session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeGroupToken, 3*time.Second), "organize.test", "2026-07-28")
 
 				requireLabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(id)), tc.want)
 				for _, fault := range faults {
@@ -1521,7 +1373,7 @@ func TestRemoveMailLabel(t *testing.T) {
 			before := server.Snapshot()
 			mark := len(server.Commands())
 
-			requireLabelOutcome(t, callTool(t, seenClient(t, unlabelEndpoint(t, adapter, 2, nil), "unlabel.test", "2026-07-28"), removeLabelTool, unlabelArgs(id)), "partial:access_denied")
+			requireLabelOutcome(t, callTool(t, seenClient(t, unlabelEndpoint(t, adapter, 2, nil), "organize.test", "2026-07-28"), removeLabelTool, unlabelArgs(id)), "partial:access_denied")
 			requireUnlabelWire(t, server, mark, unlabelWrites("Labels/Clash", 102)[:2]...)
 			requireState(t, server, marked(before))
 		})
@@ -1551,7 +1403,7 @@ func TestRemoveMailLabel(t *testing.T) {
 				}
 			}
 
-			requireLabelOutcome(t, callTool(t, seenClient(t, unlabelEndpoint(t, adapter, 3, hold), "unlabel.test", "2026-07-28"), removeLabelTool, unlabelArgs(id)), "partial:unavailable")
+			requireLabelOutcome(t, callTool(t, seenClient(t, unlabelEndpoint(t, adapter, 3, hold), "organize.test", "2026-07-28"), removeLabelTool, unlabelArgs(id)), "partial:unavailable")
 			requireUnlabelWire(t, server, mark, unlabelWrites("Labels/Clash", 102)[:2]...)
 			requireState(t, server, marked(before))
 		})
