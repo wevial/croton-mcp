@@ -35,8 +35,7 @@ func registerSendAttachments(server *mcp.Server, options Options, mail *bridge.A
 			"bcc":     recipientListSchema(),
 			"subject": stringSchema(maxSendSubjectBytes),
 			"text":    stringSchema(maxSendTextBytes),
-			"partIds": json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(maxComposeAttachments) +
-				`,"items":` + string(stringSchema(maxMessageIDArgumentBytes)) + `}`),
+			"partIds": partIDsSchema(),
 		}, []string{"to", "subject", "text", "partIds"}),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -49,29 +48,46 @@ func registerSendAttachments(server *mcp.Server, options Options, mail *bridge.A
 	})
 }
 
+// partIDsSchema bounds one required selection of part IDs.
+func partIDsSchema() json.RawMessage {
+	return json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(maxComposeAttachments) +
+		`,"items":` + string(stringSchema(maxMessageIDArgumentBytes)) + `}`)
+}
+
 // composeAttachments checks one caller-authored message and its selection
 // of distinct part IDs before any I/O. Only the arguments select parts.
 func composeAttachments(args json.RawMessage) (forwardPreview, []string, string) {
 	var in sendAttachmentsInput
-	// encoding/json matches field names case-insensitively, so require the
-	// schema's exact spellings.
-	var fields map[string]json.RawMessage
-	exact := strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && json.Unmarshal(args, &fields) == nil
-	for key := range fields {
-		exact = exact && slices.Contains([]string{"to", "cc", "bcc", "subject", "text", "partIds"}, key)
-	}
-	if !exact || len(in.PartIDs) == 0 {
+	if !strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) {
 		return forwardPreview{}, nil, errInvalidArgument
 	}
-	if len(in.PartIDs) > maxComposeAttachments {
-		return forwardPreview{}, nil, errBoundsExceeded
-	}
-	if slices.ContainsFunc(in.PartIDs, func(partID string) bool { return !validMessageIdentifier(partID) }) {
-		return forwardPreview{}, nil, errInvalidArgument
+	if code := selectParts(args, in.PartIDs, "to", "cc", "bcc", "subject", "text"); code != "" {
+		return forwardPreview{}, nil, code
 	}
 
 	message, code := composeFields(args, in.sendMailInput)
 	return message, in.PartIDs, code
+}
+
+// selectParts requires args, already strictly decoded, to spell only the
+// given fields and partIds exactly, and partIDs to select one to three parts.
+func selectParts(args json.RawMessage, partIDs []string, fields ...string) string {
+	// encoding/json matches field names case-insensitively, so require the
+	// schema's exact spellings.
+	var present map[string]json.RawMessage
+	exact := json.Unmarshal(args, &present) == nil
+	for key := range present {
+		exact = exact && (key == "partIds" || slices.Contains(fields, key))
+	}
+	switch {
+	case !exact || len(partIDs) == 0:
+		return errInvalidArgument
+	case len(partIDs) > maxComposeAttachments:
+		return errBoundsExceeded
+	case slices.ContainsFunc(partIDs, func(partID string) bool { return !validMessageIdentifier(partID) }):
+		return errInvalidArgument
+	}
+	return ""
 }
 
 // distinctParts refuses, before any Bridge command, a selection naming one

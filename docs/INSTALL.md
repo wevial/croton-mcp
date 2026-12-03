@@ -96,7 +96,7 @@ JSON: unknown, null, duplicate and case-folded-alias fields fail.
 | `audit.enabled` | false | tool-call audit lines on stderr |
 | `writes.enabled` | true | mail writes over stdio and HTTP; see [Mail writes](#7-mail-writes) |
 | `forward.enabled` | false | with writes on, expose `send_forward` in local stdio |
-| `forward.smtpPort` | none | Bridge SMTP port on `imap.host`; required for stdio forwarding, and with writes on, naming it with a valid `stateDir` offers `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_all_mail` and `send_draft` over stdio, and naming it offers `mail.forward`, `mail.send`, `mail.send_attachments`, `mail.reply`, `mail.reply_all` and `mail.draft_send` over HTTP |
+| `forward.smtpPort` | none | Bridge SMTP port on `imap.host`; required for stdio forwarding, and with writes on, naming it with a valid `stateDir` offers `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `reply_all_mail` and `send_draft` over stdio, and naming it offers `mail.forward`, `mail.send`, `mail.send_attachments`, `mail.reply`, `mail.reply_attachments`, `mail.reply_all` and `mail.draft_send` over HTTP |
 | `forward.smtpTLSMode` | `starttls` | verified STARTTLS or `implicit` TLS |
 | `forward.smtpSPKISHA256` | IMAP trust settings | optional lowercase hexadecimal SHA-256 pin for the SMTP public key |
 | `forward.stateDir` | none | absolute path to the owner's private forward policy and quota directory; required to send forwards over either transport |
@@ -326,7 +326,7 @@ mail writes over both stdio and HTTP. Omitted or true, stdio also lists
 `unmark_spam` (see
 [MCP.md](MCP.md#triage-writes)), plus `send_forward` when forwarding is
 configured, `send_mail`, `send_mail_with_attachments`, `reply_mail`,
-`reply_all_mail` and `send_draft` when `forward.smtpPort` and `forward.stateDir` are valid (see [MCP.md](MCP.md#send_mail)), and
+`reply_mail_with_attachments`, `reply_all_mail` and `send_draft` when `forward.smtpPort` and `forward.stateDir` are valid (see [MCP.md](MCP.md#send_mail)), and
 `create_draft`, which needs no SMTP settings (see
 [MCP.md](MCP.md#create_draft)), and `save_attachment` when
 `attachments.exportDir` is set (see
@@ -338,9 +338,10 @@ paired with `mail.spam` lists `mark_spam` and `unmark_spam`, one
 paired with `mail.draft` lists `create_draft`, one paired with
 `mail.attachment_export` lists `save_attachment` when `attachments.exportDir`
 is set, and one paired with `mail.forward`,
-`mail.send`, `mail.send_attachments`, `mail.reply`, `mail.reply_all` or
-`mail.draft_send` lists `send_forward`, `send_mail`,
-`send_mail_with_attachments`, `reply_mail`, `reply_all_mail` or `send_draft`
+`mail.send`, `mail.send_attachments`, `mail.reply`,
+`mail.reply_attachments`, `mail.reply_all` or `mail.draft_send` lists
+`send_forward`, `send_mail`, `send_mail_with_attachments`, `reply_mail`,
+`reply_mail_with_attachments`, `reply_all_mail` or `send_draft`
 when forward SMTP settings are configured (see [MCP.md](MCP.md#terminal-paired-loopback-http)).
 
 Remote Archive and Trash stay off unless you opt in explicitly:
@@ -384,6 +385,7 @@ To narrow stdio writes, add a `scopes` list to the same section:
 | `mail.send` | `send_mail` |
 | `mail.send_attachments` | `send_mail_with_attachments` |
 | `mail.reply` | `reply_mail` |
+| `mail.reply_attachments` | `reply_mail_with_attachments` |
 | `mail.reply_all` | `reply_all_mail` |
 | `mail.draft_send` | `send_draft` |
 | `mail.draft` | `create_draft` |
