@@ -47,17 +47,21 @@ func registerSendMail(server *mcp.Server, options Options, mail *bridge.Adapter,
 		if req != nil && req.Params != nil {
 			args = req.Params.Arguments
 		}
-		return sendMail(ctx, mail, cfg, args, options.Audit), nil
+		message, code := composeMail(args)
+		return sendComposed(ctx, sendMailTool, mail, cfg, message, nil, code, options.Audit), nil
 	})
 }
 
-// sendMail addresses the message from the current Bridge login and submits
-// it on that login's session.
-func sendMail(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConfig, args json.RawMessage, audit *Auditor) *mcp.CallToolResult {
-	message, code := composeMail(args)
+// sendComposed addresses message from the current Bridge login, reads the
+// selected attachments, if any, and submits once on that login's session,
+// unless code already refused the call.
+func sendComposed(ctx context.Context, tool string, mail *bridge.Adapter, cfg bridge.ForwardConfig, message forwardPreview, partIDs []string, code string, audit *Auditor) *mcp.CallToolResult {
 	var closed <-chan struct{}
 	if code == "" && mail == nil {
 		code = errUnavailable
+	}
+	if code == "" {
+		code = distinctParts(mail, partIDs)
 	}
 	if code == "" {
 		var err error
@@ -69,14 +73,26 @@ func sendMail(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConfi
 			code = errUnsupported
 		}
 	}
-	return submitOnce(ctx, sendMailTool, mail, cfg, message, closed, code, audit)
+	// A read that reopens the session changes closed, so SubmitForward then
+	// refuses the message.
+	if code == "" {
+		message.Attachments, code = readAttachments(ctx, mail, partIDs)
+	}
+	return submitOnce(ctx, tool, mail, cfg, message, closed, code, nil, audit)
 }
 
 // composeMail checks one caller-authored message. Its recipients, subject
 // and text come only from the arguments, never from mail.
 func composeMail(args json.RawMessage) (forwardPreview, string) {
 	var in sendMailInput
-	if !strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) || in.Subject == "" || in.Text == "" {
+	if !strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) {
+		return forwardPreview{}, errInvalidArgument
+	}
+	return composeFields(args, in)
+}
+
+func composeFields(args json.RawMessage, in sendMailInput) (forwardPreview, string) {
+	if in.Subject == "" || in.Text == "" {
 		return forwardPreview{}, errInvalidArgument
 	}
 	if code := checkRecipients(in.To, in.Cc, in.Bcc); code != "" {

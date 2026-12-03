@@ -48,6 +48,10 @@ type forwardPreview struct {
 	// Cc and Bcc follow To in the envelope. Only send_mail and reply_mail
 	// set them, and the MIME never carries Bcc.
 	Cc, Bcc []string `json:"-"`
+	// Attachments are decoded bytes that only send_mail_with_attachments,
+	// reply_mail_with_attachments and forward_with_attachments set. Each
+	// follows the text as an inert part under a generated name.
+	Attachments [][]byte `json:"-"`
 }
 
 type forwardResult struct {
@@ -137,7 +141,16 @@ func registerForward(server *mcp.Server, options Options) {
 // to the caller's explicit recipient. Mail content never chooses a recipient.
 func renderForward(ctx context.Context, mail *bridge.Adapter, args json.RawMessage) (forwardPreview, <-chan struct{}, string) {
 	var in forwardInput
-	if !strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) || !validMessageIdentifier(in.MessageID) || !bridge.ValidForwardMailbox(in.To) {
+	if !strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) {
+		return forwardPreview{}, nil, errInvalidArgument
+	}
+	return renderForwardParts(ctx, mail, args, in, nil)
+}
+
+// renderForwardParts renders the forward in, already strictly decoded from
+// args, with the attachments partIDs select from the same message.
+func renderForwardParts(ctx context.Context, mail *bridge.Adapter, args json.RawMessage, in forwardInput, partIDs []string) (forwardPreview, <-chan struct{}, string) {
+	if !validMessageIdentifier(in.MessageID) || !bridge.ValidForwardMailbox(in.To) {
 		return forwardPreview{}, nil, errInvalidArgument
 	}
 	// encoding/json repairs malformed UTF-8 and unpaired surrogate escapes.
@@ -152,7 +165,7 @@ func renderForward(ctx context.Context, mail *bridge.Adapter, args json.RawMessa
 		return forwardPreview{}, nil, errInvalidArgument
 	}
 
-	source, err := mail.ReadForwardSource(ctx, in.MessageID, in.TextOnly)
+	source, err := mail.ReadForwardSource(ctx, in.MessageID, in.TextOnly, partIDs, maxComposeAttachmentBytes)
 	if err != nil {
 		return forwardPreview{}, nil, mapAdapterError(err)
 	}
@@ -168,7 +181,7 @@ func renderForward(ctx context.Context, mail *bridge.Adapter, args json.RawMessa
 
 	return forwardPreview{
 		From: source.Login, To: in.To, Subject: strings.TrimSpace("Fwd: " + strings.Join(strings.Fields(source.Subject), " ")),
-		Body: strings.ReplaceAll(body, "\n", "\r\n"), Omissions: source.Omissions,
+		Body: strings.ReplaceAll(body, "\n", "\r\n"), Omissions: source.Omissions, Attachments: source.Attachments,
 	}, source.ConnectionClosed, ""
 }
 
@@ -299,12 +312,12 @@ func (store *ForwardPreviews) send(ctx context.Context, cfg bridge.ForwardConfig
 		_ = forwardpolicy.Learn(cfg, pending.Preview.From, pending.Preview.To, *confirmedVersion)
 	}
 
-	return submitted(sendForwardTool, outcome, err, audit)
+	return submitted(sendForwardTool, outcome, err, nil, audit)
 }
 
-// submitted reports one submission outcome, or a refusal before SMTP, and
-// audits only static codes.
-func submitted(tool, outcome string, err error, audit *Auditor) *mcp.CallToolResult {
+// submitted reports one submission outcome, with any omissions the caller
+// consented to, or a refusal before SMTP, and audits only static codes.
+func submitted(tool, outcome string, err error, omissions *bridge.ForwardOmissions, audit *Auditor) *mcp.CallToolResult {
 	if err != nil {
 		code := errUnavailable
 		switch {
@@ -319,7 +332,10 @@ func submitted(tool, outcome string, err error, audit *Auditor) *mcp.CallToolRes
 	}
 
 	audit.ToolCall(tool, outcome, "", false)
-	encoded, _ := json.Marshal(map[string]string{"outcome": outcome})
+	encoded, _ := json.Marshal(struct {
+		Outcome   string                   `json:"outcome"`
+		Omissions *bridge.ForwardOmissions `json:"omissions,omitempty"`
+	}{outcome, omissions})
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(encoded)}}}
 }
 
@@ -350,13 +366,14 @@ func (options Options) sendRemoteForward(ctx context.Context, args json.RawMessa
 	}
 
 	preview, connectionClosed, code := renderForward(ctx, mail, args)
-	return submitOnce(ctx, sendForwardTool, mail, *options.smtp, preview, connectionClosed, code, options.Audit)
+	return submitOnce(ctx, sendForwardTool, mail, *options.smtp, preview, connectionClosed, code, nil, options.Audit)
 }
 
 // submitOnce freezes the MIME unless code already refused the call, then
 // spends a slot of the quota both transports share and submits once on the
-// session that closed tracks.
-func submitOnce(ctx context.Context, tool string, mail *bridge.Adapter, cfg bridge.ForwardConfig, preview forwardPreview, closed <-chan struct{}, code string, audit *Auditor) *mcp.CallToolResult {
+// session that closed tracks. A non-nil omissions is reported with the
+// outcome.
+func submitOnce(ctx context.Context, tool string, mail *bridge.Adapter, cfg bridge.ForwardConfig, preview forwardPreview, closed <-chan struct{}, code string, omissions *bridge.ForwardOmissions, audit *Auditor) *mcp.CallToolResult {
 	var message string
 	if code == "" {
 		message = serializeForward(preview, time.Now())
@@ -373,7 +390,7 @@ func submitOnce(ctx context.Context, tool string, mail *bridge.Adapter, cfg brid
 	outcome, err := mail.SubmitForward(ctx, cfg, preview.From, recipients, message, closed, func(ctx context.Context) error {
 		return forwardpolicy.ReserveQuota(ctx, cfg, preview.From)
 	})
-	return submitted(tool, outcome, err, audit)
+	return submitted(tool, outcome, err, omissions, audit)
 }
 
 // The SDK handles legacy form round trips. Each challenge belongs to one preview, session and form.
@@ -501,14 +518,37 @@ func serializeForward(preview forwardPreview, now time.Time) string {
 			wire.WriteString("\r\n ")
 		}
 	}
-	wire.WriteString("\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
+	wire.WriteString("\r\nMIME-Version: 1.0\r\n")
+	// Quoted-printable never writes "=_" and base64 never writes "-", so no
+	// part can contain the delimiter.
+	var boundary string
+	if len(preview.Attachments) > 0 {
+		boundary = "=_" + rand.Text()
+		fmt.Fprintf(&wire, "Content-Type: multipart/mixed; boundary=\"%s\"\r\n\r\n--%s\r\n", boundary, boundary)
+	}
+	wire.WriteString("Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
 
 	qp := quotedprintable.NewWriter(&wire)
 	_, _ = qp.Write([]byte(preview.Body))
 	_ = qp.Close()
-	// End SMTP DATA on a line boundary without adding a decoded body newline.
-	if !strings.HasSuffix(wire.String(), "\r\n") {
-		wire.WriteString("=\r\n")
+	if len(preview.Attachments) == 0 {
+		// End SMTP DATA on a line boundary without adding a decoded body newline.
+		if !strings.HasSuffix(wire.String(), "\r\n") {
+			wire.WriteString("=\r\n")
+		}
+		return wire.String()
 	}
+
+	// Each delimiter's leading CRLF belongs to the delimiter, not the part.
+	for index, content := range preview.Attachments {
+		fmt.Fprintf(&wire, "\r\n--%s\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"attachment-%d.bin\"\r\nContent-Transfer-Encoding: base64\r\n\r\n", boundary, index+1)
+		encoded := base64.StdEncoding.EncodeToString(content)
+		for len(encoded) > 76 {
+			wire.WriteString(encoded[:76] + "\r\n")
+			encoded = encoded[76:]
+		}
+		wire.WriteString(encoded)
+	}
+	fmt.Fprintf(&wire, "\r\n--%s--\r\n", boundary)
 	return wire.String()
 }

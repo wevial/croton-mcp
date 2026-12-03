@@ -104,7 +104,7 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 	// A remote bearer is rechecked through its guard, but the reservation and
 	// its lock wait run outside it, so quota contention never holds the owner's
 	// authority. A revocation after this check is caught at the final dot.
-	if !dispatchWrite(ctx, func() {}) {
+	if !DispatchWrite(ctx, func() {}) {
 		return "", errorCode(CodeAccessDenied)
 	}
 	if err := reserve(ctx); err != nil {
@@ -138,7 +138,7 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 	// but a Bridge that stops reading holds the guard until the dot write
 	// completes or fails. Without the dot, Bridge discards the message when the
 	// connection closes.
-	if !dispatchWrite(ctx, func() {}) {
+	if !DispatchWrite(ctx, func() {}) {
 		return "", errorCode(CodeAccessDenied)
 	}
 	if !sessionOpen(closed) {
@@ -173,7 +173,7 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 	// session again inside it, immediately before the dot.
 	var dotErr error
 	live := true
-	if !dispatchWrite(ctx, func() {
+	if !DispatchWrite(ctx, func() {
 		if live = sessionOpen(closed); live {
 			dotErr = data.Close()
 		}

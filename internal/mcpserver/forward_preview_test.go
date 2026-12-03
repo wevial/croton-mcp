@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -69,6 +70,9 @@ type forwardFixture struct {
 	id                      string
 	config                  bridge.Config
 
+	// bodies, when set, serves a section's own body in place of body.
+	bodies map[string]string
+
 	// listing answers LIST "" "*". log keeps every authenticated command
 	// line on receipt, with its connection, and ended each connection the
 	// client closed. appended keeps only complete APPEND literals, each
@@ -84,13 +88,83 @@ type forwardFixture struct {
 	// move advertises native MOVE to connections opened after it is set.
 	// Each UID MOVE is answered by moveReply as appendReply answers an
 	// APPEND. afterAppend runs, under mu, once each literal is complete.
-	// gone answers every UID SEARCH with no UID, and trashCopy a Message-ID
-	// search with UID 1. emptyTrash examines Papierkorb with no message and,
-	// as Bridge's Gluon does, fails a UID search there. afterTrashSearch
-	// runs, under mu, once each Message-ID search is answered.
-	move, gone, trashCopy, emptyTrash bool
-	moveReply                         string
-	afterAppend, afterTrashSearch     func()
+	// trashCopy answers a Message-ID search with UID 1. emptyTrash examines
+	// Papierkorb with no message and, as Bridge's Gluon does, fails a UID
+	// search there. afterTrashSearch runs, under mu, once each Message-ID
+	// search is answered.
+	move, trashCopy, emptyTrash   bool
+	moveReply                     string
+	afterAppend, afterTrashSearch func()
+
+	// seen is the message's \Seen flag, reported in its FLAGS. A FETCH of
+	// a section without PEEK, even under EXAMINE, or a STORE adding \Seen
+	// sets it.
+	seen bool
+
+	// expunged answers every UID SEARCH with no UID, as for a message moved
+	// or expunged under an unchanged UIDVALIDITY.
+	expunged bool
+
+	// The next flagsFirst numbered PEEKs are each answered after a FLAGS-only
+	// update for the same UID, which go-imap takes as the reply and so drains
+	// the section after it; the next longFirst of those drained sections
+	// carry one octet more. The next dropFirst close the connection after
+	// their section, before the tagged completion. quoted answers sections as
+	// quoted strings rather than literals, bareLF ends their literal headers
+	// with a bare LF, and status precedes them with an untagged STATUS whose
+	// mailbox is quoted. whole answers the whole body, ignoring the partial
+	// range.
+	flagsFirst, longFirst, dropFirst int
+	quoted, bareLF, status, whole    bool
+
+	// spans records, by client address, where the content of each section
+	// sent lies in its connection's plaintext stream, and read how many
+	// plaintext octets the client's transport has returned on each, counted
+	// beneath every Croton read bound.
+	meter sync.Mutex
+	spans map[string][][2]int64
+	read  map[string]int64
+}
+
+// streamConn counts the plaintext octets written to one connection.
+type streamConn struct {
+	net.Conn
+	written atomic.Int64
+}
+
+func (conn *streamConn) Write(octets []byte) (int, error) {
+	count, err := conn.Conn.Write(octets)
+	conn.written.Add(int64(count))
+	return count, err
+}
+
+// readMeter counts the plaintext octets one client connection returns.
+type readMeter struct {
+	net.Conn
+	f *forwardFixture
+}
+
+func (conn *readMeter) Read(buffer []byte) (int, error) {
+	count, err := conn.Conn.Read(buffer)
+	conn.f.meter.Lock()
+	conn.f.read[conn.LocalAddr().String()] += int64(count)
+	conn.f.meter.Unlock()
+	return count, err
+}
+
+// sectionRead is how many section octets sent since the last call the
+// client's transport has returned, on every connection.
+func (f *forwardFixture) sectionRead() int64 {
+	f.meter.Lock()
+	defer f.meter.Unlock()
+	total := int64(0)
+	for client, spans := range f.spans {
+		for _, span := range spans {
+			total += min(max(f.read[client]-span[0], 0), span[1]-span[0])
+		}
+	}
+	f.spans = map[string][][2]int64{}
+	return total
 }
 
 type sessionCommand struct {
@@ -121,7 +195,9 @@ func newForwardFixture(t *testing.T, bounds bridge.BoundsPatch) *forwardFixture 
 		Port: listener.Addr().(*net.TCPAddr).Port, TLSMode: bridge.TLSModeImplicit,
 		TLS: bridge.TLSConfig{SPKISHA256: fmt.Sprintf("%x", pin)}, CredentialCommand: []string{cat, file},
 	}}
+	config.IMAP.WrapTransport = func(conn net.Conn) net.Conn { return &readMeter{Conn: conn, f: f} }
 	f.config = config
+	f.spans, f.read = map[string][][2]int64{}, map[string]int64{}
 	go func() {
 		for {
 			conn, err := listener.Accept()
@@ -133,7 +209,7 @@ func newForwardFixture(t *testing.T, bounds bridge.BoundsPatch) *forwardFixture 
 			f.connections++
 			session := f.connections
 			f.mu.Unlock()
-			go f.serve(conn, session)
+			go f.serve(&streamConn{Conn: conn}, session)
 		}
 	}()
 
@@ -175,6 +251,7 @@ func (f *forwardFixture) set(structure, section, body string, otherSections ...s
 	defer f.mu.Unlock()
 	f.structure, f.body = structure, body
 	f.sections = append([]string{section}, otherSections...)
+	f.bodies = nil
 	f.mimeFields = map[string]string{"HEADER": plainMIME}
 	f.commands = nil
 }
@@ -200,6 +277,8 @@ func (f *forwardFixture) setMIME(fields map[string]string) {
 	defer f.mu.Unlock()
 	f.mimeFields = fields
 }
+
+var seenSetter = regexp.MustCompile(`^UID (FETCH .*(BODY\[|RFC822(\.TEXT)?[ )])|STORE .*\+FLAGS.*\\Seen)`)
 
 var forwardPeek = regexp.MustCompile(`^UID FETCH 1 \(UID BODY\.PEEK\[([.0-9]+)\]<0\.([0-9]+)>\)$`)
 
@@ -258,6 +337,12 @@ func (f *forwardFixture) serve(conn net.Conn, session int) {
 			response = f.reply(command)
 			if response == "BAD" {
 				fmt.Fprintf(conn, "%s BAD unexpected command\r\n", tag)
+				continue
+			}
+			if match := forwardPeek.FindStringSubmatch(command); match != nil {
+				if !f.section(conn, tag, match[1], response) {
+					return
+				}
 				continue
 			}
 		default:
@@ -338,6 +423,9 @@ func (f *forwardFixture) reply(command string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.commands = append(f.commands, command)
+	if seenSetter.MatchString(command) {
+		f.seen = true
+	}
 	switch {
 	case command == "NOOP":
 		return ""
@@ -358,15 +446,20 @@ func (f *forwardFixture) reply(command string) string {
 			return "* SEARCH 1\r\n"
 		}
 		return "* SEARCH\r\n"
-	case strings.HasPrefix(command, "UID SEARCH ") && f.gone:
-		return "* SEARCH\r\n"
 	case strings.HasPrefix(command, "UID SEARCH "):
+		if f.expunged {
+			return "* SEARCH\r\n"
+		}
 		return "* SEARCH 1\r\n"
 	case command == "UID FETCH 1 (UID BODYSTRUCTURE)":
 		return "* 1 FETCH (UID 1 BODYSTRUCTURE " + f.structure + ")\r\n"
 	case command == "UID FETCH 1 (UID FLAGS RFC822.SIZE BODY.PEEK[HEADER])",
 		command == "UID FETCH 1 (UID RFC822.SIZE FLAGS BODY.PEEK[HEADER])":
-		return fmt.Sprintf("* 1 FETCH (UID 1 FLAGS () RFC822.SIZE %d BODY[HEADER] {%d}\r\n%s)\r\n", len(f.header)+len(f.body), len(f.header), f.header)
+		flags := ""
+		if f.seen {
+			flags = `\Seen`
+		}
+		return fmt.Sprintf("* 1 FETCH (UID 1 FLAGS (%s) RFC822.SIZE %d BODY[HEADER] {%d}\r\n%s)\r\n", flags, len(f.header)+len(f.body), len(f.header), f.header)
 	}
 
 	if section, ok := strings.CutPrefix(command, "UID FETCH 1 (UID BODY.PEEK["); ok {
@@ -388,8 +481,57 @@ func (f *forwardFixture) reply(command string) string {
 		return "BAD"
 	}
 	n, _ := strconv.Atoi(match[2])
-	content := f.body[:min(n, len(f.body))]
-	return fmt.Sprintf("* 1 FETCH (UID 1 BODY[%s]<0> {%d}\r\n%s)\r\n", match[1], len(content), content)
+	body := f.body
+	if part, ok := f.bodies[match[1]]; ok {
+		body = part
+	}
+	if f.whole {
+		return body
+	}
+	return body[:min(n, len(body))]
+}
+
+// section answers a numbered PEEK of part with content and reports whether
+// the connection stays open.
+func (f *forwardFixture) section(conn net.Conn, tag, part, content string) bool {
+	f.mu.Lock()
+	update := ""
+	if f.flagsFirst > 0 {
+		f.flagsFirst--
+		update = "* 1 FETCH (UID 1 FLAGS ())\r\n"
+		if f.longFirst > 0 {
+			f.longFirst--
+			content += "A"
+		}
+	}
+	drop := f.dropFirst > 0
+	if drop {
+		f.dropFirst--
+	}
+	open, end := fmt.Sprintf("{%d}\r\n", len(content)), ")\r\n"
+	if f.bareLF {
+		open = fmt.Sprintf("{%d}\n", len(content))
+	}
+	if f.quoted {
+		open, end = `"`, `")`+"\r\n"
+	}
+	if f.status {
+		update = "* STATUS \"Synthetic \\\"archive\\\"\" (MESSAGES 1)\r\n" + update
+	}
+	f.mu.Unlock()
+
+	prefix := fmt.Sprintf("%s* 1 FETCH (UID 1 BODY[%s]<0> %s", update, part, open)
+	start := conn.(*streamConn).written.Load() + int64(len(prefix))
+	client := conn.RemoteAddr().String()
+	f.meter.Lock()
+	f.spans[client] = append(f.spans[client], [2]int64{start, start + int64(len(content))})
+	f.meter.Unlock()
+	if _, err := io.WriteString(conn, prefix+content+end); err != nil || drop {
+		return false
+	}
+	// Status text is free-form, so its quotes open no string.
+	_, err := fmt.Fprintf(conn, "%s OK \"FETCH\" done\r\n", tag)
+	return err == nil
 }
 
 func (f *forwardFixture) requireTranscript(t *testing.T, fetches ...string) {
@@ -486,8 +628,8 @@ func TestForwardPreview(t *testing.T) {
 				"=?UTF-8?B?77+9?=", "�", declaredDate,
 				bridge.ForwardOmissions{HTMLAlternatives: 1, Files: 1, AttachedMessages: 1},
 				map[string]string{"HEADER": "Content-Type: multipart/mixed; boundary=mixed\r\n",
-					"1.MIME": altMIME, "1.1.MIME": qpMIME, "1.2.MIME": htmlMIME},
-				[]string{"HEADER", "1.MIME", "1.1.MIME", "1.2.MIME"},
+					"1.MIME": altMIME, "1.1.MIME": qpMIME, "1.2.MIME": htmlMIME, "3.MIME": "Content-Type: message/rfc822\r\n"},
+				[]string{"HEADER", "1.MIME", "1.1.MIME", "1.2.MIME", "3.MIME"},
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

@@ -177,7 +177,7 @@ func countedEndpoint(t *testing.T, f *forwardFixture, allow int32) (*httptest.Se
 		}
 		send()
 		return true
-	}, nil, nil, 10*time.Second, authorizeDraftEditToken, http.NotFoundHandler())
+	}, nil, "", nil, 10*time.Second, authorizeDraftEditToken, http.NotFoundHandler())
 	requireForwardSetup(t, err)
 	server.Config.Handler = handler
 	server.Start()
@@ -383,14 +383,14 @@ func TestEditDraft(t *testing.T) {
 		}
 		f.mu.Lock()
 		f.generation--
-		f.gone = true
+		f.expunged = true
 		f.mu.Unlock()
 		requireToolError(t, callTool(t, session, editDraftTool, args), errStaleID)
 		if lines := f.requireNoEditWrite(t); !slices.Equal(lines, f.editReads()[:3]) {
 			t.Fatalf("a missing UID reached %q", lines)
 		}
 		f.mu.Lock()
-		f.gone = false
+		f.expunged = false
 		f.mu.Unlock()
 
 		// An original that is not one complete plain-text entity is refused
@@ -465,14 +465,14 @@ func TestEditDraft(t *testing.T) {
 
 		// A draft removed while Trash is searched is never replaced.
 		f.mu.Lock()
-		f.afterTrashSearch = func() { f.gone = true }
+		f.afterTrashSearch = func() { f.expunged = true }
 		f.mu.Unlock()
 		requireToolError(t, callTool(t, session, editDraftTool, args), errStaleID)
 		if lines := f.requireNoEditWrite(t); !slices.Equal(lines, f.editReads()) {
 			t.Fatalf("a draft removed during the Trash search reached %q", lines)
 		}
 		f.mu.Lock()
-		f.gone, f.afterTrashSearch = false, nil
+		f.expunged, f.afterTrashSearch = false, nil
 		f.mu.Unlock()
 
 		// Without native MOVE, nothing reaches Bridge.
@@ -577,10 +577,10 @@ func TestEditDraft(t *testing.T) {
 		set(func() { f.afterAppend = func() { f.listing = draftListing } })
 		requireEdit(t, callTool(t, session, editDraftTool, args), "accepted", bridge.OutcomeRefused, errUnsupported)
 		f.requireEditWire(t, 1, f.editRechecks()...)
-		set(func() { f.listing, f.afterAppend = editDraftListing, func() { f.gone = true } })
+		set(func() { f.listing, f.afterAppend = editDraftListing, func() { f.expunged = true } })
 		requireEdit(t, callTool(t, session, editDraftTool, args), "accepted", bridge.OutcomeRefused, errStaleID)
 		f.requireEditWire(t, 1, f.trashCheck()...)
-		set(func() { f.gone, f.afterAppend = false, func() { f.trashCopy = true } })
+		set(func() { f.expunged, f.afterAppend = false, func() { f.trashCopy = true } })
 		requireEdit(t, callTool(t, session, editDraftTool, args), "accepted", bridge.OutcomeRefused, errUnsupported)
 		f.requireEditWire(t, 1, f.trashCheck()[:2]...)
 		set(func() { f.trashCopy, f.afterAppend = false, nil })

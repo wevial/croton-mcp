@@ -75,7 +75,7 @@ func createDraft(ctx context.Context, mail *bridge.Adapter, args json.RawMessage
 		audit.ToolCall(createDraftTool, "refused", code, false)
 		return errorResult(code)
 	}
-	return submitted(createDraftTool, outcome, nil, audit)
+	return submitted(createDraftTool, outcome, nil, nil, audit)
 }
 
 // draftMessage checks the create_draft fields and returns the message they

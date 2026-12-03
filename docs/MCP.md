@@ -15,7 +15,7 @@ registration steps are in [INSTALL.md](INSTALL.md).
 - Each inbound frame must be one strictly decoded JSON object of at most
   64 KiB before the SDK sees it.
 - Tool arguments are capped at 24 KiB except for `prepare_forward`,
-  `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail`, `send_draft`, `create_draft` and `edit_draft`, which may use the space
+  `send_forward`, `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail`, `send_draft`, `create_draft` and `edit_draft`, which may use the space
   available in the 64 KiB stdio request frame or HTTP request body.
   Every tool requires one strictly decoded arguments object with no unknown,
   null, duplicate or case-folded-alias fields and no trailing values.
@@ -94,10 +94,18 @@ Archive and Trash are off unless the config explicitly sets
 configuration also names `forward.smtpPort`, `mail.forward` grants
 `send_forward` (see [Remote `send_forward`](#remote-send_forward)),
 `mail.send` grants `send_mail` (see [`send_mail`](#send_mail)),
+`mail.send_attachments` grants `send_mail_with_attachments` (see
+[`send_mail_with_attachments`](#send_mail_with_attachments)),
 `mail.reply` grants `reply_mail` (see [`reply_mail`](#reply_mail)),
+`mail.reply_attachments` grants `reply_mail_with_attachments` (see
+[`reply_mail_with_attachments`](#reply_mail_with_attachments)),
+`mail.forward_attachments` grants `forward_with_attachments` (see
+[`forward_with_attachments`](#forward_with_attachments)),
 `mail.reply_all` grants `reply_all_mail` (see
 [`reply_all_mail`](#reply_all_mail)) and `mail.draft_send` grants
-`send_draft` (see [`send_draft`](#send_draft)). A request for
+`send_draft` (see [`send_draft`](#send_draft)). When it names
+`attachments.exportDir`, `mail.attachment_export` grants `save_attachment`
+(see [`save_attachment`](#save_attachment)). A request for
 only write scopes grants just those tools. Unknown or disabled authorization
 scopes return `invalid_scope`.
 
@@ -168,11 +176,12 @@ reply was lost. Croton reports that UID as unknown and never replays it.
 
 The switch changes availability, not authorization: a bearer still needs the
 exact `mail.seen`, `mail.star`, `mail.move`, `mail.archive`, `mail.trash`,
-`mail.restore`, `mail.spam`, `mail.forward`, `mail.send`, `mail.reply`, `mail.reply_all`, `mail.draft_send`, `mail.draft` or `mail.draft_edit` scope, and no existing grant gains it. Restarting the listener with
+`mail.restore`, `mail.spam`, `mail.forward`, `mail.send`, `mail.send_attachments`, `mail.reply`, `mail.reply_attachments`, `mail.forward_attachments`, `mail.reply_all`, `mail.draft_send`, `mail.draft`, `mail.draft_edit` or `mail.attachment_export` scope, and no existing grant gains it. Restarting the listener with
 `"writes": {"enabled": false}` removes every HTTP writer, and restarting it with
 `writes.enabled` omitted removes `archive_mail` and `trash_mail`, including for
 previously issued tokens, which keep their other scopes. Removing
-`forward.smtpPort` removes `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail` and `send_draft` the same way. The same setting
+`forward.smtpPort` removes `send_forward`, `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail` and `send_draft` the same way, and removing
+`attachments.exportDir` removes `save_attachment`. The same setting
 controls stdio writes.
 
 ### Remote `send_forward`
@@ -421,7 +430,14 @@ and each inline resource counts as a file or an attached message.
 Both BODYSTRUCTURE and the original MIME header must declare `type="text/html"`.
 Without a `start` parameter, the first child is the HTML root.
 Files and attached messages require explicit `text_only: true` consent.
-Their content is never fetched.
+An embedded message with a multipart body, which Bridge reports as
+`multipart/rfc822` without a `boundary` parameter, counts as an attached
+message. A `multipart/rfc822` container that declares a boundary is an
+ordinary multipart, so an inline one is refused. An inline embedded
+message, in either form, also needs its own MIME header to declare exactly
+one `message/rfc822` or `message/global` Content-Type. Croton reads that
+header with the other inline headers and refuses any other or conflicting
+declaration before reading the text. Their content is never fetched.
 
 An ID issued before the Bridge session reopened as another login returns
 `stale_id` before any Bridge read for it. The tool uses one read-only Bridge
@@ -488,7 +504,11 @@ Stdio lists `send_mail` only when these settings are valid. With
 `forward.enabled` true, they stop startup, as for stdio `send_forward`.
 Otherwise the catalog omits `send_mail` and a call by name is refused
 before Bridge: stdio returns an unknown tool error and HTTP
-returns `access_denied`, or an unknown tool error without SMTP settings.
+returns `access_denied`. When a restart removes the SMTP settings or turns
+writes off, the listener neither advertises nor honours `mail.send`, so an
+existing grant loses it: a bearer left with no scope is refused with HTTP
+`401` before MCP dispatch, and one that keeps another scope, such as
+`mail.read`, gets `access_denied` when it calls `send_mail`.
 
 | Argument | Rule |
 | --- | --- |
@@ -543,6 +563,74 @@ full quota returns `quota_reached` before SMTP. The result's `outcome` is
 After `unknown`, the slot stays spent and Croton never resends; check Sent
 yourself.
 
+### `send_mail_with_attachments`
+
+`send_mail_with_attachments` sends one new message with the caller's plain
+text and one to three attachments already in this mailbox, in a single call
+over stdio or HTTP. It needs writes on, its own `mail.send_attachments`
+scope, granted by the stdio `writes.scopes` list or the HTTP grant, and the
+Bridge SMTP settings that [`send_mail`](#send_mail) needs. A `mail.send`
+grant, alone or with any other send scope, never reaches it, and no existing
+grant gains it. Otherwise the catalog omits it and a call by name is refused
+before Bridge: stdio returns an unknown tool error and HTTP returns
+`access_denied`. When a restart removes the SMTP settings or turns writes
+off, the listener neither advertises nor honours `mail.send_attachments`, so
+an existing grant loses it: a bearer left with no scope is refused with HTTP
+`401` before MCP dispatch, and one that keeps another scope, such as
+`mail.read`, gets `access_denied` when it calls the writer.
+
+It takes the `send_mail` arguments, `to`, `cc`, `bcc`, `subject` and `text`,
+under the same rules, plus `partIds` (required): a list of one to three
+distinct `partId` values from [`list_attachments`](#list_attachments), each
+at most 1366 bytes. Field names are case-sensitive, and any other field, such
+as a path, URL, file name or attachment bytes, returns `invalid_argument`. So
+do an empty list and the same part named twice under any spelling, such as
+part IDs listed from one message found under both `INBOX` and `inbox`. More
+than three return `bounds_exceeded`, and a message ID, or an ID this Croton
+process did not issue, returns `stale_id`. These checks are local, so each
+of these refusals happens before any Bridge command.
+
+From is the current Bridge login, as for `send_mail`. Croton then reads only
+the selected parts, in the order given, with the reader and checks of
+[`save_attachment`](#save_attachment). A part ID issued before the Bridge
+session reopened as another login passes the local checks and returns
+`stale_id` only when its turn to be read comes: by then Croton has already
+confirmed the current login, which may log in to Bridge again, and has
+already read any earlier selected part. A changed UIDVALIDITY or missing UID
+returns `stale_id` after `EXAMINE`, a section no
+longer savable returns `unsupported`, and each section is read only with
+`BODY.PEEK`, so Seen state is unchanged, within the same per-part limits. As
+for `save_attachment`, that is usually one `BODY.PEEK`. If a flag update for
+the message displaces the section, Croton sends one more on the same session,
+but only while the part's read budget leaves room for the whole section. A
+section read this way can still be sent.
+Their decoded total may be at most 96 KiB; Croton stops reading at the part
+that exceeds it and returns `bounds_exceeded`. Nothing is read from the export
+directory, and nothing is saved there. Any refusal comes before SMTP. A read
+that reopens the Bridge session keeps the reader's outcome: a replay that
+would exceed the read limits returns `bounds_exceeded`, as for
+`save_attachment`, and any other read error returns its own code. If every
+selected part is read but the session changed while reading, submission
+refuses the message with `unavailable`.
+
+Within the call, Croton fixes the envelope and the complete MIME before SMTP:
+the `send_mail` header with a `multipart/mixed` body of the text as
+quoted-printable `text/plain; charset=UTF-8`, then each attachment in order as
+base64 `application/octet-stream` with `Content-Disposition: attachment` and a
+generated file name, `attachment-1.bin` to `attachment-3.bin`. The sender's
+file names, types and other part headers are never copied, logged or
+returned.
+
+Annotations, approval, the HTTP bearer checks and write slot, the shared
+daily quota, the outcomes and the never-resend rule are those of `send_mail`.
+Croton reserves the call's one slot only at submission, after every argument
+check, every selected part is read and the MIME is fixed, and immediately
+before SMTP. A refusal before that point spends no slot. That includes a
+duplicate, stale, unsupported or oversize selection and a failed read, so a
+corrected call can still use the last slot. Once reserved, the slot stays
+spent whatever the outcome. After `unknown`, Croton never resends; check Sent
+yourself.
+
 ### `reply_mail`
 
 `reply_mail` sends one plain-text reply to one selected message in a single
@@ -566,7 +654,9 @@ before any Bridge connection. Recipients follow the `send_mail` rules,
 including at most ten in total and no address named twice. The caller always
 names every recipient. Croton never takes one from the selected message's
 From, To, Cc, Reply-To or content. There is no quoting, HTML or attachment
-input; to reply to all, see [`reply_all_mail`](#reply_all_mail).
+input; to attach selected parts, see
+[`reply_mail_with_attachments`](#reply_mail_with_attachments), and to reply
+to all, see [`reply_all_mail`](#reply_all_mail).
 
 The selected message supplies only threading context. Croton confirms its
 UIDVALIDITY and UID with `EXAMINE`, then reads only its root header with one
@@ -597,6 +687,125 @@ Bridge receives no complete message.
 Annotations, approval, the HTTP bearer checks, the shared quota, outcomes
 and the no-resend rule are those of [`send_mail`](#send_mail). Replies,
 composed messages and forwards count together.
+
+### `reply_mail_with_attachments`
+
+`reply_mail_with_attachments` sends one reply to one selected message with
+the caller's plain text and one to three attachments already in this
+mailbox, in a single call over stdio or HTTP. It needs writes on, its own
+`mail.reply_attachments` scope, granted by the stdio `writes.scopes` list or
+the HTTP grant, and the Bridge SMTP settings that [`send_mail`](#send_mail)
+needs. A `mail.reply` or `mail.send_attachments` grant, alone or with any
+other send scope, never reaches it, and no existing grant gains it. It is
+listed, omitted, refused by name and withdrawn on restart under the rules of
+[`send_mail_with_attachments`](#send_mail_with_attachments). `reply_mail`
+itself still sends text only.
+
+It takes the `reply_mail` arguments, `messageId`, `to`, `cc`, `bcc` and
+`text`, under the same rules, plus `partIds` (required) under the
+[`send_mail_with_attachments`](#send_mail_with_attachments) rules: one to
+three distinct `partId` values from [`list_attachments`](#list_attachments),
+with case-sensitive field names and no other field. Those checks are local
+and happen before any Bridge command, as does the `stale_id` refusal of an
+ID that is not a part ID this Croton process issued, such as a message ID.
+An issued part ID passes them even if its message has since moved, and is
+then refused through Bridge as described below. Croton infers nothing from the selected message: the caller
+names every recipient, no text is quoted, and no part is attached unless
+its `partId` is listed, so a part may come from any message in this mailbox.
+
+Croton first reads the selected message exactly as `reply_mail` does,
+reading only its root header with `BODY.PEEK[HEADER]`, under the same
+`stale_id`, header bound and `Message-ID` rules. It then reads only the
+selected parts, in the order given, with the reader, checks, per-part limits
+and 96 KiB decoded total of `send_mail_with_attachments`. Unselected parts of
+the selected message are neither fetched nor attached. Any refusal while
+reading the selected message, such as `stale_id` when it has moved, comes
+first, so a part from the selected message itself that moved with it is
+refused there, before any part is looked up. Otherwise, a part whose message
+has a changed UIDVALIDITY or a missing UID, or whose ID was issued before
+the Bridge session reopened as another login, returns `stale_id` when its
+turn to be read comes, unless an earlier selected part's read was already
+refused. If every part is read but the session that read the selected
+message closed or reopened during the reads, submission refuses the reply
+with `unavailable`. Each of these refusals happens before SMTP and spends
+no slot.
+
+That session can still close after the reads, while the reservation waits
+for its lock or during SMTP. As for [`send_mail`](#send_mail), the call then
+returns `unavailable`. Croton may already have opened SMTP and sent `DATA`,
+but it stops before the final dot, so Bridge receives no complete message.
+A slot already reserved stays spent.
+
+The header is that of `reply_mail`: From, the envelope, the subject,
+`In-Reply-To` and `References`. The body is the
+`send_mail_with_attachments` `multipart/mixed` MIME, with each attachment
+under a generated file name. Annotations, approval, the HTTP bearer checks
+and write slot, the shared daily quota, the outcomes and the never-resend
+rule are those of `send_mail_with_attachments`: Croton reserves the call's
+one slot only at submission, a refusal before that point spends none, and
+after `unknown` Croton never resends; check Sent yourself.
+
+### `forward_with_attachments`
+
+`forward_with_attachments` forwards one message inline as plain text with one
+to three of that message's own attachments, in a single call over stdio or
+HTTP. It needs writes on, its own `mail.forward_attachments` scope, granted
+by the stdio `writes.scopes` list or the HTTP grant, and the Bridge SMTP
+settings that [`send_mail`](#send_mail) needs; stdio does not need
+`forward.enabled`. A `mail.forward` grant, alone or with any other send
+scope, never reaches it, and no existing grant gains it. It is listed,
+omitted, refused by name and withdrawn on restart under the rules of
+[`send_mail_with_attachments`](#send_mail_with_attachments).
+`prepare_forward` and `send_forward` are unchanged and never attach a part.
+
+It takes the opaque `messageId`, one plain mailbox address in `to`, optional
+`text`, `partIds` (required) and optional `omitUnselected`. `messageId`,
+`to` and `text` follow the [`prepare_forward`](#prepare_forward-local-stdio)
+rules; there is no `cc` or `bcc`. `partIds` follows the
+[`send_mail_with_attachments`](#send_mail_with_attachments) rules: one to
+three distinct `partId` values from [`list_attachments`](#list_attachments),
+with case-sensitive field names and no other field, including `text_only`.
+Each part ID must also come from the same message as `messageId`, under the
+same mailbox, UIDVALIDITY and UID; INBOX matches in any case. A part ID of
+another message returns `invalid_argument`, and a message ID, an ID this
+Croton process did not issue, or a part ID issued under another Bridge login
+than `messageId` returns `stale_id`. These checks are local, so each refusal
+happens before any Bridge command. Croton never takes a recipient from the
+message and never attaches a part that is not listed.
+
+Croton reads the message exactly as `prepare_forward` does, with the same
+`stale_id`, source, header and text checks and bounds, and HTML alternatives
+are skipped automatically. Selected parts are no longer omitted. Any other
+file or attached message requires `omitUnselected: true`; without it the call
+returns `unsupported` after `BODYSTRUCTURE`, before any section is read. A
+selected part that is not a savable attachment of the current structure
+returns `unsupported` at the same point. Croton then reads the complete plain
+section and only the selected sections, in the order given, with
+`BODY.PEEK`, so Seen state is unchanged. Each is read and decoded under the
+[`save_attachment`](#save_attachment) checks and per-part limits, with one
+384 KiB section budget for the whole call. Their decoded total may be at
+most 96 KiB; Croton stops reading at the part that exceeds it and returns
+`bounds_exceeded`. Unselected parts are never fetched. Every read happens
+on one Bridge session: if it closes during the reads, Croton starts again
+at `EXAMINE` on the new session, where an ID issued before the session
+reopened as another login returns `stale_id`. An incomplete or undecodable
+text or part returns no message. Each of these refusals happens before SMTP
+and spends no slot.
+
+Within the call, Croton fixes the envelope and the complete MIME before
+SMTP: the remote [`send_forward`](#remote-send_forward) From, To, subject and
+quoted body, as a `multipart/mixed` body with the attachments of
+`send_mail_with_attachments` under generated file names. The sender's file
+names, types and other part headers are never copied, logged or returned.
+The result is `outcome` with `omissions`, which counts the
+`htmlAlternatives`, unselected `files` and `attachedMessages` left out, for
+example
+`{"outcome":"accepted","omissions":{"htmlAlternatives":0,"files":1,"attachedMessages":0}}`.
+A refusal returns only its error code. Annotations, approval, the HTTP bearer
+checks and write slot, the shared daily quota, the outcomes and the
+never-resend rule are those of `send_mail_with_attachments`: Croton reserves
+the call's one slot only at submission, a refusal before that point spends
+none, and after `unknown` Croton never resends; check Sent yourself.
 
 ### `reply_all_mail`
 
@@ -903,9 +1112,117 @@ budget, and returns `id`, `mailbox`, `uidvalidity`, `uid`, `attachments` and
 `truncation` (keys `mimeParts`, `mimeDepth`, `attachments`, `output`). Each
 entry has `filename`, `contentType`, `disposition` and `hasDeclaredSize`;
 `declaredSize` is present only when the sender declared a valid size, and is
-that declaration, not a byte count. No bytes, part identifiers, headers or
-read state are returned. An empty list with an empty `truncation` means the
-structure declared no attachments; with any reason it is incomplete.
+that declaration, not a byte count. An entry that
+[`save_attachment`](#save_attachment) can save also has an opaque `partId`:
+a single-part entity with an `attachment` disposition, not a nested message,
+in `base64` or `7bit`. Inline parts, containers, nested messages and other
+encodings have none. That includes a part Bridge reports as a single part
+with a `multipart/*` type, and every child of a `multipart/digest`, which
+without its own Content-Type is an embedded message that Bridge reports as
+`text/plain`. The contents of an embedded message, including one that
+Bridge reports as `multipart/rfc822`, are never listed. An embedded message
+with a file name or an `attachment` disposition is itself listed, as is any
+named or `attachment` container, and its contents are left out without a
+truncation reason. Any other embedded message is not listed and sets the
+`mimeDepth` truncation reason. A part ID that would exceed the message ID length bound
+is left out, and a message ID issued before the Bridge session reopened as
+another login still lists, but with no `partId`. Only an entry with a `partId`
+can be selected for
+[`send_mail_with_attachments`](#send_mail_with_attachments),
+[`reply_mail_with_attachments`](#reply_mail_with_attachments) or, from its
+own message, [`forward_with_attachments`](#forward_with_attachments), by that
+same `partId`. No bytes, headers or read state are returned. An empty list with
+an empty `truncation` means the structure declared no attachments; with any
+reason it is incomplete.
+
+### `save_attachment`
+
+`save_attachment` saves one attachment as a new file in the owner's private
+export directory on the Croton host, over stdio or HTTP. It returns only the
+generated file name and the decoded size. It never returns attachment bytes,
+a path or a URL, and it never delivers the file to the client's device: the
+owner retrieves and clears exported files on the host. It needs writes on,
+`attachments.exportDir` in the private configuration (see
+[INSTALL.md](INSTALL.md#save-attachments-on-the-croton-host)) and
+`mail.attachment_export` granted by the stdio `writes.scopes` list or the
+HTTP grant. Otherwise the catalog omits `save_attachment` and a call by name
+is refused before Bridge: stdio returns an unknown tool error and HTTP
+returns `access_denied`.
+
+The only argument is `partId` (required), from `list_attachments`, at most
+1366 bytes. The field name is case-sensitive, and any other field, such as a
+path or file name, returns `invalid_argument`. A message ID is not a part ID
+and returns `stale_id`. The part ID binds the Bridge login, mailbox,
+UIDVALIDITY, UID and exact MIME section. One issued before the Bridge session
+reopened as another login returns `stale_id` before any Bridge command for
+it; a changed UIDVALIDITY or a missing UID returns `stale_id` after
+`EXAMINE`.
+
+Before any Bridge read, Croton opens the export directory one path component
+at a time without following symlinks. A missing directory, a symlink anywhere
+in the path, a directory not owned by the server's user or open to group or
+others, or one that is append-only or immutable returns `unavailable`. On
+Linux the flags are read with `statx`, so a directory is also refused where
+`statx` fails, as on kernels before 4.11 or under a syscall filter. So
+does, on macOS, a directory with any ACL entry: an allow entry could pass to
+new files, and a deny entry such as `delete_child` could stop Croton removing
+a temporary file. These checks create nothing in the directory. Croton then takes an exclusive lock on the
+directory, so saves from every Croton process are serialized, and a call that
+finds it held returns `busy`. A directory that already holds 32 entries,
+including files the owner has not cleared, returns `bounds_exceeded`.
+
+Croton confirms the generation and UID with `EXAMINE`, reads a fresh extended
+`BODYSTRUCTURE` within the `bounds.maxMimeParts` and depth limits, and requires
+the same section to be savable still; otherwise the call returns
+`unsupported`. One call reads at most 384 KiB of section data from Bridge:
+the quoted or literal value of the section in a fetch response, not the
+response around it, status text or any other string, such as a quoted
+mailbox name. Croton follows each response as its IMAP client decodes it,
+and a literal header that client would refuse returns `bounds_exceeded`. The total includes a
+section displaced by a flag update for the message, which Croton reads only
+to discard, and a section read before Bridge dropped the connection. Croton
+reads from Bridge no octet past that total: it returns `bounds_exceeded`
+instead of a read that could carry one. A quoted section that fills the
+total also returns `bounds_exceeded`, because its closing quote cannot be
+told from one octet more without reading it. Croton sends a fetch only while that total leaves room for the whole
+section, so a section declared over 384 KiB, or a 7bit section over 256 KiB,
+returns `bounds_exceeded` before it is read. Otherwise one `BODY.PEEK`
+partial fetch reads that section, so the message's Seen state is unchanged.
+It asks for one octet more than declared, and a longer section, including
+any octet of a section declared empty, returns `bounds_exceeded`. A longer
+literal is refused by its announced length, so Croton neither decodes nor
+saves any of it, though its IMAP client may already have buffered octets of
+it, which count toward the total. So is a displaced section longer than
+declared. Croton fetches the section again after a flag update, or on a new
+connection after a drop, only while the total still leaves that room;
+otherwise the call returns `bounds_exceeded`. Base64 must decode strictly,
+ignoring only line breaks; one whose decoded size would exceed 256 KiB
+returns `bounds_exceeded` before it is decoded. 7bit must contain no NUL or
+8-bit octet, CR and LF only as CRLF, and no line over 998 octets.
+Other malformed data returns `unsupported`, and a section shorter than
+declared returns `unavailable`.
+
+The decoded bytes go to a hidden temporary file, created exclusively with
+mode `0600` and synced, which is then renamed in one step to a new name:
+`attachment-` followed by 32 lowercase hexadecimal digits, with no extension.
+The rename never replaces an existing entry; a filesystem that cannot rename
+without replacing returns `unavailable`. A call canceled before the rename
+returns `canceled`. A failed call removes its temporary file and leaves no
+file; if that removal fails, the call returns `cleanup_failed`, and the owner
+should remove the hidden `.croton-` file from the export directory. Caller and
+sender names, including the attachment's file name, never become paths. Croton never opens, runs or
+unpacks a saved file.
+
+The tool is annotated as a non-destructive, non-idempotent write; two calls
+with the same `partId` save two files. Over HTTP, the call takes the shared
+write slot, and the bearer is checked at dispatch and again immediately
+before the file is renamed into place. A denial at dispatch returns
+`access_denied` before any Bridge read or file write. A denial before the
+rename comes after the temporary file is written: Croton removes it and
+returns `access_denied`, or `cleanup_failed` if the removal fails, as for any
+other failed save.
+
+The result is `{"file": "attachment-…", "size": <decoded bytes>}`.
 
 ### `get_thread`
 
@@ -1047,7 +1364,10 @@ Each IMAP step runs under `imap.commandTimeoutMs`, so a batch is bounded.
 Every failure is `{"error": {"code": ...}}` with `isError: true` and one code
 from `invalid_argument`, `not_found`, `stale_id`, `bounds_exceeded`,
 `timed_out`, `canceled`, `unavailable`, `unsupported` or `internal`. HTTP tool
-admission also uses `access_denied` and `busy`. Unknown
+admission also uses `access_denied` and `busy`, and `save_attachment` on
+either transport returns `busy` while another save holds the export
+directory and `cleanup_failed` when a failed save leaves its temporary file.
+Unknown
 errors and handler panics collapse to `internal`; no error text, credential,
 endpoint or mailbox data reaches the client.
 

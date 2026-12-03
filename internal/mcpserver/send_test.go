@@ -277,7 +277,7 @@ func TestSendMail(t *testing.T) {
 			}
 			send()
 			return true
-		}, &guardedCfg, nil, 10*time.Second, authorizeSendToken, http.NotFoundHandler())
+		}, &guardedCfg, "", nil, 10*time.Second, authorizeSendToken, http.NotFoundHandler())
 		requireForwardSetup(t, err)
 		server.Config.Handler = handler
 		server.Start()

@@ -31,7 +31,8 @@ var (
 type Settings struct {
 	RemoteWrites       bool   // owner config permits terminal grants of mail.seen, mail.move, mail.draft, mail.star, mail.restore, mail.spam and mail.draft_edit
 	ExplicitWrites     bool   // owner config explicitly enabled writes, also permitting mail.archive and mail.trash
-	RemoteForward      bool   // with RemoteWrites, owner config names Bridge SMTP for mail.forward, mail.send, mail.reply, mail.reply_all and mail.draft_send
+	RemoteForward      bool   // with RemoteWrites, owner config names Bridge SMTP for mail.forward, mail.send, mail.reply, mail.reply_all, mail.draft_send, mail.send_attachments, mail.reply_attachments and mail.forward_attachments
+	RemoteExport       bool   // with RemoteWrites, owner config names attachments.exportDir for mail.attachment_export
 	BasePath           string // validated serve prefix, empty at the host root
 	BehindHTTPSProxy   bool   // owner configured an HTTPS origin for the loopback listener
 	PairingWindow      time.Duration
@@ -149,25 +150,29 @@ func digest(s string) []byte {
 }
 
 const (
-	ScopeRead      = "mail.read"
-	ScopeSeen      = "mail.seen"
-	ScopeMove      = "mail.move"
-	ScopeArchive   = "mail.archive"
-	ScopeTrash     = "mail.trash"
-	ScopeForward   = "mail.forward"
-	ScopeSend      = "mail.send"
-	ScopeReply     = "mail.reply"
-	ScopeDraft     = "mail.draft"
-	ScopeStar      = "mail.star"
-	ScopeRestore   = "mail.restore"
-	ScopeSpam      = "mail.spam"
-	ScopeReplyAll  = "mail.reply_all"
-	ScopeDraftSend = "mail.draft_send"
-	ScopeDraftEdit = "mail.draft_edit"
+	ScopeRead               = "mail.read"
+	ScopeSeen               = "mail.seen"
+	ScopeMove               = "mail.move"
+	ScopeArchive            = "mail.archive"
+	ScopeTrash              = "mail.trash"
+	ScopeForward            = "mail.forward"
+	ScopeSend               = "mail.send"
+	ScopeReply              = "mail.reply"
+	ScopeDraft              = "mail.draft"
+	ScopeStar               = "mail.star"
+	ScopeRestore            = "mail.restore"
+	ScopeSpam               = "mail.spam"
+	ScopeReplyAll           = "mail.reply_all"
+	ScopeDraftSend          = "mail.draft_send"
+	ScopeExport             = "mail.attachment_export"
+	ScopeSendAttachments    = "mail.send_attachments"
+	ScopeReplyAttachments   = "mail.reply_attachments"
+	ScopeForwardAttachments = "mail.forward_attachments"
+	ScopeDraftEdit          = "mail.draft_edit"
 )
 
 // writeScopes each admit exactly the HTTP writers mapped to them.
-var writeScopes = []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward, ScopeSend, ScopeReply, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam, ScopeReplyAll, ScopeDraftSend, ScopeDraftEdit}
+var writeScopes = []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward, ScopeSend, ScopeReply, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam, ScopeReplyAll, ScopeDraftSend, ScopeExport, ScopeSendAttachments, ScopeReplyAttachments, ScopeForwardAttachments, ScopeDraftEdit}
 
 // SetWrites applies the owner's writes.enabled. Omitted or true permits the
 // Seen, Move, Draft, Star, Restore, Spam and Draft Edit scopes. Remote Archive
@@ -176,6 +181,18 @@ var writeScopes = []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, Scope
 func (s *Settings) SetWrites(writes bridge.WritesConfig) {
 	s.RemoteWrites = writes.On()
 	s.ExplicitWrites = writes.Enabled != nil && *writes.Enabled
+}
+
+// SetExport applies the owner's attachments section after SetWrites. With
+// writes on, a named export directory permits mail.attachment_export, and
+// SetExport returns the directory that HTTP save_attachment writes into;
+// otherwise it returns the empty string.
+func (s *Settings) SetExport(attachments bridge.AttachmentsConfig) string {
+	s.RemoteExport = s.RemoteWrites && attachments.ExportDir != ""
+	if !s.RemoteExport {
+		return ""
+	}
+	return attachments.ExportDir
 }
 
 // Scopes lists every scope the configuration enables. Both metadata documents
@@ -189,7 +206,10 @@ func (s Settings) Scopes() oauth2.Arguments {
 		scopes = append(scopes, ScopeArchive, ScopeTrash)
 	}
 	if s.RemoteForward {
-		scopes = append(scopes, ScopeForward, ScopeSend, ScopeReply, ScopeReplyAll, ScopeDraftSend)
+		scopes = append(scopes, ScopeForward, ScopeSend, ScopeReply, ScopeReplyAll, ScopeDraftSend, ScopeSendAttachments, ScopeReplyAttachments, ScopeForwardAttachments)
+	}
+	if s.RemoteExport {
+		scopes = append(scopes, ScopeExport)
 	}
 	return scopes
 }

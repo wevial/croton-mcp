@@ -64,7 +64,7 @@ func (adapter *Adapter) appendDraft(ctx context.Context, session bridgeSession, 
 	// sends the literal's final byte through its guard. The guard can wait for
 	// the owner's authority, so check the session again inside it.
 	live := true
-	if !dispatchWrite(appendContext, func() { live = sessionOpen(closed) }) {
+	if !DispatchWrite(appendContext, func() { live = sessionOpen(closed) }) {
 		return "", errorCode(CodeAccessDenied)
 	}
 	if !live {

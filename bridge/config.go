@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"encoding/json"
+	"net"
 	"net/netip"
 	"path/filepath"
 	"slices"
@@ -26,11 +27,18 @@ const MaxOperationTimeout = time.Minute
 // CredentialCommand is an exception: it is an operator-controlled privileged
 // capability that executes the configured absolute argv verbatim.
 type Config struct {
-	IMAP    IMAPConfig    `json:"imap"`
-	Bounds  BoundsPatch   `json:"bounds"`
-	Audit   AuditConfig   `json:"audit"`
-	Writes  WritesConfig  `json:"writes"`
-	Forward ForwardConfig `json:"forward"`
+	IMAP        IMAPConfig        `json:"imap"`
+	Bounds      BoundsPatch       `json:"bounds"`
+	Audit       AuditConfig       `json:"audit"`
+	Writes      WritesConfig      `json:"writes"`
+	Forward     ForwardConfig     `json:"forward"`
+	Attachments AttachmentsConfig `json:"attachments"`
+}
+
+// AttachmentsConfig names the owner's private directory on the Croton host
+// that save_attachment writes into. Empty leaves save_attachment off.
+type AttachmentsConfig struct {
+	ExportDir string `json:"exportDir,omitempty"`
 }
 
 // IMAPConfig configures the local Proton Mail Bridge endpoint.
@@ -42,6 +50,10 @@ type IMAPConfig struct {
 	TLS               TLSConfig `json:"tls"`
 	ConnectTimeoutMs  int       `json:"connectTimeoutMs"`
 	CommandTimeoutMs  int       `json:"commandTimeoutMs"`
+	// WrapTransport, when set, wraps each IMAP connection once TLS is
+	// established, beneath every Croton read bound. Owner configuration
+	// never sets it; tests use it to observe what the client reads.
+	WrapTransport func(net.Conn) net.Conn `json:"-"`
 }
 
 // TLSConfig supplies explicit trust material for the Bridge certificate.
@@ -78,23 +90,27 @@ func (cfg WritesConfig) On() bool {
 
 // Local write scopes use the HTTP scope identifiers for the same actions.
 const (
-	WriteScopeSeen      = "mail.seen"
-	WriteScopeMove      = "mail.move"
-	WriteScopeArchive   = "mail.archive"
-	WriteScopeTrash     = "mail.trash"
-	WriteScopeForward   = "mail.forward"
-	WriteScopeSend      = "mail.send"
-	WriteScopeReply     = "mail.reply"
-	WriteScopeDraft     = "mail.draft"
-	WriteScopeStar      = "mail.star"
-	WriteScopeRestore   = "mail.restore"
-	WriteScopeSpam      = "mail.spam"
-	WriteScopeReplyAll  = "mail.reply_all"
-	WriteScopeDraftSend = "mail.draft_send"
-	WriteScopeDraftEdit = "mail.draft_edit"
+	WriteScopeSeen               = "mail.seen"
+	WriteScopeMove               = "mail.move"
+	WriteScopeArchive            = "mail.archive"
+	WriteScopeTrash              = "mail.trash"
+	WriteScopeForward            = "mail.forward"
+	WriteScopeSend               = "mail.send"
+	WriteScopeReply              = "mail.reply"
+	WriteScopeDraft              = "mail.draft"
+	WriteScopeStar               = "mail.star"
+	WriteScopeRestore            = "mail.restore"
+	WriteScopeSpam               = "mail.spam"
+	WriteScopeReplyAll           = "mail.reply_all"
+	WriteScopeDraftSend          = "mail.draft_send"
+	WriteScopeExport             = "mail.attachment_export"
+	WriteScopeSendAttachments    = "mail.send_attachments"
+	WriteScopeReplyAttachments   = "mail.reply_attachments"
+	WriteScopeForwardAttachments = "mail.forward_attachments"
+	WriteScopeDraftEdit          = "mail.draft_edit"
 )
 
-var writeScopes = []string{WriteScopeSeen, WriteScopeMove, WriteScopeArchive, WriteScopeTrash, WriteScopeForward, WriteScopeSend, WriteScopeReply, WriteScopeDraft, WriteScopeStar, WriteScopeRestore, WriteScopeSpam, WriteScopeReplyAll, WriteScopeDraftSend, WriteScopeDraftEdit}
+var writeScopes = []string{WriteScopeSeen, WriteScopeMove, WriteScopeArchive, WriteScopeTrash, WriteScopeForward, WriteScopeSend, WriteScopeReply, WriteScopeDraft, WriteScopeStar, WriteScopeRestore, WriteScopeSpam, WriteScopeReplyAll, WriteScopeDraftSend, WriteScopeExport, WriteScopeSendAttachments, WriteScopeReplyAttachments, WriteScopeForwardAttachments, WriteScopeDraftEdit}
 
 // WriteScopes is the owner's list of local write actions. Nil grants every
 // supported action; an empty list grants none.
@@ -179,16 +195,19 @@ func ValidForwardRecipients(recipients []string) bool {
 }
 
 // SMTPConfigured reports whether the owner named a Bridge SMTP port. A remote
-// send_forward, and send_mail, reply_mail, reply_all_mail and send_draft on
-// either transport, need it; stdio send_forward also needs Enabled.
+// send_forward, and send_mail, send_mail_with_attachments, reply_mail,
+// reply_mail_with_attachments, forward_with_attachments, reply_all_mail and
+// send_draft on either transport, need it; stdio send_forward also needs
+// Enabled.
 func (cfg ForwardConfig) SMTPConfigured() bool {
 	return cfg.SMTPPort != 0
 }
 
 // ValidateSMTP checks the submission settings on the validated IMAP host. It
 // runs only where those settings are used, so preview-only stdio ignores them
-// and omits send_mail, reply_mail, reply_all_mail and send_draft unless they
-// pass.
+// and omits send_mail, send_mail_with_attachments, reply_mail,
+// reply_mail_with_attachments, forward_with_attachments, reply_all_mail and
+// send_draft unless they pass.
 func (cfg ForwardConfig) ValidateSMTP(host string) error {
 	if _, err := ParseLoopbackEndpoint(host, cfg.SMTPPort); err != nil {
 		return err
@@ -274,6 +293,10 @@ func ValidateConfig(input Config) (ValidatedConfig, error) {
 	}
 
 	if input.Writes.Scopes != nil && !input.Writes.Scopes.valid() {
+		return ValidatedConfig{}, errorCode(CodeInvalidConfig)
+	}
+
+	if dir := input.Attachments.ExportDir; dir != "" && (!filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == "/") {
 		return ValidatedConfig{}, errorCode(CodeInvalidConfig)
 	}
 
