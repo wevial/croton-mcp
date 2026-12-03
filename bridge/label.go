@@ -181,6 +181,10 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 		}
 		for _, uid := range candidates {
 			candidate, err := protonIDOf(uid)
+			if CodeOf(err) == CodeBoundsExceeded {
+				// A candidate header over its bound cannot be ruled out.
+				return OutcomeLabelStateUnknown, nil
+			}
 			if err != nil {
 				return "", err
 			}
@@ -193,13 +197,12 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 		}
 	}
 
-	// The read-write SELECT changes \Recent, so a remote call sends it only
-	// while its bearer is authorized. The COPY dispatch checks again.
-	if !dispatchWrite(operationContext, func() {}) {
-		return "", errorCode(CodeAccessDenied)
-	}
-
+	// The read-write SELECT clears \Recent, so a remote call sends it only
+	// through its write dispatch. The COPY dispatch checks again.
 	snapshot, err := session.SelectSource(operationContext, id.Mailbox)
+	if CodeOf(err) == CodeAccessDenied {
+		return "", err
+	}
 	if err != nil {
 		return "", abandon(err)
 	}

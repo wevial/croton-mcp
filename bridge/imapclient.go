@@ -257,8 +257,11 @@ func (session *imapSession) Examine(ctx context.Context, mailbox string) (mailbo
 	return session.selectMailbox(ctx, mailbox, &imap.SelectOptions{ReadOnly: true})
 }
 
-// SelectSource opens mailbox read-write so a later STORE or MOVE can apply. It
+// SelectSource opens mailbox read-write so a later write can apply. It
 // returns the fresh generation the caller must compare before any write.
+// Bridge clears the mailbox's \Recent flags on this SELECT, so it is submitted
+// through the write dispatch: a remote call whose bearer is no longer
+// authorized sends nothing and fails as CodeAccessDenied.
 func (session *imapSession) SelectSource(ctx context.Context, mailbox string) (mailboxSnapshot, error) {
 	return session.selectMailbox(ctx, mailbox, &imap.SelectOptions{ReadOnly: false})
 }
@@ -266,7 +269,14 @@ func (session *imapSession) SelectSource(ctx context.Context, mailbox string) (m
 func (session *imapSession) selectMailbox(ctx context.Context, mailbox string, options *imap.SelectOptions) (mailboxSnapshot, error) {
 	var snapshot mailboxSnapshot
 	err := session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
-		data, err := session.client.Select(mailbox, options).Wait()
+		var cmd *imapclient.SelectCommand
+		send := func() { cmd = session.client.Select(mailbox, options) }
+		if options.ReadOnly {
+			send()
+		} else if !dispatchWrite(ctx, send) {
+			return errorCode(CodeAccessDenied)
+		}
+		data, err := cmd.Wait()
 		if err != nil {
 			return err
 		}

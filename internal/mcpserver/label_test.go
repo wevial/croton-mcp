@@ -388,7 +388,9 @@ func TestApplyMailLabel(t *testing.T) {
 		// same-size decoys than the bound, so after reading the first 50 its
 		// state is reported unknown with no COPY. Labels/Held is Crowded with
 		// its 50th message the INBOX 101 literal, so the message is reported
-		// already labelled.
+		// already labelled. Labels/Oversized holds one message of the
+		// Folders/Large source's size whose header is over the header bound,
+		// so that source's state there is reported unknown with no COPY.
 		t.Run("Bounded", func(t *testing.T) {
 			seeds := labelSeeds()
 			body := seeds.Mailboxes[0].Messages[0].Body
@@ -403,10 +405,17 @@ func TestApplyMailLabel(t *testing.T) {
 			}
 			held := testkit.MailboxSeed{Name: "Labels/Held", UIDValidity: 9012, Messages: slices.Clone(crowded.Messages)}
 			held.Messages[49].Body = body
-			seeds.Mailboxes = append(seeds.Mailboxes, big, crowded, held)
+			large := "X-Pm-Internal-Id: synthetic-large==\r\n\r\n" + strings.Repeat("x", 20<<10)
+			oversized := "X-Pm-Internal-Id: synthetic-950==\r\nX-Pad: \r\n\r\n"
+			oversized = strings.Replace(oversized, "X-Pad: ", "X-Pad: "+strings.Repeat("p", len(large)-len(oversized)), 1)
+			seeds.Mailboxes = append(seeds.Mailboxes, big, crowded, held,
+				testkit.MailboxSeed{Name: "Folders/Large", UIDValidity: 9013, Messages: []testkit.MessageSeed{{UID: 1, Body: large}}},
+				testkit.MailboxSeed{Name: "Labels/Oversized", UIDValidity: 9014, Messages: []testkit.MessageSeed{{UID: 1, Body: oversized}}},
+			)
 			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
 			session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeLabelToken), "label.test", "2026-07-28")
 			id := labelIDs(t, adapter, "INBOX")[101]
+			largeID := labelIDs(t, adapter, "Folders/Large")[1]
 			before := server.Snapshot()
 			mark := len(server.Commands())
 			// labelFetches counts the UID FETCH lines sent while label was
@@ -451,6 +460,10 @@ func TestApplyMailLabel(t *testing.T) {
 			if fetched := labelFetches("Labels/Big"); fetched != 3 {
 				t.Fatalf("read %d label headers, want the decoy once and decoy and copy once", fetched)
 			}
+
+			requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(largeID, "Labels/Oversized")), "label_state_unknown")
+			requireCopies(t, server, mark, `UID COPY 101 "Labels/Big"`)
+			requireState(t, server, want)
 		})
 	})
 
