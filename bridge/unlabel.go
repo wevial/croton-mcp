@@ -34,7 +34,7 @@ const OutcomePartial = "partial"
 // read-write, which clears its \Recent flags, and sends each write only while
 // its bearer is authorized. Neither write is replayed and the marker is never
 // cleared: applied only when both returned whole OKs and a fresh UID SEARCH
-// of the view no longer finds the UID, refused on a whole NO to the STORE,
+// of the view, with its tagged reply whole, no longer finds the UID, refused on a whole NO to the STORE,
 // partial when the STORE returned a whole OK but the EXPUNGE was refused,
 // denied or not sent because the session ended, and unknown otherwise.
 func (adapter *Adapter) RemoveLabel(ctx context.Context, identifier string) (TriageResult, error) {
@@ -119,11 +119,15 @@ func (adapter *Adapter) expungeLabel(ctx context.Context, session bridgeSession,
 		// follow another session clearing the marker and expunging other
 		// mail, so only a search that no longer finds the UID shows the
 		// removal.
+		// go-imap returns that search, or the STATUS after a NO to it,
+		// before it reads the tagged line's end, so the absence counts
+		// only once Settle shows that line was whole.
 		err = requireSourceUID(operationContext, session, id)
 		if CodeOf(err) == CodeStaleMessageID {
-			return TriageResult{UID: id.UID, Outcome: OutcomeApplied}
-		}
-		if err == nil {
+			if err = session.Settle(operationContext); err == nil {
+				return TriageResult{UID: id.UID, Outcome: OutcomeApplied}
+			}
+		} else if err == nil {
 			err = errorCode(CodeIMAPProtocol)
 		}
 		adapter.invalidate(session)

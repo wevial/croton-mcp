@@ -1651,7 +1651,10 @@ On one session, under the shared write slot:
 7. After the EXPUNGE's complete OK, one fresh `UID SEARCH` of the view must
    no longer find the UID. An untagged `EXPUNGE` names a sequence number,
    not a UID, and may report another client's removal, so neither the OK
-   nor its untagged responses show the label left this message.
+   nor its untagged responses show the label left this message. The search's
+   tagged reply, or that of the `STATUS` that follows Bridge's NO to a search
+   of an emptied view, counts only once complete, shown by one more `NOOP` as
+   in step 6.
 
 A remote bearer is checked at dispatch, as the read-write `SELECT` is
 submitted, as the STORE is submitted and again as the EXPUNGE is submitted.
@@ -1659,7 +1662,7 @@ A denial before the STORE is `access_denied` with nothing written. Once the
 STORE is sent, the result is `{"outcome": ..., "code": ...}`:
 
 - `applied`: both returned a complete tagged OK, and the fresh `UID SEARCH`
-  of the view no longer finds the UID.
+  of the view, with its tagged reply complete, no longer finds the UID.
 - `refused`: the STORE was answered with a complete NO or BAD
   (`unavailable`). No EXPUNGE is sent.
 - `partial`: the STORE returned a complete OK, but the EXPUNGE was answered
@@ -1675,9 +1678,10 @@ STORE is sent, the result is `{"outcome": ..., "code": ...}`:
   newline, or
   an expired command deadline (`timed_out`), at either write. After an
   uncertain STORE no EXPUNGE is sent. An OK to the EXPUNGE is also unknown
-  when the connection then ends before the `UID SEARCH` answers, or when the
-  search still finds the UID (`unavailable`), as when another client
-  cleared the marker first.
+  when the connection then ends before the `UID SEARCH` reply is complete,
+  even after the search's result and inside its tagged OK, or when the search
+  still finds the UID (`unavailable`), as when another client cleared the
+  marker first.
 
 Neither write is ever replayed or undone. The session is kept only after a
 denial, which sends nothing, or an `applied`, and is otherwise discarded. Run a fresh read before any new call. Another client

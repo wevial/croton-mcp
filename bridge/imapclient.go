@@ -76,6 +76,7 @@ type bridgeSession interface {
 	SupportsUIDPlus() bool
 	StoreDeleted(context.Context, uint32) error
 	ExpungeUID(context.Context, uint32) error
+	Settle(context.Context) error
 	AppendDraft(context.Context, string, string) (bool, error)
 	Logout(context.Context) error
 	Abort() error
@@ -438,38 +439,22 @@ func (session *imapSession) CopyUID(ctx context.Context, uid uint32, destination
 }
 
 // confirmed returns a write's tagged result, an OK as nil or a NO or BAD as
-// CodeIMAPCommand, only once that tagged line is known to be whole: go-imap
-// reports a command's status before it reads the line's end. One NOOP
-// follows, armed in the guard so its tag is known, and any server answer to
-// it, OK, NO or BAD, confirms the line once that answer's own line was read
-// to its line feed, so the NOOP's own status never stands in for the
-// write's. A NOOP the server never answered whole still confirms the line
-// when the last whole tagged line Bridge sent carried the write's tag,
-// whatever part of the NOOP's reply followed it; a whole OK is then reported
-// as errLostAfterOK wrapping that failure, and a whole NO or BAD as itself.
-// Otherwise the failure is returned, as is a failed write.
+// CodeIMAPCommand, only once Settle shows that tagged line was whole: go-imap
+// reports a command's status before it reads the line's end, and the NOOP's
+// own status never stands in for the write's. A NOOP the server never
+// answered whole still confirms the line when the last whole tagged line
+// Bridge sent carried the write's tag, whatever part of the NOOP's reply
+// followed it; a whole OK is then reported as errLostAfterOK wrapping that
+// failure, and a whole NO or BAD as itself. Otherwise the failure is
+// returned, as is a failed write.
 func (session *imapSession) confirmed(ctx context.Context, written error) error {
 	if written != nil && CodeOf(written) != CodeIMAPCommand {
 		return written
 	}
 	tag := session.guard.sentTag()
-	session.guard.arm("NOOP", false)
-	err := session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
-		answered := session.client.Noop().Wait()
-		var imapError *imap.Error
-		if answered != nil && !errors.As(answered, &imapError) {
-			return answered
-		}
-		if err := session.budget.awaitReplied(ctx, session.guard.sentTag()); err != nil {
-			return err
-		}
-		return answered
-	})
-	if session.guard.disarm() {
-		err = errorCode(CodeIMAPProtocol)
-	}
+	err := session.Settle(ctx)
 	switch {
-	case err == nil || CodeOf(err) == CodeIMAPCommand:
+	case err == nil:
 		return written
 	case !session.budget.replied(tag):
 		return err
@@ -478,6 +463,27 @@ func (session *imapSession) confirmed(ctx context.Context, written error) error 
 	default:
 		return written
 	}
+}
+
+// Settle shows every reply read before it was whole. go-imap completes a
+// command before it reads its tagged line's end, so one NOOP follows, armed
+// in the guard so its tag is known, and any server answer to it, OK, NO or
+// BAD, read to its own line feed shows each earlier line was read to its
+// own. Otherwise Settle fails.
+func (session *imapSession) Settle(ctx context.Context) error {
+	session.guard.arm("NOOP", false)
+	err := session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
+		answered := session.client.Noop().Wait()
+		var imapError *imap.Error
+		if answered != nil && !errors.As(answered, &imapError) {
+			return answered
+		}
+		return session.budget.awaitReplied(ctx, session.guard.sentTag())
+	})
+	if session.guard.disarm() {
+		return errorCode(CodeIMAPProtocol)
+	}
+	return err
 }
 
 // SupportsUIDPlus reports whether the authenticated server advertises UID
@@ -2102,7 +2108,7 @@ var errDispatchRefused = errors.New("IMAP write outside the armed command")
 // forwards exactly one write, which must be one complete line: the tag and
 // the armed command, followed by a mailbox for UID MOVE or UID COPY, or
 // nothing more for the exact UID STORE and UID EXPUNGE lines RemoveLabel
-// sends and the NOOP that confirms each. Any other write, including a COPY/STORE/EXPUNGE fallback of a MOVE,
+// sends and the NOOP Settle sends. Any other write, including a COPY/STORE/EXPUNGE fallback of a MOVE,
 // a plain EXPUNGE, a capability refresh, a second command or a split or
 // literal-bearing line, is refused without forwarding a byte and closes the
 // connection. Disarmed, it is a pass-through.

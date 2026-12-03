@@ -1326,6 +1326,36 @@ func TestRemoveMailLabel(t *testing.T) {
 			})
 		}
 
+		// go-imap returns a UID SEARCH before it reads its tagged line's end,
+		// so an empty search after the EXPUNGE whose OK the connection cut
+		// before its line feed shows nothing: unknown, and never replayed.
+		t.Run("VerificationTruncated", func(t *testing.T) {
+			var server *testkit.Server
+			var fault atomic.Pointer[testkit.FaultHandle]
+			seeds := unlabelSeeds()
+			seeds.BeforeUIDExpunge = func() []string {
+				handle, err := server.InjectFault(testkit.MutationFault{Command: "UID SEARCH", Truncate: true})
+				if err != nil {
+					t.Error(err)
+				}
+				fault.Store(handle)
+				return nil
+			}
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+			session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+			id := labelIDs(t, adapter, "Labels/Clash")[102]
+			before := server.Snapshot()
+			mark := len(server.Commands())
+
+			requireLabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(id)), "unknown:unavailable")
+			if fault.Load() == nil {
+				t.Fatal("no search fault was armed")
+			}
+			waitFor(t, fault.Load().Finished(), "truncated search")
+			requireUnlabelWire(t, server, mark, unlabelWrites("Labels/Clash", 102)...)
+			requireState(t, server, wantUnlabeled(before, "Labels/Clash", 102))
+		})
+
 		// Bridge holds a reply past the request deadline: unknown, with no
 		// EXPUNGE after a held STORE.
 		for _, tc := range []struct {
