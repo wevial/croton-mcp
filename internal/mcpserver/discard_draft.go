@@ -26,7 +26,6 @@ func registerDiscardDraft(server *mcp.Server, options Options, mail *bridge.Adap
 	})
 }
 
-// discardDraft moves the selected draft to Trash with one native MOVE.
 func discardDraft(ctx context.Context, mail *bridge.Adapter, args json.RawMessage, audit *Auditor) *mcp.CallToolResult {
 	var in struct {
 		MessageID string `json:"messageId"`
