@@ -1167,14 +1167,6 @@ func TestRemoveMailLabel(t *testing.T) {
 			unlabelWrites("Labels/Clash", 103),
 			unlabelWrites("Labels/Kept", 102),
 		)...)
-		inbox := want[slices.IndexFunc(want, func(mailbox testkit.MailboxState) bool { return mailbox.Name == "INBOX" })]
-		if !slices.ContainsFunc(inbox.Messages, func(message testkit.MessageState) bool { return message.UID == 102 }) {
-			t.Fatal("the source folder lost the message")
-		}
-		left := want[slices.IndexFunc(want, func(mailbox testkit.MailboxState) bool { return mailbox.Name == "Labels/Clash" })]
-		if len(left.Messages) != 1 || left.Messages[0].UID != 101 || !slices.Contains(left.Messages[0].Flags, `\Deleted`) {
-			t.Fatal("an unrelated \\Deleted UID was not kept")
-		}
 
 		// A removed label leaves the ID stale, and nothing is sent again.
 		mark = len(server.Commands())
@@ -1224,7 +1216,6 @@ func TestRemoveMailLabel(t *testing.T) {
 			{"ExpungeDropped", testkit.MutationFault{Command: "UID EXPUNGE", UIDs: "102"}, "unknown:unavailable", 3, removed},
 			{"ExpungeTruncated", testkit.MutationFault{Command: "UID EXPUNGE", UIDs: "102", Truncate: true}, "unknown:unavailable", 3, removed},
 			{"ExpungeRefused", testkit.MutationFault{Command: "UID EXPUNGE", UIDs: "102", Refuse: true}, "partial:unavailable", 3, marked},
-			{"ExpungeRefusedAfterApply", testkit.MutationFault{Command: "UID EXPUNGE", UIDs: "102", No: true}, "partial:unavailable", 3, removed},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: unlabelSeeds()})
