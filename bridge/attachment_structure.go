@@ -104,16 +104,19 @@ func (adapter *Adapter) GetMessageAttachmentStructure(ctx context.Context, ident
 // then read with one BODY.PEEK partial FETCH, so \Seen is unchanged. A
 // section declared over MaxAttachmentEncodedBytes, or a 7bit one over
 // MaxAttachmentBytes, is refused before it is read, and the FETCH never reads
-// more octets than declared. A FETCH retried after a flags-only reply reads
-// at most MaxAttachmentEncodedBytes over both attempts. Base64 whose exact
-// decoded size exceeds MaxAttachmentBytes is refused before it is decoded,
-// and a short or long literal or a malformed encoding returns no bytes.
+// more octets than declared. The whole call reads at most
+// MaxAttachmentEncodedBytes of section literals, over a FETCH retried after a
+// flags-only reply, the section that reply displaced and a replay after a
+// reconnect. Base64 whose exact decoded size exceeds MaxAttachmentBytes is
+// refused before it is decoded, and a short or long literal or a malformed
+// encoding returns no bytes.
 func (adapter *Adapter) ReadAttachment(ctx context.Context, partID string) ([]byte, error) {
 	id, ok := adapter.openPayload([]byte(attachmentPartDomain), partID)
 	if !ok || id.Part == "" {
 		return nil, errorCode(CodeStaleMessageID)
 	}
 
+	budget := &sectionBudget{remaining: MaxAttachmentEncodedBytes}
 	var content []byte
 	err := adapter.execute(ctx, func(ctx context.Context, session bridgeSession) error {
 		// This session may have reopened as another login since the ID was issued.
@@ -143,7 +146,7 @@ func (adapter *Adapter) ReadAttachment(ctx context.Context, partID string) ([]by
 		if leaf.size > MaxAttachmentEncodedBytes || (leaf.encoding == "7bit" && leaf.size > MaxAttachmentBytes) {
 			return errPreflightBounds
 		}
-		raw, err := session.fetchExactBody(ctx, id.UID, leaf.part, int(leaf.size))
+		raw, err := session.fetchExactBody(ctx, id.UID, leaf.part, int(leaf.size), budget)
 		if err != nil {
 			return err
 		}

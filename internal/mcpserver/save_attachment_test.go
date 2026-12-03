@@ -539,34 +539,73 @@ func TestSaveAttachment(t *testing.T) {
 		}
 
 		// A FLAGS-only update for the same UID ahead of the section displaces
-		// it, and go-imap drains the section. The retry shares one 384 KiB
-		// budget with the drained reply: a small section is fetched again and
-		// saved, but one at the limit is refused without a second fetch, so
-		// at most 384 KiB of section octets were ever served.
-		displace := func() {
+		// it, and go-imap drains the section. Every section literal of one
+		// save, drained, retried or replayed after a reconnect, shares one
+		// 384 KiB budget charged by its announced length before it is read.
+		// The fixture holds back section octets past 384 KiB until the client
+		// waits for them, so served exceeds 384 KiB only if more was read.
+		meter := func(flagsFirst, dropFirst int) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
-			f.flagsFirst, f.served = 1, 0
+			f.flagsFirst, f.dropFirst, f.served, f.metering = flagsFirst, dropFirst, 0, true
 		}
+		requireMetered := func(label string) {
+			t.Helper()
+			f.mu.Lock()
+			served := f.served
+			f.metering = false
+			f.mu.Unlock()
+			if served > bridge.MaxAttachmentEncodedBytes {
+				t.Fatalf("%s read %d section octets, want at most %d", label, served, bridge.MaxAttachmentEncodedBytes)
+			}
+		}
+		// A small displaced section is fetched again and saved.
 		f.setAttachment(leafStructure("base64", "attachment", len(body)), body)
 		partID = listPart(t, session, f.id)
-		displace()
+		meter(1, 0)
 		name = requireSaved(t, save(partID), dir, len(payload))
 		requireCommands("a displaced section", slices.Concat(structureRead, structureRead, []string{peek(len(body)), peek(len(body))})...)
+		requireMetered("a displaced section")
 		if files := takeExports(t, dir); !bytes.Equal(files[name], payload) || len(files) != 1 {
 			t.Fatal("a displaced section was not saved after its retry")
 		}
+		// One at the limit is drained whole and leaves nothing for a retry,
+		// which is not sent.
 		f.setAttachment(leafStructure("base64", "attachment", len(exact)), exact)
 		partID = listPart(t, session, f.id)
-		displace()
+		meter(1, 0)
 		requireToolError(t, save(partID), errBoundsExceeded)
 		requireCommands("a displaced section at the limit", slices.Concat(structureRead, structureRead, []string{peek(len(exact))})...)
+		requireMetered("a displaced section at the limit")
 		requireNoExport(t, dir, "a displaced section at the limit")
-		f.mu.Lock()
-		served := f.served
-		f.mu.Unlock()
-		if served > bridge.MaxAttachmentEncodedBytes {
-			t.Fatalf("a displaced section at the limit served %d section octets, want at most %d", served, bridge.MaxAttachmentEncodedBytes)
+		// A displaced reply one octet longer than its 384 KiB declaration is
+		// refused by its announced length, before go-imap drains any of it.
+		f.set(multiStructure("mixed", plainStructure("Hello"), leafStructure("base64", "attachment", len(exact))), "2", exact+"A")
+		f.takeLog()
+		partID = listPart(t, session, f.id)
+		meter(1, 0)
+		requireToolError(t, save(partID), errBoundsExceeded)
+		requireCommands("a longer displaced section", slices.Concat(structureRead, structureRead, []string{peek(len(exact))})...)
+		requireMetered("a longer displaced section")
+		requireNoExport(t, dir, "a longer displaced section")
+		// After Bridge drops the connection following a section at the limit,
+		// the replay on a new connection rechecks the message but sends no
+		// second FETCH, while a small section is fetched again and saved.
+		f.setAttachment(leafStructure("base64", "attachment", len(exact)), exact)
+		partID = listPart(t, session, f.id)
+		meter(0, 1)
+		requireToolError(t, save(partID), errBoundsExceeded)
+		requireCommands("a dropped section at the limit", slices.Concat(structureRead, structureRead, []string{peek(len(exact))}, structureRead)...)
+		requireMetered("a dropped section at the limit")
+		requireNoExport(t, dir, "a dropped section at the limit")
+		f.setAttachment(leafStructure("base64", "attachment", len(body)), body)
+		partID = listPart(t, session, f.id)
+		meter(0, 1)
+		name = requireSaved(t, save(partID), dir, len(payload))
+		requireCommands("a dropped section", slices.Concat(structureRead, structureRead, []string{peek(len(body))}, structureRead, []string{peek(len(body))})...)
+		requireMetered("a dropped section")
+		if files := takeExports(t, dir); !bytes.Equal(files[name], payload) || len(files) != 1 {
+			t.Fatal("a dropped section was not saved after its replay")
 		}
 
 		// A section declared over 384 KiB, or a 7bit one over 256 KiB, is

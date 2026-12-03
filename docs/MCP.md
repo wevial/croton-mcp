@@ -864,13 +864,17 @@ the same section to be savable still; otherwise the call returns
 `BODY.PEEK` partial fetch reads that section, so the message's Seen state is
 unchanged. It asks for one octet more than declared but never reads past the
 declaration: a longer section, including any octet of a section declared
-empty, returns `bounds_exceeded` from its literal's announced length. If a
-flag update for the message arrives in place of the section, Croton fetches
-it once more only when the input already read leaves room for the whole
-section within 384 KiB; otherwise the call returns `bounds_exceeded`. Base64 must decode
-strictly, ignoring only line breaks; one whose decoded size would exceed
-256 KiB returns `bounds_exceeded` before it is decoded. 7bit must contain no
-NUL or 8-bit octet, CR and LF only as CRLF, and no line over 998 octets.
+empty, returns `bounds_exceeded` from its literal's announced length. One
+call reads at most 384 KiB of section data in total, charged by each
+literal's announced length before any of it is read. That includes a section
+displaced by a flag update for the message, which Croton reads only to
+discard, and a section read before Bridge dropped the connection. Croton
+fetches the section again after such a flag update, or on a new connection
+after the drop, only while that total leaves room for the whole section;
+otherwise the call returns `bounds_exceeded`. Base64 must decode strictly,
+ignoring only line breaks; one whose decoded size would exceed 256 KiB
+returns `bounds_exceeded` before it is decoded. 7bit must contain no NUL or
+8-bit octet, CR and LF only as CRLF, and no line over 998 octets.
 Other malformed data returns `unsupported`, and a section shorter than
 declared returns `unavailable`.
 

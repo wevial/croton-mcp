@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -88,8 +89,13 @@ type forwardFixture struct {
 
 	// The next flagsFirst numbered PEEKs are each answered after a FLAGS-only
 	// update for the same UID, which go-imap takes as the reply and so drains
-	// the section after it. served counts the section octets answered.
-	flagsFirst, served int
+	// the section after it. The next dropFirst close the connection after
+	// their literal, before the tagged completion. While metering, served
+	// counts the section octets answered, and those past
+	// bridge.MaxAttachmentEncodedBytes are held back until the client has
+	// waited a second for them instead of closing the connection.
+	flagsFirst, dropFirst, served int
+	metering                      bool
 }
 
 type sessionCommand struct {
@@ -242,6 +248,12 @@ func (f *forwardFixture) serve(conn net.Conn, session int) {
 				fmt.Fprintf(conn, "%s BAD unexpected command\r\n", tag)
 				continue
 			}
+			if match := forwardPeek.FindStringSubmatch(command); match != nil {
+				if !f.section(conn, reader, session, tag, match[1], response) {
+					return
+				}
+				continue
+			}
 		default:
 			return
 		}
@@ -359,14 +371,52 @@ func (f *forwardFixture) reply(command string) string {
 		return "BAD"
 	}
 	n, _ := strconv.Atoi(match[2])
-	content := f.body[:min(n, len(f.body))]
-	f.served += len(content)
+	return f.body[:min(n, len(f.body))]
+}
+
+// section answers a numbered PEEK of part with content and reports whether
+// the connection stays open.
+func (f *forwardFixture) section(conn net.Conn, reader *bufio.Reader, session int, tag, part, content string) bool {
+	f.mu.Lock()
 	update := ""
 	if f.flagsFirst > 0 {
 		f.flagsFirst--
 		update = "* 1 FETCH (UID 1 FLAGS ())\r\n"
 	}
-	return fmt.Sprintf("%s* 1 FETCH (UID 1 BODY[%s]<0> {%d}\r\n%s)\r\n", update, match[1], len(content), content)
+	drop := f.dropFirst > 0
+	if drop {
+		f.dropFirst--
+	}
+	sent := len(content)
+	if f.metering {
+		sent = max(0, min(sent, bridge.MaxAttachmentEncodedBytes-f.served))
+		f.served += sent
+	}
+	f.mu.Unlock()
+
+	if _, err := fmt.Fprintf(conn, "%s* 1 FETCH (UID 1 BODY[%s]<0> {%d}\r\n%s", update, part, len(content), content[:sent]); err != nil {
+		return false
+	}
+	if sent < len(content) {
+		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+		_, err := reader.Peek(1)
+		_ = conn.SetReadDeadline(time.Time{})
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			f.end(session)
+			return false
+		}
+		f.mu.Lock()
+		f.served += len(content) - sent
+		f.mu.Unlock()
+		if _, err := io.WriteString(conn, content[sent:]); err != nil {
+			return false
+		}
+	}
+	if _, err := io.WriteString(conn, ")\r\n"); err != nil || drop {
+		return false
+	}
+	_, err := fmt.Fprintf(conn, "%s OK done\r\n", tag)
+	return err == nil
 }
 
 func (f *forwardFixture) requireTranscript(t *testing.T, fetches ...string) {

@@ -55,7 +55,7 @@ type bridgeSession interface {
 	UIDFetchHeaders(context.Context, uint32, int) (MessageHeaders, error)
 	UIDFetchBody(context.Context, uint32, []int, int) ([]byte, error)
 	fetchMIMEHeader(context.Context, uint32, []int, int) ([]byte, error)
-	fetchExactBody(context.Context, uint32, []int, int) ([]byte, error)
+	fetchExactBody(context.Context, uint32, []int, int, *sectionBudget) ([]byte, error)
 	fetchUIDStructure(context.Context, uint32) (bodyStructure, error)
 	StoreSeen(context.Context, uint32, bool) error
 	StoreFlagged(context.Context, uint32, bool) error
@@ -97,6 +97,11 @@ type imapSession struct {
 	conn   *deadlineConn
 	budget *readBudgetConn
 	guard  *dispatchGuardConn
+
+	// mu guards section, the budget of the attachment section being read,
+	// if any, which also bounds the literals discardFetch drains meanwhile.
+	mu      sync.Mutex
+	section *sectionBudget
 }
 
 func newIMAPSession(ctx context.Context, connection *Connection) (*imapSession, error) {
@@ -120,8 +125,11 @@ func newIMAPSessionOver(ctx context.Context, transport net.Conn, startTLS bool) 
 		clientTransport = &syntheticGreetingConn{Conn: budget, greeting: []byte(syntheticStartTLSGreeting)}
 	}
 
-	client := imapclient.New(clientTransport, nil)
-	session := &imapSession{client: client, conn: wrapped, budget: budget, guard: guard}
+	session := &imapSession{conn: wrapped, budget: budget, guard: guard}
+	client := imapclient.New(clientTransport, &imapclient.Options{
+		UnilateralDataHandler: &imapclient.UnilateralDataHandler{Fetch: session.discardFetch},
+	})
+	session.client = client
 	if err := session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
 		if err := client.WaitGreeting(); err != nil {
 			return err
@@ -766,26 +774,86 @@ func (session *imapSession) UIDFetchBody(ctx context.Context, uid uint32, part [
 	return session.fetchSection(ctx, uid, section, limit, nil)
 }
 
+// sectionBudget is the encoded octets one attachment read may still take over
+// all its FETCH attempts and reconnects, drained literals included.
+type sectionBudget struct {
+	mu        sync.Mutex
+	remaining int64
+	exceeded  bool
+}
+
+// take charges a literal by its announced size before any of it is read and
+// reports whether the budget held it. A refused literal spends the budget.
+func (budget *sectionBudget) take(size int64) bool {
+	budget.mu.Lock()
+	defer budget.mu.Unlock()
+
+	if budget.exceeded || size > budget.remaining {
+		budget.remaining, budget.exceeded = 0, true
+		return false
+	}
+	budget.remaining -= size
+	return true
+}
+
+// holds reports whether a literal of size octets can still be taken.
+func (budget *sectionBudget) holds(size int) bool {
+	budget.mu.Lock()
+	defer budget.mu.Unlock()
+
+	return !budget.exceeded && int64(size) <= budget.remaining
+}
+
+func (budget *sectionBudget) spent() bool {
+	budget.mu.Lock()
+	defer budget.mu.Unlock()
+
+	return budget.exceeded
+}
+
 // fetchExactBody reads one attachment section declared at size octets, which
 // may be zero. Its BODY.PEEK partial asks for one octet more, so a section
 // longer than declared answers with a longer literal, which is refused by its
-// announced length before any of it is read. The whole read shares one budget
-// of MaxAttachmentEncodedBytes input octets: a retry after a drained
-// flags-only reply may read only what the first attempt left of it, and is
-// not sent when that cannot hold the section.
-func (session *imapSession) fetchExactBody(ctx context.Context, uid uint32, part []int, size int) ([]byte, error) {
-	if len(part) == 0 || size < 0 {
+// announced length before any of it is read. Every section literal received
+// meanwhile, a drained one included, is charged to budget before it is read,
+// and no FETCH is sent unless budget can still hold the whole section.
+func (session *imapSession) fetchExactBody(ctx context.Context, uid uint32, part []int, size int, budget *sectionBudget) ([]byte, error) {
+	if len(part) == 0 || size < 0 || budget == nil {
 		return nil, errorCode(CodeBoundsExceeded)
 	}
 
+	session.setSection(budget)
+	defer session.setSection(nil)
 	section := &imap.FetchItemBodySection{Part: part, Peek: true, Partial: &imap.SectionPartial{Offset: 0, Size: int64(size) + 1}}
-	return session.fetchSection(ctx, uid, section, size, func(used int) (int, error) {
-		remaining := MaxAttachmentEncodedBytes - used
-		if remaining < size {
-			return 0, errorCode(CodeBoundsExceeded)
+	return session.fetchSection(ctx, uid, section, size, budget)
+}
+
+func (session *imapSession) setSection(budget *sectionBudget) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	session.section = budget
+}
+
+// discardFetch drains a FETCH response no command claimed, such as a section
+// displaced by a flags-only update for the same UID. While an attachment
+// section is read, each literal is charged to its budget first, and one the
+// budget cannot hold closes the transport before any of it is read.
+func (session *imapSession) discardFetch(message *imapclient.FetchMessageData) {
+	for item := message.Next(); item != nil; item = message.Next() {
+		var literal imap.LiteralReader
+		switch value := item.(type) {
+		case imapclient.FetchItemDataBodySection:
+			literal = value.Literal
+		case imapclient.FetchItemDataBinarySection:
+			literal = value.Literal
 		}
-		return min(fetchInputBudget(size, 1), remaining), nil
-	})
+		session.mu.Lock()
+		budget := session.section
+		session.mu.Unlock()
+		if literal != nil && budget != nil && !budget.take(literal.Size()) {
+			_ = session.conn.Close()
+		}
+	}
 }
 
 // The root uses HEADER. Numbered MIME sections contain only the entity header,
@@ -804,14 +872,26 @@ func (session *imapSession) fetchMIMEHeader(ctx context.Context, uid uint32, par
 	return session.fetchSection(ctx, uid, section, limit, nil)
 }
 
-func (session *imapSession) fetchSection(ctx context.Context, uid uint32, section *imap.FetchItemBodySection, limit int, retry func(used int) (int, error)) ([]byte, error) {
+// fetchSection reads one section literal of at most limit octets. With a
+// budget, each FETCH is sent only while it holds limit, the literal is charged
+// to it, and a spent budget reports CodeBoundsExceeded over other errors.
+func (session *imapSession) fetchSection(ctx context.Context, uid uint32, section *imap.FetchItemBodySection, limit int, budget *sectionBudget) ([]byte, error) {
 	if uid == 0 || limit < 0 {
 		return nil, errorCode(CodeBoundsExceeded)
 	}
 
+	var admit func() error
+	if budget != nil {
+		admit = func() error {
+			if !budget.holds(limit) {
+				return errPreflightBounds
+			}
+			return nil
+		}
+	}
 	options := &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{section}}
 	var body []byte
-	err := session.fetch(ctx, imap.UIDSetNum(imap.UID(uid)), options, fetchInputBudget(limit, 1), retry, func(command *imapclient.FetchCommand) error {
+	err := session.fetch(ctx, imap.UIDSetNum(imap.UID(uid)), options, fetchInputBudget(limit, 1), admit, func(command *imapclient.FetchCommand) error {
 		message := command.Next()
 		if message == nil {
 			return closeFetchWithError(command, errorCode(CodeIMAPProtocol))
@@ -830,6 +910,9 @@ func (session *imapSession) fetchSection(ctx context.Context, uid uint32, sectio
 					return errorCode(CodeIMAPProtocol)
 				}
 				bodySections++
+				if budget != nil && !budget.take(value.Literal.Size()) {
+					return errorCode(CodeBoundsExceeded)
+				}
 				result, err := readBoundedLiteral(value.Literal, limit)
 				if err != nil {
 					return err
@@ -845,6 +928,9 @@ func (session *imapSession) fetchSection(ctx context.Context, uid uint32, sectio
 		}
 		return command.Close()
 	})
+	if err != nil && budget != nil && budget.spent() {
+		return nil, errorCode(CodeBoundsExceeded)
+	}
 	return body, err
 }
 
@@ -1001,13 +1087,18 @@ func closeFetchWithError(command *imapclient.FetchCommand, responseErr error) er
 }
 
 // A flags-only reply has already been drained. Retry it once with a fresh
-// budget of limit octets, or, when retry is set, the budget it grants after the
-// used input octets of the first attempt, drained reply included; a retry
-// error is returned without sending the retry. For other errors close the
-// transport before draining unread literals.
-func (session *imapSession) fetch(ctx context.Context, uids imap.UIDSet, options *imap.FetchOptions, limit int, retry func(used int) (int, error), read func(*imapclient.FetchCommand) error) error {
-	for attempt := 0; ; attempt++ {
-		used, err := session.withMeasuredInput(ctx, limit, func() error {
+// budget. A set admit must allow each attempt before it is sent; its error is
+// returned as is. For other errors close the transport before draining unread
+// literals.
+func (session *imapSession) fetch(ctx context.Context, uids imap.UIDSet, options *imap.FetchOptions, limit int, admit func() error, read func(*imapclient.FetchCommand) error) error {
+	var err error
+	for range 2 {
+		if admit != nil {
+			if err := admit(); err != nil {
+				return err
+			}
+		}
+		err = session.withBoundedInput(ctx, limit, func() error {
 			command := session.client.Fetch(uids, options)
 			err := read(command)
 			if err != nil && err != errFlagsOnly {
@@ -1017,15 +1108,12 @@ func (session *imapSession) fetch(ctx context.Context, uids imap.UIDSet, options
 
 			return err
 		})
-		if err != errFlagsOnly || attempt == 1 {
-			return err
-		}
-		if retry != nil {
-			if limit, err = retry(used); err != nil {
-				return err
-			}
+		if err != errFlagsOnly {
+			break
 		}
 	}
+
+	return err
 }
 
 // bodyStructure is go-imap's decoded BODYSTRUCTURE, named here so the
@@ -1133,27 +1221,15 @@ func (session *imapSession) withContext(ctx context.Context, operation func() er
 }
 
 func (session *imapSession) withBoundedInput(ctx context.Context, limit int, operation func() error) error {
-	_, err := session.withMeasuredInput(ctx, limit, operation)
-	return err
-}
-
-// withMeasuredInput is withBoundedInput that also reports the input octets
-// operation read.
-func (session *imapSession) withMeasuredInput(ctx context.Context, limit int, operation func() error) (int, error) {
-	used := 0
-	err := session.withContext(ctx, func() error {
+	return session.withContext(ctx, func() error {
 		session.budget.begin(limit)
 		err := operation()
-		var exceeded bool
-		used, exceeded = session.budget.end()
-		if exceeded {
+		if session.budget.end() {
 			return errorCode(CodeBoundsExceeded)
 		}
 
 		return err
 	})
-
-	return used, err
 }
 
 func fetchInputBudget(literalLimit, messageCount int) int {
@@ -1276,7 +1352,6 @@ type readBudgetConn struct {
 	net.Conn
 	mu        sync.Mutex
 	idleLimit int
-	limit     int
 	remaining int
 	exceeded  bool
 }
@@ -1285,7 +1360,6 @@ func newReadBudgetConn(connection net.Conn, idleLimit int) *readBudgetConn {
 	return &readBudgetConn{
 		Conn:      connection,
 		idleLimit: idleLimit,
-		limit:     idleLimit,
 		remaining: idleLimit,
 	}
 }
@@ -1294,21 +1368,18 @@ func (connection *readBudgetConn) begin(limit int) {
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
 
-	connection.limit = limit
 	connection.remaining = limit
 	connection.exceeded = false
 }
 
-// end reports the octets read since begin and whether the budget was exceeded.
-func (connection *readBudgetConn) end() (int, bool) {
+func (connection *readBudgetConn) end() bool {
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
 
-	used, exceeded := connection.limit-connection.remaining, connection.exceeded
-	connection.limit = connection.idleLimit
+	exceeded := connection.exceeded
 	connection.remaining = connection.idleLimit
 	connection.exceeded = false
-	return used, exceeded
+	return exceeded
 }
 
 func (connection *readBudgetConn) Read(buffer []byte) (int, error) {
