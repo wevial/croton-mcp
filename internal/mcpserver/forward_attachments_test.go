@@ -412,6 +412,18 @@ func TestForwardWithAttachments(t *testing.T) {
 		requireToolError(t, callTool(t, session, forwardAttachmentsTool, forwardAttachArgs(f.id, ids[0], ids[1])), errUnsupported)
 		requireCommands("a source without plain text", structureRead...)
 
+		// A sender-declared inline multipart/rfc822 container keeps its
+		// boundary, unlike Gluon's rendering of an attached message, so its
+		// second plain section is unsupported text, not an omission that
+		// consent covers.
+		const container = `(("text" "plain" ("charset" "utf-8") NIL NIL "8bit" 6 1 NIL NIL NIL NIL) "rfc822" ("boundary" "inner") NIL NIL NIL)`
+		f.mu.Lock()
+		f.structure = strings.TrimSuffix(structure, ` "mixed" NIL NIL NIL NIL)`) + " " + container + ` "mixed" NIL NIL NIL NIL)`
+		f.mu.Unlock()
+		requireToolError(t, callTool(t, session, forwardAttachmentsTool, forwardAttachArgs(f.id, ids[0])), errUnsupported)
+		requireCommands("an inline multipart/rfc822 container", structureRead...)
+		requireNoSMTP("an inline multipart/rfc822 container")
+
 		// An incomplete plain section is refused before any part is read.
 		f.mu.Lock()
 		f.structure = structure

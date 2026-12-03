@@ -429,7 +429,9 @@ Both BODYSTRUCTURE and the original MIME header must declare `type="text/html"`.
 Without a `start` parameter, the first child is the HTML root.
 Files and attached messages require explicit `text_only: true` consent.
 An embedded message with a multipart body, which Bridge reports as
-`multipart/rfc822`, counts as an attached message. Their content is never
+`multipart/rfc822` without a `boundary` parameter, counts as an attached
+message. A `multipart/rfc822` container that declares a boundary is an
+ordinary multipart, so an inline one is refused. Their content is never
 fetched.
 
 An ID issued before the Bridge session reopened as another login returns
