@@ -131,10 +131,9 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 		if err != nil {
 			return err
 		}
-		raw, message, limit := plain.raw, plain.message, plain.limit
 
-		to := rawHeaderFields(raw, "To")
-		if len(to) != 1 || len(rawHeaderFields(raw, "Cc")) != 0 || len(rawHeaderFields(raw, "Bcc")) != 0 {
+		to := rawHeaderFields(plain.raw, "To")
+		if len(to) != 1 || len(rawHeaderFields(plain.raw, "Cc")) != 0 || len(rawHeaderFields(plain.raw, "Bcc")) != 0 {
 			return errorCode(CodeUnsupported)
 		}
 		mailboxes, ok := replyAllMailboxes(to[0])
@@ -142,18 +141,18 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 			return errorCode(CodeUnsupported)
 		}
 		subject := ""
-		subjects := rawHeaderFields(raw, "Subject")
+		subjects := rawHeaderFields(plain.raw, "Subject")
 		if len(subjects) > 1 {
 			return errorCode(CodeUnsupported)
 		}
 		if len(subjects) == 1 {
 			// Unfold as get_message does, so the subject it shows matches.
-			parsed := message.Header["Subject"]
+			parsed := plain.message.Header["Subject"]
 			if len(parsed) != 1 {
 				return errorCode(CodeUnsupported)
 			}
 			var truncated bool
-			subject, truncated, err = canonicalHeaderValue(message.Header, "Subject", limit)
+			subject, truncated, err = canonicalHeaderValue(plain.message.Header, "Subject", plain.limit)
 			// create_draft keeps every subject character but CR and LF, and
 			// the decoded subject is only compared, never sent.
 			if err != nil || !validDecodedHeader(parsed[0], subject) {
