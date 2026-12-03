@@ -134,7 +134,7 @@ var (
 	readTools      = []string{"get_message", "get_thread", "list_attachments", "list_folders", "search_mail", "select_digest_candidates"}
 	seenTools      = []string{"mark_read", "mark_unread"}
 	starTools      = []string{"star_mail", "unstar_mail"}
-	triageTools    = slices.Concat([]string{"archive_mail", "mark_read", "mark_spam", "mark_unread", "move_mail", "restore_from_trash", "trash_mail", "unmark_spam"}, starTools)
+	triageTools    = slices.Concat([]string{"apply_label", "archive_mail", "mark_read", "mark_spam", "mark_unread", "move_mail", "restore_from_trash", "trash_mail", "unmark_spam"}, starTools)
 	mailWriteTools = append(slices.Clone(triageTools), sendForwardTool, sendMailTool, replyMailTool, replyAllMailTool, sendDraftTool, createDraftTool, saveAttachmentTool, sendAttachmentsTool, replyAttachmentsTool, forwardAttachmentsTool, editDraftTool, discardDraftTool)
 	stdioReads     = append(slices.Clone(readTools), "prepare_forward")
 )
@@ -172,6 +172,8 @@ func writerArgs(name string) map[string]any {
 		return map[string]any{"messageId": "m", "to": forwardTo, "subject": "s", "text": "t"}
 	case createDraftTool:
 		return map[string]any{"subject": "s", "text": "t"}
+	case applyLabelTool:
+		return map[string]any{"messageId": "m", "label": "Labels/Work"}
 	case editDraftTool:
 		return map[string]any{"messageId": "m", "subject": "s", "text": "t"}
 	case discardDraftTool:
@@ -389,7 +391,7 @@ func TestLocalWriteScopes(t *testing.T) {
 		want   []string
 	}{
 		{"empty", true, bridge.WriteScopes{}, nil},
-		{"off with every scope", false, bridge.WriteScopes{"mail.seen", "mail.move", "mail.archive", "mail.trash", "mail.forward", "mail.send", "mail.reply", "mail.draft", "mail.star", "mail.restore", "mail.spam", "mail.reply_all", "mail.draft_send", "mail.send_attachments", "mail.reply_attachments", "mail.forward_attachments", "mail.draft_edit", "mail.draft_discard"}, nil},
+		{"off with every scope", false, bridge.WriteScopes{"mail.seen", "mail.move", "mail.archive", "mail.trash", "mail.forward", "mail.send", "mail.reply", "mail.draft", "mail.star", "mail.restore", "mail.spam", "mail.label_apply", "mail.reply_all", "mail.draft_send", "mail.send_attachments", "mail.reply_attachments", "mail.forward_attachments", "mail.draft_edit", "mail.draft_discard"}, nil},
 		{"mail.seen", true, bridge.WriteScopes{"mail.seen"}, seenTools},
 		{"mail.move", true, bridge.WriteScopes{"mail.move"}, []string{"move_mail"}},
 		{"mail.archive", true, bridge.WriteScopes{"mail.archive"}, []string{"archive_mail"}},

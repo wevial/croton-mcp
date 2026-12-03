@@ -122,9 +122,20 @@ func validateTriageRequest(mailbox string, uidValidity uint32, uids []uint32) er
 // Nothing has been written yet, so one reconnect of a dead retained session
 // is as safe here as on the read path.
 func (adapter *Adapter) openTriageSource(ctx context.Context, mailbox string, uidValidity uint32) (bridgeSession, error) {
+	session, _, err := adapter.openSource(ctx, mailbox, uidValidity, bridgeSession.SelectSource)
+	return session, err
+}
+
+// openSource opens mailbox with open, SELECT or EXAMINE, on the retained
+// session and checks its generation, reconnecting a dead session once.
+func (adapter *Adapter) openSource(ctx context.Context, mailbox string, uidValidity uint32, open func(bridgeSession, context.Context, string) (mailboxSnapshot, error)) (bridgeSession, mailboxSnapshot, error) {
 	for attempt := 0; attempt < 2; attempt++ {
 		operationContext, cancel := adapter.operationContext(ctx)
-		session, snapshot, err := adapter.selectTriageSource(operationContext, mailbox)
+		var snapshot mailboxSnapshot
+		session, err := adapter.sessionForOperation(operationContext)
+		if err == nil {
+			snapshot, err = open(session, operationContext, mailbox)
+		}
 		if err != nil {
 			err = mapIMAPError(operationContext, err)
 			retry := attempt == 0 && adapter.canReplay(operationContext, err)
@@ -137,28 +148,18 @@ func (adapter *Adapter) openTriageSource(ctx context.Context, mailbox string, ui
 				continue
 			}
 
-			return nil, err
+			return nil, mailboxSnapshot{}, err
 		}
 		cancel()
 
 		if snapshot.UIDValidity != uidValidity {
-			return nil, errorCode(CodeStaleMessageID)
+			return nil, mailboxSnapshot{}, errorCode(CodeStaleMessageID)
 		}
 
-		return session, nil
+		return session, snapshot, nil
 	}
 
-	return nil, errorCode(CodeBridgeUnreachable)
-}
-
-func (adapter *Adapter) selectTriageSource(ctx context.Context, mailbox string) (bridgeSession, mailboxSnapshot, error) {
-	session, err := adapter.sessionForOperation(ctx)
-	if err != nil {
-		return nil, mailboxSnapshot{}, err
-	}
-
-	snapshot, err := session.SelectSource(ctx, mailbox)
-	return session, snapshot, err
+	return nil, mailboxSnapshot{}, errorCode(CodeBridgeUnreachable)
 }
 
 // storeOne confirms one UID is present, then dispatches its single STORE.

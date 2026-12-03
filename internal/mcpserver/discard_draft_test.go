@@ -144,10 +144,11 @@ func TestDiscardDraft(t *testing.T) {
 		f.requireDiscardWire(t, f.discardMoved())
 
 		// The bearer is checked again before the MOVE; a denial sends none.
-		guarded, dispatches := countedEndpoint(t, f, 0, authorizeDraftDiscardToken)
+		// Both read-write SELECTs of Drafts are dispatched before it.
+		guarded, dispatches := countedEndpoint(t, f, 2, authorizeDraftDiscardToken)
 		requireToolError(t, callTool(t, seenClient(t, guarded, "draftdiscard.test", "2026-07-28"), discardDraftTool, args), errAccessDenied)
 		f.requireDiscardWire(t, f.discardRechecks())
-		if dispatches.Load() != 1 {
+		if dispatches.Load() != 3 {
 			t.Fatal("the guard did not decide the MOVE")
 		}
 	})

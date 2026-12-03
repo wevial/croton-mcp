@@ -552,10 +552,11 @@ func TestEditDraft(t *testing.T) {
 		set(func() { f.appendReply = "" })
 
 		// A guard that refuses the APPEND's final byte leaves it incomplete.
-		guarded, dispatches := countedEndpoint(t, f, 1, authorizeDraftEditToken)
+		// Both read-write SELECTs of Drafts are dispatched before it.
+		guarded, dispatches := countedEndpoint(t, f, 3, authorizeDraftEditToken)
 		requireToolError(t, callTool(t, seenClient(t, guarded, "draftedit.test", "2026-07-28"), editDraftTool, args), errAccessDenied)
 		f.requireEnded(t, func() int { _, conn := f.requireEditWire(t, 0); return conn }())
-		if dispatches.Load() != 2 {
+		if dispatches.Load() != 4 {
 			t.Fatal("the guard did not decide the final byte")
 		}
 		quiet()
@@ -563,10 +564,10 @@ func TestEditDraft(t *testing.T) {
 		// After the tagged OK, the replacement is reported saved and the
 		// original's disposition separately: a denied MOVE is never sent, and
 		// a refused or lost one is unknown and never repeated.
-		guarded, dispatches = countedEndpoint(t, f, 2, authorizeDraftEditToken)
+		guarded, dispatches = countedEndpoint(t, f, 5, authorizeDraftEditToken)
 		requireEdit(t, callTool(t, seenClient(t, guarded, "draftedit.test", "2026-07-28"), editDraftTool, args), "accepted", bridge.OutcomeNotAttempted, errAccessDenied)
 		f.requireEditWire(t, 1, f.editRechecks()...)
-		if dispatches.Load() != 3 {
+		if dispatches.Load() != 6 {
 			t.Fatal("the guard did not decide the MOVE")
 		}
 		quiet()

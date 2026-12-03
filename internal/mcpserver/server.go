@@ -31,8 +31,8 @@ type Mail interface {
 type Options struct {
 	Mail Mail
 	// Triage registers the mark_read, mark_unread, star_mail, unstar_mail,
-	// move_mail, archive_mail, trash_mail, restore_from_trash, mark_spam and
-	// unmark_spam tools when non-nil and Writes is set.
+	// move_mail, archive_mail, trash_mail, restore_from_trash, mark_spam,
+	// unmark_spam and apply_label tools when non-nil and Writes is set.
 	Triage   Triage
 	seen     SeenWriter
 	starrer  Starrer
@@ -41,6 +41,7 @@ type Options struct {
 	trasher  Trasher
 	restorer Restorer
 	spammer  Spammer
+	labeler  Labeler
 	// Forward enables inline preview only in the local stdio session.
 	Forward *ForwardPreviews
 	// smtp registers the remote send_forward, send_mail,
@@ -83,6 +84,7 @@ var localWriteScopes = map[string]string{
 	restoreFromTrashTool:   bridge.WriteScopeRestore,
 	markSpamTool:           bridge.WriteScopeSpam,
 	unmarkSpamTool:         bridge.WriteScopeSpam,
+	applyLabelTool:         bridge.WriteScopeLabelApply,
 	sendForwardTool:        bridge.WriteScopeForward,
 	sendMailTool:           bridge.WriteScopeSend,
 	replyMailTool:          bridge.WriteScopeReply,
@@ -114,7 +116,7 @@ func New(options Options) *Server {
 		options.Triage = nil
 	}
 	if options.Triage != nil {
-		options.seen, options.starrer, options.restorer, options.spammer = options.Triage, options.Triage, options.Triage, options.Triage
+		options.seen, options.starrer, options.restorer, options.spammer, options.labeler = options.Triage, options.Triage, options.Triage, options.Triage, options.Triage
 	}
 	if options.ExportDir != "" && options.localWrite(saveAttachmentTool) {
 		options.attachments, _ = options.Mail.(AttachmentReader)

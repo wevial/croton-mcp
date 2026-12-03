@@ -13,8 +13,9 @@ import (
 )
 
 // StatefulOptions opts a Server into a mutable synthetic mailbox model. It is
-// test infrastructure only: UID STORE of \Seen or \Flagged alone and UID MOVE
-// change fixture state, while every other mutation is recorded and refused.
+// test infrastructure only: UID STORE of \Seen or \Flagged alone, UID MOVE and
+// UID COPY change fixture state, while every other mutation is recorded and
+// refused.
 type StatefulOptions struct {
 	// Mailboxes seeds the namespace in LIST order. INBOX is not implicit.
 	Mailboxes []MailboxSeed
@@ -22,6 +23,11 @@ type StatefulOptions struct {
 	Move bool
 	// BeforeUIDSearch runs before the fixture answers an authenticated UID SEARCH.
 	BeforeUIDSearch func()
+	// BeforeUIDCopy runs before the fixture answers an authenticated UID COPY.
+	BeforeUIDCopy func()
+	// RefuseEmptyUIDSearch answers a UID SEARCH with a UID key in an empty
+	// mailbox with NO, as Bridge v3.27.2 does.
+	RefuseEmptyUIDSearch bool
 }
 
 // MailboxSeed describes one synthetic mailbox.
@@ -35,6 +41,9 @@ type MailboxSeed struct {
 	UIDValidity uint32
 	// Messages are stored in UID order.
 	Messages []MessageSeed
+	// ListedTwice makes LIST return this entry twice, as an inconsistent
+	// server might.
+	ListedTwice bool
 }
 
 // MessageSeed describes one synthetic message.
@@ -82,6 +91,7 @@ type mailboxStore struct {
 
 type statefulMailbox struct {
 	name        string
+	listedTwice bool
 	attributes  []string
 	uidValidity uint32
 	uidNext     uint32
@@ -117,7 +127,7 @@ func newMailboxStore(options StatefulOptions) (*mailboxStore, error) {
 			return nil, fmt.Errorf("testkit: mailbox %q attributes: %w", seed.Name, err)
 		}
 
-		mailbox := &statefulMailbox{name: seed.Name, attributes: attributes, uidValidity: seed.UIDValidity}
+		mailbox := &statefulMailbox{name: seed.Name, listedTwice: seed.ListedTwice, attributes: attributes, uidValidity: seed.UIDValidity}
 		if mailbox.uidValidity == 0 {
 			mailbox.uidValidity = uint32(1001 + index)
 		}
@@ -158,8 +168,8 @@ func validateMailboxName(name string) error {
 
 	for index := 0; index < len(name); index++ {
 		character := name[index]
-		if character < 0x20 || character > 0x7e || strings.IndexByte("\"\\*%", character) >= 0 {
-			return fmt.Errorf("testkit: mailbox name %q must be printable ASCII without quotes, backslashes or wildcards", name)
+		if character < 0x20 || character > 0x7e || strings.IndexByte("\"\\", character) >= 0 {
+			return fmt.Errorf("testkit: mailbox name %q must be printable ASCII without quotes or backslashes", name)
 		}
 	}
 
@@ -351,6 +361,34 @@ func (server *Server) ReplaceUIDValidity(name string, uidValidity uint32) error 
 	})
 }
 
+// RemoveMessage deletes one message from an existing mailbox, as another
+// client's move or expunge would, without notifying any connection.
+func (server *Server) RemoveMessage(name string, uid uint32) error {
+	return server.withMailbox(name, func(mailbox *statefulMailbox) error {
+		index := slices.IndexFunc(mailbox.messages, func(message *statefulMessage) bool { return message.uid == uid })
+		if index < 0 {
+			return fmt.Errorf("testkit: mailbox %q has no UID %d", name, uid)
+		}
+
+		mailbox.messages = slices.Delete(mailbox.messages, index, index+1)
+		return nil
+	})
+}
+
+// AddMessageFlag sets one flag on one message of an existing mailbox, as
+// another client's STORE would, without notifying any connection.
+func (server *Server) AddMessageFlag(name string, uid uint32, flag string) error {
+	return server.withMailbox(name, func(mailbox *statefulMailbox) error {
+		index := slices.IndexFunc(mailbox.messages, func(message *statefulMessage) bool { return message.uid == uid })
+		if index < 0 {
+			return fmt.Errorf("testkit: mailbox %q has no UID %d", name, uid)
+		}
+
+		mailbox.messages[index].setFlag(flag, true)
+		return nil
+	})
+}
+
 // RemoveMailbox deletes a mailbox and its messages from fixture state.
 // Connections that selected it receive NO for later mailbox operations.
 func (server *Server) RemoveMailbox(name string) error {
@@ -485,7 +523,11 @@ func listLines(tag string, arguments []imapToken, mailboxes []*statefulMailbox) 
 	lines := make([]string, 0, len(mailboxes)+1)
 	for _, mailbox := range mailboxes {
 		if listPatternMatches(pattern, mailbox.name) || mailboxNameMatches(mailbox.name, pattern) {
-			lines = append(lines, fmt.Sprintf("* LIST (%s) %q %s", strings.Join(mailbox.attributes, " "), statefulDelimiter, quoteMailbox(mailbox.name)))
+			line := fmt.Sprintf("* LIST (%s) %q %s", strings.Join(mailbox.attributes, " "), statefulDelimiter, quoteMailbox(mailbox.name))
+			lines = append(lines, line)
+			if mailbox.listedTwice {
+				lines = append(lines, line)
+			}
 		}
 	}
 
@@ -541,11 +583,21 @@ func (server *Server) statefulSelect(session *statefulSession, tag, name string,
 	if session.readOnly {
 		permanent, completion = "* OK [PERMANENTFLAGS ()] read-only", "OK [READ-ONLY] EXAMINE completed"
 	}
+	recent := 0
+	for _, message := range mailbox.messages {
+		if message.hasFlag(`\Recent`) {
+			recent++
+			// Like Gluon, a read-write SELECT clears \Recent for the mailbox.
+			if !session.readOnly {
+				message.setFlag(`\Recent`, false)
+			}
+		}
+	}
 
 	return []string{
 		systemFlagsResponse,
 		fmt.Sprintf("* %d EXISTS", len(mailbox.messages)),
-		"* 0 RECENT",
+		fmt.Sprintf("* %d RECENT", recent),
 		permanent,
 		fmt.Sprintf("* OK [UIDVALIDITY %d] mailbox generation", mailbox.uidValidity),
 		fmt.Sprintf("* OK [UIDNEXT %d] next UID", mailbox.uidNext),
@@ -606,12 +658,16 @@ func (server *Server) statefulUID(session *statefulSession, tag string, argument
 		if before := server.options.Stateful.BeforeUIDSearch; before != nil {
 			before()
 		}
+	case "COPY":
+		if before := server.options.Stateful.BeforeUIDCopy; before != nil {
+			before()
+		}
 	case "FETCH", "STORE":
 	case "MOVE":
 		if !server.stateful.move {
 			return []string{tagged(tag, "BAD MOVE is not enabled")}
 		}
-	case "COPY", "EXPUNGE":
+	case "EXPUNGE":
 		return []string{refused(tag, "UID "+subcommand)}
 	default:
 		return []string{tagged(tag, "BAD unsupported UID command")}
@@ -633,9 +689,14 @@ func (server *Server) statefulUID(session *statefulSession, tag string, argument
 	case "FETCH":
 		return statefulFetch(mailbox, tag, arguments[1:])
 	case "SEARCH":
+		if server.options.Stateful.RefuseEmptyUIDSearch && len(mailbox.messages) == 0 && slices.ContainsFunc(arguments[1:], func(token imapToken) bool { return strings.EqualFold(token.value, "UID") && !token.quoted }) {
+			return []string{tagged(tag, "NO no such message")}
+		}
 		return statefulSearch(mailbox, tag, arguments[1:])
 	case "STORE":
 		return statefulStore(session, mailbox, tag, arguments[1:])
+	case "COPY":
+		return server.statefulCopy(session, mailbox, tag, arguments[1:])
 	default:
 		return server.statefulMove(session, mailbox, tag, arguments[1:])
 	}
@@ -694,7 +755,8 @@ func uidInRanges(uid uint32, ranges []uidRange) bool {
 	return false
 }
 
-// statefulSearch supports ALL, SEEN, UNSEEN and UID sets combined by AND.
+// statefulSearch supports ALL, SEEN, UNSEEN, LARGER, SMALLER and UID sets
+// combined by AND. LARGER and SMALLER compare RFC822.SIZE.
 func statefulSearch(mailbox *statefulMailbox, tag string, arguments []imapToken) []string {
 	if len(arguments) == 0 {
 		return []string{tagged(tag, "BAD missing search criteria")}
@@ -709,6 +771,22 @@ func statefulSearch(mailbox *statefulMailbox, tag string, arguments []imapToken)
 		}
 
 		switch strings.ToUpper(argument.value) {
+		case "LARGER", "SMALLER":
+			if index+1 >= len(arguments) || arguments[index+1].isList || arguments[index+1].quoted {
+				return []string{tagged(tag, "BAD size search key requires a number")}
+			}
+			size, err := strconv.ParseUint(arguments[index+1].value, 10, 32)
+			if err != nil {
+				return []string{tagged(tag, "BAD malformed size")}
+			}
+			larger := strings.EqualFold(argument.value, "LARGER")
+			index++
+			criteria = append(criteria, func(message *statefulMessage) bool {
+				if larger {
+					return uint64(len(message.body)) > size
+				}
+				return uint64(len(message.body)) < size
+			})
 		case "ALL":
 		case "SEEN":
 			criteria = append(criteria, func(message *statefulMessage) bool { return message.seen() })
@@ -962,6 +1040,90 @@ func (server *Server) statefulMove(session *statefulSession, source *statefulMai
 	lines = append(lines, expunged...)
 
 	return append(lines, tagged(tag, "OK MOVE completed"))
+}
+
+// statefulCopy copies existing source UIDs with their flags, allocating
+// destination UIDs from UIDNEXT in ascending source order. As on Bridge once
+// the copy's label event syncs, each copied message's flags are first reset
+// to the ones Bridge rebuilds from Proton. The source is otherwise left
+// unchanged, and missing source UIDs are ignored.
+func (server *Server) statefulCopy(session *statefulSession, source *statefulMailbox, tag string, arguments []imapToken) []string {
+	// Like Gluon, COPY needs a read-write selection of the source.
+	if session.readOnly {
+		return []string{tagged(tag, "NO [READ-ONLY] mailbox was opened with EXAMINE")}
+	}
+
+	if len(arguments) != 2 || arguments[1].isList {
+		return []string{tagged(tag, "BAD UID COPY requires a UID set and a mailbox")}
+	}
+
+	ranges, err := parseUIDSet(arguments[0], source.maxUID())
+	if err != nil {
+		return []string{tagged(tag, "BAD "+err.Error())}
+	}
+
+	destination := server.stateful.find(arguments[1].value)
+	switch {
+	case destination == nil:
+		return []string{tagged(tag, "NO [TRYCREATE] destination mailbox does not exist")}
+	case !destination.selectable():
+		return []string{tagged(tag, "NO [CANNOT] destination mailbox is not selectable")}
+	}
+
+	var copying []*statefulMessage
+	for _, message := range source.messages {
+		if uidInRanges(message.uid, ranges) {
+			copying = append(copying, message)
+		}
+	}
+	// UIDNEXT must stay a valid nonzero 32-bit UID after allocation.
+	if uint64(destination.uidNext)+uint64(len(copying)) > math.MaxUint32 {
+		return []string{tagged(tag, "NO [LIMIT] destination mailbox has too few UIDs left")}
+	}
+	if len(copying) == 0 {
+		return []string{tagged(tag, "OK COPY completed")}
+	}
+
+	var sourceUIDs, destinationUIDs []string
+	for _, message := range copying {
+		message.flags = protonFlags(message.flags)
+		sourceUIDs = append(sourceUIDs, strconv.FormatUint(uint64(message.uid), 10))
+		destinationUIDs = append(destinationUIDs, strconv.FormatUint(uint64(destination.uidNext), 10))
+		destination.messages = append(destination.messages, &statefulMessage{uid: destination.uidNext, flags: slices.Clone(message.flags), body: message.body})
+		destination.uidNext++
+	}
+
+	return []string{tagged(tag, fmt.Sprintf("OK [COPYUID %d %s %s] COPY completed", destination.uidValidity, strings.Join(sourceUIDs, ","), strings.Join(destinationUIDs, ",")))}
+}
+
+// protonFlags is flags as Bridge rebuilds them from Proton metadata: Gluon
+// updates Proton only for \Seen, \Flagged and the forwarded pair, which
+// Bridge always maps back together, Bridge rebuilds \Answered from reply
+// metadata, and \Deleted and \Recent are kept per mailbox. Every \Answered
+// is treated as matching reply metadata, so it is kept, and every keyword and
+// \Draft as held only by Gluon, so it is dropped.
+func protonFlags(flags []string) []string {
+	kept := make([]string, 0, len(flags))
+	var forwarded, dollarForwarded bool
+	for _, flag := range flags {
+		switch strings.ToLower(flag) {
+		case `\seen`, `\flagged`, `\answered`, `\deleted`, `\recent`:
+		case "forwarded":
+			forwarded = true
+		case "$forwarded":
+			dollarForwarded = true
+		default:
+			continue
+		}
+		kept = append(kept, flag)
+	}
+	if forwarded && !dollarForwarded {
+		kept = append(kept, "$Forwarded")
+	}
+	if dollarForwarded && !forwarded {
+		kept = append(kept, "Forwarded")
+	}
+	return kept
 }
 
 // imapToken is an atom, quoted string or parenthesized list. Atoms keep

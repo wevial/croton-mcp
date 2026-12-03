@@ -122,6 +122,9 @@ type MessageMetadata struct {
 	MetadataTruncated bool
 
 	uid uint32
+	// labelSyncKeepsFlags is set when the response's FLAGS are ones Bridge's
+	// flag reset on a label sync leaves unchanged.
+	labelSyncKeepsFlags bool
 }
 
 func (metadata *MessageMetadata) setIdentity(identifier string, payload messageIDPayload) {

@@ -85,6 +85,7 @@ request `scope=mail.read mail.seen` during pairing for the six reads plus
 `mark_read` and `mark_unread`, `mail.star` for `star_mail` and
 `unstar_mail`, `mail.move` for `move_mail`, `mail.restore` for
 `restore_from_trash`, `mail.spam` for `mark_spam` and `unmark_spam`,
+`mail.label_apply` for `apply_label` (see [`apply_label`](#apply_label)),
 `mail.draft` for `create_draft` (see [`create_draft`](#create_draft)) and
 `mail.draft_edit` for `edit_draft` (see [`edit_draft`](#edit_draft)) and
 `mail.draft_discard` for `discard_draft` (see
@@ -153,15 +154,21 @@ folder to the one `\Junk` mailbox, and `unmark_spam` moves from that mailbox
 to INBOX. They move only the selected messages; they change no sender
 allow or block list and promise no provider training. See **Triage writes**.
 
+Remote `apply_label` is the stdio tool with its own `mail.label_apply` scope.
+No other grant, alone or together, reaches it. It takes one opaque
+`messageId` and one exact `Labels/` name and sends at most one `UID COPY`, to
+that label only. See [`apply_label`](#apply_label).
+
 The client owns tool approval, including **Always allow**. Each triage write
 call takes the exact mailbox, UIDVALIDITY and UIDs described under **Triage
 writes**. `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail`,
-`send_draft`, `create_draft`, `edit_draft` and `discard_draft` take the
-arguments under
+`send_draft`, `create_draft`, `edit_draft`, `discard_draft` and
+`apply_label` take the arguments under
 [Remote `send_forward`](#remote-send_forward), [`send_mail`](#send_mail),
 [`reply_mail`](#reply_mail), [`reply_all_mail`](#reply_all_mail),
 [`send_draft`](#send_draft), [`create_draft`](#create_draft),
-[`edit_draft`](#edit_draft) and [`discard_draft`](#discard_draft) instead. For a triage write, the
+[`edit_draft`](#edit_draft), [`discard_draft`](#discard_draft) and
+[`apply_label`](#apply_label) instead. For a triage write, the
 server checks the bearer at tool dispatch and again after confirming each
 UID is present (and, for a move, archive, trash, restore or spam move, its
 source and destination),
@@ -178,7 +185,7 @@ reply was lost. Croton reports that UID as unknown and never replays it.
 
 The switch changes availability, not authorization: a bearer still needs the
 exact `mail.seen`, `mail.star`, `mail.move`, `mail.archive`, `mail.trash`,
-`mail.restore`, `mail.spam`, `mail.forward`, `mail.send`, `mail.send_attachments`, `mail.reply`, `mail.reply_attachments`, `mail.forward_attachments`, `mail.reply_all`, `mail.draft_send`, `mail.draft`, `mail.draft_edit`, `mail.draft_discard` or `mail.attachment_export` scope, and no existing grant gains it. Restarting the listener with
+`mail.restore`, `mail.spam`, `mail.label_apply`, `mail.forward`, `mail.send`, `mail.send_attachments`, `mail.reply`, `mail.reply_attachments`, `mail.forward_attachments`, `mail.reply_all`, `mail.draft_send`, `mail.draft`, `mail.draft_edit`, `mail.draft_discard` or `mail.attachment_export` scope, and no existing grant gains it. Restarting the listener with
 `"writes": {"enabled": false}` removes every HTTP writer, and restarting it with
 `writes.enabled` omitted removes `archive_mail` and `trash_mail`, including for
 previously issued tokens, which keep their other scopes. Removing
@@ -909,8 +916,8 @@ such holder, returns `unsupported` before `EXAMINE`. Croton then confirms
 the UIDVALIDITY and UID with `EXAMINE`, reads `BODYSTRUCTURE`, and reads the
 root header and the whole body with bounded `BODY.PEEK` fetches. It changes
 no flags, so the draft's Seen state is unchanged. A stale ID returns
-`stale_id`, as does an ID issued before the Bridge session reopened as
-another login. The draft must be one complete `text/plain` entity, with no
+`stale_id`, as does an ID issued for a different account. The draft must
+be one complete `text/plain` entity, with no
 other part, file or attached message, under the `prepare_forward` charset,
 transfer-encoding and declaration checks, within `bounds.maxBodyBytes`,
 `bounds.maxHeaderBytes` and the header count limit. The root header and the
@@ -1078,8 +1085,9 @@ in Trash may later be removed by the account's retention.
 The tool is annotated as a destructive, non-idempotent, closed-world write.
 Croton sends no form and keeps no handle, so the client's approval prompt is
 the only one, including **Always allow**. Over HTTP, the call takes the
-shared write slot, and the bearer is checked at dispatch, before the
-`APPEND` starts, before its final byte and again before the `MOVE`. A denial
+shared write slot, and the bearer is checked at dispatch, as each
+read-write `SELECT` of Drafts is submitted, before the `APPEND` starts,
+before its final byte and again before the `MOVE`. A denial
 before the `APPEND` completes returns `access_denied` and stores nothing.
 
 The result reports the two writes separately:
@@ -1170,8 +1178,9 @@ another write when `MOVE` is unavailable, and it never empties Trash.
 The tool is annotated as a destructive, non-idempotent, closed-world write.
 Croton sends no form and keeps no handle, so the client's approval prompt is
 the only one, including **Always allow**. Over HTTP, the call takes the
-shared write slot, and the bearer is checked at dispatch and again before
-the `MOVE`. A denial returns `access_denied` and sends no `MOVE`.
+shared write slot, and the bearer is checked at dispatch, as each
+read-write `SELECT` of Drafts is submitted and again before the `MOVE`. A
+denial returns `access_denied` and sends no `MOVE`.
 
 The result is `{"outcome": "applied"}` when the `MOVE` returned OK with a
 `COPYUID` naming the draft, so the draft is in Trash. It is
@@ -1342,16 +1351,18 @@ two counters are mailbox STATUS values, not the number of matches examined.
 
 ## Triage writes
 
-On stdio, unless the configuration sets `"writes": {"enabled": false}`, ten
-more tools are registered, with `readOnlyHint: false` and
+On stdio, unless the configuration sets `"writes": {"enabled": false}`,
+eleven more tools are registered, with `readOnlyHint: false` and
 `openWorldHint: false`. With writes off, they do not exist and Croton sends no
 write. A `writes.scopes` list registers only the tools it grants: `mail.seen`
 for `mark_read` and `mark_unread`, `mail.star` for `star_mail` and
-`unstar_mail`, `mail.spam` for `mark_spam` and `unmark_spam`, `mail.move`,
+`unstar_mail`, `mail.spam` for `mark_spam` and `unmark_spam`,
+`mail.label_apply` for `apply_label`, `mail.move`,
 `mail.archive`, `mail.trash` and `mail.restore` for the matching tool. Calling any other writer by name fails as
 an unknown tool before Bridge is contacted (see
 [INSTALL.md](INSTALL.md#limit-local-writes-by-action)). Croton
-never sends, deletes, expunges, copies or changes labels.
+never sends, deletes, expunges or removes labels, and copies only to add a
+label with [`apply_label`](#apply_label).
 
 | Tool | Write | Hints |
 | --- | --- | --- |
@@ -1365,6 +1376,7 @@ never sends, deletes, expunges, copies or changes labels.
 | `restore_from_trash` | `UID MOVE <uid> <destination>` from the `\Trash` mailbox | destructive |
 | `mark_spam` | `UID MOVE` to the `\Junk` mailbox | destructive |
 | `unmark_spam` | `UID MOVE <uid> INBOX` from the `\Junk` mailbox | destructive |
+| `apply_label` | `UID COPY <uid> <label>` to one `Labels/` mailbox | not idempotent, not destructive |
 
 Each STORE adds or removes its one flag only: `\Seen`, `\Flagged` and every
 other flag a message already has are otherwise left as they are. No tool takes
@@ -1377,7 +1389,7 @@ user approved.
 
 ### Arguments
 
-All ten take exactly `mailbox`, `uidvalidity` (positive 32-bit) and `uids`
+All but `apply_label` take exactly `mailbox`, `uidvalidity` (positive 32-bit) and `uids`
 (1 to 50 distinct positive 32-bit UIDs); `move_mail` and `restore_from_trash`
 also take `destination`. There is no approval, ordinal or opaque-ID argument. A missing,
 null, zero, out-of-range, duplicate or unknown value fails the request with
@@ -1444,6 +1456,125 @@ empty, over 512 bytes, not UTF-8, or contains a control character, `*` or `%`.
   applied. A move call with nothing applied yet fails whole with that code.
 
 Each IMAP step runs under `imap.commandTimeoutMs`, so a batch is bounded.
+
+### `apply_label`
+
+`apply_label` adds one existing label to one message and moves nothing. It
+takes exactly `messageId`, an opaque ID from `search_mail` or another read,
+and `label`, the exact `Labels/` name `list_folders` shows; `*` and `%` in it
+are ordinary characters. A missing, empty or unknown argument, or a label over
+512 bytes or with a control character, fails with `invalid_argument` before
+any IMAP command. Croton never
+takes the message or the label from a sender name, subject or other mail
+content, and never creates or removes a label.
+
+On one session, under the shared write slot, every check is read-only:
+
+1. The ID's source is opened with `EXAMINE` and its fresh UIDVALIDITY
+   compared. An ID this process did not issue, one whose account is not the
+   account that issued it, a changed generation, an emptied source or a UID
+   no longer present fails with `stale_id`, including a source emptied before
+   the UID search, which Bridge answers with NO and a read-only `STATUS`
+   then shows empty.
+2. One fresh `LIST "" "*"` must show the source is exactly INBOX or a
+   `Folders/` folder without `\Sent`, `\Drafts`, `\Junk`, `\Archive`,
+   `\Trash` or `\Important`. A label view, `All Mail`, Trash and every other source fail
+   with `unsupported`.
+3. The same `LIST` must show exactly one selectable entry named `label`,
+   `/`-delimited, under `Labels/` and without any of those role attributes.
+   A missing or bare name such as `Work`, a name listed more than once, a case
+   variant, a `Folders/` lookalike, the `Labels` root, and a nonselectable or
+   role-carrying label fail with `unsupported`.
+4. Bridge re-adds a label the message already carries by first removing it
+   through Proton, which can leave it removed. So Croton reads the message's
+   `RFC822.SIZE` and the one `X-Pm-Internal-Id` Bridge sets on it,
+   `EXAMINE`s the label and, unless it is empty, searches it with `LARGER`
+   and `SMALLER` for messages of exactly that size, which Bridge answers
+   without reading any message. It never searches the label by header,
+   which would make Bridge read every message in it, and reads the
+   `X-Pm-Internal-Id` of at most the first `bounds.maxSearchResults`
+   same-size messages Bridge lists, so a label of any size is checked. A
+   message found there gets no COPY and the result is
+   `{"outcome": "already_labelled"}`. A label with more messages of that
+   size than `bounds.maxSearchResults` that does not show the message among
+   the first ones read, a same-size search response over its read bound, or a
+   same-size message whose header is over `bounds.maxHeaderBytes`, gets no
+   COPY and the result is `{"outcome": "label_state_unknown"}`. A same-size
+   message read there whose `X-Pm-Internal-Id` is missing, repeated or
+   malformed cannot be ruled out, but the remaining same-size messages
+   within the bound are still read: if one of them is the message, the
+   result is `{"outcome": "already_labelled"}`, and otherwise it is
+   `{"outcome": "label_state_unknown"}` with no COPY. Such an
+   `X-Pm-Internal-Id` on the message itself fails with `unsupported`.
+5. When step 4 finds the label does not hold the message, a `STATUS` of the
+   label must show the UIDVALIDITY step 4 examined. If another mailbox took
+   the label's name during step 4, the result is
+   `{"outcome": "label_state_unknown"}` with no COPY. The source is then
+   `EXAMINE`d again. If that succeeds, a changed generation, a UID no
+   longer present or a source emptied before the UID search, which Bridge
+   answers with NO, fails with `stale_id`; a source that can no longer be
+   opened fails with its error code. Bridge resets a message's flags to the
+   ones it rebuilds from Proton once a label change syncs, and Proton holds
+   only what Bridge writes through: `\Seen`, `\Flagged` and the
+   `$Forwarded` and `Forwarded` pair, always set together. Bridge rebuilds
+   `\Answered` from Proton's reply metadata. So Croton then reads the
+   message's `FLAGS`, and one that also carries a keyword, `\Draft` or only
+   one of the forwarded pair, which Bridge may hold only locally and would
+   clear or complete, fails with `unsupported`. `\Answered`, `\Deleted` and
+   `\Recent` are allowed. Proton does not hold an `\Answered` that an IMAP
+   client stored or removed: Bridge keeps that change only locally, and IMAP
+   shows it the same as one that matches Proton's reply metadata. When the
+   label syncs, Bridge sets `\Answered` from that metadata again, so a stored
+   one on a message without a Proton reply is cleared and a removed one on a
+   replied message returns. A result from step 4 itself is returned without
+   these checks.
+6. Only then is the source selected read-write, which Bridge requires for
+   COPY and which clears Bridge's `\Recent` flags in that mailbox. A remote
+   call submits that `SELECT` through the same authorization check as the
+   COPY, so it is sent only while the bearer is authorized; a call that ends
+   in steps 1 to 5 or is denied here leaves them. The generation and UID are checked
+   again, and a last `STATUS` of the label must still show the UIDVALIDITY
+   step 4 examined, or the result is `{"outcome": "label_state_unknown"}`
+   with no COPY. Then one `UID COPY <uid> <label>` is sent through the same
+   one-command dispatch guard as a native MOVE, so no other command can leave
+   the session while it is in flight. There is no MOVE, STORE, EXPUNGE or
+   COPY to a folder: the message keeps its folder, UID, persistent flags and
+   other labels, including after Bridge resets its flags as the label
+   syncs, except an `\Answered` that differs from Proton's reply metadata,
+   as step 5 describes.
+
+Every failure above is a tool error and sends no COPY. One that follows the
+read-write `SELECT`, such as a source changed in between or a timeout during
+the last UID check, may already have cleared `\Recent` in the source. A remote bearer is
+checked at dispatch, as the read-write `SELECT` is submitted and again as
+the COPY is submitted; a denial is `access_denied` with no COPY sent. Once the COPY is sent, the result is
+`{"outcome": ..., "code": ...}`:
+
+- `applied`: the COPY returned a complete tagged OK line with a `COPYUID`
+  naming the message's UID, the label UIDVALIDITY the checks verified and one
+  new label UID. Croton follows it with one `NOOP`, which completes only once
+  that line has ended.
+- `unknown`: anything else. Bridge applies the label through Proton before it
+  updates its own state, so even a NO or BAD (`unavailable`) may follow an
+  applied label, as may a dropped connection (`unavailable`), even inside
+  an otherwise matching tagged OK line before its final newline, or an
+  expired command deadline (`timed_out`). An OK without that `COPYUID`
+  (`unavailable`) may have copied nothing, as when another client moved the
+  message after the last UID check. An OK whose `COPYUID` names another label
+  UIDVALIDITY (`unavailable`) went to a mailbox that took the label's name
+  after the last `STATUS`. The session is discarded and the COPY is never
+  replayed. Run a fresh read before any new call.
+
+Croton's check and Bridge's COPY are separate steps, and three races between
+them are accepted. A label change from another Proton client that Bridge
+syncs between them can still make Bridge remove and re-add that label, and a
+failed re-add then leaves it removed. A flag that another client stores
+after Croton reads `FLAGS` and that Proton does not hold, such as a keyword,
+is cleared when the label syncs. Bridge also resolves the label name
+again for the COPY, so a replacement label that takes the name after the last
+`STATUS` receives the message. Croton cannot prevent that; it detects it only
+after the write, from a `COPYUID` naming another UIDVALIDITY, and reports
+`unknown` with no replay.
 
 ## Errors
 

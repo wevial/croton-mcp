@@ -460,7 +460,22 @@ func (server *Server) handle(rawConnection net.Conn, connectionID int) {
 
 		if session != nil {
 			if fault := server.claimFault(command, authenticated); fault != nil {
-				server.runFault(session, command, tag)
+				lines := server.runFault(session, command, tag)
+				if fault.selector.Truncate && len(lines) > 0 {
+					last := len(lines) - 1
+					if server.writeLines(writer, lines[:last]...) {
+						_, _ = writer.WriteString(lines[last] + "\r")
+						_ = writer.Flush()
+					}
+				}
+				if fault.selector.No {
+					keep := server.writeLine(writer, tagged(tag, "NO [SERVERBUG] fault after applying")) == nil
+					fault.finish()
+					if !keep {
+						return
+					}
+					continue
+				}
 				if fault.selector.Hold {
 					_, _ = io.Copy(io.Discard, reader)
 				}

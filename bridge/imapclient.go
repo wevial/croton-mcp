@@ -40,11 +40,12 @@ var errIMAPInputLimit = errors.New("IMAP response exceeds input budget")
 
 // bridgeSession intentionally exposes only Croton-owned operations. The
 // concrete go-imap client never escapes this file. SelectSource, StoreSeen,
-// StoreFlagged, MoveUID and AppendDraft are the only mutating surfaces: a
-// read-write selection of the source mailbox, a single-UID incremental STORE
-// of only \Seen or only \Flagged and a single-UID native MOVE, reached only
-// from the opt-in triage path, EditDraft and DiscardDraft, and one \Draft
-// APPEND, reached only from AppendDraft and EditDraft.
+// StoreFlagged, MoveUID, CopyUID and AppendDraft are the only mutating
+// surfaces: a read-write selection of the source mailbox, a single-UID
+// incremental STORE of only \Seen or only \Flagged and a single-UID native
+// MOVE, reached only from the opt-in triage path, EditDraft and DiscardDraft,
+// a single-UID COPY, reached only from ApplyLabel, and one \Draft APPEND,
+// reached only from AppendDraft and EditDraft.
 type bridgeSession interface {
 	Authenticate(context.Context, Credentials) error
 	List(context.Context, int) ([]Folder, error)
@@ -53,6 +54,7 @@ type bridgeSession interface {
 	Examine(context.Context, string) (mailboxSnapshot, error)
 	SelectSource(context.Context, string) (mailboxSnapshot, error)
 	UIDSearchWindow(context.Context, SearchQuery, uidWindow, int) ([]uint32, error)
+	UIDSearchSize(context.Context, int64, int) ([]uint32, bool, error)
 	UIDFetchMetadata(context.Context, string, []uint32, int) ([]MessageMetadata, error)
 	UIDFetchHeaders(context.Context, uint32, int) (MessageHeaders, error)
 	UIDFetchBody(context.Context, uint32, []int, int) ([]byte, error)
@@ -63,6 +65,7 @@ type bridgeSession interface {
 	StoreFlagged(context.Context, uint32, bool) error
 	SupportsMove() bool
 	MoveUID(context.Context, uint32, string) (bool, error)
+	CopyUID(context.Context, uint32, string, uint32) error
 	AppendDraft(context.Context, string, string) (bool, error)
 	Logout(context.Context) error
 	Abort() error
@@ -259,8 +262,11 @@ func (session *imapSession) Examine(ctx context.Context, mailbox string) (mailbo
 	return session.selectMailbox(ctx, mailbox, &imap.SelectOptions{ReadOnly: true})
 }
 
-// SelectSource opens mailbox read-write so a later STORE or MOVE can apply. It
+// SelectSource opens mailbox read-write so a later write can apply. It
 // returns the fresh generation the caller must compare before any write.
+// Bridge clears the mailbox's \Recent flags on this SELECT, so it is submitted
+// through the write dispatch: a remote call whose bearer is no longer
+// authorized sends nothing and fails as CodeAccessDenied.
 func (session *imapSession) SelectSource(ctx context.Context, mailbox string) (mailboxSnapshot, error) {
 	return session.selectMailbox(ctx, mailbox, &imap.SelectOptions{ReadOnly: false})
 }
@@ -268,7 +274,14 @@ func (session *imapSession) SelectSource(ctx context.Context, mailbox string) (m
 func (session *imapSession) selectMailbox(ctx context.Context, mailbox string, options *imap.SelectOptions) (mailboxSnapshot, error) {
 	var snapshot mailboxSnapshot
 	err := session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
-		data, err := session.client.Select(mailbox, options).Wait()
+		var cmd *imapclient.SelectCommand
+		send := func() { cmd = session.client.Select(mailbox, options) }
+		if options.ReadOnly {
+			send()
+		} else if !DispatchWrite(ctx, send) {
+			return errorCode(CodeAccessDenied)
+		}
+		data, err := cmd.Wait()
 		if err != nil {
 			return err
 		}
@@ -349,31 +362,91 @@ func (session *imapSession) MoveUID(ctx context.Context, uid uint32, destination
 // before reaching the transport and closes the connection, so the outcome is
 // a definite refusal with nothing sent.
 func (session *imapSession) dispatchMove(ctx context.Context, uid uint32, destination string) (bool, error) {
-	session.guard.arm(uid)
-
 	moved := false
-	err := session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
-		var cmd *imapclient.MoveCommand
-		send := func() {
-			cmd = session.client.Move(imap.UIDSetNum(imap.UID(uid)), destination)
+	err := session.dispatchArmed(ctx, "UID MOVE", uid, func() func() error {
+		cmd := session.client.Move(imap.UIDSetNum(imap.UID(uid)), destination)
+		return func() error {
+			data, err := cmd.Wait()
+			if data != nil {
+				sources, ok := data.SourceUIDs.(imap.UIDSet)
+				moved = ok && sources.Contains(imap.UID(uid))
+			}
+			return err
 		}
-		if !DispatchWrite(ctx, send) {
+	})
+	if err != nil {
+		return false, err
+	}
+
+	return moved, nil
+}
+
+// CopyUID sends exactly one UID COPY of a single UID through the same guard,
+// armed for "<tag> UID COPY <uid> ..." alone. Nothing else, including a
+// STORE or EXPUNGE, can leave the session while it is in flight. A server may
+// answer OK to a UID COPY of a UID that is gone and copy nothing, and resolves
+// destination again, so an OK without a COPYUID naming uid, the destination
+// generation uidValidity and one destination UID fails as CodeIMAPProtocol.
+// go-imap completes a command before it reads the tagged line's end, so a
+// NOOP after the OK is a decoder-ordering barrier: it completes only once that
+// line was whole, and fails if the connection ended inside it.
+func (session *imapSession) CopyUID(ctx context.Context, uid uint32, destination string, uidValidity uint32) error {
+	if uid == 0 || destination == "" || uidValidity == 0 {
+		return errorCode(CodeIMAPProtocol)
+	}
+
+	err := session.dispatchArmed(ctx, "UID COPY", uid, func() func() error {
+		cmd := session.client.Copy(imap.UIDSetNum(imap.UID(uid)), destination)
+		return func() error {
+			data, err := cmd.Wait()
+			if err != nil {
+				return err
+			}
+			copied := data.SourceUIDs
+			created := data.DestUIDs
+			if data.UIDValidity != uidValidity || len(copied) != 1 || copied[0] != (imap.UIDRange{Start: imap.UID(uid), Stop: imap.UID(uid)}) ||
+				len(created) != 1 || created[0].Start == 0 || created[0].Start != created[0].Stop {
+				return errorCode(CodeIMAPProtocol)
+			}
+			return nil
+		}
+	})
+	if err != nil {
+		return err
+	}
+
+	return session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
+		if err := session.client.Noop().Wait(); err != nil {
+			var imapError *imap.Error
+			if errors.As(err, &imapError) {
+				return err
+			}
+			return io.EOF
+		}
+		return nil
+	})
+}
+
+// dispatchArmed arms the guard for one command line, issues it through the
+// write dispatch and waits for its completion. A tripped guard means nothing
+// was sent.
+func (session *imapSession) dispatchArmed(ctx context.Context, command string, uid uint32, issue func() func() error) error {
+	session.guard.arm(command, uid)
+
+	err := session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
+		var wait func() error
+		if !DispatchWrite(ctx, func() { wait = issue() }) {
 			return errorCode(CodeAccessDenied)
 		}
 
-		data, err := cmd.Wait()
-		if data != nil {
-			sources, ok := data.SourceUIDs.(imap.UIDSet)
-			moved = ok && sources.Contains(imap.UID(uid))
-		}
-		return err
+		return wait()
 	})
 
 	if session.guard.disarm() {
-		return false, errorCode(CodeUnsupported)
+		return errorCode(CodeUnsupported)
 	}
 
-	return moved, err
+	return err
 }
 
 // AppendDraft sends exactly one APPEND of message to mailbox with the single
@@ -428,6 +501,50 @@ func (session *imapSession) AppendDraft(ctx context.Context, mailbox, message st
 	})
 
 	return final, err
+}
+
+// UIDSearchSize decodes the first limit UIDs Bridge lists of messages in the
+// selected mailbox whose RFC822.SIZE is exactly size, with LARGER and SMALLER
+// keys, and reports more when others match. Gluon answers those keys from stored sizes
+// without reading any literal.
+func (session *imapSession) UIDSearchSize(ctx context.Context, size int64, limit int) ([]uint32, bool, error) {
+	if size == math.MaxInt64 {
+		return nil, false, errorCode(CodeBoundsExceeded)
+	}
+
+	var data *imap.SearchData
+	err := session.withBoundedInput(ctx, maxSearchResponseBytes, func() error {
+		var searchErr error
+		data, searchErr = session.client.UIDSearch(&imap.SearchCriteria{Larger: size - 1, Smaller: size + 1}, nil).Wait()
+		return searchErr
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	uidSet, ok := data.All.(imap.UIDSet)
+	if !ok && data.All != nil {
+		return nil, false, errorCode(CodeIMAPProtocol)
+	}
+
+	uids := make([]uint32, 0, limit)
+	for _, item := range uidSet {
+		if item.Start == 0 || item.Stop < item.Start {
+			return nil, false, errorCode(CodeIMAPProtocol)
+		}
+		for uid := item.Start; ; uid++ {
+			if slices.Contains(uids, uint32(uid)) {
+				return nil, false, errorCode(CodeIMAPProtocol)
+			}
+			if len(uids) == limit {
+				return uids, true, nil
+			}
+			uids = append(uids, uint32(uid))
+			if uid == item.Stop {
+				break
+			}
+		}
+	}
+	return uids, false, nil
 }
 
 // UIDSearchWindow decodes at most limit unique UIDs, which must not exceed the
@@ -508,6 +625,7 @@ func (session *imapSession) UIDFetchMetadata(ctx context.Context, _ string, uids
 					}
 					flagsItems++
 					item.ReadState = metadataReadState(value.Flags)
+					item.labelSyncKeepsFlags = labelSyncKeepsFlags(value.Flags)
 				case imapclient.FetchItemDataRFC822Size:
 					sizeItems++
 					item.Size = value.Size
@@ -559,6 +677,30 @@ func metadataReadState(flags []imap.Flag) ReadState {
 	}
 
 	return ReadStateUnread
+}
+
+// labelSyncKeepsFlags reports whether Bridge's flag reset on a label event
+// leaves flags unchanged. Bridge rebuilds a message's flags from Proton, which
+// Gluon updates only for \Seen, \Flagged and the forwarded pair, always set
+// together, and rebuilds \Answered from reply metadata; \Deleted and \Recent
+// are kept per mailbox. A keyword or \Draft may be held only by Gluon and
+// would be cleared, and a lone forwarded flag would gain its pair. An
+// \Answered stored or removed over IMAP is also held only by Gluon, but looks
+// the same as one matching reply metadata, so it is allowed and may be reset.
+func labelSyncKeepsFlags(flags []imap.Flag) bool {
+	var forwarded, dollarForwarded bool
+	for _, flag := range flags {
+		switch strings.ToLower(string(flag)) {
+		case `\seen`, `\flagged`, `\answered`, `\deleted`, `\recent`:
+		case "forwarded":
+			forwarded = true
+		case "$forwarded":
+			dollarForwarded = true
+		default:
+			return false
+		}
+	}
+	return forwarded == dollarForwarded
 }
 
 // boundedSender decodes the single From header into at most maxSenderBytes of
@@ -1790,14 +1932,15 @@ func (scanner *sectionScanner) endString() {
 	scanner.state, scanner.value = scanFraming, false
 }
 
-var errDispatchRefused = errors.New("IMAP write outside the armed native MOVE")
+var errDispatchRefused = errors.New("IMAP write outside the armed command")
 
-// dispatchGuardConn enforces the native-MOVE-only write allowlist. While
-// armed it forwards exactly one write, which must be one complete
-// "<tag> UID MOVE <uid> <mailbox>" line. Any other write, including a
-// COPY/STORE/EXPUNGE fallback, a capability refresh, a second command or a
-// split or literal-bearing line, is refused without forwarding a byte and
-// closes the connection. Disarmed, it is a pass-through.
+// dispatchGuardConn enforces a one-command write allowlist. While armed it
+// forwards exactly one write, which must be one complete
+// "<tag> <command> <uid> <mailbox>" line for the armed command, UID MOVE or
+// UID COPY. Any other write, including a COPY/STORE/EXPUNGE fallback of a
+// MOVE, a capability refresh, a second command or a split or literal-bearing
+// line, is refused without forwarding a byte and closes the connection.
+// Disarmed, it is a pass-through.
 type dispatchGuardConn struct {
 	net.Conn
 	mu      sync.Mutex
@@ -1807,12 +1950,12 @@ type dispatchGuardConn struct {
 	prefix  string
 }
 
-func (connection *dispatchGuardConn) arm(uid uint32) {
+func (connection *dispatchGuardConn) arm(command string, uid uint32) {
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
 
 	connection.armed, connection.used, connection.tripped = true, false, false
-	connection.prefix = "UID MOVE " + strconv.FormatUint(uint64(uid), 10) + " "
+	connection.prefix = command + " " + strconv.FormatUint(uint64(uid), 10) + " "
 }
 
 // disarm reports whether a write was refused while armed.
@@ -1827,7 +1970,7 @@ func (connection *dispatchGuardConn) disarm() bool {
 func (connection *dispatchGuardConn) Write(buffer []byte) (int, error) {
 	connection.mu.Lock()
 	if connection.armed {
-		if connection.tripped || connection.used || !nativeMoveLine(buffer, connection.prefix) {
+		if connection.tripped || connection.used || !armedLine(buffer, connection.prefix) {
 			connection.tripped = true
 			connection.mu.Unlock()
 			_ = connection.Conn.Close()
@@ -1840,9 +1983,9 @@ func (connection *dispatchGuardConn) Write(buffer []byte) (int, error) {
 	return connection.Conn.Write(buffer)
 }
 
-// nativeMoveLine accepts only "<tag> " + prefix + "<mailbox>\r\n" with no
-// other line break and no literal, whose body would need a second write.
-func nativeMoveLine(buffer []byte, prefix string) bool {
+// armedLine accepts only "<tag> " + prefix + "<mailbox>\r\n" with no other
+// line break and no literal, whose body would need a second write.
+func armedLine(buffer []byte, prefix string) bool {
 	line := string(buffer)
 	body, complete := strings.CutSuffix(line, "\r\n")
 	if !complete || strings.ContainsAny(body, "\r\n") {
