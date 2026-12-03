@@ -520,31 +520,13 @@ func TestSaveAttachment(t *testing.T) {
 		takeExports(t, dir)
 
 		// While a section is fetched, every section octet Croton reads counts
-		// against one 384 KiB budget per save, response framing excluded. A
-		// section of exactly 384 KiB saves: 256 KiB in 21 844 base64 lines of
-		// 16 characters and a final line of 24, joined by CRLF.
-		limit := exportPayload(bridge.MaxAttachmentBytes)
-		encoded := base64.StdEncoding.EncodeToString(limit)
-		var lines []string
-		for len(encoded) > 24 {
-			lines, encoded = append(lines, encoded[:16]), encoded[16:]
-		}
-		exact := strings.Join(append(lines, encoded), "\r\n")
-		if len(lines) != 21844 || len(exact) != bridge.MaxAttachmentEncodedBytes {
-			t.Fatalf("limit fixture has %d lines and %d octets", len(lines), len(exact))
-		}
-		f.setAttachment(leafStructure("base64", "attachment", len(exact)), exact)
-		name = requireSaved(t, save(listPart(t, session, f.id)), dir, len(limit))
-		requireCommands("a section at the limit", slices.Concat(structureRead, structureRead, []string{peek(len(exact))})...)
-		if files := takeExports(t, dir); !bytes.Equal(files[name], limit) || len(files) != 1 {
-			t.Fatal("a section at the limit was not saved")
-		}
-
-		// A FLAGS-only update for the same UID ahead of the section displaces
-		// it, and go-imap drains the section. Reads for the drained section, a
-		// retry and a replay after a reconnect share the save's budget. The
-		// fixture sends the first section octet past 384 KiB at once and holds
-		// back the rest, so served exceeds 384 KiB only if the client read it.
+		// against one 384 KiB budget per save, response framing excluded,
+		// quoted status text included. The fixture holds back section octets
+		// past 384 KiB and sends them only to a client still waiting to read
+		// them, so served exceeds 384 KiB if the client read past it. Reads
+		// for a section displaced by a FLAGS-only update for the same UID,
+		// which go-imap drains, a retry and a replay after a reconnect share
+		// the save's budget.
 		meter := func(flagsFirst, longFirst, dropFirst int) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
@@ -561,6 +543,28 @@ func TestSaveAttachment(t *testing.T) {
 				t.Fatalf("%s read %d section octets, want at most %d", label, served, bridge.MaxAttachmentEncodedBytes)
 			}
 		}
+		// A section of exactly 384 KiB saves: 256 KiB in 21 844 base64 lines
+		// of 16 characters and a final line of 24, joined by CRLF.
+		limit := exportPayload(bridge.MaxAttachmentBytes)
+		encoded := base64.StdEncoding.EncodeToString(limit)
+		var lines []string
+		for len(encoded) > 24 {
+			lines, encoded = append(lines, encoded[:16]), encoded[16:]
+		}
+		exact := strings.Join(append(lines, encoded), "\r\n")
+		if len(lines) != 21844 || len(exact) != bridge.MaxAttachmentEncodedBytes {
+			t.Fatalf("limit fixture has %d lines and %d octets", len(lines), len(exact))
+		}
+		f.setAttachment(leafStructure("base64", "attachment", len(exact)), exact)
+		partID = listPart(t, session, f.id)
+		meter(0, 0, 0)
+		name = requireSaved(t, save(partID), dir, len(limit))
+		requireCommands("a section at the limit", slices.Concat(structureRead, structureRead, []string{peek(len(exact))})...)
+		requireMetered("a section at the limit")
+		if files := takeExports(t, dir); !bytes.Equal(files[name], limit) || len(files) != 1 {
+			t.Fatal("a section at the limit was not saved")
+		}
+
 		// A small displaced section is fetched again and saved.
 		f.setAttachment(leafStructure("base64", "attachment", len(body)), body)
 		partID = listPart(t, session, f.id)
@@ -612,11 +616,11 @@ func TestSaveAttachment(t *testing.T) {
 			t.Fatal("a dropped section was not saved after its replay")
 		}
 
-		// go-imap reads a quoted section whole before Croton sees it, so only
-		// the budget bounds it. A quoted section within its declaration
-		// saves. Of a section declared at 384 KiB and answered one octet
-		// longer, quoted or as a literal, the client refuses the read that
-		// carries the octet past 384 KiB rather than wait for more.
+		// A quoted section within its declaration saves. Of a section
+		// declared at 384 KiB and answered one octet longer, quoted or as a
+		// literal, the client reads no octet past 384 KiB: it refuses the
+		// literal by its announced length and the quoted string at its last
+		// octet within the budget, rather than wait for more.
 		quote := func(whole bool) {
 			f.mu.Lock()
 			defer f.mu.Unlock()

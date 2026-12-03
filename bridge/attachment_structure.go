@@ -104,11 +104,11 @@ func (adapter *Adapter) GetMessageAttachmentStructure(ctx context.Context, ident
 // then read with one BODY.PEEK partial FETCH, so \Seen is unchanged. The
 // whole call reads at most MaxAttachmentEncodedBytes of section octets,
 // response framing excluded, over a FETCH retried after a flags-only reply,
-// the section that reply displaced and a replay after a reconnect; the read
-// that would carry one more is refused before go-imap parses it. A FETCH is
-// sent only while that leaves room for the whole section, so a larger
-// section, or a 7bit one over MaxAttachmentBytes, is refused before it is
-// read. A literal longer than declared is refused before it is read, and a
+// the section that reply displaced and a replay after a reconnect; the
+// transport returns no octet past it, so a quoted section that fills it is
+// refused before its closing quote. A FETCH is sent only while that leaves
+// room for the whole section, so a larger section, or a 7bit one over
+// MaxAttachmentBytes, is refused before it is read. A literal longer than declared is refused before it is read, and a
 // displaced reply longer than declared refuses the call. Base64 whose exact
 // decoded size exceeds MaxAttachmentBytes is refused before it is decoded,
 // and a short or long section or a malformed encoding returns no bytes.

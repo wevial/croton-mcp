@@ -94,11 +94,11 @@ type forwardFixture struct {
 	// their section, before the tagged completion. quoted answers sections as
 	// quoted strings rather than literals, and whole answers the whole body,
 	// ignoring the partial range. While metering, served counts the section
-	// octets answered. The first one past bridge.MaxAttachmentEncodedBytes is
-	// sent at once with those before it, and the rest of the reply is held
-	// back. That octet is counted only if the client then waits a second for
-	// more, as it does once it has read it, instead of closing the connection.
-	// holding counts replies held back until that octet is counted.
+	// octets sent. Those past bridge.MaxAttachmentEncodedBytes are held back
+	// and sent only if the client is still connected a second later, waiting
+	// to read them, so served counts every section octet the client's
+	// transport could have returned, and exceeds the limit if the client
+	// reads past it. holding counts replies held back.
 	flagsFirst, longFirst, dropFirst, served int
 	metering, quoted, whole                  bool
 	holding                                  sync.WaitGroup
@@ -404,16 +404,15 @@ func (f *forwardFixture) section(conn net.Conn, reader *bufio.Reader, session in
 	if f.quoted {
 		open, end = `"`, `")`+"\r\n"
 	}
-	sent, held := len(content), false
+	sent := len(content)
 	if f.metering {
-		sent = min(sent, max(0, bridge.MaxAttachmentEncodedBytes-f.served+1))
-		held = f.served+sent > bridge.MaxAttachmentEncodedBytes
-		if held {
-			f.holding.Add(1)
-			defer f.holding.Done()
-		} else {
-			f.served += sent
-		}
+		sent = min(sent, max(0, bridge.MaxAttachmentEncodedBytes-f.served))
+		f.served += sent
+	}
+	held := sent < len(content)
+	if held {
+		f.holding.Add(1)
+		defer f.holding.Done()
 	}
 	f.mu.Unlock()
 
@@ -424,14 +423,12 @@ func (f *forwardFixture) section(conn net.Conn, reader *bufio.Reader, session in
 		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
 		_, err := reader.Peek(1)
 		_ = conn.SetReadDeadline(time.Time{})
-		f.mu.Lock()
 		if !errors.Is(err, os.ErrDeadlineExceeded) {
-			f.served += sent - 1
-			f.mu.Unlock()
 			f.end(session)
 			return false
 		}
-		f.served += len(content)
+		f.mu.Lock()
+		f.served += len(content) - sent
 		f.mu.Unlock()
 		if _, err := io.WriteString(conn, content[sent:]); err != nil {
 			return false
@@ -440,7 +437,8 @@ func (f *forwardFixture) section(conn net.Conn, reader *bufio.Reader, session in
 	if _, err := io.WriteString(conn, end); err != nil || drop {
 		return false
 	}
-	_, err := fmt.Fprintf(conn, "%s OK done\r\n", tag)
+	// Status text is free-form, so its quotes open no string.
+	_, err := fmt.Fprintf(conn, "%s OK \"FETCH\" done\r\n", tag)
 	return err == nil
 }
 

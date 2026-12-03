@@ -862,9 +862,12 @@ the same section to be savable still; otherwise the call returns
 `unsupported`. One call reads at most 384 KiB of section data from Bridge,
 quoted or literal, not counting the response around it. The total includes a
 section displaced by a flag update for the message, which Croton reads only
-to discard, and a section read before Bridge dropped the connection. The
-read that would carry one octet more returns `bounds_exceeded` before it is
-parsed. Croton sends a fetch only while that total leaves room for the whole
+to discard, and a section read before Bridge dropped the connection. Croton
+reads from Bridge no octet past that total: it returns `bounds_exceeded`
+instead of a read that could carry one. A quoted section that fills the
+total also returns `bounds_exceeded`, because its closing quote cannot be
+told from one octet more without reading it. Quotes in status text are not
+section data. Croton sends a fetch only while that total leaves room for the whole
 section, so a section declared over 384 KiB, or a 7bit section over 256 KiB,
 returns `bounds_exceeded` before it is read. Otherwise one `BODY.PEEK`
 partial fetch reads that section, so the message's Seen state is unchanged.

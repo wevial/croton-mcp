@@ -12,6 +12,7 @@ import (
 	"mime"
 	"net"
 	"net/mail"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -825,6 +826,14 @@ func (budget *sectionBudget) fits(size int64) bool {
 	return true
 }
 
+// left is how many section octets the budget still holds.
+func (budget *sectionBudget) left() int {
+	budget.mu.Lock()
+	defer budget.mu.Unlock()
+
+	return budget.remaining
+}
+
 func (budget *sectionBudget) spent() bool {
 	budget.mu.Lock()
 	defer budget.mu.Unlock()
@@ -1362,8 +1371,8 @@ func (connection *syntheticGreetingConn) Read(buffer []byte) (int, error) {
 
 // readBudgetConn bounds the octets go-imap reads: limit per command, the idle
 // limit between commands, and while an attachment section is fetched, also
-// that section's budget, charged the string content of each read before
-// go-imap sees it.
+// that section's budget: no read can return string content past it, and
+// each read's content is charged before go-imap sees it.
 type readBudgetConn struct {
 	net.Conn
 	mu        sync.Mutex
@@ -1414,12 +1423,26 @@ func (connection *readBudgetConn) section() *sectionBudget {
 	return connection.attached
 }
 
-// Read refuses a read whose string content the attached section budget cannot
-// hold, so go-imap never sees the octet that overruns it.
+// Read sizes each read so it can carry no more string content than the
+// attached section budget still holds, and refuses one that could carry
+// none while the next octet may be content, so the transport never returns
+// an octet past the budget. A quoted section that fills the budget is
+// refused there, since its closing quote cannot be told from an octet past
+// the budget without reading it.
 func (connection *readBudgetConn) Read(buffer []byte) (int, error) {
 	connection.mu.Lock()
 	limit := connection.remaining
-	if limit <= 0 || (connection.attached != nil && connection.attached.spent()) {
+	if section := connection.attached; section != nil {
+		room := 0
+		if !section.spent() {
+			room = connection.scanner.room(section.left())
+		}
+		if room == 0 {
+			section.charge(1)
+		}
+		limit = min(limit, room)
+	}
+	if limit <= 0 {
 		connection.exceeded = true
 		connection.mu.Unlock()
 		return 0, errIMAPInputLimit
@@ -1443,18 +1466,23 @@ func (connection *readBudgetConn) Read(buffer []byte) (int, error) {
 
 // stringScanner follows IMAP string syntax across every octet read from
 // Bridge, so the content of quoted and literal strings is told apart from
-// the response framing around it: quotes, escapes and literal headers. A
-// quoted string cannot hold CR or LF, so a line end also closes one, keeping
-// the scanner in step after a stray quote in response text.
+// the response framing around it: quotes, escapes and literal headers. The
+// text of a status response or continuation request is framing up to its
+// line end, quotes included. A quoted string cannot hold CR or LF, so a line
+// end also closes one, keeping the scanner in step after a stray quote.
 type stringScanner struct {
 	state  scanState
 	length int64
+	word   []byte
 }
 
 type scanState int
 
 const (
-	scanFraming scanState = iota
+	scanLineStart scanState = iota
+	scanUntagged
+	scanText
+	scanFraming
 	scanQuoted
 	scanEscaped
 	scanLength
@@ -1463,6 +1491,19 @@ const (
 	scanLiteral
 )
 
+// room is how many octets may be read so that at most left of them are
+// string content: one more than left unless the next octet may be content.
+func (scanner *stringScanner) room(left int) int {
+	switch scanner.state {
+	case scanQuoted, scanEscaped, scanLiteral:
+		return left
+	}
+	return left + 1
+}
+
+// statusWords open the responses whose remainder is free-form text.
+var statusWords = []string{"OK", "NO", "BAD", "BYE", "PREAUTH"}
+
 // content advances the scanner over octets and returns how many of them are
 // string content.
 func (scanner *stringScanner) content(octets []byte) int {
@@ -1470,6 +1511,37 @@ func (scanner *stringScanner) content(octets []byte) int {
 	for index := 0; index < len(octets); index++ {
 		octet := octets[index]
 		switch scanner.state {
+		case scanLineStart:
+			// A tagged response is a status response, and "+" opens a
+			// continuation request; only untagged data holds strings.
+			switch octet {
+			case '*':
+				scanner.state, scanner.word = scanUntagged, scanner.word[:0]
+			case '\n':
+			default:
+				scanner.state = scanText
+			}
+			continue
+		case scanUntagged:
+			if octet == ' ' && len(scanner.word) == 0 {
+				continue
+			}
+			if (octet|0x20) >= 'a' && (octet|0x20) <= 'z' && len(scanner.word) < len("PREAUTH") {
+				scanner.word = append(scanner.word, octet)
+				continue
+			}
+			if slices.ContainsFunc(statusWords, func(word string) bool { return strings.EqualFold(word, string(scanner.word)) }) {
+				scanner.state = scanText
+				if octet == '\n' {
+					scanner.state = scanLineStart
+				}
+				continue
+			}
+		case scanText:
+			if octet == '\n' {
+				scanner.state = scanLineStart
+			}
+			continue
 		case scanLiteral:
 			take := min(int64(len(octets)-index), scanner.length)
 			count += int(take)
@@ -1482,8 +1554,10 @@ func (scanner *stringScanner) content(octets []byte) int {
 			switch octet {
 			case '\\':
 				scanner.state = scanEscaped
-			case '"', '\r', '\n':
+			case '"', '\r':
 				scanner.state = scanFraming
+			case '\n':
+				scanner.state = scanLineStart
 			default:
 				count++
 			}
@@ -1515,14 +1589,16 @@ func (scanner *stringScanner) content(octets []byte) int {
 				continue
 			}
 		}
-		// Framing, or an octet that ends a literal header early, read again
-		// as framing.
+		// Framing, or an octet that ends an untagged word or a literal
+		// header early, read again as framing.
 		scanner.state = scanFraming
 		switch octet {
 		case '"':
 			scanner.state = scanQuoted
 		case '{':
 			scanner.state, scanner.length = scanLength, 0
+		case '\n':
+			scanner.state = scanLineStart
 		}
 	}
 	return count
