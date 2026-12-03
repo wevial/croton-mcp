@@ -27,14 +27,19 @@ const protonIDHeader = "X-Pm-Internal-Id"
 
 var protonMessageID = regexp.MustCompile(`^[A-Za-z0-9_=-]{1,256}$`)
 
+// importantAttribute is the special-use role rootSystemAttributes leaves out,
+// as no move is authorized by it. Neither end of a label COPY may carry it.
+const importantAttribute = `\Important`
+
 // ApplyLabel adds one exact existing label to the message an opaque ID
 // selects, with one UID COPY into that label's Labels/ view. It never sends a
 // MOVE, STORE or EXPUNGE, and never copies to a folder, so the message keeps
 // its folder, UID, flags and other labels.
 //
 // Every check runs read-only on the writing session: EXAMINE confirms the
-// ID's UIDVALIDITY, login and UID, one fresh LIST must show an INBOX or
-// ordinary Folders/ source and an exact selectable Labels/ entry, and the
+// ID's UIDVALIDITY, login and UID, one fresh LIST must show a role-free INBOX
+// or ordinary Folders/ source and an exact selectable, role-free Labels/
+// entry, and the
 // label view's messages of the source's exact size are checked for its
 // Proton ID. Bridge resets the message's flags from Proton when the label
 // syncs, so a source with a flag that reset would change is refused as
@@ -135,7 +140,8 @@ func (adapter *Adapter) resolveLabelTarget(ctx context.Context, session bridgeSe
 		adapter.invalidate(session)
 		return "", mapIMAPError(operationContext, err)
 	}
-	if _, ok := resolveOrdinaryDestination(listing, id.Mailbox); !ok {
+	if _, ok := resolveOrdinaryDestination(listing, id.Mailbox); !ok ||
+		hasAttribute(selectableDestination(listing, id.Mailbox).Attributes, []string{importantAttribute}) {
 		return "", errorCode(CodeUnsupported)
 	}
 	target, ok := resolveLabel(listing, label)
@@ -224,8 +230,9 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 		}
 		for _, uid := range candidates {
 			candidate, err := protonIDOf(uid)
-			if CodeOf(err) == CodeBoundsExceeded {
-				// A candidate header over its bound cannot be ruled out.
+			if code := CodeOf(err); code == CodeBoundsExceeded || code == CodeUnsupported {
+				// A candidate header over its bound, or without one valid
+				// Proton ID, cannot be ruled out.
 				return OutcomeLabelStateUnknown, 0, nil
 			}
 			if err != nil {
@@ -321,11 +328,12 @@ func validateLabel(label string) error {
 
 // resolveLabel accepts only the one listed, selectable, non-virtual mailbox
 // named exactly label that is a user label: a "/"-delimited Labels/ entry
-// below the hierarchy root without a system role attribute. A folder, the
-// Labels root and a bare or differently cased name are refused.
+// below the hierarchy root without a system role attribute or \Important. A
+// folder, the Labels root and a bare or differently cased name are refused.
 func resolveLabel(listing []listedMailbox, label string) (string, bool) {
 	match := selectableDestination(listing, label)
-	if match == nil || hasAttribute(match.Attributes, rootSystemAttributes) || match.Delimiter != '/' ||
+	if match == nil || hasAttribute(match.Attributes, rootSystemAttributes) ||
+		hasAttribute(match.Attributes, []string{importantAttribute}) || match.Delimiter != '/' ||
 		!strings.HasPrefix(match.Name, labelsPrefix) || len(match.Name) == len(labelsPrefix) {
 		return "", false
 	}

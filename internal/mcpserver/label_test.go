@@ -17,14 +17,16 @@ import (
 // labelSeeds is triageSeeds with Proton-style label views beside lookalikes:
 // an empty Labels/Work, Labels/R&D ("&" escaped as "&-" on the wire) and
 // Labels/100%, Labels/Travel already holding INBOX 101, a Labels/Dup that LIST
-// shows twice, a nonselectable Labels root and label, a Labels/ entry carrying
-// \Junk, an ordinary Folders/Work, a \Sent Folders/Outbox, an \All view and a
-// message in the \Trash mailbox. Every message carries the Proton ID header
-// Bridge sets, except INBOX 110, which has none, and INBOX 109, which has two.
-// INBOX 101 carries every persistent flag Bridge keeps when it resets a
-// message's flags from Proton on a label sync, \Answered included, and INBOX
-// 102 to 108 are \Recent. Folders/Local holds one message for each flag that
-// reset would change: a keyword, \Draft and a lone forwarded flag.
+// shows twice, a nonselectable Labels root and label, Labels/ entries carrying
+// \Junk and \Important, an ordinary Folders/Work, a \Sent Folders/Outbox, an
+// \Important Folders/Priority, an \All view and a message in the \Trash
+// mailbox. Every message carries the Proton ID header Bridge sets, except
+// INBOX 110, which has none, and INBOX 109, which has two. INBOX 101 carries
+// every persistent flag Bridge keeps when it resets a message's flags from
+// Proton on a label sync, and INBOX 102 to 108 are \Recent. Folders/Local
+// holds one message for each flag that reset would change: a keyword,
+// \Answered, which an IMAP client may have stored only in Gluon, \Draft and a
+// lone forwarded flag.
 func labelSeeds() *testkit.StatefulOptions {
 	seeds := triageSeeds()
 	for index := range seeds.Mailboxes {
@@ -40,9 +42,9 @@ func labelSeeds() *testkit.StatefulOptions {
 	for index := range inbox[1:8] {
 		inbox[index+1].Flags = append(inbox[index+1].Flags, `\Recent`)
 	}
-	inbox[0].Flags = append(inbox[0].Flags, `\Seen`, `\Answered`, `\Deleted`, "$Forwarded", "Forwarded")
+	inbox[0].Flags = append(inbox[0].Flags, `\Seen`, `\Deleted`, "$Forwarded", "Forwarded")
 	local := testkit.MailboxSeed{Name: "Folders/Local", UIDValidity: 9017}
-	for index, flag := range []string{"$Synthetic", `\Draft`, "$Forwarded"} {
+	for index, flag := range []string{"$Synthetic", `\Answered`, `\Draft`, "$Forwarded"} {
 		uid := uint32(index + 1)
 		local.Messages = append(local.Messages, testkit.MessageSeed{UID: uid, Flags: []string{`\Seen`, flag}, Body: fmt.Sprintf("X-Pm-Internal-Id: synthetic-local-%d==\r\nSubject: local\r\n\r\nsynthetic\r\n", uid)})
 	}
@@ -58,8 +60,10 @@ func labelSeeds() *testkit.StatefulOptions {
 		testkit.MailboxSeed{Name: "Labels/Travel", UIDValidity: 9003, Messages: []testkit.MessageSeed{inbox101}},
 		testkit.MailboxSeed{Name: "Labels/Old", Attributes: []string{`\Noselect`}},
 		testkit.MailboxSeed{Name: "Labels/Spam", UIDValidity: 9004, Attributes: []string{`\Junk`}},
+		testkit.MailboxSeed{Name: "Labels/Priority", UIDValidity: 9018, Attributes: []string{`\Important`}},
 		testkit.MailboxSeed{Name: "Folders/Work", UIDValidity: 9005, Messages: []testkit.MessageSeed{{UID: 601, Body: "Subject: work\r\n\r\nsynthetic\r\n"}}},
 		testkit.MailboxSeed{Name: "Folders/Outbox", UIDValidity: 9006, Attributes: []string{`\Sent`}, Messages: []testkit.MessageSeed{{UID: 701, Body: "X-Pm-Internal-Id: synthetic-701==\r\nSubject: sent\r\n\r\nsynthetic\r\n"}}},
+		testkit.MailboxSeed{Name: "Folders/Priority", UIDValidity: 9019, Attributes: []string{`\Important`}, Messages: []testkit.MessageSeed{{UID: 901, Body: "X-Pm-Internal-Id: synthetic-priority==\r\nSubject: priority\r\n\r\nsynthetic\r\n"}}},
 		testkit.MailboxSeed{Name: "All Mail", UIDValidity: 9007, Attributes: []string{`\All`}, Messages: []testkit.MessageSeed{{UID: 801, Body: "X-Pm-Internal-Id: synthetic-801==\r\nSubject: all\r\n\r\nsynthetic\r\n"}}},
 		local,
 	)
@@ -298,6 +302,7 @@ func TestApplyMailLabel(t *testing.T) {
 			labelIDs(t, adapter, "Labels/Travel")[1],
 			labelIDs(t, adapter, "Corbeille")[301],
 			labelIDs(t, adapter, "Folders/Outbox")[701],
+			labelIDs(t, adapter, "Folders/Priority")[901],
 			labelIDs(t, adapter, "All Mail")[801],
 		}
 		_, other := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
@@ -320,7 +325,7 @@ func TestApplyMailLabel(t *testing.T) {
 		requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(foreign, "Labels/Work")), errStaleID)
 
 		// The source must be INBOX or an ordinary Folders/ folder: a label
-		// view, a system role and an aggregate view are refused.
+		// view, a system or \Important role and an aggregate view are refused.
 		for _, id := range sources {
 			requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Work")), errUnsupported)
 		}
@@ -328,7 +333,7 @@ func TestApplyMailLabel(t *testing.T) {
 		// missing or bare name, one LIST shows twice, a folder lookalike, the
 		// hierarchy root, a nonselectable or role-carrying label, a case
 		// variant and a wire-encoded name are refused.
-		for _, label := range []string{"Labels/Missing", "Work", "Labels/Dup", "Folders/Work", "Folders/Existing", "INBOX", "Labels", "Labels/", "Labels/Old", "Labels/Spam", "labels/Work", "Labels/R&-D"} {
+		for _, label := range []string{"Labels/Missing", "Work", "Labels/Dup", "Folders/Work", "Folders/Existing", "INBOX", "Labels", "Labels/", "Labels/Old", "Labels/Spam", "Labels/Priority", "labels/Work", "Labels/R&-D"} {
 			requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(inbox[101], label)), errUnsupported)
 		}
 		// Bridge would remove a label the message already carries before
@@ -341,7 +346,8 @@ func TestApplyMailLabel(t *testing.T) {
 		}
 		// Once the label syncs, Bridge resets the message's flags to those it
 		// rebuilds from Proton, so a message with a flag that reset would
-		// clear or add is refused before the read-write SELECT.
+		// clear or add, \Answered included, is refused before the read-write
+		// SELECT.
 		for _, id := range labelIDs(t, adapter, "Folders/Local") {
 			requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Work")), errUnsupported)
 		}
@@ -349,8 +355,8 @@ func TestApplyMailLabel(t *testing.T) {
 		requireState(t, server, before)
 
 		// One UID COPY to the verified label each: INBOX 101 keeps its UID,
-		// persistent flags, \Answered included, and Labels/Travel copy after
-		// the fixture's label sync, and Folders/Existing keeps 501.
+		// persistent flags and Labels/Travel copy after the fixture's label
+		// sync, and Folders/Existing keeps 501.
 		requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(inbox[101], "Labels/Work")), "applied")
 		want := wantLabeled(before, "INBOX", "Labels/Work", 101)
 		requireState(t, server, want)
@@ -642,16 +648,22 @@ func TestApplyMailLabel(t *testing.T) {
 		// bounds.maxSearchResults. With a bound of 1, Labels/Pair holds two
 		// same-size decoys of Folders/Existing 501, so after reading the first
 		// header its state is reported unknown with no COPY, while
-		// Labels/Single holds one and 501 is applied there.
+		// Labels/Single holds one and 501 is applied there. A same-size
+		// message without a Proton ID cannot be ruled out either, so
+		// Labels/Blank, holding one before a decoy, and Labels/Lone, holding
+		// only one, are reported unknown with no COPY.
 		t.Run("ConfiguredBound", func(t *testing.T) {
 			seeds := labelSeeds()
 			body := seeds.Mailboxes[1].Messages[0].Body
 			decoy := func(uid uint32) testkit.MessageSeed {
 				return testkit.MessageSeed{UID: uid, Body: strings.Replace(body, "synthetic-501==", fmt.Sprintf("synthetic-9%02d==", uid), 1)}
 			}
+			blank := testkit.MessageSeed{UID: 1, Body: strings.Replace(body, "X-Pm-Internal-Id:", "X-Pm-Internal-Xx:", 1)}
 			seeds.Mailboxes = append(seeds.Mailboxes,
 				testkit.MailboxSeed{Name: "Labels/Pair", UIDValidity: 9015, Messages: []testkit.MessageSeed{decoy(1), decoy(2)}},
 				testkit.MailboxSeed{Name: "Labels/Single", UIDValidity: 9016, Messages: []testkit.MessageSeed{decoy(1)}},
+				testkit.MailboxSeed{Name: "Labels/Blank", UIDValidity: 9020, Messages: []testkit.MessageSeed{blank, decoy(2)}},
+				testkit.MailboxSeed{Name: "Labels/Lone", UIDValidity: 9021, Messages: []testkit.MessageSeed{blank}},
 			)
 			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds}, bridge.BoundsPatch{MaxSearchResults: bridge.Int(1)})
 			session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeLabelToken), "label.test", "2026-07-28")
@@ -659,21 +671,23 @@ func TestApplyMailLabel(t *testing.T) {
 			before := server.Snapshot()
 			mark := len(server.Commands())
 
-			requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Pair")), "label_state_unknown")
-			requireCopies(t, server, mark)
-			requireState(t, server, before)
-			open, fetched := "", 0
-			for _, recorded := range server.Commands()[mark:] {
-				command := testkit.ParseTranscriptCommand(recorded)
-				switch {
-				case command.Verb == "EXAMINE":
-					open = command.Raw
-				case command.Verb == "UID FETCH" && strings.Contains(open, "Labels/Pair"):
-					fetched++
+			for _, label := range []string{"Labels/Pair", "Labels/Blank", "Labels/Lone"} {
+				requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(id, label)), "label_state_unknown")
+				requireCopies(t, server, mark)
+				requireState(t, server, before)
+				open, fetched := "", 0
+				for _, recorded := range server.Commands()[mark:] {
+					command := testkit.ParseTranscriptCommand(recorded)
+					switch {
+					case command.Verb == "EXAMINE":
+						open = command.Raw
+					case command.Verb == "UID FETCH" && strings.Contains(open, label):
+						fetched++
+					}
 				}
-			}
-			if fetched != 1 {
-				t.Fatalf("read %d label headers with a search bound of 1, want 1", fetched)
+				if fetched != 1 {
+					t.Fatalf("read %d %s headers with a search bound of 1, want 1", fetched, label)
+				}
 			}
 
 			requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Single")), "applied")
