@@ -220,41 +220,13 @@ func testAttachmentsGrant(t *testing.T, base, scope string) {
 	if !slices.Contains(a.settings.Scopes(), scope) {
 		t.Fatalf("Bridge SMTP settings did not enable %s", scope)
 	}
-	pair := func(scope string) tokenPair {
-		t.Helper()
-		owner, err := a.claim(startWindow(t, a).Fragment)
-		if err != nil {
-			t.Fatal(err)
-		}
-		query := authorizationQuery(registerClient(t, a, registration{Redirects: []string{nativeRedirect}, Grants: []string{"authorization_code", "refresh_token"}}), nativeRedirect)
-		query.Set("scope", scope)
-		req, err := a.authorize(query)
-		if err != nil {
-			t.Fatal(err)
-		}
-		details, err := a.signin(owner, req.browser, req.requestID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		stop, err := a.ListenOwner(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		err = Terminal(t.Context(), dir, "approve", bytes.NewBufferString(details.Code+"\n"))
-		stop()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return IssuedPair(t, PostToken(a, codeForm(collectGrant(t, a, owner, req), req)))
-	}
-
-	plain := pair(ScopeRead + " " + base)
+	plain, _, _ := terminalPair(t, a, dir, ScopeRead+" "+base)
 	if access, ok := a.Access(plain.Access); !ok || strings.Join(access.Scopes, " ") != ScopeRead+" "+base ||
 		a.DispatchWrite(scope, plain.Access, func() { t.Fatalf("a %s grant dispatched %s", base, scope) }) {
 		t.Fatalf("a %s grant gained %s", base, scope)
 	}
 
-	attach := pair(scope)
+	attach, _, _ := terminalPair(t, a, dir, scope)
 	sent := false
 	if access, ok := a.Access(attach.Access); !ok || strings.Join(access.Scopes, " ") != scope ||
 		!a.DispatchWrite(scope, attach.Access, func() { sent = true }) || !sent {
@@ -283,33 +255,10 @@ func testAttachmentExportGrant(t *testing.T) {
 	}
 	dir := privateDir(t)
 	a := openTest(t, dir, settings)
-	owner, err := a.claim(startWindow(t, a).Fragment)
-	if err != nil {
-		t.Fatal(err)
+	pair, id, display := terminalPair(t, a, dir, "mail.read mail.attachment_export")
+	if !strings.Contains(display, "Requested scopes: mail.read mail.attachment_export\n") {
+		t.Fatal("terminal approval did not show the requested scopes")
 	}
-	id := registerClient(t, a, registration{Redirects: []string{nativeRedirect}, Grants: []string{"authorization_code", "refresh_token"}})
-	query := authorizationQuery(id, nativeRedirect)
-	query.Set("scope", "mail.read mail.attachment_export")
-	req, err := a.authorize(query)
-	if err != nil {
-		t.Fatal(err)
-	}
-	details, err := a.signin(owner, req.browser, req.requestID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stop, err := a.ListenOwner(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	display := bytes.NewBufferString(details.Code + "\n")
-	err = Terminal(t.Context(), dir, "approve", display)
-	stop()
-	if err != nil || !strings.Contains(display.String(), "Requested scopes: mail.read mail.attachment_export\n") {
-		t.Fatal("terminal approval did not show the requested scopes", err)
-	}
-
-	pair := IssuedPair(t, PostToken(a, codeForm(collectGrant(t, a, owner, req), req)))
 	sent := false
 	if access, ok := a.Access(pair.Access); !ok || access.Client != id || strings.Join(access.Scopes, " ") != "mail.read mail.attachment_export" ||
 		!a.DispatchWrite(ScopeExport, pair.Access, func() { sent = true }) || !sent {
@@ -325,6 +274,38 @@ func testAttachmentExportGrant(t *testing.T) {
 		a.DispatchWrite(ScopeExport, pair.Access, func() { t.Fatal("export dispatched without an export directory") }) {
 		t.Fatal("the export grant outlived the export directory")
 	}
+}
+
+// terminalPair pairs a new client through terminal owner approval for scope and
+// returns its tokens, its client ID and what the terminal approval showed.
+func terminalPair(t *testing.T, a *Authority, dir, scope string) (tokenPair, string, string) {
+	t.Helper()
+	owner, err := a.claim(startWindow(t, a).Fragment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := registerClient(t, a, registration{Redirects: []string{nativeRedirect}, Grants: []string{"authorization_code", "refresh_token"}})
+	query := authorizationQuery(id, nativeRedirect)
+	query.Set("scope", scope)
+	req, err := a.authorize(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	details, err := a.signin(owner, req.browser, req.requestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop, err := a.ListenOwner(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	display := bytes.NewBufferString(details.Code + "\n")
+	err = Terminal(t.Context(), dir, "approve", display)
+	stop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return IssuedPair(t, PostToken(a, codeForm(collectGrant(t, a, owner, req), req))), id, display.String()
 }
 
 func testUnpairDuringDispatch(t *testing.T) {
