@@ -286,6 +286,19 @@ func TestReplyWithAttachments(t *testing.T) {
 		f.mu.Unlock()
 		requireCommands("a stale parent", "EXAMINE INBOX")
 
+		// An issued parent moved or expunged under the same UIDVALIDITY is
+		// refused after its UID search, before its header or any part is
+		// fetched.
+		f.mu.Lock()
+		f.expunged = true
+		f.mu.Unlock()
+		requireToolError(t, callTool(t, session, replyAttachmentsTool, replyAttachArgs(f.id, ids[0])), errStaleID)
+		f.mu.Lock()
+		f.expunged = false
+		f.mu.Unlock()
+		requireCommands("a missing parent", "EXAMINE INBOX", "UID SEARCH UID 1")
+		requireNoSMTP("a missing parent")
+
 		// A parent without exactly one valid Message-ID is refused after its
 		// header, before any part is read.
 		f.setHeader("From: source@sender.test\r\nSubject: Hello\r\n\r\n")
