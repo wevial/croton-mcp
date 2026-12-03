@@ -53,8 +53,9 @@ const maxLabelCandidates = 50
 // read-write, as Bridge requires for COPY, which clears its \Recent flags.
 // A stale ID fails as CodeStaleMessageID and any other mismatch as
 // CodeUnsupported, with nothing written. A sent COPY is reported, never
-// replayed: applied on OK, otherwise unknown, because Bridge applies the
-// label through Proton before it can still answer NO.
+// replayed: applied on an OK whose COPYUID names the source UID, otherwise
+// unknown, because Bridge applies the label through Proton before it can
+// still answer NO, and an OK without that COPYUID may have copied nothing.
 func (adapter *Adapter) ApplyLabel(ctx context.Context, identifier, label string) (TriageResult, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
@@ -120,7 +121,8 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifier, label string
 		return TriageResult{}, err
 	}
 
-	// The COPY may or may not have applied, even after a tagged NO. Drop the
+	// The COPY may or may not have applied, even after a tagged NO or an OK
+	// without the source UID's COPYUID. Drop the
 	// session so the in-flight command cannot complete later, and never
 	// replay it.
 	return TriageResult{UID: id.UID, Outcome: OutcomeUnknown, Code: CodeOf(err)}, nil
@@ -232,6 +234,13 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 		if err := requireMessageUID(operationContext, session, id.UID); err != nil {
 			if CodeOf(err) == CodeStaleMessageID {
 				return err
+			}
+			// Bridge answers NO to a UID SEARCH in an empty mailbox, so a
+			// NO for a source emptied since it was opened is a stale ID.
+			if CodeOf(mapIMAPError(operationContext, err)) == CodeIMAPCommand {
+				if status, statusErr := session.Status(operationContext, id.Mailbox); statusErr == nil && status.Messages == 0 {
+					return errorCode(CodeStaleMessageID)
+				}
 			}
 			return abandon(err)
 		}

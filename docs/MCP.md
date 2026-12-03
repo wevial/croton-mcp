@@ -702,8 +702,8 @@ such holder, returns `unsupported` before `EXAMINE`. Croton then confirms
 the UIDVALIDITY and UID with `EXAMINE`, reads `BODYSTRUCTURE`, and reads the
 root header and the whole body with bounded `BODY.PEEK` fetches. It changes
 no flags, so the draft's Seen state is unchanged. A stale ID returns
-`stale_id`, as does an ID issued before the Bridge session reopened as
-another login. The draft must be one complete `text/plain` entity, with no
+`stale_id`, as does an ID issued for a different account. The draft must
+be one complete `text/plain` entity, with no
 other part, file or attached message, under the `prepare_forward` charset,
 transfer-encoding and declaration checks, within `bounds.maxBodyBytes`,
 `bounds.maxHeaderBytes` and the header count limit. The root header and the
@@ -961,9 +961,9 @@ content, and never creates or removes a label.
 On one session, under the shared write slot, every check is read-only:
 
 1. The ID's source is opened with `EXAMINE` and its fresh UIDVALIDITY
-   compared. An ID this process did not issue, one from an earlier Bridge
-   login, a changed generation, an emptied source or a UID no longer present
-   fails with `stale_id`.
+   compared. An ID this process did not issue, one whose account is not the
+   account that issued it, a changed generation, an emptied source or a UID
+   no longer present fails with `stale_id`.
 2. One fresh `LIST "" "*"` must show the source is exactly INBOX or a
    `Folders/` folder without `\Sent`, `\Drafts`, `\Junk`, `\Archive` or
    `\Trash`. A label view, `All Mail`, Trash and every other source fail
@@ -993,8 +993,9 @@ On one session, under the shared write slot, every check is read-only:
    label must show the UIDVALIDITY step 4 examined. If another mailbox took
    the label's name during step 4, the result is
    `{"outcome": "label_state_unknown"}` with no COPY. The source is then
-   `EXAMINE`d again. If that succeeds, a changed generation or a UID no
-   longer present fails with `stale_id`; a source that can no longer be
+   `EXAMINE`d again. If that succeeds, a changed generation, a UID no
+   longer present or a source emptied before the UID search, which Bridge
+   answers with NO, fails with `stale_id`; a source that can no longer be
    opened fails with its error code. A result from step 4 itself is
    returned without these checks.
 6. Only then is the source selected read-write, which Bridge requires for
@@ -1017,11 +1018,14 @@ checked at dispatch, as the read-write `SELECT` is submitted and again as
 the COPY is submitted; a denial is `access_denied` with no COPY sent. Once the COPY is sent, the result is
 `{"outcome": ..., "code": ...}`:
 
-- `applied`: the COPY returned OK.
+- `applied`: the COPY returned OK with a `COPYUID` naming the message's UID
+  and one new label UID.
 - `unknown`: anything else. Bridge applies the label through Proton before it
   updates its own state, so even a NO or BAD (`unavailable`) may follow an
   applied label, as may a dropped connection (`unavailable`) or an expired
-  command deadline (`timed_out`). The session is discarded and the COPY is
+  command deadline (`timed_out`). An OK without that `COPYUID`
+  (`unavailable`) may have copied nothing, as when another client moved the
+  message after the last UID check. The session is discarded and the COPY is
   never replayed. Run a fresh read before any new call.
 
 Croton's check and Bridge's COPY are separate steps. A label change from

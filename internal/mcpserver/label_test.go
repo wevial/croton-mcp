@@ -458,6 +458,34 @@ func TestApplyMailLabel(t *testing.T) {
 			requireState(t, server, before)
 		})
 
+		// The folder empties after it is examined again, before the UID
+		// search that Bridge then answers NO, the second with an empty label.
+		t.Run("EmptiedBeforeUIDCheck", func(t *testing.T) {
+			var armed atomic.Bool
+			var searches atomic.Int32
+			var server *testkit.Server
+			var want []testkit.MailboxState
+			seeds := labelSeeds()
+			seeds.RefuseEmptyUIDSearch = true
+			seeds.BeforeUIDSearch = func() {
+				if armed.Load() && searches.Add(1) == 2 {
+					if err := server.RemoveMessage("Folders/Existing", 501); err != nil {
+						t.Error(err)
+					}
+					want = server.Snapshot()
+				}
+			}
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+			session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeLabelToken), "label.test", "2026-07-28")
+			id := labelIDs(t, adapter, "Folders/Existing")[501]
+			mark := len(server.Commands())
+			armed.Store(true)
+
+			requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Work")), errStaleID)
+			requireCopies(t, server, mark)
+			requireState(t, server, want)
+		})
+
 		// A label over 250 messages is checked without a HEADER search, which
 		// makes Bridge read every literal: only its messages of the source's
 		// exact size have their header read. Labels/Big holds 251 others and
@@ -601,6 +629,28 @@ func TestApplyMailLabel(t *testing.T) {
 			}
 			requireState(t, server, wantLabeled(want, "INBOX", "Labels/Work", 107))
 			requireCopies(t, server, 0, `UID COPY 106 "Labels/Work"`, `UID COPY 107 "Labels/Work"`)
+		})
+
+		// Another client moves the message out after the last UID check, so
+		// Bridge answers the COPY with an OK and no COPYUID, having copied
+		// nothing.
+		t.Run("NothingCopied", func(t *testing.T) {
+			var server *testkit.Server
+			var want []testkit.MailboxState
+			seeds := labelSeeds()
+			seeds.BeforeUIDCopy = func() {
+				if err := server.RemoveMessage("INBOX", 105); err != nil {
+					t.Error(err)
+				}
+				want = server.Snapshot()
+			}
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+			session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+			id := labelIDs(t, adapter, "INBOX")[105]
+
+			requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Work")), "unknown:unavailable")
+			requireCopies(t, server, 0, `UID COPY 105 "Labels/Work"`)
+			requireState(t, server, want)
 		})
 
 		// Bridge applies the COPY and holds its reply past the request deadline.

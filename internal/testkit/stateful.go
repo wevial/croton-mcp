@@ -23,6 +23,8 @@ type StatefulOptions struct {
 	Move bool
 	// BeforeUIDSearch runs before the fixture answers an authenticated UID SEARCH.
 	BeforeUIDSearch func()
+	// BeforeUIDCopy runs before the fixture answers an authenticated UID COPY.
+	BeforeUIDCopy func()
 	// RefuseEmptyUIDSearch answers a UID SEARCH with a UID key in an empty
 	// mailbox with NO, as Bridge v3.27.2 does.
 	RefuseEmptyUIDSearch bool
@@ -359,6 +361,20 @@ func (server *Server) ReplaceUIDValidity(name string, uidValidity uint32) error 
 	})
 }
 
+// RemoveMessage deletes one message from an existing mailbox, as another
+// client's move or expunge would, without notifying any connection.
+func (server *Server) RemoveMessage(name string, uid uint32) error {
+	return server.withMailbox(name, func(mailbox *statefulMailbox) error {
+		index := slices.IndexFunc(mailbox.messages, func(message *statefulMessage) bool { return message.uid == uid })
+		if index < 0 {
+			return fmt.Errorf("testkit: mailbox %q has no UID %d", name, uid)
+		}
+
+		mailbox.messages = slices.Delete(mailbox.messages, index, index+1)
+		return nil
+	})
+}
+
 // RemoveMailbox deletes a mailbox and its messages from fixture state.
 // Connections that selected it receive NO for later mailbox operations.
 func (server *Server) RemoveMailbox(name string) error {
@@ -628,7 +644,11 @@ func (server *Server) statefulUID(session *statefulSession, tag string, argument
 		if before := server.options.Stateful.BeforeUIDSearch; before != nil {
 			before()
 		}
-	case "FETCH", "STORE", "COPY":
+	case "COPY":
+		if before := server.options.Stateful.BeforeUIDCopy; before != nil {
+			before()
+		}
+	case "FETCH", "STORE":
 	case "MOVE":
 		if !server.stateful.move {
 			return []string{tagged(tag, "BAD MOVE is not enabled")}

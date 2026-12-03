@@ -367,7 +367,10 @@ func (session *imapSession) dispatchMove(ctx context.Context, uid uint32, destin
 
 // CopyUID sends exactly one UID COPY of a single UID through the same guard,
 // armed for "<tag> UID COPY <uid> ..." alone. Nothing else, including a
-// STORE or EXPUNGE, can leave the session while it is in flight.
+// STORE or EXPUNGE, can leave the session while it is in flight. A server may
+// answer OK to a UID COPY of a UID that is gone and copy nothing, so an OK
+// without a COPYUID naming uid and one destination UID fails as
+// CodeIMAPProtocol.
 func (session *imapSession) CopyUID(ctx context.Context, uid uint32, destination string) error {
 	if uid == 0 || destination == "" {
 		return errorCode(CodeIMAPProtocol)
@@ -376,8 +379,17 @@ func (session *imapSession) CopyUID(ctx context.Context, uid uint32, destination
 	return session.dispatchArmed(ctx, "UID COPY", uid, func() func() error {
 		cmd := session.client.Copy(imap.UIDSetNum(imap.UID(uid)), destination)
 		return func() error {
-			_, err := cmd.Wait()
-			return err
+			data, err := cmd.Wait()
+			if err != nil {
+				return err
+			}
+			copied := data.SourceUIDs
+			created := data.DestUIDs
+			if data.UIDValidity == 0 || len(copied) != 1 || copied[0] != (imap.UIDRange{Start: imap.UID(uid), Stop: imap.UID(uid)}) ||
+				len(created) != 1 || created[0].Start == 0 || created[0].Start != created[0].Stop {
+				return errorCode(CodeIMAPProtocol)
+			}
+			return nil
 		}
 	})
 }
