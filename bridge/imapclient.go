@@ -606,6 +606,7 @@ func (session *imapSession) UIDFetchMetadata(ctx context.Context, _ string, uids
 					}
 					flagsItems++
 					item.ReadState = metadataReadState(value.Flags)
+					item.labelSyncKeepsFlags = labelSyncKeepsFlags(value.Flags)
 				case imapclient.FetchItemDataRFC822Size:
 					sizeItems++
 					item.Size = value.Size
@@ -657,6 +658,28 @@ func metadataReadState(flags []imap.Flag) ReadState {
 	}
 
 	return ReadStateUnread
+}
+
+// labelSyncKeepsFlags reports whether Bridge's flag reset on a label event
+// leaves flags unchanged. Bridge rebuilds a message's flags from Proton, which
+// Gluon updates only for \Seen, \Flagged and the forwarded pair, always set
+// together; \Deleted and \Recent are kept per mailbox. A keyword, \Answered
+// or \Draft may be held only by Gluon and would be cleared, and a lone
+// forwarded flag would gain its pair.
+func labelSyncKeepsFlags(flags []imap.Flag) bool {
+	var forwarded, dollarForwarded bool
+	for _, flag := range flags {
+		switch strings.ToLower(string(flag)) {
+		case `\seen`, `\flagged`, `\deleted`, `\recent`:
+		case "forwarded":
+			forwarded = true
+		case "$forwarded":
+			dollarForwarded = true
+		default:
+			return false
+		}
+	}
+	return forwarded == dollarForwarded
 }
 
 // boundedSender decodes the single From header into at most maxSenderBytes of

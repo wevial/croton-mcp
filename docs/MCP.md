@@ -999,8 +999,15 @@ On one session, under the shared write slot, every check is read-only:
    `EXAMINE`d again. If that succeeds, a changed generation, a UID no
    longer present or a source emptied before the UID search, which Bridge
    answers with NO, fails with `stale_id`; a source that can no longer be
-   opened fails with its error code. A result from step 4 itself is
-   returned without these checks.
+   opened fails with its error code. Bridge resets a message's flags to the
+   ones it rebuilds from Proton once a label change syncs, and Proton holds
+   only what Bridge writes through: `\Seen`, `\Flagged` and the
+   `$Forwarded` and `Forwarded` pair, always set together. So Croton then
+   reads the message's `FLAGS`, and one that also carries a keyword,
+   `\Answered`, `\Draft` or only one of the forwarded pair, which Bridge
+   may hold only locally and would clear or complete, fails with
+   `unsupported`. `\Deleted` and `\Recent` are kept per mailbox and are
+   allowed. A result from step 4 itself is returned without these checks.
 6. Only then is the source selected read-write, which Bridge requires for
    COPY and which clears Bridge's `\Recent` flags in that mailbox. A remote
    call submits that `SELECT` through the same authorization check as the
@@ -1012,7 +1019,8 @@ On one session, under the shared write slot, every check is read-only:
    one-command dispatch guard as a native MOVE, so no other command can leave
    the session while it is in flight. There is no MOVE, STORE, EXPUNGE or
    COPY to a folder: the message keeps its folder, UID, persistent flags and
-   other labels.
+   other labels, including after Bridge resets its flags as the label
+   syncs.
 
 Every failure above is a tool error and sends no COPY. One that follows the
 read-write `SELECT`, such as a source changed in between or a timeout during
@@ -1036,10 +1044,12 @@ the COPY is submitted; a denial is `access_denied` with no COPY sent. Once the C
   after the last `STATUS`. The session is discarded and the COPY is never
   replayed. Run a fresh read before any new call.
 
-Croton's check and Bridge's COPY are separate steps, and two races between
+Croton's check and Bridge's COPY are separate steps, and three races between
 them are accepted. A label change from another Proton client that Bridge
 syncs between them can still make Bridge remove and re-add that label, and a
-failed re-add then leaves it removed. Bridge also resolves the label name
+failed re-add then leaves it removed. A flag that another client stores
+after Croton reads `FLAGS` and that Proton does not hold, such as a keyword,
+is cleared when the label syncs. Bridge also resolves the label name
 again for the COPY, so a replacement label that takes the name after the last
 `STATUS` receives the message. Croton cannot prevent that; it detects it only
 after the write, from a `COPYUID` naming another UIDVALIDITY, and reports

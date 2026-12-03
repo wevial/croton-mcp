@@ -36,7 +36,9 @@ var protonMessageID = regexp.MustCompile(`^[A-Za-z0-9_=-]{1,256}$`)
 // ID's UIDVALIDITY, login and UID, one fresh LIST must show an INBOX or
 // ordinary Folders/ source and an exact selectable Labels/ entry, and the
 // label view's messages of the source's exact size are checked for its
-// Proton ID. Bridge re-adds a label
+// Proton ID. Bridge resets the message's flags from Proton when the label
+// syncs, so a source with a flag that reset would change is refused as
+// CodeUnsupported. Bridge re-adds a label
 // it already holds by first removing it through Proton, so a held label is
 // reported as OutcomeAlreadyLabelled without a COPY, and a label the bounded
 // check cannot settle as OutcomeLabelStateUnknown without one. Only then, once
@@ -283,6 +285,19 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 	}
 	if err := recheck(session.Examine); err != nil {
 		return "", 0, err
+	}
+	// Once the label's event syncs, Bridge resets the message's flags to the
+	// ones it rebuilds from Proton, so the flags are read last before the
+	// SELECT and must be ones that reset keeps.
+	metadata, err = session.UIDFetchMetadata(operationContext, id.Mailbox, []uint32{id.UID}, adapter.config.Bounds.MaxHeaderBytes)
+	if err != nil {
+		return "", 0, abandon(err)
+	}
+	if len(metadata) != 1 {
+		return "", 0, abandon(errorCode(CodeIMAPProtocol))
+	}
+	if !metadata[0].labelSyncKeepsFlags {
+		return "", 0, errorCode(CodeUnsupported)
 	}
 	if err := recheck(session.SelectSource); err != nil {
 		return "", 0, err

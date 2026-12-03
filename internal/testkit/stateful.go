@@ -375,6 +375,20 @@ func (server *Server) RemoveMessage(name string, uid uint32) error {
 	})
 }
 
+// AddMessageFlag sets one flag on one message of an existing mailbox, as
+// another client's STORE would, without notifying any connection.
+func (server *Server) AddMessageFlag(name string, uid uint32, flag string) error {
+	return server.withMailbox(name, func(mailbox *statefulMailbox) error {
+		index := slices.IndexFunc(mailbox.messages, func(message *statefulMessage) bool { return message.uid == uid })
+		if index < 0 {
+			return fmt.Errorf("testkit: mailbox %q has no UID %d", name, uid)
+		}
+
+		mailbox.messages[index].setFlag(flag, true)
+		return nil
+	})
+}
+
 // RemoveMailbox deletes a mailbox and its messages from fixture state.
 // Connections that selected it receive NO for later mailbox operations.
 func (server *Server) RemoveMailbox(name string) error {
@@ -1029,7 +1043,9 @@ func (server *Server) statefulMove(session *statefulSession, source *statefulMai
 }
 
 // statefulCopy copies existing source UIDs with their flags, allocating
-// destination UIDs from UIDNEXT in ascending source order. The source is left
+// destination UIDs from UIDNEXT in ascending source order. As on Bridge once
+// the copy's label event syncs, each copied message's flags are first reset
+// to the ones Bridge rebuilds from Proton. The source is otherwise left
 // unchanged, and missing source UIDs are ignored.
 func (server *Server) statefulCopy(session *statefulSession, source *statefulMailbox, tag string, arguments []imapToken) []string {
 	// Like Gluon, COPY needs a read-write selection of the source.
@@ -1070,6 +1086,7 @@ func (server *Server) statefulCopy(session *statefulSession, source *statefulMai
 
 	var sourceUIDs, destinationUIDs []string
 	for _, message := range copying {
+		message.flags = protonFlags(message.flags)
 		sourceUIDs = append(sourceUIDs, strconv.FormatUint(uint64(message.uid), 10))
 		destinationUIDs = append(destinationUIDs, strconv.FormatUint(uint64(destination.uidNext), 10))
 		destination.messages = append(destination.messages, &statefulMessage{uid: destination.uidNext, flags: slices.Clone(message.flags), body: message.body})
@@ -1077,6 +1094,35 @@ func (server *Server) statefulCopy(session *statefulSession, source *statefulMai
 	}
 
 	return []string{tagged(tag, fmt.Sprintf("OK [COPYUID %d %s %s] COPY completed", destination.uidValidity, strings.Join(sourceUIDs, ","), strings.Join(destinationUIDs, ",")))}
+}
+
+// protonFlags is flags as Bridge rebuilds them from Proton metadata: Gluon
+// updates Proton only for \Seen, \Flagged and the forwarded pair, which
+// Bridge always maps back together, and keeps \Deleted and \Recent per
+// mailbox. Every keyword, \Answered and \Draft is treated as held only by
+// Gluon, so it is dropped.
+func protonFlags(flags []string) []string {
+	kept := make([]string, 0, len(flags))
+	var forwarded, dollarForwarded bool
+	for _, flag := range flags {
+		switch strings.ToLower(flag) {
+		case `\seen`, `\flagged`, `\deleted`, `\recent`:
+		case "forwarded":
+			forwarded = true
+		case "$forwarded":
+			dollarForwarded = true
+		default:
+			continue
+		}
+		kept = append(kept, flag)
+	}
+	if forwarded && !dollarForwarded {
+		kept = append(kept, "$Forwarded")
+	}
+	if dollarForwarded && !forwarded {
+		kept = append(kept, "Forwarded")
+	}
+	return kept
 }
 
 // imapToken is an atom, quoted string or parenthesized list. Atoms keep
