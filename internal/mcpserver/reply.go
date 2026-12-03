@@ -107,7 +107,7 @@ func sendReply(ctx context.Context, tool string, mail *bridge.Adapter, cfg bridg
 	if code == "" {
 		message.Attachments, code = readAttachments(ctx, mail, partIDs)
 	}
-	return submitOnce(ctx, tool, mail, cfg, message, closed, code, audit)
+	return submitOnce(ctx, tool, mail, cfg, message, closed, code, nil, audit)
 }
 
 // replySubject gives the parent's subject one Re: prefix within the send_mail

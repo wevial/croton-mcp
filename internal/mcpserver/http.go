@@ -36,8 +36,8 @@ type httpDispatch struct {
 // mark_spam, unmark_spam, apply_label, create_draft over a Bridge adapter,
 // with forward SMTP settings, send_forward, send_mail,
 // send_mail_with_attachments, reply_mail, reply_mail_with_attachments,
-// reply_all_mail and send_draft and, with an export directory,
-// save_attachment can be registered over HTTP.
+// forward_with_attachments, reply_all_mail and send_draft and, with an export
+// directory, save_attachment can be registered over HTTP.
 func NewHTTP(origin, basePath string, scopes []string, public bool, mail Mail, dispatchWrite func(scope, token string, send func()) bool, forward *bridge.ForwardConfig, exportDir string, audit *Auditor, timeout time.Duration, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" || authorize == nil || oauth == nil || timeout <= 0 {
@@ -194,26 +194,27 @@ func NewHTTP(origin, basePath string, scopes []string, public bool, mail Mail, d
 
 // writeScopes maps each HTTP writer to the one grant that admits it.
 var writeScopes = map[string]string{
-	markReadTool:         owneroauth.ScopeSeen,
-	markUnreadTool:       owneroauth.ScopeSeen,
-	starMailTool:         owneroauth.ScopeStar,
-	unstarMailTool:       owneroauth.ScopeStar,
-	moveMailTool:         owneroauth.ScopeMove,
-	archiveMailTool:      owneroauth.ScopeArchive,
-	trashMailTool:        owneroauth.ScopeTrash,
-	restoreFromTrashTool: owneroauth.ScopeRestore,
-	markSpamTool:         owneroauth.ScopeSpam,
-	unmarkSpamTool:       owneroauth.ScopeSpam,
-	applyLabelTool:       owneroauth.ScopeLabelApply,
-	sendForwardTool:      owneroauth.ScopeForward,
-	sendMailTool:         owneroauth.ScopeSend,
-	replyMailTool:        owneroauth.ScopeReply,
-	replyAllMailTool:     owneroauth.ScopeReplyAll,
-	createDraftTool:      owneroauth.ScopeDraft,
-	sendDraftTool:        owneroauth.ScopeDraftSend,
-	saveAttachmentTool:   owneroauth.ScopeExport,
-	sendAttachmentsTool:  owneroauth.ScopeSendAttachments,
-	replyAttachmentsTool: owneroauth.ScopeReplyAttachments,
+	markReadTool:           owneroauth.ScopeSeen,
+	markUnreadTool:         owneroauth.ScopeSeen,
+	starMailTool:           owneroauth.ScopeStar,
+	unstarMailTool:         owneroauth.ScopeStar,
+	moveMailTool:           owneroauth.ScopeMove,
+	archiveMailTool:        owneroauth.ScopeArchive,
+	trashMailTool:          owneroauth.ScopeTrash,
+	restoreFromTrashTool:   owneroauth.ScopeRestore,
+	markSpamTool:           owneroauth.ScopeSpam,
+	unmarkSpamTool:         owneroauth.ScopeSpam,
+	applyLabelTool:         owneroauth.ScopeLabelApply,
+	sendForwardTool:        owneroauth.ScopeForward,
+	sendMailTool:           owneroauth.ScopeSend,
+	replyMailTool:          owneroauth.ScopeReply,
+	replyAllMailTool:       owneroauth.ScopeReplyAll,
+	createDraftTool:        owneroauth.ScopeDraft,
+	sendDraftTool:          owneroauth.ScopeDraftSend,
+	saveAttachmentTool:     owneroauth.ScopeExport,
+	sendAttachmentsTool:    owneroauth.ScopeSendAttachments,
+	replyAttachmentsTool:   owneroauth.ScopeReplyAttachments,
+	forwardAttachmentsTool: owneroauth.ScopeForwardAttachments,
 }
 
 // All paired clients of this account share one write slot.

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"slices"
 	"strconv"
 	"strings"
 )
@@ -138,26 +137,11 @@ func (adapter *Adapter) ReadAttachment(ctx context.Context, partID string) ([]by
 		if err != nil {
 			return errorCode(CodeUnsupported)
 		}
-		index := slices.IndexFunc(projector.leaves, func(leaf *attachmentLeaf) bool {
-			return leaf != nil && leaf.section() == id.Part
-		})
-		if index < 0 {
-			return errorCode(CodeUnsupported)
-		}
-
-		leaf := projector.leaves[index]
-		if leaf.size > MaxAttachmentEncodedBytes || (leaf.encoding == "7bit" && leaf.size > MaxAttachmentBytes) {
-			return errPreflightBounds
-		}
-		raw, err := session.fetchExactBody(ctx, id.UID, leaf.part, int(leaf.size), budget)
+		leaf, err := projector.leaf(id.Part)
 		if err != nil {
 			return err
 		}
-		if len(raw) != int(leaf.size) {
-			return errorCode(CodeIMAPProtocol)
-		}
-
-		content, err = leaf.decode(raw)
+		content, err = leaf.read(ctx, session, id.UID, budget)
 		return err
 	})
 	if err != nil {
@@ -183,6 +167,34 @@ func (adapter *Adapter) AttachmentPartKey(partID string) (string, bool) {
 	id.Mailbox = canonicalMailbox(id.Mailbox)
 	key, err := json.Marshal(id)
 	return string(key), err == nil
+}
+
+// leaf returns the savable leaf at section, refusing before any body read
+// one that cannot be read within the attachment limits.
+func (projector *attachmentProjector) leaf(section string) (*attachmentLeaf, error) {
+	for _, leaf := range projector.leaves {
+		if leaf == nil || leaf.section() != section {
+			continue
+		}
+		if leaf.size > MaxAttachmentEncodedBytes || (leaf.encoding == "7bit" && leaf.size > MaxAttachmentBytes) {
+			return nil, errPreflightBounds
+		}
+		return leaf, nil
+	}
+	return nil, errorCode(CodeUnsupported)
+}
+
+// read fetches the leaf's exact section with one BODY.PEEK, charged to
+// budget, and decodes it.
+func (leaf *attachmentLeaf) read(ctx context.Context, session bridgeSession, uid uint32, budget *sectionBudget) ([]byte, error) {
+	raw, err := session.fetchExactBody(ctx, uid, leaf.part, int(leaf.size), budget)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) != int(leaf.size) {
+		return nil, errorCode(CodeIMAPProtocol)
+	}
+	return leaf.decode(raw)
 }
 
 // section is the leaf's dotted IMAP section, for example "2.1".

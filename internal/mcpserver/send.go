@@ -78,7 +78,7 @@ func sendComposed(ctx context.Context, tool string, mail *bridge.Adapter, cfg br
 	if code == "" {
 		message.Attachments, code = readAttachments(ctx, mail, partIDs)
 	}
-	return submitOnce(ctx, tool, mail, cfg, message, closed, code, audit)
+	return submitOnce(ctx, tool, mail, cfg, message, closed, code, nil, audit)
 }
 
 // composeMail checks one caller-authored message. Its recipients, subject

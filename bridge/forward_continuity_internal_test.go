@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/wevial/croton-mcp/internal/testkit"
@@ -18,14 +19,14 @@ func TestForwardSelectionContinuity(t *testing.T) {
 		_, adapter := startTLSHeaderAdapter(t, testkit.ImplicitTLS, options)
 		_, other := startTLSHeaderAdapter(t, testkit.ImplicitTLS, options)
 
-		if _, err := adapter.ReadForwardSource(ctx, headerTestID(t, adapter, 9001, 101), true); err != nil {
+		if _, err := adapter.ReadForwardSource(ctx, headerTestID(t, adapter, 9001, 101), true, nil, 0); err != nil {
 			t.Fatalf("first ReadForwardSource: %v", err)
 		}
 		selection := headerTestID(t, adapter, 9001, 101)
 
 		// The connection closes and the adapter reconnects as the same login.
 		adapter.invalidate(adapter.session)
-		source, err := adapter.ReadForwardSource(ctx, selection, true)
+		source, err := adapter.ReadForwardSource(ctx, selection, true, nil, 0)
 		if err != nil || source.Login != "fixture-user" || source.Subject != "forward me" {
 			t.Fatalf("same-login selection = %+v, %v, want the source", source, err)
 		}
@@ -35,8 +36,8 @@ func TestForwardSelectionContinuity(t *testing.T) {
 			"OtherAdapter":     headerTestID(t, other, 9001, 101),
 		}
 		for name, identifier := range refusals {
-			source, err := adapter.ReadForwardSource(ctx, identifier, true)
-			if CodeOf(err) != CodeStaleMessageID || source != (ForwardSource{}) {
+			source, err := adapter.ReadForwardSource(ctx, identifier, true, nil, 0)
+			if CodeOf(err) != CodeStaleMessageID || !reflect.DeepEqual(source, ForwardSource{}) {
 				t.Fatalf("%s selection = %+v, %v, want %s", name, source, err, CodeStaleMessageID)
 			}
 		}
@@ -45,7 +46,7 @@ func TestForwardSelectionContinuity(t *testing.T) {
 	t.Run("ChangedLoginOnRetry", func(t *testing.T) {
 		server, adapter := startTLSHeaderAdapter(t, testkit.ImplicitTLS, options)
 
-		if _, err := adapter.ReadForwardSource(ctx, headerTestID(t, adapter, 9001, 101), true); err != nil {
+		if _, err := adapter.ReadForwardSource(ctx, headerTestID(t, adapter, 9001, 101), true, nil, 0); err != nil {
 			t.Fatalf("login A ReadForwardSource: %v", err)
 		}
 		selection := headerTestID(t, adapter, 9001, 101)
@@ -57,11 +58,11 @@ func TestForwardSelectionContinuity(t *testing.T) {
 		helper[len(helper)-1] = "other-login"
 
 		before := len(server.Commands())
-		source, err := adapter.ReadForwardSource(ctx, selection, true)
+		source, err := adapter.ReadForwardSource(ctx, selection, true, nil, 0)
 		if adapter.login != "other-user" {
 			t.Fatalf("adapter reconnected as %q, want login B", adapter.login)
 		}
-		if CodeOf(err) != CodeStaleMessageID || source != (ForwardSource{}) {
+		if CodeOf(err) != CodeStaleMessageID || !reflect.DeepEqual(source, ForwardSource{}) {
 			t.Fatalf("login A selection on retry under login B = %+v, %v, want %s", source, err, CodeStaleMessageID)
 		}
 		for _, command := range server.Commands()[before:] {
