@@ -392,7 +392,9 @@ func (session *imapSession) dispatchMove(ctx context.Context, uid uint32, destin
 // answer OK to a UID COPY of a UID that is gone and copy nothing, and resolves
 // destination again, so an OK without a COPYUID naming uid, the destination
 // generation uidValidity and one destination UID fails as CodeIMAPProtocol.
-// It completes only after a whole tagged OK.
+// go-imap completes a command before it reads the tagged line's end, so a
+// NOOP after the OK is a decoder-ordering barrier: it completes only once that
+// line was whole, and fails if the connection ended inside it.
 func (session *imapSession) CopyUID(ctx context.Context, uid uint32, destination string, uidValidity uint32) error {
 	if uid == 0 || destination == "" || uidValidity == 0 {
 		return errorCode(CodeIMAPProtocol)
@@ -418,13 +420,6 @@ func (session *imapSession) CopyUID(ctx context.Context, uid uint32, destination
 		return err
 	}
 
-	return session.barrier(ctx)
-}
-
-// barrier sends one NOOP after a write's OK. go-imap completes a command
-// before it reads the tagged line's end, so the NOOP completes only once that
-// line was whole, and fails if the connection ended inside it.
-func (session *imapSession) barrier(ctx context.Context) error {
 	return session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
 		if err := session.client.Noop().Wait(); err != nil {
 			var imapError *imap.Error
@@ -437,15 +432,23 @@ func (session *imapSession) barrier(ctx context.Context) error {
 	})
 }
 
-// settle is barrier for a write whose OK was already read, so a NO to the
-// NOOP is never mistaken for a refusal of that write.
-func (session *imapSession) settle(ctx context.Context) error {
-	err := session.barrier(ctx)
-	var imapError *imap.Error
-	if errors.As(err, &imapError) {
-		return errorCode(CodeIMAPProtocol)
+// confirmed returns a write's tagged result, an OK as nil or a NO or BAD as
+// CodeIMAPCommand, only once one NOOP shows that tagged line was whole:
+// go-imap reports a command's status before it reads the line's end. Any
+// server answer to the NOOP, OK, NO or BAD, confirms the line, so the NOOP's
+// own status never stands in for the write's. A failed write and a NOOP the
+// server never answered are returned as they are.
+func (session *imapSession) confirmed(ctx context.Context, written error) error {
+	if written != nil && CodeOf(written) != CodeIMAPCommand {
+		return written
 	}
-	return err
+	err := session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
+		return session.client.Noop().Wait()
+	})
+	if err != nil && CodeOf(err) != CodeIMAPCommand {
+		return err
+	}
+	return written
 }
 
 // SupportsUIDPlus reports whether the authenticated server advertises UID
@@ -456,7 +459,7 @@ func (session *imapSession) SupportsUIDPlus() bool {
 
 // StoreDeleted sends exactly one "UID STORE <uid> +FLAGS.SILENT (\Deleted)"
 // through the guard, so nothing else, including an EXPUNGE, can leave the
-// session while it is in flight. It completes only after a whole tagged OK.
+// session while it is in flight. Its tagged reply counts only once whole.
 func (session *imapSession) StoreDeleted(ctx context.Context, uid uint32) error {
 	if uid == 0 {
 		return errorCode(CodeIMAPProtocol)
@@ -467,18 +470,15 @@ func (session *imapSession) StoreDeleted(ctx context.Context, uid uint32) error 
 	err := session.dispatchArmed(ctx, line, false, func() func() error {
 		return session.client.Store(imap.UIDSetNum(imap.UID(uid)), store, nil).Close
 	})
-	if err != nil {
-		return err
-	}
 
-	return session.settle(ctx)
+	return session.confirmed(ctx, err)
 }
 
 // ExpungeUID sends exactly one "UID EXPUNGE <uid>" through the guard, never a
 // plain EXPUNGE, so no other \Deleted message in the selected mailbox is
 // removed. An OK that reports no expunged message removed nothing of this
-// call's and fails as CodeIMAPProtocol. It completes only after a whole
-// tagged OK.
+// call's and fails as CodeIMAPProtocol. Its tagged reply counts only once
+// whole.
 func (session *imapSession) ExpungeUID(ctx context.Context, uid uint32) error {
 	if uid == 0 || !session.SupportsUIDPlus() {
 		return errorCode(CodeUnsupported)
@@ -501,11 +501,8 @@ func (session *imapSession) ExpungeUID(ctx context.Context, uid uint32) error {
 			return nil
 		}
 	})
-	if err != nil {
-		return err
-	}
 
-	return session.settle(ctx)
+	return session.confirmed(ctx, err)
 }
 
 // dispatchArmed arms the guard for one command line, issues it through the

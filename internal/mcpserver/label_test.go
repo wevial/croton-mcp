@@ -1038,6 +1038,7 @@ func TestRemoveMailLabel(t *testing.T) {
 			{"messageId": clash[102], "mailbox": "Labels/Clash"},
 			{"messageId": clash[102], "label": "Labels/Clash"},
 			{"messageId": clash[102], "uid": 102},
+			{"messageID": clash[102]},
 		} {
 			requireToolError(t, callTool(t, session, removeLabelTool, args), errInvalidArgument)
 		}
@@ -1185,9 +1186,9 @@ func TestRemoveMailLabel(t *testing.T) {
 			return count
 		}
 
-		// A lost, cut or late reply at either boundary is unknown, ends the
-		// session and is never replayed: after a lost STORE no EXPUNGE is
-		// sent. A refused STORE sends no EXPUNGE. An acknowledged marker
+		// A lost, cut or late reply at either boundary, a NO cut before its
+		// line feed included, is unknown, ends the session and is never
+		// replayed: after a lost STORE no EXPUNGE is sent. A refused STORE sends no EXPUNGE. An acknowledged marker
 		// whose EXPUNGE is refused is partial, and the marker is left.
 		unmarked := func(before []testkit.MailboxState) []testkit.MailboxState {
 			return withoutRecent(before, "Labels/Clash")
@@ -1213,9 +1214,11 @@ func TestRemoveMailLabel(t *testing.T) {
 			{"StoreDropped", testkit.MutationFault{Command: "UID STORE", UIDs: "102"}, "unknown:unavailable", 2, marked},
 			{"StoreTruncated", testkit.MutationFault{Command: "UID STORE", UIDs: "102", Truncate: true}, "unknown:unavailable", 2, marked},
 			{"StoreRefused", testkit.MutationFault{Command: "UID STORE", UIDs: "102", Refuse: true}, "refused:unavailable", 2, unmarked},
+			{"StoreRefusalTruncated", testkit.MutationFault{Command: "UID STORE", UIDs: "102", Refuse: true, Truncate: true}, "unknown:unavailable", 2, unmarked},
 			{"ExpungeDropped", testkit.MutationFault{Command: "UID EXPUNGE", UIDs: "102"}, "unknown:unavailable", 3, removed},
 			{"ExpungeTruncated", testkit.MutationFault{Command: "UID EXPUNGE", UIDs: "102", Truncate: true}, "unknown:unavailable", 3, removed},
 			{"ExpungeRefused", testkit.MutationFault{Command: "UID EXPUNGE", UIDs: "102", Refuse: true}, "partial:unavailable", 3, marked},
+			{"ExpungeRefusalTruncated", testkit.MutationFault{Command: "UID EXPUNGE", UIDs: "102", Refuse: true, Truncate: true}, "unknown:unavailable", 3, marked},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: unlabelSeeds()})
@@ -1242,6 +1245,34 @@ func TestRemoveMailLabel(t *testing.T) {
 				}
 				requireState(t, server, wantUnlabeled(want, "Labels/Clash", 103))
 				requireUnlabelWire(t, server, mark, slices.Concat(unlabelWrites("Labels/Clash", 102)[:tc.writes], unlabelWrites("Labels/Clash", 103))...)
+			})
+		}
+
+		// A NO to the NOOP that confirms a write's reply shows that reply was
+		// whole, and never stands in for it: with the STORE's NOOP refused, or
+		// both the STORE's and the EXPUNGE's, the removal is applied.
+		for _, noops := range []int{1, 2} {
+			t.Run(fmt.Sprintf("ConfirmationRefused%d", noops), func(t *testing.T) {
+				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: unlabelSeeds()})
+				session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+				id := labelIDs(t, adapter, "Labels/Clash")[102]
+				before := server.Snapshot()
+				mark := len(server.Commands())
+				var faults []*testkit.FaultHandle
+				for range noops {
+					fault, err := server.InjectFault(testkit.MutationFault{Command: "NOOP", Refuse: true})
+					if err != nil {
+						t.Fatal(err)
+					}
+					faults = append(faults, fault)
+				}
+
+				requireLabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(id)), "applied")
+				for _, fault := range faults {
+					waitFor(t, fault.Finished(), "refused NOOP")
+				}
+				requireUnlabelWire(t, server, mark, unlabelWrites("Labels/Clash", 102)...)
+				requireState(t, server, wantUnlabeled(before, "Labels/Clash", 102))
 			})
 		}
 

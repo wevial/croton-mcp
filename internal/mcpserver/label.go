@@ -75,7 +75,8 @@ const removeLabelTool = "remove_label"
 
 // LabelRemover removes the one label whose Labels/ view an opaque ID selects,
 // with one UID STORE of \Deleted and one UID EXPUNGE of that view's UID. The
-// message keeps its folder, persistent flags and other labels.
+// message keeps its folder and other labels, and its persistent flags except
+// an \Answered that Bridge resets from Proton's reply metadata.
 type LabelRemover interface {
 	RemoveLabel(ctx context.Context, identifier string) (bridge.TriageResult, error)
 }
@@ -89,7 +90,7 @@ func removeLabelToolDefinition() triageTool {
 	return triageTool{
 		toolDefinition: toolDefinition{
 			name:        removeLabelTool,
-			description: "Remove one existing label from one message: the opaque messageId must come from that label's own Labels/ view, as search_mail issues it there. Marks that view's UID \\Deleted with one UID STORE, then removes only that UID with one UID EXPUNGE, which Bridge turns into removing that one label; the message keeps its folder, persistent flags and other labels. Never deletes mail or a label, never takes another mailbox, and never retries or clears a marker after a failure. Call only for an exact payload the user approved.",
+			description: "Remove one existing label from one message: the opaque messageId must come from that label's own Labels/ view, as search_mail issues it there. Marks that view's UID \\Deleted with one UID STORE, then removes only that UID with one UID EXPUNGE, which Bridge turns into removing that one label; the message keeps its folder, other labels and persistent flags, except that Bridge resets \\Answered to Proton's reply metadata when the removal syncs. Never deletes mail or a label, never takes another mailbox, and never retries or clears a marker after a failure. Call only for an exact payload the user approved.",
 			schema: objectSchema(map[string]json.RawMessage{
 				"messageId": stringSchema(maxMessageIDArgumentBytes),
 			}, []string{"messageId"}),
@@ -101,7 +102,7 @@ func removeLabelToolDefinition() triageTool {
 
 func runRemoveLabel(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input removeLabelInput
-	if !decodeArguments(arguments, &input) || !validMessageIdentifier(input.MessageID) {
+	if !decodeArguments(arguments, &input) || !exactFields(arguments, "messageId") || !validMessageIdentifier(input.MessageID) {
 		return nil, errInvalidArgument
 	}
 	if deps.labelRemover == nil {

@@ -461,7 +461,15 @@ func (server *Server) handle(rawConnection net.Conn, connectionID int) {
 		if session != nil {
 			if fault := server.claimFault(command, authenticated); fault != nil {
 				if fault.selector.Refuse {
-					keep := server.writeLine(writer, tagged(tag, "NO [SERVERBUG] fault without applying")) == nil
+					refusal := tagged(tag, "NO [SERVERBUG] fault without applying")
+					if fault.selector.Truncate {
+						_, _ = writer.WriteString(refusal + "\r")
+						_ = writer.Flush()
+						_ = connection.Close()
+						fault.finish()
+						return
+					}
+					keep := server.writeLine(writer, refusal) == nil
 					fault.finish()
 					if !keep {
 						return

@@ -5,11 +5,14 @@ import "fmt"
 // MutationFault selects one stateful mutation for a one-shot fault. The
 // fixture applies the target, then drops the connection without writing any
 // response line, unless No asks for a tagged NO or Truncate for a cut reply
-// instead. Refuse answers NO without applying the target.
+// instead. Refuse answers NO without applying the target, and with Truncate
+// cuts that NO before its line feed.
 type MutationFault struct {
-	// Command is "UID STORE", "UID MOVE", "UID COPY" or "UID EXPUNGE".
+	// Command is "UID STORE", "UID MOVE", "UID COPY", "UID EXPUNGE" or, with
+	// Refuse alone, "NOOP".
 	Command string
-	// UIDs is the exact UID set operand as sent, for example "2" or "1:3".
+	// UIDs is the exact UID set operand as sent, for example "2" or "1:3",
+	// and empty for NOOP.
 	UIDs string
 	// Hold keeps the connection open and silent until the client closes it,
 	// instead of dropping it after the target applies.
@@ -22,7 +25,8 @@ type MutationFault struct {
 	// feed.
 	Truncate bool
 	// Refuse answers the target with a tagged NO without applying it and
-	// keeps the connection open.
+	// keeps the connection open, unless Truncate drops it after the NO's
+	// carriage return, before its line feed.
 	Refuse bool
 }
 
@@ -43,8 +47,12 @@ func (server *Server) InjectFault(fault MutationFault) (*FaultHandle, error) {
 
 	switch fault.Command {
 	case "UID STORE", "UID MOVE", "UID COPY", "UID EXPUNGE":
+	case "NOOP":
+		if !fault.Refuse || fault.Truncate || fault.Hold || fault.No || fault.UIDs != "" {
+			return nil, fmt.Errorf("testkit: a NOOP fault must only refuse")
+		}
 	default:
-		return nil, fmt.Errorf("testkit: fault command %q must be UID STORE, UID MOVE, UID COPY or UID EXPUNGE", fault.Command)
+		return nil, fmt.Errorf("testkit: fault command %q must be UID STORE, UID MOVE, UID COPY, UID EXPUNGE or NOOP", fault.Command)
 	}
 
 	handle := &FaultHandle{selector: fault, finished: make(chan struct{})}

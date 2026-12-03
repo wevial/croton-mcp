@@ -1594,8 +1594,9 @@ nothing. It takes exactly `messageId`, an opaque ID that `search_mail` or
 another read issued in that label's own `Labels/` view, as `list_folders`
 shows it. There is no `mailbox`, `label` or UID argument: Croton never
 translates a folder UID into a label UID and never takes another mailbox
-from the caller or from mail content. A missing, empty or unknown argument
-fails with `invalid_argument` before any IMAP command. Croton never deletes
+from the caller or from mail content. A missing, empty or unknown argument,
+including a differently cased name such as `messageID`, fails with
+`invalid_argument` before any IMAP command. Croton never deletes
 mail or a label, and never removes a folder, Trash or Drafts membership.
 
 With the pinned Bridge v3.27.2, Gluon keeps `\Deleted` per mailbox, so the
@@ -1623,7 +1624,13 @@ On one session, under the shared write slot:
 4. Bridge resets a message's flags from Proton once a label change syncs, as
    for [`apply_label`](#apply_label), so Croton reads the message's `FLAGS`
    in the view, and one that also carries a keyword, `\Draft` or only one of
-   the forwarded pair fails with `unsupported`.
+   the forwarded pair fails with `unsupported`. `\Answered`, `\Deleted` and
+   `\Recent` are allowed. Proton does not hold an `\Answered` that an IMAP
+   client stored or removed, and IMAP shows it the same as one that matches
+   Proton's reply metadata. When the removal syncs, Bridge sets `\Answered`
+   from that metadata again in the message's folder and remaining label
+   views, so a stored one on a message without a Proton reply is cleared and
+   a removed one on a replied message returns.
 5. Only then is the view selected read-write, which Bridge requires for the
    STORE and which clears Bridge's `\Recent` flags in that view. The
    generation and UID are checked again, and a last fresh `LIST` must still
@@ -1633,8 +1640,10 @@ On one session, under the shared write slot:
    complete tagged OK is read, one `UID EXPUNGE <uid>`. Each goes through the
    same one-command dispatch guard as a native MOVE, so no other command,
    including a plain `EXPUNGE`, can leave the session while it is in flight.
-   Croton follows each OK with one `NOOP`, which completes only once that
-   line has ended.
+   go-imap reports a tagged OK, NO or BAD before it reads the line's end, so
+   Croton follows each with one `NOOP`. The write's status counts only once
+   Bridge answers that `NOOP`, with OK, NO or BAD, which shows the write's
+   line had ended. The `NOOP`'s own status never replaces the write's.
 
 A remote bearer is checked at dispatch, as the read-write `SELECT` is
 submitted, as the STORE is submitted and again as the EXPUNGE is submitted.
@@ -1643,22 +1652,25 @@ STORE is sent, the result is `{"outcome": ..., "code": ...}`:
 
 - `applied`: both returned a complete tagged OK, and the EXPUNGE reported a
   removed message.
-- `refused`: the STORE was answered NO or BAD (`unavailable`). No EXPUNGE is
-  sent.
-- `partial`: the STORE returned OK, but the EXPUNGE was answered NO or BAD
+- `refused`: the STORE was answered with a complete NO or BAD
+  (`unavailable`). No EXPUNGE is sent.
+- `partial`: the STORE returned OK, but the EXPUNGE was answered with a
+  complete NO or BAD
   (`unavailable`) or was not sent because the bearer was denied
   (`access_denied`). The view keeps the message marked `\Deleted` and Croton
   does not clear it. Bridge unlabels through Proton before it answers, so
   even after a NO the label may be gone once Bridge syncs.
 - `unknown`: anything else, such as a dropped connection (`unavailable`),
-  even inside an otherwise complete tagged OK before its final newline, or
+  even inside an otherwise complete tagged OK, NO or BAD before its final
+  newline, or
   an expired command deadline (`timed_out`), at either write. After an
   uncertain STORE no EXPUNGE is sent. An OK to the EXPUNGE that reports no
   removed message (`unavailable`) removed nothing of this call's, as when
   another client cleared the marker first.
 
 Neither write is ever replayed or undone, and after any outcome but
-`applied` or a denial, which sends nothing, the session is discarded. Run a fresh read before any new call. Another client
+`applied` or a denial, which sends nothing, the session is discarded. Run a
+fresh read before any new call. Another client
 that stores a flag Proton does not hold after Croton reads `FLAGS` still has
 it cleared when the removal syncs, and Croton cannot prevent that.
 
