@@ -21,7 +21,7 @@ func TestAdapterCancelsQueuedCallerBeforeSessionUse(t *testing.T) {
 	adapter.gate <- struct{}{}
 
 	go func() {
-		firstResult <- adapter.execute(context.Background(), func(context.Context, bridgeSession) error {
+		firstResult <- adapter.execute(context.Background(), "test", func(context.Context, bridgeSession) error {
 			close(started)
 			<-release
 			return nil
@@ -36,7 +36,7 @@ func TestAdapterCancelsQueuedCallerBeforeSessionUse(t *testing.T) {
 
 	queuedContext, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := adapter.execute(queuedContext, func(context.Context, bridgeSession) error {
+	if err := adapter.execute(queuedContext, "test", func(context.Context, bridgeSession) error {
 		t.Fatal("cancelled caller acquired the adapter gate")
 		return nil
 	}); CodeOf(err) != CodeOperationCanceled {
@@ -70,7 +70,7 @@ func TestAdapterDoesNotReplayNonTransportFailures(t *testing.T) {
 			}
 			adapter.gate <- struct{}{}
 
-			err := adapter.execute(context.Background(), func(context.Context, bridgeSession) error {
+			err := adapter.execute(context.Background(), "test", func(context.Context, bridgeSession) error {
 				return errorCode(code)
 			})
 			if CodeOf(err) != code {

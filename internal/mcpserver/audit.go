@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"io"
 	"sync"
+
+	"github.com/wevial/croton-mcp/bridge"
 )
 
 // Auditor emits allowlisted, metadata-only audit events as JSON lines. A nil
@@ -48,6 +50,37 @@ func (auditor *Auditor) ToolCall(tool, outcome, code string, truncated bool) {
 		Outcome:   outcome,
 		Code:      code,
 		Truncated: truncated,
+	}
+
+	auditor.writeEvent(event)
+}
+
+// gateEvent is one Bridge operation's wait for the adapter's operation gate
+// and, once acquired, its hold, in microseconds. A cancelled wait has no hold.
+type gateEvent struct {
+	Event     string `json:"event"`
+	Operation string `json:"operation"`
+	Outcome   string `json:"outcome"`
+	WaitUs    int64  `json:"wait_us"`
+	HoldUs    *int64 `json:"hold_us,omitempty"`
+}
+
+// Gate records one adapter operation's gate timing. The bridge passes only
+// its fixed operation name, outcome and durations.
+func (auditor *Auditor) Gate(timing bridge.GateTiming) {
+	if auditor == nil {
+		return
+	}
+
+	event := gateEvent{
+		Event:     "bridge_gate",
+		Operation: timing.Operation,
+		Outcome:   timing.Outcome,
+		WaitUs:    timing.Wait.Microseconds(),
+	}
+	if timing.Outcome == bridge.GateAcquired {
+		hold := timing.Hold.Microseconds()
+		event.HoldUs = &hold
 	}
 
 	auditor.writeEvent(event)

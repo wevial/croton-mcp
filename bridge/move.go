@@ -141,10 +141,11 @@ type destinationResolver func([]listedMailbox) (string, bool)
 func (adapter *Adapter) move(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, resolve destinationResolver) ([]TriageResult, error) {
 	results := pendingResults(uids)
 
-	if err := adapter.acquire(ctx); err != nil {
+	release, err := adapter.acquire(ctx, "move")
+	if err != nil {
 		return nil, err
 	}
-	defer func() { adapter.gate <- struct{}{} }()
+	defer release()
 
 	session, err := adapter.openTriageSource(ctx, mailbox, uidValidity)
 	if err != nil {

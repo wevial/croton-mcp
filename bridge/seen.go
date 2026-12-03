@@ -72,10 +72,11 @@ func (adapter *Adapter) storeFlags(ctx context.Context, mailbox string, uidValid
 		return nil, err
 	}
 
-	if err := adapter.acquire(ctx); err != nil {
+	release, err := adapter.acquire(ctx, "store_flags")
+	if err != nil {
 		return nil, err
 	}
-	defer func() { adapter.gate <- struct{}{} }()
+	defer release()
 
 	session, err := adapter.openTriageSource(ctx, mailbox, uidValidity)
 	if err != nil {

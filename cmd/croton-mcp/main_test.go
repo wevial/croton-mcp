@@ -209,7 +209,7 @@ func TestHTTPTransportDefaultStdioCatalogAndAudit(t *testing.T) {
 		}
 		for key := range event {
 			switch key {
-			case "event", "tool", "outcome", "code", "truncated":
+			case "event", "tool", "outcome", "code", "truncated", "operation", "wait_us", "hold_us":
 			default:
 				t.Fatalf("stderr audit key %q not allowlisted: %q", key, line)
 			}

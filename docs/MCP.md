@@ -1760,6 +1760,17 @@ Otherwise the line logs the result's `outcome`: `accepted`, `not_submitted`
 or `unknown` for a send, and `accepted`, `not_saved` or `unknown` for
 `create_draft`.
 
+Every Bridge operation takes the adapter's one-slot operation gate, so reads
+queue behind writes. With audit on, each operation also writes one line with
+only `event` (`bridge_gate`), `operation`, `outcome`, `wait_us` and
+`hold_us`. `operation` is a fixed name such as `get_message` or `move`.
+`wait_us` is the time in microseconds from requesting the gate to acquiring
+it, and `hold_us` the time from acquiring it to releasing it. `outcome` is
+`acquired`, or `canceled` when the call was cancelled or timed out while
+queued; a `canceled` line has no `hold_us`. The line is written after the
+gate is released, so a slow stderr never lengthens a hold. One tool call can
+log several gate lines, or none when it fails before Bridge.
+
 ### Owner-managed HTTPS proxy
 
 Start the loopback backend with an explicit external origin. For example, run

@@ -27,10 +27,11 @@ func (adapter *Adapter) AppendDraft(ctx context.Context, login, message string, 
 		return "", errorCode(CodeInvalidRequest)
 	}
 
-	if err := adapter.acquire(ctx); err != nil {
+	release, err := adapter.acquire(ctx, "append_draft")
+	if err != nil {
 		return "", err
 	}
-	defer func() { adapter.gate <- struct{}{} }()
+	defer release()
 
 	session := adapter.session
 	if adapter.closed || session == nil || adapter.connectionClosed != closed || adapter.login != login || !sessionOpen(closed) {
@@ -111,7 +112,7 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 
 	bounds := adapter.config.Bounds
 	var draft Draft
-	err = adapter.execute(ctx, func(ctx context.Context, session bridgeSession) error {
+	err = adapter.execute(ctx, "read_draft", func(ctx context.Context, session bridgeSession) error {
 		// This session may have reopened as another login since the ID was issued.
 		if id.Account != adapter.account {
 			return errorCode(CodeStaleMessageID)
@@ -308,10 +309,11 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, messag
 		return DraftEdit{}, err
 	}
 
-	if err := adapter.acquire(ctx); err != nil {
+	release, err := adapter.acquire(ctx, "edit_draft")
+	if err != nil {
 		return DraftEdit{}, err
 	}
-	defer func() { adapter.gate <- struct{}{} }()
+	defer release()
 
 	session := adapter.session
 	if adapter.closed || session == nil || adapter.connectionClosed != closed || adapter.login != login || !sessionOpen(closed) {
@@ -392,10 +394,11 @@ func (adapter *Adapter) DiscardDraft(ctx context.Context, identifier string) (st
 		return "", err
 	}
 
-	if err := adapter.acquire(ctx); err != nil {
+	release, err := adapter.acquire(ctx, "discard_draft")
+	if err != nil {
 		return "", err
 	}
-	defer func() { adapter.gate <- struct{}{} }()
+	defer release()
 
 	var session bridgeSession
 	var trash string

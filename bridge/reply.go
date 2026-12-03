@@ -56,7 +56,7 @@ func (adapter *Adapter) readReplyParent(ctx context.Context, identifier string, 
 
 	limit := adapter.config.Bounds.MaxHeaderBytes
 	var parent ReplyParent
-	err = adapter.execute(ctx, func(ctx context.Context, session bridgeSession) error {
+	err = adapter.execute(ctx, "read_reply_parent", func(ctx context.Context, session bridgeSession) error {
 		// This session may have reopened as another login since the ID was issued.
 		if id.Account != adapter.account {
 			return errorCode(CodeStaleMessageID)

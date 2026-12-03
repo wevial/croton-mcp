@@ -22,6 +22,8 @@ type Adapter struct {
 	factory sessionFactory
 	gate    chan struct{}
 	idKey   [32]byte
+	// gateAudit, when set, receives each operation's GateTiming.
+	gateAudit func(GateTiming)
 
 	mu      sync.Mutex
 	session bridgeSession
@@ -93,14 +95,39 @@ func (adapter *Adapter) openSession(ctx context.Context) (bridgeSession, error) 
 	return session, nil
 }
 
+// GateTiming is one adapter operation's time queued for the operation gate
+// and, once acquired, its time holding it. Operation is a fixed name chosen
+// here; no caller input or mail content reaches a record.
+type GateTiming struct {
+	Operation string
+	// Outcome is GateAcquired, or GateCanceled when the operation's context
+	// ended while it was queued. A cancelled operation has no Hold.
+	Outcome string
+	Wait    time.Duration
+	Hold    time.Duration
+}
+
+const (
+	GateAcquired = "acquired"
+	GateCanceled = "canceled"
+)
+
+// AuditGate sends each operation's GateTiming to record once that operation
+// has released the gate or stopped waiting for it, so a slow record never
+// extends a hold. Call it before the first operation.
+func (adapter *Adapter) AuditGate(record func(GateTiming)) {
+	adapter.gateAudit = record
+}
+
 // errPreflightBounds signals a local refusal with no pending IMAP response.
 var errPreflightBounds = errors.New("preflight bounds exceeded")
 
-func (adapter *Adapter) execute(ctx context.Context, operation func(context.Context, bridgeSession) error) error {
-	if err := adapter.acquire(ctx); err != nil {
+func (adapter *Adapter) execute(ctx context.Context, name string, operation func(context.Context, bridgeSession) error) error {
+	release, err := adapter.acquire(ctx, name)
+	if err != nil {
 		return err
 	}
-	defer func() { adapter.gate <- struct{}{} }()
+	defer release()
 
 	operationContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
@@ -161,12 +188,29 @@ func (adapter *Adapter) invalidatesSession(err error) bool {
 	}
 }
 
-func (adapter *Adapter) acquire(ctx context.Context) error {
+// acquire waits for the operation gate and returns the function that releases
+// it. The hold is measured at release, and each record is sent only after the
+// gate is free again.
+func (adapter *Adapter) acquire(ctx context.Context, operation string) (func(), error) {
+	requested := time.Now()
 	select {
 	case <-ctx.Done():
-		return mapIMAPError(ctx, ctx.Err())
+		adapter.recordGate(GateTiming{Operation: operation, Outcome: GateCanceled, Wait: time.Since(requested)})
+		return nil, mapIMAPError(ctx, ctx.Err())
 	case <-adapter.gate:
-		return nil
+	}
+
+	acquired := time.Now()
+	return func() {
+		hold := time.Since(acquired)
+		adapter.gate <- struct{}{}
+		adapter.recordGate(GateTiming{Operation: operation, Outcome: GateAcquired, Wait: acquired.Sub(requested), Hold: hold})
+	}, nil
+}
+
+func (adapter *Adapter) recordGate(timing GateTiming) {
+	if adapter.gateAudit != nil {
+		adapter.gateAudit(timing)
 	}
 }
 
@@ -192,8 +236,8 @@ func (adapter *Adapter) Close() error {
 	if adapter == nil {
 		return nil
 	}
-	<-adapter.gate
-	defer func() { adapter.gate <- struct{}{} }()
+	release, _ := adapter.acquire(context.Background(), "close")
+	defer release()
 
 	adapter.mu.Lock()
 	defer adapter.mu.Unlock()

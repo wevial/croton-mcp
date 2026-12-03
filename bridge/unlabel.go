@@ -46,10 +46,11 @@ func (adapter *Adapter) RemoveLabel(ctx context.Context, identifier string) (Tri
 		return TriageResult{}, err
 	}
 
-	if err := adapter.acquire(ctx); err != nil {
+	release, err := adapter.acquire(ctx, "remove_label")
+	if err != nil {
 		return TriageResult{}, err
 	}
-	defer func() { adapter.gate <- struct{}{} }()
+	defer release()
 
 	session, snapshot, err := adapter.openSource(ctx, id.Mailbox, id.UIDValidity, bridgeSession.Examine)
 	if err != nil {

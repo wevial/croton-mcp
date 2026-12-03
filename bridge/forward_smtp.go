@@ -22,7 +22,7 @@ const forwardNotSubmitted = "not_submitted"
 func (adapter *Adapter) Sender(ctx context.Context) (string, <-chan struct{}, error) {
 	var login string
 	var closed <-chan struct{}
-	err := adapter.execute(ctx, func(context.Context, bridgeSession) error {
+	err := adapter.execute(ctx, "sender", func(context.Context, bridgeSession) error {
 		if !sessionOpen(adapter.connectionClosed) {
 			return errorCode(CodeBridgeUnreachable)
 		}
@@ -76,10 +76,11 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 
 	ctx, cancel := adapter.operationContext(ctx)
 	defer cancel()
-	if err := adapter.acquire(ctx); err != nil {
+	release, err := adapter.acquire(ctx, "submit_forward")
+	if err != nil {
 		return "", err
 	}
-	defer func() { adapter.gate <- struct{}{} }()
+	defer release()
 
 	if adapter.closed || adapter.session == nil || adapter.connectionClosed != closed || adapter.login != login {
 		return "", errorCode(CodeAuthentication)

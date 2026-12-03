@@ -93,7 +93,7 @@ JSON: unknown, null, duplicate and case-folded-alias fields fail.
 | `bounds.maxFolderResults` | 200 | clamped to 1000 |
 | `bounds.maxBodyBytes` | 262144 | clamped to 1048576 |
 | `bounds.maxHeaderBytes` | 16384 | header-only reads; clamped to 65536 |
-| `audit.enabled` | false | tool-call audit lines on stderr |
+| `audit.enabled` | false | tool-call and Bridge gate timing audit lines on stderr |
 | `writes.enabled` | true | mail writes over stdio and HTTP; see [Mail writes](#7-mail-writes) |
 | `forward.enabled` | false | with writes on, expose `send_forward` in local stdio |
 | `forward.smtpPort` | none | Bridge SMTP port on `imap.host`; required for stdio forwarding, and with writes on, naming it with a valid `stateDir` offers `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail` and `send_draft` over stdio, and naming it offers `mail.forward`, `mail.send`, `mail.send_attachments`, `mail.reply`, `mail.reply_attachments`, `mail.forward_attachments`, `mail.reply_all` and `mail.draft_send` over HTTP |

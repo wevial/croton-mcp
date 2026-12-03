@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/wevial/croton-mcp/bridge"
 )
 
 func auditLines(t *testing.T, buffer *bytes.Buffer) []map[string]any {
@@ -73,4 +77,24 @@ func TestAuditNeverRecordsInputsOrWrappedErrors(t *testing.T) {
 	}
 
 	NewAuditor(nil).ToolCall("list_folders", "ok", "", false)
+}
+
+func TestAuditGateLines(t *testing.T) {
+	t.Parallel()
+
+	var buffer bytes.Buffer
+	auditor := NewAuditor(&buffer)
+	auditor.Gate(bridge.GateTiming{Operation: "move", Outcome: bridge.GateAcquired, Wait: 1500 * time.Microsecond, Hold: 2 * time.Millisecond})
+	auditor.Gate(bridge.GateTiming{Operation: "get_message", Outcome: bridge.GateCanceled, Wait: 3 * time.Millisecond})
+
+	events := auditLines(t, &buffer)
+	want := []map[string]any{
+		{"event": "bridge_gate", "operation": "move", "outcome": "acquired", "wait_us": 1500.0, "hold_us": 2000.0},
+		{"event": "bridge_gate", "operation": "get_message", "outcome": "canceled", "wait_us": 3000.0},
+	}
+	if !reflect.DeepEqual(events, want) {
+		t.Fatalf("gate lines = %v, want %v", events, want)
+	}
+
+	NewAuditor(nil).Gate(bridge.GateTiming{Operation: "move", Outcome: bridge.GateAcquired})
 }

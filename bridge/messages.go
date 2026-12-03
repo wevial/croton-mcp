@@ -19,7 +19,7 @@ func (adapter *Adapter) GetMessageMetadata(ctx context.Context, identifier strin
 	}
 
 	var result MessageMetadata
-	err = adapter.execute(ctx, func(operationContext context.Context, session bridgeSession) error {
+	err = adapter.execute(ctx, "get_message_metadata", func(operationContext context.Context, session bridgeSession) error {
 		if err := payload.checkUID(operationContext, session); err != nil {
 			return err
 		}
@@ -59,7 +59,7 @@ func (adapter *Adapter) GetMessage(ctx context.Context, identifier string) (Norm
 	var headers MessageHeaders
 	var section *textSection
 	var raw []byte
-	err = adapter.execute(ctx, func(operationContext context.Context, session bridgeSession) error {
+	err = adapter.execute(ctx, "get_message", func(operationContext context.Context, session bridgeSession) error {
 		if err := payload.checkUID(operationContext, session); err != nil {
 			return err
 		}
@@ -244,7 +244,7 @@ func (adapter *Adapter) GetMessageHeaders(ctx context.Context, identifier string
 	}
 
 	var result MessageHeaders
-	err = adapter.execute(ctx, func(operationContext context.Context, session bridgeSession) error {
+	err = adapter.execute(ctx, "get_message_headers", func(operationContext context.Context, session bridgeSession) error {
 		if err := payload.checkUID(operationContext, session); err != nil {
 			return err
 		}

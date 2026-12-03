@@ -205,6 +205,7 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 	if err != nil {
 		return err
 	}
+	adapter.AuditGate(auditor.Gate)
 	defer func() { _ = adapter.Close() }()
 
 	options := mcpserver.Options{Mail: adapter, Triage: adapter, Forward: mcpserver.NewForwardPreviews(adapter), Audit: auditor, Writes: loaded.Writes.On(), WriteScopes: loaded.Writes.Scopes, ExportDir: loaded.Attachments.ExportDir}
@@ -275,6 +276,7 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 	if err != nil {
 		return err
 	}
+	adapter.AuditGate(auditor.Gate)
 	defer waitForCleanup(func() { _ = adapter.Close() })
 
 	settings.SetWrites(cfg.Writes)
