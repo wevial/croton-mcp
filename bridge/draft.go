@@ -411,9 +411,6 @@ func (adapter *Adapter) DiscardDraft(ctx context.Context, identifier string) (st
 		default:
 			trash, err = adapter.selectDiscardedDraft(readContext, session, id)
 		}
-		if err == errPreflightBounds {
-			err = errorCode(CodeBoundsExceeded)
-		}
 		err = mapIMAPError(readContext, err)
 		retry := attempt == 0 && adapter.canReplay(readContext, err)
 		cancel()
