@@ -466,12 +466,11 @@ func (session *imapSession) UIDSearchSize(ctx context.Context, size int64, limit
 	if size == math.MaxInt64 {
 		return nil, false, errorCode(CodeBoundsExceeded)
 	}
-	criteria := &imap.SearchCriteria{Larger: size - 1, Smaller: size + 1}
 
 	var data *imap.SearchData
 	err := session.withBoundedInput(ctx, maxSearchResponseBytes, func() error {
 		var searchErr error
-		data, searchErr = session.client.UIDSearch(criteria, nil).Wait()
+		data, searchErr = session.client.UIDSearch(&imap.SearchCriteria{Larger: size - 1, Smaller: size + 1}, nil).Wait()
 		return searchErr
 	})
 	if err != nil {

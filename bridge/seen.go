@@ -130,7 +130,11 @@ func (adapter *Adapter) openTriageSource(ctx context.Context, mailbox string, ui
 func (adapter *Adapter) openSource(ctx context.Context, mailbox string, uidValidity uint32, open func(bridgeSession, context.Context, string) (mailboxSnapshot, error)) (bridgeSession, mailboxSnapshot, error) {
 	for attempt := 0; attempt < 2; attempt++ {
 		operationContext, cancel := adapter.operationContext(ctx)
-		session, snapshot, err := adapter.selectTriageSource(operationContext, mailbox, open)
+		var snapshot mailboxSnapshot
+		session, err := adapter.sessionForOperation(operationContext)
+		if err == nil {
+			snapshot, err = open(session, operationContext, mailbox)
+		}
 		if err != nil {
 			err = mapIMAPError(operationContext, err)
 			retry := attempt == 0 && adapter.canReplay(operationContext, err)
@@ -155,16 +159,6 @@ func (adapter *Adapter) openSource(ctx context.Context, mailbox string, uidValid
 	}
 
 	return nil, mailboxSnapshot{}, errorCode(CodeBridgeUnreachable)
-}
-
-func (adapter *Adapter) selectTriageSource(ctx context.Context, mailbox string, open func(bridgeSession, context.Context, string) (mailboxSnapshot, error)) (bridgeSession, mailboxSnapshot, error) {
-	session, err := adapter.sessionForOperation(ctx)
-	if err != nil {
-		return nil, mailboxSnapshot{}, err
-	}
-
-	snapshot, err := open(session, ctx, mailbox)
-	return session, snapshot, err
 }
 
 // storeOne confirms one UID is present, then dispatches its single STORE.
