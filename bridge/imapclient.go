@@ -667,14 +667,16 @@ func metadataReadState(flags []imap.Flag) ReadState {
 // labelSyncKeepsFlags reports whether Bridge's flag reset on a label event
 // leaves flags unchanged. Bridge rebuilds a message's flags from Proton, which
 // Gluon updates only for \Seen, \Flagged and the forwarded pair, always set
-// together, and rebuilds \Answered from reply metadata; \Deleted and \Recent
-// are kept per mailbox. A keyword or \Draft may be held only by Gluon and
-// would be cleared, and a lone forwarded flag would gain its pair.
+// together; \Deleted and \Recent are kept per mailbox. A keyword or \Draft
+// may be held only by Gluon and would be cleared, and a lone forwarded flag
+// would gain its pair. Bridge rebuilds \Answered only from Proton's reply
+// metadata, while one an IMAP client stored is held only by Gluon, and the
+// two cannot be told apart, so \Answered is refused too.
 func labelSyncKeepsFlags(flags []imap.Flag) bool {
 	var forwarded, dollarForwarded bool
 	for _, flag := range flags {
 		switch strings.ToLower(string(flag)) {
-		case `\seen`, `\flagged`, `\answered`, `\deleted`, `\recent`:
+		case `\seen`, `\flagged`, `\deleted`, `\recent`:
 		case "forwarded":
 			forwarded = true
 		case "$forwarded":

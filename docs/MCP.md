@@ -1172,9 +1172,12 @@ On one session, under the shared write slot, every check is read-only:
    size than `bounds.maxSearchResults` that does not show the message among
    the first ones read, a same-size search response over its read bound, or a
    same-size message whose header is over `bounds.maxHeaderBytes`, gets no
-   COPY and the result is `{"outcome": "label_state_unknown"}`, as does a
-   same-size message read there whose `X-Pm-Internal-Id` is missing,
-   repeated or malformed, since it cannot be ruled out. Such an
+   COPY and the result is `{"outcome": "label_state_unknown"}`. A same-size
+   message read there whose `X-Pm-Internal-Id` is missing, repeated or
+   malformed cannot be ruled out, but the remaining same-size messages
+   within the bound are still read: if one of them is the message, the
+   result is `{"outcome": "already_labelled"}`, and otherwise it is
+   `{"outcome": "label_state_unknown"}` with no COPY. Such an
    `X-Pm-Internal-Id` on the message itself fails with `unsupported`.
 5. When step 4 finds the label does not hold the message, a `STATUS` of the
    label must show the UIDVALIDITY step 4 examined. If another mailbox took
@@ -1187,12 +1190,13 @@ On one session, under the shared write slot, every check is read-only:
    ones it rebuilds from Proton once a label change syncs, and Proton holds
    only what Bridge writes through: `\Seen`, `\Flagged` and the
    `$Forwarded` and `Forwarded` pair, always set together. Bridge rebuilds
-   `\Answered` from reply metadata. So Croton then reads the message's
-   `FLAGS`, and one that also carries a keyword, `\Draft` or only one of the
-   forwarded pair, which Bridge may hold only locally and would clear or
-   complete, fails with `unsupported`. `\Answered`, `\Deleted` and `\Recent`
-   are kept and are allowed. A result from step 4 itself is returned without
-   these checks.
+   `\Answered` only from Proton's reply metadata, while an `\Answered` that
+   an IMAP client stored is held only locally, and the two look the same.
+   So Croton then reads the message's `FLAGS`, and one that also carries a
+   keyword, `\Answered`, `\Draft` or only one of the forwarded pair, which
+   Bridge may hold only locally and would clear or complete, fails with
+   `unsupported`. `\Deleted` and `\Recent` are kept and are allowed. A
+   result from step 4 itself is returned without these checks.
 6. Only then is the source selected read-write, which Bridge requires for
    COPY and which clears Bridge's `\Recent` flags in that mailbox. A remote
    call submits that `SELECT` through the same authorization check as the

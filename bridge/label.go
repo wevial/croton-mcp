@@ -228,11 +228,18 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 		if err != nil {
 			return "", 0, abandon(err)
 		}
+		unidentified := false
 		for _, uid := range candidates {
 			candidate, err := protonIDOf(uid)
-			if code := CodeOf(err); code == CodeBoundsExceeded || code == CodeUnsupported {
-				// A candidate header over its bound, or without one valid
-				// Proton ID, cannot be ruled out.
+			if CodeOf(err) == CodeUnsupported {
+				// A candidate without one valid Proton ID cannot be ruled
+				// out, but a later one may still match.
+				unidentified = true
+				continue
+			}
+			if CodeOf(err) == CodeBoundsExceeded {
+				// A candidate header over its bound cannot be ruled out,
+				// and the session reading it is dropped.
 				return OutcomeLabelStateUnknown, 0, nil
 			}
 			if err != nil {
@@ -242,7 +249,7 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 				return OutcomeAlreadyLabelled, 0, nil
 			}
 		}
-		if more {
+		if more || unidentified {
 			return OutcomeLabelStateUnknown, 0, nil
 		}
 	}
