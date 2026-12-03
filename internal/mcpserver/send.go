@@ -43,11 +43,7 @@ func registerSendMail(server *mcp.Server, options Options, mail *bridge.Adapter,
 		}, []string{"to", "subject", "text"}),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		var args json.RawMessage
-		if req != nil && req.Params != nil {
-			args = req.Params.Arguments
-		}
-		message, code := composeMail(args)
+		message, code := composeMail(toolArguments(req))
 		return sendComposed(ctx, sendMailTool, mail, cfg, message, nil, code, options.Audit), nil
 	})
 }

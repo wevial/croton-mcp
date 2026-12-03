@@ -39,11 +39,7 @@ func registerSendAttachments(server *mcp.Server, options Options, mail *bridge.A
 		}, []string{"to", "subject", "text", "partIds"}),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		var args json.RawMessage
-		if req != nil && req.Params != nil {
-			args = req.Params.Arguments
-		}
-		message, partIDs, code := composeAttachments(args)
+		message, partIDs, code := composeAttachments(toolArguments(req))
 		return sendComposed(ctx, sendAttachmentsTool, mail, cfg, message, partIDs, code, options.Audit), nil
 	})
 }
@@ -72,15 +68,8 @@ func composeAttachments(args json.RawMessage) (forwardPreview, []string, string)
 // selectParts requires args, already strictly decoded, to spell only the
 // given fields and partIds exactly, and partIDs to select one to three parts.
 func selectParts(args json.RawMessage, partIDs []string, fields ...string) string {
-	// encoding/json matches field names case-insensitively, so require the
-	// schema's exact spellings.
-	var present map[string]json.RawMessage
-	exact := json.Unmarshal(args, &present) == nil
-	for key := range present {
-		exact = exact && (key == "partIds" || slices.Contains(fields, key))
-	}
 	switch {
-	case !exact || len(partIDs) == 0:
+	case !exactFields(args, append(fields, "partIds")...) || len(partIDs) == 0:
 		return errInvalidArgument
 	case len(partIDs) > maxComposeAttachments:
 		return errBoundsExceeded

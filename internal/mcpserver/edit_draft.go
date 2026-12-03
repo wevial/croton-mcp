@@ -3,7 +3,6 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
-	"slices"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
@@ -44,11 +43,7 @@ func registerEditDraft(server *mcp.Server, options Options, mail *bridge.Adapter
 		}, []string{"messageId", "subject", "text"}),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(false)},
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		var args json.RawMessage
-		if req != nil && req.Params != nil {
-			args = req.Params.Arguments
-		}
-		return editDraft(ctx, mail, args, options.Audit), nil
+		return editDraft(ctx, mail, toolArguments(req), options.Audit), nil
 	})
 }
 
@@ -58,15 +53,9 @@ func registerEditDraft(server *mcp.Server, options Options, mail *bridge.Adapter
 func editDraft(ctx context.Context, mail *bridge.Adapter, args json.RawMessage, audit *Auditor) *mcp.CallToolResult {
 	var in editDraftInput
 	code := errInvalidArgument
-	// encoding/json matches field names case-insensitively, so require the
-	// schema's exact spellings.
-	var fields map[string]json.RawMessage
-	exact := strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && json.Unmarshal(args, &fields) == nil
-	for key := range fields {
-		exact = exact && slices.Contains([]string{"messageId", "to", "subject", "text"}, key)
-	}
 	var message forwardPreview
-	if exact && validMessageIdentifier(in.MessageID) {
+	if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && exactFields(args, "messageId", "to", "subject", "text") &&
+		validMessageIdentifier(in.MessageID) {
 		message, code = draftMessage(args, in.createDraftInput)
 	}
 	var wire string

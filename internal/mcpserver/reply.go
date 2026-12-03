@@ -37,11 +37,7 @@ func registerReplyMail(server *mcp.Server, options Options, mail *bridge.Adapter
 		}, []string{"messageId", "to", "text"}),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		var args json.RawMessage
-		if req != nil && req.Params != nil {
-			args = req.Params.Arguments
-		}
-		return replyMail(ctx, mail, cfg, args, options.Audit), nil
+		return replyMail(ctx, mail, cfg, toolArguments(req), options.Audit), nil
 	})
 }
 

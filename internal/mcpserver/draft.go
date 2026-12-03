@@ -35,11 +35,7 @@ func registerCreateDraft(server *mcp.Server, options Options, mail *bridge.Adapt
 		}, []string{"subject", "text"}),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false), OpenWorldHint: new(false)},
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		var args json.RawMessage
-		if req != nil && req.Params != nil {
-			args = req.Params.Arguments
-		}
-		return createDraft(ctx, mail, args, options.Audit), nil
+		return createDraft(ctx, mail, toolArguments(req), options.Audit), nil
 	})
 }
 
@@ -48,15 +44,8 @@ func registerCreateDraft(server *mcp.Server, options Options, mail *bridge.Adapt
 func createDraft(ctx context.Context, mail *bridge.Adapter, args json.RawMessage, audit *Auditor) *mcp.CallToolResult {
 	var in createDraftInput
 	code := errInvalidArgument
-	// encoding/json matches field names case-insensitively, so require the
-	// schema's exact spellings.
-	var fields map[string]json.RawMessage
-	exact := strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && json.Unmarshal(args, &fields) == nil
-	for key := range fields {
-		exact = exact && (key == "subject" || key == "text" || key == "to")
-	}
 	var message forwardPreview
-	if exact {
+	if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && exactFields(args, "subject", "text", "to") {
 		message, code = draftMessage(args, in)
 	}
 	var wire string
