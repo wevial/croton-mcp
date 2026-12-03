@@ -27,7 +27,7 @@ func labelSeeds() *testkit.StatefulOptions {
 	seeds := triageSeeds()
 	for index := range seeds.Mailboxes {
 		if seeds.Mailboxes[index].Name == "Corbeille" {
-			seeds.Mailboxes[index].Messages = []testkit.MessageSeed{{UID: 301, Body: "Subject: trashed\r\n\r\nsynthetic\r\n"}}
+			seeds.Mailboxes[index].Messages = []testkit.MessageSeed{{UID: 301, Body: "X-Pm-Internal-Id: synthetic-301==\r\nSubject: trashed\r\n\r\nsynthetic\r\n"}}
 		}
 	}
 	inbox := seeds.Mailboxes[0].Messages
@@ -54,8 +54,8 @@ func labelSeeds() *testkit.StatefulOptions {
 		testkit.MailboxSeed{Name: "Labels/Old", Attributes: []string{`\Noselect`}},
 		testkit.MailboxSeed{Name: "Labels/Spam", UIDValidity: 9004, Attributes: []string{`\Junk`}},
 		testkit.MailboxSeed{Name: "Folders/Work", UIDValidity: 9005, Messages: []testkit.MessageSeed{{UID: 601, Body: "Subject: work\r\n\r\nsynthetic\r\n"}}},
-		testkit.MailboxSeed{Name: "Folders/Outbox", UIDValidity: 9006, Attributes: []string{`\Sent`}, Messages: []testkit.MessageSeed{{UID: 701, Body: "Subject: sent\r\n\r\nsynthetic\r\n"}}},
-		testkit.MailboxSeed{Name: "All Mail", UIDValidity: 9007, Attributes: []string{`\All`}, Messages: []testkit.MessageSeed{{UID: 801, Body: "Subject: all\r\n\r\nsynthetic\r\n"}}},
+		testkit.MailboxSeed{Name: "Folders/Outbox", UIDValidity: 9006, Attributes: []string{`\Sent`}, Messages: []testkit.MessageSeed{{UID: 701, Body: "X-Pm-Internal-Id: synthetic-701==\r\nSubject: sent\r\n\r\nsynthetic\r\n"}}},
+		testkit.MailboxSeed{Name: "All Mail", UIDValidity: 9007, Attributes: []string{`\All`}, Messages: []testkit.MessageSeed{{UID: 801, Body: "X-Pm-Internal-Id: synthetic-801==\r\nSubject: all\r\n\r\nsynthetic\r\n"}}},
 	)
 	return seeds
 }
@@ -375,32 +375,45 @@ func TestApplyMailLabel(t *testing.T) {
 
 		// A source replaced during the label scan is found stale by a
 		// read-only recheck, before the read-write SELECT that would clear
-		// its \Recent flags. The second UID SEARCH is Labels/Travel's size
-		// search.
-		t.Run("ChangedDuringScan", func(t *testing.T) {
-			var armed atomic.Bool
-			var searches atomic.Int32
-			var server *testkit.Server
-			seeds := labelSeeds()
-			seeds.BeforeUIDSearch = func() {
-				if armed.Load() && searches.Add(1) == 2 {
-					if err := server.ReplaceUIDValidity("INBOX", 7099); err != nil {
-						t.Error(err)
+		// its \Recent flags. A label view replaced under the same name, as
+		// when another mailbox takes it, leaves the named label unchecked, so
+		// it is reported unknown with no SELECT. The second UID SEARCH is
+		// Labels/Travel's size search.
+		for _, tc := range []struct{ name, replaced, want string }{
+			{"SourceChangedDuringScan", "INBOX", errStaleID},
+			{"LabelChangedDuringScan", "Labels/Travel", "label_state_unknown"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var armed atomic.Bool
+				var searches atomic.Int32
+				var server *testkit.Server
+				seeds := labelSeeds()
+				seeds.BeforeUIDSearch = func() {
+					if armed.Load() && searches.Add(1) == 2 {
+						if err := server.ReplaceUIDValidity(tc.replaced, 9099); err != nil {
+							t.Error(err)
+						}
 					}
 				}
-			}
-			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
-			session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeLabelToken), "label.test", "2026-07-28")
-			id := labelIDs(t, adapter, "INBOX")[102]
-			want := server.Snapshot()
-			want[0].UIDValidity = 7099
-			mark := len(server.Commands())
-			armed.Store(true)
+				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+				session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeLabelToken), "label.test", "2026-07-28")
+				id := labelIDs(t, adapter, "INBOX")[102]
+				want := server.Snapshot()
+				replaced := slices.IndexFunc(want, func(mailbox testkit.MailboxState) bool { return mailbox.Name == tc.replaced })
+				want[replaced].UIDValidity = 9099
+				mark := len(server.Commands())
+				armed.Store(true)
 
-			requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Travel")), errStaleID)
-			requireCopies(t, server, mark)
-			requireState(t, server, want)
-		})
+				result := callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Travel"))
+				if tc.want == errStaleID {
+					requireToolError(t, result, errStaleID)
+				} else {
+					requireLabelOutcome(t, result, tc.want)
+				}
+				requireCopies(t, server, mark)
+				requireState(t, server, want)
+			})
+		}
 
 		// Moving the last message out of a folder leaves its ID stale, though
 		// Bridge answers NO to a UID SEARCH in the emptied folder. An empty

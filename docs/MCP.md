@@ -989,10 +989,14 @@ On one session, under the shared write slot, every check is read-only:
    COPY and the result is `{"outcome": "label_state_unknown"}`. An
    `X-Pm-Internal-Id` that is missing, repeated or malformed fails with
    `unsupported`.
-5. When step 4 finds the label does not hold the message, the source is
-   `EXAMINE`d again and its generation and UID checked, so a message another
-   client moved or changed during step 4 fails with `stale_id`. A result
-   from step 4 itself is returned without this check.
+5. When step 4 finds the label does not hold the message, a `STATUS` of the
+   label must show the UIDVALIDITY step 4 examined. If another mailbox took
+   the label's name during step 4, the result is
+   `{"outcome": "label_state_unknown"}` with no COPY. The source is then
+   `EXAMINE`d again. If that succeeds, a changed generation or a UID no
+   longer present fails with `stale_id`; a source that can no longer be
+   opened fails with its error code. A result from step 4 itself is
+   returned without these checks.
 6. Only then is the source selected read-write, which Bridge requires for
    COPY and which clears Bridge's `\Recent` flags in that mailbox. A remote
    call submits that `SELECT` through the same authorization check as the

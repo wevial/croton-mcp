@@ -16,7 +16,8 @@ const labelsPrefix = "Labels/"
 const OutcomeAlreadyLabelled = "already_labelled"
 
 // OutcomeLabelStateUnknown reports that the bounded membership check could not
-// settle whether the label view held the message, so no COPY was sent.
+// settle whether the label view held the message, or that another mailbox took
+// the label's name during it, so no COPY was sent.
 const OutcomeLabelStateUnknown = "label_state_unknown"
 
 // protonIDHeader carries the Proton message ID. Bridge sets it on every IMAP
@@ -126,8 +127,9 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifier, label string
 }
 
 // prepareLabelCopy returns the membership outcome ApplyLabel reports without a
-// COPY. Otherwise it rechecks the source's generation and UID before and after
-// selecting it read-write, so the COPY that follows has the same source.
+// COPY. Otherwise it rechecks the label's generation, and the source's
+// generation and UID before and after selecting it read-write, so the COPY
+// that follows has the same source and label.
 func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSession, id messageIDPayload, label string) (string, error) {
 	operationContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
@@ -196,6 +198,17 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 		if more {
 			return OutcomeLabelStateUnknown, nil
 		}
+	}
+
+	// Another mailbox may have taken the label's name during the scan, and
+	// COPY resolves the name again, so a changed generation leaves the named
+	// label unchecked.
+	status, err := session.Status(operationContext, label)
+	if err != nil {
+		return "", abandon(err)
+	}
+	if status.UIDValidity != view.UIDValidity {
+		return OutcomeLabelStateUnknown, nil
 	}
 
 	// The source may have changed during the scan, and the read-write SELECT
