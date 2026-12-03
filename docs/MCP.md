@@ -1473,9 +1473,9 @@ Each IMAP step runs under `imap.commandTimeoutMs`, so a batch is bounded.
 `apply_label` adds one existing label to one message and moves nothing. It
 takes exactly `messageId`, an opaque ID from `search_mail` or another read,
 and `label`, the exact `Labels/` name `list_folders` shows; `*` and `%` in it
-are ordinary characters. A missing, empty or unknown argument, or a label over
-512 bytes or with a control character, fails with `invalid_argument` before
-any IMAP command. Croton never
+are ordinary characters. A missing, empty or unknown argument, including a
+differently cased name such as `messageID`, or a label over 512 bytes or with
+a control character, fails with `invalid_argument` before any IMAP command. Croton never
 takes the message or the label from a sender name, subject or other mail
 content, and never creates or removes a label.
 
@@ -1642,8 +1642,9 @@ On one session, under the shared write slot:
    including a plain `EXPUNGE`, can leave the session while it is in flight.
    go-imap reports a tagged OK, NO or BAD before it reads the line's end, so
    Croton follows each with one `NOOP`. The write's status counts only once
-   Bridge answers that `NOOP`, with OK, NO or BAD, which shows the write's
-   line had ended. The `NOOP`'s own status never replaces the write's.
+   its line is known to have ended: Bridge answers that `NOOP`, with OK, NO
+   or BAD, or, when the `NOOP` gets no answer, the last octet Bridge sent
+   ended a line. The `NOOP`'s own status never replaces the write's.
 
 A remote bearer is checked at dispatch, as the read-write `SELECT` is
 submitted, as the STORE is submitted and again as the EXPUNGE is submitted.
@@ -1651,13 +1652,15 @@ A denial before the STORE is `access_denied` with nothing written. Once the
 STORE is sent, the result is `{"outcome": ..., "code": ...}`:
 
 - `applied`: both returned a complete tagged OK, and the EXPUNGE reported a
-  removed message.
+  removed message, even if the connection then ended before the EXPUNGE's
+  `NOOP` was answered.
 - `refused`: the STORE was answered with a complete NO or BAD
   (`unavailable`). No EXPUNGE is sent.
-- `partial`: the STORE returned OK, but the EXPUNGE was answered with a
-  complete NO or BAD
-  (`unavailable`) or was not sent because the bearer was denied
-  (`access_denied`). The view keeps the message marked `\Deleted` and Croton
+- `partial`: the STORE returned a complete OK, but the EXPUNGE was answered
+  with a complete NO or BAD (`unavailable`), was not sent because the bearer
+  was denied (`access_denied`), or was not sent because the connection ended
+  or stalled before the STORE's `NOOP` was answered (`unavailable` or
+  `timed_out`). The view keeps the message marked `\Deleted` and Croton
   does not clear it. Bridge unlabels through Proton before it answers, so
   even after a NO the label may be gone once Bridge syncs.
 - `unknown`: anything else, such as a dropped connection (`unavailable`),
@@ -1668,9 +1671,9 @@ STORE is sent, the result is `{"outcome": ..., "code": ...}`:
   removed message (`unavailable`) removed nothing of this call's, as when
   another client cleared the marker first.
 
-Neither write is ever replayed or undone, and after any outcome but
-`applied` or a denial, which sends nothing, the session is discarded. Run a
-fresh read before any new call. Another client
+Neither write is ever replayed or undone. The session is kept only after a
+denial, which sends nothing, or an `applied` whose last `NOOP` was answered,
+and is otherwise discarded. Run a fresh read before any new call. Another client
 that stores a flag Proton does not hold after Croton reads `FLAGS` still has
 it cleared when the removal syncs, and Croton cannot prevent that.
 

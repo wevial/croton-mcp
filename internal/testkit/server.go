@@ -476,7 +476,10 @@ func (server *Server) handle(rawConnection net.Conn, connectionID int) {
 					}
 					continue
 				}
-				lines := server.runFault(session, command, tag)
+				var lines []string
+				if fault.selector.Command != "NOOP" {
+					lines = server.runFault(session, command, tag)
+				}
 				if fault.selector.Truncate && len(lines) > 0 {
 					last := len(lines) - 1
 					if server.writeLines(writer, lines[:last]...) {

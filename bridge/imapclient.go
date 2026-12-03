@@ -38,6 +38,11 @@ const (
 
 var errIMAPInputLimit = errors.New("IMAP response exceeds input budget")
 
+// errLostAfterOK wraps the failure of the confirming NOOP after a write whose
+// whole tagged OK was read: the write was acknowledged, and the connection
+// ended or stalled after it.
+var errLostAfterOK = errors.New("IMAP connection lost after a whole OK")
+
 // bridgeSession intentionally exposes only Croton-owned operations. The
 // concrete go-imap client never escapes this file. SelectSource, StoreSeen,
 // StoreFlagged, MoveUID, CopyUID, StoreDeleted, ExpungeUID and AppendDraft are
@@ -433,11 +438,14 @@ func (session *imapSession) CopyUID(ctx context.Context, uid uint32, destination
 }
 
 // confirmed returns a write's tagged result, an OK as nil or a NO or BAD as
-// CodeIMAPCommand, only once one NOOP shows that tagged line was whole:
-// go-imap reports a command's status before it reads the line's end. Any
-// server answer to the NOOP, OK, NO or BAD, confirms the line, so the NOOP's
-// own status never stands in for the write's. A failed write and a NOOP the
-// server never answered are returned as they are.
+// CodeIMAPCommand, only once that tagged line is known to be whole: go-imap
+// reports a command's status before it reads the line's end. One NOOP
+// follows, and any server answer to it, OK, NO or BAD, confirms the line, so
+// the NOOP's own status never stands in for the write's. A NOOP the server
+// never answered still confirms the line when the last octet Bridge sent
+// ended a line; a whole OK is then reported as errLostAfterOK wrapping that
+// failure, and a whole NO or BAD as itself. Otherwise the failure is
+// returned, as is a failed write.
 func (session *imapSession) confirmed(ctx context.Context, written error) error {
 	if written != nil && CodeOf(written) != CodeIMAPCommand {
 		return written
@@ -445,10 +453,16 @@ func (session *imapSession) confirmed(ctx context.Context, written error) error 
 	err := session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
 		return session.client.Noop().Wait()
 	})
-	if err != nil && CodeOf(err) != CodeIMAPCommand {
+	switch {
+	case err == nil || CodeOf(err) == CodeIMAPCommand:
+		return written
+	case !session.budget.lineEnded():
 		return err
+	case written == nil:
+		return fmt.Errorf("%w: %w", errLostAfterOK, err)
+	default:
+		return written
 	}
-	return written
 }
 
 // SupportsUIDPlus reports whether the authenticated server advertises UID
@@ -1613,6 +1627,8 @@ type readBudgetConn struct {
 	exceeded  bool
 	attached  *sectionBudget
 	scanner   sectionScanner
+	// ended reports whether the last octet read ended a line.
+	ended bool
 }
 
 func newReadBudgetConn(connection net.Conn, idleLimit int) *readBudgetConn {
@@ -1639,6 +1655,16 @@ func (connection *readBudgetConn) end() bool {
 	connection.remaining = connection.idleLimit
 	connection.exceeded = false
 	return exceeded
+}
+
+// lineEnded reports whether the last octet read from Bridge was a line feed,
+// so every line it sent before that one, a write's tagged reply included, was
+// whole.
+func (connection *readBudgetConn) lineEnded() bool {
+	connection.mu.Lock()
+	defer connection.mu.Unlock()
+
+	return connection.ended
 }
 
 // setSection charges every read to budget until it is cleared with nil,
@@ -1689,6 +1715,9 @@ func (connection *readBudgetConn) Read(buffer []byte) (int, error) {
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
 	connection.remaining -= count
+	if count > 0 {
+		connection.ended = buffer[count-1] == '\n'
+	}
 	content := connection.scanner.content(buffer[:count])
 	if section := connection.attached; section != nil {
 		if connection.scanner.broken {

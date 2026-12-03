@@ -1,6 +1,9 @@
 package bridge
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // OutcomePartial reports that the \Deleted marker was acknowledged but the
 // UID EXPUNGE that removes the label was refused or never sent, so the label
@@ -29,8 +32,9 @@ const OutcomePartial = "partial"
 // read-write, which clears its \Recent flags, and sends each write only while
 // its bearer is authorized. Neither write is replayed and the marker is never
 // cleared: applied only when both returned whole OKs and the EXPUNGE
-// reported a removal, refused on a NO to the STORE, partial when the STORE
-// returned OK but the EXPUNGE was refused or denied, and unknown otherwise.
+// reported a removal, refused on a whole NO to the STORE, partial when the
+// STORE returned a whole OK but the EXPUNGE was refused, denied or not sent
+// because the session ended, and unknown otherwise.
 func (adapter *Adapter) RemoveLabel(ctx context.Context, identifier string) (TriageResult, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
@@ -75,6 +79,12 @@ func (adapter *Adapter) storeDeleted(ctx context.Context, session bridgeSession,
 	if err == nil {
 		return TriageResult{}, false, nil
 	}
+	if errors.Is(err, errLostAfterOK) {
+		// The marker was acknowledged, but the session ended after it, so
+		// no EXPUNGE follows.
+		adapter.invalidate(session)
+		return TriageResult{UID: uid, Outcome: OutcomePartial, Code: CodeOf(mapIMAPError(operationContext, err))}, true, nil
+	}
 	// Nothing is sent when the write dispatch or the guard refuses, so
 	// either is a request error.
 	if CodeOf(err) == CodeAccessDenied {
@@ -102,6 +112,11 @@ func (adapter *Adapter) expungeLabel(ctx context.Context, session bridgeSession,
 
 	err := session.ExpungeUID(operationContext, uid)
 	if err == nil {
+		return TriageResult{UID: uid, Outcome: OutcomeApplied}
+	}
+	if errors.Is(err, errLostAfterOK) {
+		// The removal was acknowledged before the session ended.
+		adapter.invalidate(session)
 		return TriageResult{UID: uid, Outcome: OutcomeApplied}
 	}
 	if CodeOf(err) == CodeAccessDenied {
