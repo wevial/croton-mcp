@@ -77,11 +77,16 @@ func Dial(parent context.Context, input Config) (*Connection, error) {
 		return nil, connectionError(contextWithTimeout, err)
 	}
 
+	establish := establishStartTLS
 	if config.IMAP.TLSMode == TLSModeImplicit {
-		return establishImplicitTLS(contextWithTimeout, rawConnection, tlsConfig)
+		establish = establishImplicitTLS
+	}
+	connection, err := establish(contextWithTimeout, rawConnection, tlsConfig)
+	if err == nil && config.IMAP.WrapTransport != nil {
+		connection.connection = config.IMAP.WrapTransport(connection.connection)
 	}
 
-	return establishStartTLS(contextWithTimeout, rawConnection, tlsConfig)
+	return connection, err
 }
 
 func establishImplicitTLS(ctx context.Context, rawConnection net.Conn, tlsConfig *tls.Config) (*Connection, error) {

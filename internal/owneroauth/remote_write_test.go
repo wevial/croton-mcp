@@ -200,6 +200,63 @@ func TestRemoteWriteGrant(t *testing.T) {
 	t.Run("ApproveDuringDispatch/"+ScopeSeen, testApproveDuringDispatch)
 	t.Run("ApproveDuringStoreWrite", testApproveDuringStoreWrite)
 	t.Run("ApproveWithoutStore", testApproveWithoutStore)
+	t.Run("AttachmentExport", testAttachmentExportGrant)
+}
+
+// testAttachmentExportGrant pairs a client through owner approval for
+// mail.attachment_export, which writes on and an export directory enable, and
+// dispatches that write with the issued bearer. Without the directory, the
+// grant no longer reaches it.
+func testAttachmentExportGrant(t *testing.T) {
+	settings := Defaults()
+	settings.SetWrites(bridge.WritesConfig{})
+	if settings.SetExport(bridge.AttachmentsConfig{ExportDir: "/exports.test"}) != "/exports.test" {
+		t.Fatal("writes on with an export directory did not enable it")
+	}
+	dir := privateDir(t)
+	a := openTest(t, dir, settings)
+	owner, err := a.claim(startWindow(t, a).Fragment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := registerClient(t, a, registration{Redirects: []string{nativeRedirect}, Grants: []string{"authorization_code", "refresh_token"}})
+	query := authorizationQuery(id, nativeRedirect)
+	query.Set("scope", "mail.read mail.attachment_export")
+	req, err := a.authorize(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	details, err := a.signin(owner, req.browser, req.requestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop, err := a.ListenOwner(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	display := bytes.NewBufferString(details.Code + "\n")
+	err = Terminal(t.Context(), dir, "approve", display)
+	stop()
+	if err != nil || !strings.Contains(display.String(), "Requested scopes: mail.read mail.attachment_export\n") {
+		t.Fatal("terminal approval did not show the requested scopes", err)
+	}
+
+	pair := IssuedPair(t, PostToken(a, codeForm(collectGrant(t, a, owner, req), req)))
+	sent := false
+	if access, ok := a.Access(pair.Access); !ok || access.Client != id || strings.Join(access.Scopes, " ") != "mail.read mail.attachment_export" ||
+		!a.DispatchWrite(ScopeExport, pair.Access, func() { sent = true }) || !sent {
+		t.Fatal("the issued export grant did not dispatch")
+	}
+	if a.DispatchWrite(ScopeSeen, pair.Access, func() { t.Fatal("an ungranted write dispatched") }) {
+		t.Fatal("the export grant admitted mail.seen")
+	}
+
+	settings.SetExport(bridge.AttachmentsConfig{})
+	a = reopenTest(t, a, dir, settings)
+	if access, ok := a.Access(pair.Access); !ok || strings.Join(access.Scopes, " ") != ScopeRead ||
+		a.DispatchWrite(ScopeExport, pair.Access, func() { t.Fatal("export dispatched without an export directory") }) {
+		t.Fatal("the export grant outlived the export directory")
+	}
 }
 
 func testUnpairDuringDispatch(t *testing.T) {
