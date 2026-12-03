@@ -88,7 +88,6 @@ func composeMail(args json.RawMessage) (forwardPreview, string) {
 	return composeFields(args, in)
 }
 
-// composeFields checks the decoded compose fields of args.
 func composeFields(args json.RawMessage, in sendMailInput) (forwardPreview, string) {
 	if in.Subject == "" || in.Text == "" {
 		return forwardPreview{}, errInvalidArgument
