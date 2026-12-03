@@ -165,19 +165,19 @@ func (f *forwardFixture) requireNoEditWrite(t *testing.T) []string {
 	return lines
 }
 
-// countedEndpoint serves edit_draft through a guard that admits only the
-// first allow writes it is asked to dispatch.
-func countedEndpoint(t *testing.T, f *forwardFixture, allow int32) (*httptest.Server, *atomic.Int32) {
+// countedEndpoint serves the grants of authorize through a guard that admits
+// only the first allow writes it is asked to dispatch.
+func countedEndpoint(t *testing.T, f *forwardFixture, allow int32, authorize func(string) (owneroauth.BearerAccess, bool)) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	var dispatches atomic.Int32
 	server := httptest.NewUnstartedServer(nil)
 	handler, err := NewHTTP("http://"+server.Listener.Addr().String(), "", nil, false, f.store.adapter, func(scope, token string, send func()) bool {
-		if grant, ok := authorizeDraftEditToken(token); !ok || !grant.Scopes.Has(scope) || dispatches.Add(1) > allow {
+		if grant, ok := authorize(token); !ok || !grant.Scopes.Has(scope) || dispatches.Add(1) > allow {
 			return false
 		}
 		send()
 		return true
-	}, nil, "", nil, 10*time.Second, authorizeDraftEditToken, http.NotFoundHandler())
+	}, nil, "", nil, 10*time.Second, authorize, http.NotFoundHandler())
 	requireForwardSetup(t, err)
 	server.Config.Handler = handler
 	server.Start()
@@ -552,7 +552,7 @@ func TestEditDraft(t *testing.T) {
 		set(func() { f.appendReply = "" })
 
 		// A guard that refuses the APPEND's final byte leaves it incomplete.
-		guarded, dispatches := countedEndpoint(t, f, 1)
+		guarded, dispatches := countedEndpoint(t, f, 1, authorizeDraftEditToken)
 		requireToolError(t, callTool(t, seenClient(t, guarded, "draftedit.test", "2026-07-28"), editDraftTool, args), errAccessDenied)
 		f.requireEnded(t, func() int { _, conn := f.requireEditWire(t, 0); return conn }())
 		if dispatches.Load() != 2 {
@@ -563,7 +563,7 @@ func TestEditDraft(t *testing.T) {
 		// After the tagged OK, the replacement is reported saved and the
 		// original's disposition separately: a denied MOVE is never sent, and
 		// a refused or lost one is unknown and never repeated.
-		guarded, dispatches = countedEndpoint(t, f, 2)
+		guarded, dispatches = countedEndpoint(t, f, 2, authorizeDraftEditToken)
 		requireEdit(t, callTool(t, seenClient(t, guarded, "draftedit.test", "2026-07-28"), editDraftTool, args), "accepted", bridge.OutcomeNotAttempted, errAccessDenied)
 		f.requireEditWire(t, 1, f.editRechecks()...)
 		if dispatches.Load() != 3 {
