@@ -45,9 +45,9 @@ type Options struct {
 	Forward *ForwardPreviews
 	// smtp registers the remote send_forward, send_mail,
 	// send_mail_with_attachments, reply_mail, reply_mail_with_attachments,
-	// reply_all_mail and send_draft. Only NewHTTP sets it, and Mail then also
-	// reads and submits forwards, composed mail, selected attachments,
-	// replies and drafts.
+	// forward_with_attachments, reply_all_mail and send_draft. Only NewHTTP
+	// sets it, and Mail then also reads and submits forwards, composed mail,
+	// selected attachments, replies and drafts.
 	smtp *bridge.ForwardConfig
 	// drafts registers the remote create_draft. Only NewHTTP sets it.
 	drafts *bridge.Adapter
@@ -55,7 +55,8 @@ type Options struct {
 	// Writes is the owner's writes.enabled switch. Without it, neither Triage,
 	// create_draft nor a configured send_forward, send_mail,
 	// send_mail_with_attachments, reply_mail, reply_mail_with_attachments,
-	// reply_all_mail or send_draft is listed or callable.
+	// forward_with_attachments, reply_all_mail or send_draft is listed or
+	// callable.
 	Writes bool
 	// WriteScopes is the owner's writes.scopes list, loaded at startup. It
 	// narrows the stdio writers that Writes allows; nil allows all of them.
@@ -71,25 +72,26 @@ type Options struct {
 // Discovery and dispatch both follow it: a writer it does not grant is never
 // registered, so the SDK refuses a call by name before any handler runs.
 var localWriteScopes = map[string]string{
-	markReadTool:         bridge.WriteScopeSeen,
-	markUnreadTool:       bridge.WriteScopeSeen,
-	starMailTool:         bridge.WriteScopeStar,
-	unstarMailTool:       bridge.WriteScopeStar,
-	moveMailTool:         bridge.WriteScopeMove,
-	archiveMailTool:      bridge.WriteScopeArchive,
-	trashMailTool:        bridge.WriteScopeTrash,
-	restoreFromTrashTool: bridge.WriteScopeRestore,
-	markSpamTool:         bridge.WriteScopeSpam,
-	unmarkSpamTool:       bridge.WriteScopeSpam,
-	sendForwardTool:      bridge.WriteScopeForward,
-	sendMailTool:         bridge.WriteScopeSend,
-	replyMailTool:        bridge.WriteScopeReply,
-	replyAllMailTool:     bridge.WriteScopeReplyAll,
-	createDraftTool:      bridge.WriteScopeDraft,
-	sendDraftTool:        bridge.WriteScopeDraftSend,
-	saveAttachmentTool:   bridge.WriteScopeExport,
-	sendAttachmentsTool:  bridge.WriteScopeSendAttachments,
-	replyAttachmentsTool: bridge.WriteScopeReplyAttachments,
+	markReadTool:           bridge.WriteScopeSeen,
+	markUnreadTool:         bridge.WriteScopeSeen,
+	starMailTool:           bridge.WriteScopeStar,
+	unstarMailTool:         bridge.WriteScopeStar,
+	moveMailTool:           bridge.WriteScopeMove,
+	archiveMailTool:        bridge.WriteScopeArchive,
+	trashMailTool:          bridge.WriteScopeTrash,
+	restoreFromTrashTool:   bridge.WriteScopeRestore,
+	markSpamTool:           bridge.WriteScopeSpam,
+	unmarkSpamTool:         bridge.WriteScopeSpam,
+	sendForwardTool:        bridge.WriteScopeForward,
+	sendMailTool:           bridge.WriteScopeSend,
+	replyMailTool:          bridge.WriteScopeReply,
+	replyAllMailTool:       bridge.WriteScopeReplyAll,
+	createDraftTool:        bridge.WriteScopeDraft,
+	sendDraftTool:          bridge.WriteScopeDraftSend,
+	saveAttachmentTool:     bridge.WriteScopeExport,
+	sendAttachmentsTool:    bridge.WriteScopeSendAttachments,
+	replyAttachmentsTool:   bridge.WriteScopeReplyAttachments,
+	forwardAttachmentsTool: bridge.WriteScopeForwardAttachments,
 }
 
 // localWrite reports whether the launched configuration grants a stdio writer.
@@ -152,6 +154,9 @@ func New(options Options) *Server {
 			if options.localWrite(replyAttachmentsTool) {
 				registerReplyAttachments(sdkServer, options, options.Forward.adapter, cfg)
 			}
+			if options.localWrite(forwardAttachmentsTool) {
+				registerForwardAttachments(sdkServer, options, options.Forward.adapter, cfg)
+			}
 			if options.localWrite(replyAllMailTool) {
 				registerReplyAllMail(sdkServer, options, options.Forward.adapter, cfg)
 			}
@@ -167,6 +172,7 @@ func New(options Options) *Server {
 		registerSendAttachments(sdkServer, options, mail, *options.smtp)
 		registerReplyMail(sdkServer, options, mail, *options.smtp)
 		registerReplyAttachments(sdkServer, options, mail, *options.smtp)
+		registerForwardAttachments(sdkServer, options, mail, *options.smtp)
 		registerReplyAllMail(sdkServer, options, mail, *options.smtp)
 		registerSendDraft(sdkServer, options, mail, *options.smtp)
 	}

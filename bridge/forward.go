@@ -26,10 +26,12 @@ import (
 // MaxForwardMIMEBytes bounds both the source literals and the serialized message.
 const MaxForwardMIMEBytes = 256 << 10
 
-// ForwardSource contains the complete inline source and the lifetime of the
-// authenticated connection on which its identity and contents were verified.
+// ForwardSource contains the complete inline source, the decoded attachment
+// sections selected from it and the lifetime of the authenticated connection
+// on which its identity and contents were verified.
 type ForwardSource struct {
 	Login, From, Date, Subject, Text string
+	Attachments                      [][]byte
 	Omissions                        ForwardOmissions
 	ConnectionClosed                 <-chan struct{}
 }
@@ -41,16 +43,35 @@ type ForwardOmissions struct {
 	AttachedMessages int `json:"attachedMessages"`
 }
 
-// ReadForwardSource selects and decodes exactly one complete plain section.
-// The selection must come from the account still authenticated. A transport
-// retry starts again at EXAMINE on the new authenticated session.
-func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string, textOnly bool) (ForwardSource, error) {
+// ReadForwardSource selects and decodes exactly one complete plain section
+// and then, in order, the attachment sections partIDs select from the same
+// message, which no longer count as omitted files. Each part ID must name a
+// distinct section of exactly that message, checked before any Bridge
+// command. Their decoded total may be at most maxAttachmentBytes, and their
+// reads share one MaxAttachmentEncodedBytes section budget. Unselected
+// sections are never fetched. The selection must come from the account still
+// authenticated. A transport retry starts again at EXAMINE on the new
+// authenticated session, so every section is read on one session.
+func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string, textOnly bool, partIDs []string, maxAttachmentBytes int) (ForwardSource, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
 		return ForwardSource{}, err
 	}
+	sections := make([]string, 0, len(partIDs))
+	for _, partID := range partIDs {
+		part, ok := adapter.openPayload([]byte(attachmentPartDomain), partID)
+		switch {
+		case !ok || part.Part == "" || part.Account != id.Account:
+			return ForwardSource{}, errorCode(CodeStaleMessageID)
+		case canonicalMailbox(part.Mailbox) != canonicalMailbox(id.Mailbox) || part.UIDValidity != id.UIDValidity ||
+			part.UID != id.UID || slices.Contains(sections, part.Part):
+			return ForwardSource{}, errorCode(CodeInvalidRequest)
+		}
+		sections = append(sections, part.Part)
+	}
 
 	bounds := adapter.config.Bounds
+	budget := &sectionBudget{remaining: MaxAttachmentEncodedBytes}
 	var source ForwardSource
 	err = adapter.execute(ctx, func(ctx context.Context, session bridgeSession) error {
 		// This session may have reopened as another login since the ID was issued.
@@ -68,6 +89,10 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 
 		plan := forwardSelection{remaining: bounds.MaxMimeParts}
 		if err := plan.visit(structure, nil, ""); err != nil {
+			return err
+		}
+		leaves, err := plan.selectFiles(structure, bounds, sections)
+		if err != nil {
 			return err
 		}
 		if plan.section == nil || (!textOnly && (plan.omissions.Files > 0 || plan.omissions.AttachedMessages > 0)) {
@@ -102,12 +127,53 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 			return errorCode(CodeUnsupported)
 		}
 
+		var attachments [][]byte
+		total := 0
+		for _, leaf := range leaves {
+			content, err := leaf.read(ctx, session, id.UID, budget)
+			if err != nil {
+				return err
+			}
+			if total += len(content); total > maxAttachmentBytes {
+				return errPreflightBounds
+			}
+			attachments = append(attachments, content)
+		}
+
 		source = ForwardSource{Login: adapter.login, ConnectionClosed: adapter.connectionClosed,
-			From: headers.From, Date: headers.Date, Subject: headers.Subject, Text: body, Omissions: plan.omissions}
+			From: headers.From, Date: headers.Date, Subject: headers.Subject, Text: body,
+			Attachments: attachments, Omissions: plan.omissions}
 		return nil
 	})
 
 	return source, err
+}
+
+// selectFiles returns, in order, the savable leaves at sections, each one
+// the plan counted as a file, and stops counting them as omitted. Before any
+// body read, it refuses a section that is not such a leaf or cannot be read
+// within the attachment limits.
+func (plan *forwardSelection) selectFiles(structure bodyStructure, bounds Bounds, sections []string) ([]*attachmentLeaf, error) {
+	if len(sections) == 0 {
+		return nil, nil
+	}
+	projector, err := projectAttachments(structure, bounds)
+	if err != nil {
+		return nil, errorCode(CodeUnsupported)
+	}
+	leaves := make([]*attachmentLeaf, 0, len(sections))
+	for _, section := range sections {
+		if !slices.Contains(plan.files, section) {
+			return nil, errorCode(CodeUnsupported)
+		}
+		leaf, err := projector.leaf(section)
+		if err != nil {
+			return nil, err
+		}
+		leaves = append(leaves, leaf)
+		plan.omissions.Files--
+	}
+	return leaves, nil
 }
 
 type inlineEntity struct {
@@ -121,6 +187,13 @@ type forwardSelection struct {
 	remaining int
 	section   *textSection
 	omissions ForwardOmissions
+	// files are the dotted sections of the entities counted as files.
+	files []string
+}
+
+func (plan *forwardSelection) omitFile(path []int) {
+	plan.omissions.Files++
+	plan.files = append(plan.files, (&attachmentLeaf{part: path}).section())
 }
 
 func (plan *forwardSelection) visit(structure bodyStructure, path []int, parent string) error {
@@ -154,12 +227,28 @@ func (plan *forwardSelection) visit(structure bodyStructure, path []int, parent 
 		return errorCode(CodeUnsupported)
 	}
 	nested := entity.mediaType == "message/rfc822" || entity.mediaType == "message/global"
-	if nested && (attached || (parent == mixed && plan.section != nil)) {
+	// Gluon, behind Bridge, renders an embedded message with a multipart
+	// body as multipart/rfc822 with the embedded entity's own parameters,
+	// which never declare a boundary. A sender-declared multipart/rfc822
+	// container keeps its boundary and is an ordinary multipart, but a
+	// malformed one without a boundary has the same BODYSTRUCTURE.
+	rendered := false
+	if part, ok := structure.(*multiPartStructure); ok && part.Extended != nil && !forwardFileParam(params, "boundary") {
+		rendered = entity.mediaType == "multipart/rfc822" || entity.mediaType == "multipart/global"
+	}
+	if (nested || rendered) && (attached || (parent == mixed && plan.section != nil)) {
+		// Inline, only its original MIME header shows that it declares one
+		// embedded message: BODYSTRUCTURE takes the first of conflicting
+		// declarations. readHeaders checks that header and nothing beneath it.
+		if !attached {
+			_, subtype, _ := strings.Cut(entity.mediaType, "/")
+			plan.inline = append(plan.inline, inlineEntity{part: path, mediaType: "message/" + subtype})
+		}
 		plan.omissions.AttachedMessages++
 		return nil
 	}
 	if attached {
-		plan.omissions.Files++
+		plan.omitFile(path)
 		return nil
 	}
 	if entity.disposition != "" && entity.disposition != "inline" {
@@ -220,7 +309,7 @@ func (plan *forwardSelection) visit(structure bodyStructure, path []int, parent 
 			strings.HasPrefix(entity.mediaType, "text/") || strings.HasPrefix(entity.mediaType, "message/") {
 			return errorCode(CodeUnsupported)
 		}
-		plan.omissions.Files++
+		plan.omitFile(path)
 	}
 
 	return nil
@@ -252,7 +341,7 @@ func (plan *forwardSelection) visitRelatedHTML(entity projectedEntity, path []in
 		} else if kind == "message/rfc822" || kind == "message/global" {
 			plan.omissions.AttachedMessages++
 		} else {
-			plan.omissions.Files++
+			plan.omitFile(append(slices.Clone(path), i+1))
 		}
 	}
 	if root < 0 {
