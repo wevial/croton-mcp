@@ -88,12 +88,15 @@ func requireLabelOutcome(t *testing.T, result *mcp.CallToolResult, want string) 
 	}
 }
 
-// requireCopies checks every command after the first skip: only reads and
-// exactly the wanted UID COPY lines, so never a MOVE, STORE or EXPUNGE.
+// requireCopies checks every command after the first skip: only reads,
+// exactly the wanted UID COPY lines and one read-write SELECT for each, so
+// never a MOVE, STORE or EXPUNGE, and no SELECT, which clears \Recent, for a
+// call that sends no COPY.
 func requireCopies(t *testing.T, server *testkit.Server, skip int, want ...string) {
 	t.Helper()
-	reads := []string{"CAPABILITY", "LOGIN", "SELECT", "EXAMINE", "LIST", "STATUS", "UID SEARCH", "UID FETCH", "NOOP"}
+	reads := []string{"CAPABILITY", "LOGIN", "EXAMINE", "LIST", "STATUS", "UID SEARCH", "UID FETCH", "NOOP"}
 	var copies []string
+	selects := 0
 	for _, recorded := range server.Commands()[skip:] {
 		command := testkit.ParseTranscriptCommand(recorded)
 		switch {
@@ -102,12 +105,17 @@ func requireCopies(t *testing.T, server *testkit.Server, skip int, want ...strin
 		case command.Verb == "UID COPY":
 			_, sent, _ := strings.Cut(command.Raw, " ")
 			copies = append(copies, sent)
+		case command.Verb == "SELECT":
+			selects++
 		case !slices.Contains(reads, command.Verb):
 			t.Fatalf("unexpected %s at sequence %d", command.Verb, command.Sequence)
 		}
 	}
 	if !slices.Equal(copies, want) {
 		t.Fatalf("COPY sequence = %v, want %v", copies, want)
+	}
+	if selects != len(copies) {
+		t.Fatalf("sent %d read-write SELECTs for %d COPYs", selects, len(copies))
 	}
 }
 
