@@ -573,6 +573,18 @@ func TestSaveAttachment(t *testing.T) {
 		requireToolError(t, save(listPart(t, session, f.id)), errBoundsExceeded)
 		requireCommands("a longer section", slices.Concat(structureRead, structureRead, []string{peek(len(longer) - 4)})...)
 		requireNoExport(t, dir, "a longer section")
+		// So is any octet of a section declared empty, which otherwise saves
+		// as an empty file.
+		f.setAttachment(leafStructure("base64", "attachment", 0), longer)
+		requireToolError(t, save(listPart(t, session, f.id)), errBoundsExceeded)
+		requireCommands("a nonempty section declared empty", slices.Concat(structureRead, structureRead, []string{peek(0)})...)
+		requireNoExport(t, dir, "a nonempty section declared empty")
+		f.setAttachment(leafStructure("7bit", "attachment", 0), "")
+		name = requireSaved(t, save(listPart(t, session, f.id)), dir, 0)
+		requireCommands("an empty section", slices.Concat(structureRead, structureRead, []string{peek(0)})...)
+		if files := takeExports(t, dir); len(files) != 1 || len(files[name]) != 0 {
+			t.Fatal("an empty section was not saved as an empty file")
+		}
 
 		// Malformed base64, and 7bit with 8-bit or NUL octets, a bare CR or
 		// LF, or a line over 998 octets, publish nothing.
@@ -600,6 +612,26 @@ func TestSaveAttachment(t *testing.T) {
 		requireToolError(t, save(f.id), errStaleID)
 		f.requireNoBridgeCommands(t, "an invalid part ID")
 		requireNoExport(t, dir, "an invalid part ID")
+
+		// The fixture keeps \Seen, which any section FETCH without PEEK
+		// would set. After every save and refusal above, the message is
+		// still unread, and a fetch without PEEK would have shown as read.
+		readState := func() string {
+			t.Helper()
+			var found wireSearch
+			callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX"}, &found)
+			if len(found.Results) != 1 {
+				t.Fatalf("search_mail returned %d results, want 1", len(found.Results))
+			}
+			return found.Results[0].ReadState
+		}
+		if state := readState(); state != "unread" {
+			t.Fatalf("read state after saves = %q, want unread", state)
+		}
+		f.reply("UID FETCH 1 (UID BODY[2]<0.9>)")
+		if state := readState(); state != "read" {
+			t.Fatalf("read state after a fetch without PEEK = %q, want read", state)
+		}
 	})
 
 	t.Run("File", func(t *testing.T) {

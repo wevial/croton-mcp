@@ -758,7 +758,7 @@ func validateFetchedMetadataUIDs(requested []uint32, results []MessageMetadata) 
 // UIDFetchBody reads at most limit bytes of one body part section with a
 // BODY.PEEK partial fetch. A literal longer than limit is refused.
 func (session *imapSession) UIDFetchBody(ctx context.Context, uid uint32, part []int, limit int) ([]byte, error) {
-	if len(part) == 0 {
+	if len(part) == 0 || limit < 1 {
 		return nil, errorCode(CodeBoundsExceeded)
 	}
 
@@ -766,22 +766,26 @@ func (session *imapSession) UIDFetchBody(ctx context.Context, uid uint32, part [
 	return session.fetchSection(ctx, uid, section, limit)
 }
 
-// fetchExactBody reads one body part section declared at size octets. Its
-// BODY.PEEK partial asks for one octet more, so a section longer than
-// declared answers with a longer literal, which is refused by its announced
-// length before any of it is read.
+// fetchExactBody reads one body part section declared at size octets, which
+// may be zero. Its BODY.PEEK partial asks for one octet more, so a section
+// longer than declared answers with a longer literal, which is refused by its
+// announced length before any of it is read.
 func (session *imapSession) fetchExactBody(ctx context.Context, uid uint32, part []int, size int) ([]byte, error) {
 	if len(part) == 0 || size < 0 {
 		return nil, errorCode(CodeBoundsExceeded)
 	}
 
 	section := &imap.FetchItemBodySection{Part: part, Peek: true, Partial: &imap.SectionPartial{Offset: 0, Size: int64(size) + 1}}
-	return session.fetchSection(ctx, uid, section, max(size, 1))
+	return session.fetchSection(ctx, uid, section, size)
 }
 
 // The root uses HEADER. Numbered MIME sections contain only the entity header,
 // including for multipart containers. Fetch a complete, size-checked literal.
 func (session *imapSession) fetchMIMEHeader(ctx context.Context, uid uint32, part []int, limit int) ([]byte, error) {
+	if limit < 1 {
+		return nil, errorCode(CodeBoundsExceeded)
+	}
+
 	specifier := imap.PartSpecifierMIME
 	if len(part) == 0 {
 		specifier = imap.PartSpecifierHeader
@@ -792,7 +796,7 @@ func (session *imapSession) fetchMIMEHeader(ctx context.Context, uid uint32, par
 }
 
 func (session *imapSession) fetchSection(ctx context.Context, uid uint32, section *imap.FetchItemBodySection, limit int) ([]byte, error) {
-	if uid == 0 || limit < 1 {
+	if uid == 0 || limit < 0 {
 		return nil, errorCode(CodeBoundsExceeded)
 	}
 

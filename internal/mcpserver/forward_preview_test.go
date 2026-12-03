@@ -80,6 +80,11 @@ type forwardFixture struct {
 	log                  []sessionCommand
 	ended                []int
 	appended             []string
+
+	// seen is the message's \Seen flag, reported in its FLAGS. A FETCH of
+	// a section without PEEK, even under EXAMINE, or a STORE adding \Seen
+	// sets it.
+	seen bool
 }
 
 type sessionCommand struct {
@@ -189,6 +194,8 @@ func (f *forwardFixture) setMIME(fields map[string]string) {
 	defer f.mu.Unlock()
 	f.mimeFields = fields
 }
+
+var seenSetter = regexp.MustCompile(`^UID (FETCH .*(BODY\[|RFC822(\.TEXT)?[ )])|STORE .*\+FLAGS.*\\Seen)`)
 
 var forwardPeek = regexp.MustCompile(`^UID FETCH 1 \(UID BODY\.PEEK\[([.0-9]+)\]<0\.([0-9]+)>\)$`)
 
@@ -305,6 +312,9 @@ func (f *forwardFixture) reply(command string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.commands = append(f.commands, command)
+	if seenSetter.MatchString(command) {
+		f.seen = true
+	}
 	switch {
 	case command == "NOOP":
 		return ""
@@ -318,7 +328,11 @@ func (f *forwardFixture) reply(command string) string {
 		return "* 1 FETCH (UID 1 BODYSTRUCTURE " + f.structure + ")\r\n"
 	case command == "UID FETCH 1 (UID FLAGS RFC822.SIZE BODY.PEEK[HEADER])",
 		command == "UID FETCH 1 (UID RFC822.SIZE FLAGS BODY.PEEK[HEADER])":
-		return fmt.Sprintf("* 1 FETCH (UID 1 FLAGS () RFC822.SIZE %d BODY[HEADER] {%d}\r\n%s)\r\n", len(f.header)+len(f.body), len(f.header), f.header)
+		flags := ""
+		if f.seen {
+			flags = `\Seen`
+		}
+		return fmt.Sprintf("* 1 FETCH (UID 1 FLAGS (%s) RFC822.SIZE %d BODY[HEADER] {%d}\r\n%s)\r\n", flags, len(f.header)+len(f.body), len(f.header), f.header)
 	}
 
 	if section, ok := strings.CutPrefix(command, "UID FETCH 1 (UID BODY.PEEK["); ok {

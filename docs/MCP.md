@@ -809,9 +809,12 @@ in `base64` or `7bit`. Inline parts, containers, nested messages and other
 encodings have none. That includes a part Bridge reports as a single part
 with a `multipart/*` type, and every child of a `multipart/digest`, which
 without its own Content-Type is an embedded message that Bridge reports as
-`text/plain`. The contents of an embedded message that Bridge
-reports as `multipart/rfc822` are not listed, as for `message/rfc822`, and
-set the `mimeDepth` truncation reason. A part ID that would exceed the message ID length bound
+`text/plain`. The contents of an embedded message, including one that
+Bridge reports as `multipart/rfc822`, are never listed. An embedded message
+with a file name or an `attachment` disposition is itself listed, as is any
+named or `attachment` container, and its contents are left out without a
+truncation reason. Any other embedded message is not listed and sets the
+`mimeDepth` truncation reason. A part ID that would exceed the message ID length bound
 is left out, and a message ID issued before the Bridge session reopened as
 another login still lists, but with no `partId`. No bytes, headers or read state are returned. An empty list with
 an empty `truncation` means the structure declared no attachments; with any
@@ -860,8 +863,8 @@ the same section to be savable still; otherwise the call returns
 256 KiB, returns `bounds_exceeded` before it is read. Otherwise one
 `BODY.PEEK` partial fetch reads that section, so the message's Seen state is
 unchanged. It asks for one octet more than declared but never reads past the
-declaration: a longer section returns `bounds_exceeded` from its literal's
-announced length. Base64 must decode
+declaration: a longer section, including any octet of a section declared
+empty, returns `bounds_exceeded` from its literal's announced length. Base64 must decode
 strictly, ignoring only line breaks; one whose decoded size would exceed
 256 KiB returns `bounds_exceeded` before it is decoded. 7bit must contain no
 NUL or 8-bit octet, CR and LF only as CRLF, and no line over 998 octets.
