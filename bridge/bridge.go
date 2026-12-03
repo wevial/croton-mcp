@@ -114,7 +114,8 @@ const (
 
 // AuditGate sends each operation's GateTiming to record once that operation
 // has released the gate or stopped waiting for it, so a slow record never
-// extends a hold. Call it before the first operation.
+// extends a hold. record runs on the operation's goroutine and must not
+// block. Call it before the first operation.
 func (adapter *Adapter) AuditGate(record func(GateTiming)) {
 	adapter.gateAudit = record
 }

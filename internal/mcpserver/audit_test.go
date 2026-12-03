@@ -79,21 +79,51 @@ func TestAuditNeverRecordsInputsOrWrappedErrors(t *testing.T) {
 	NewAuditor(nil).ToolCall("list_folders", "ok", "", false)
 }
 
+// lineWriter hands each audit line to the test, blocking until it is taken.
+type lineWriter chan []byte
+
+func (writer lineWriter) Write(line []byte) (int, error) {
+	writer <- append([]byte(nil), line...)
+	return len(line), nil
+}
+
 func TestAuditGateLines(t *testing.T) {
 	t.Parallel()
 
-	var buffer bytes.Buffer
-	auditor := NewAuditor(&buffer)
+	lines := make(lineWriter)
+	auditor := NewAuditor(lines)
 	auditor.Gate(bridge.GateTiming{Operation: "move", Outcome: bridge.GateAcquired, Wait: 1500 * time.Microsecond, Hold: 2 * time.Millisecond})
 	auditor.Gate(bridge.GateTiming{Operation: "get_message", Outcome: bridge.GateCanceled, Wait: 3 * time.Millisecond})
 
-	events := auditLines(t, &buffer)
 	want := []map[string]any{
 		{"event": "bridge_gate", "operation": "move", "outcome": "acquired", "wait_us": 1500.0, "hold_us": 2000.0},
 		{"event": "bridge_gate", "operation": "get_message", "outcome": "canceled", "wait_us": 3000.0},
 	}
-	if !reflect.DeepEqual(events, want) {
-		t.Fatalf("gate lines = %v, want %v", events, want)
+	for _, expected := range want {
+		var buffer bytes.Buffer
+		select {
+		case line := <-lines:
+			buffer.Write(line)
+		case <-time.After(5 * time.Second):
+			t.Fatal("gate line was not written")
+		}
+		if events := auditLines(t, &buffer); !reflect.DeepEqual(events, []map[string]any{expected}) {
+			t.Fatalf("gate line = %v, want %v", events, expected)
+		}
+	}
+
+	// A writer that never drains costs dropped lines, not a blocked caller.
+	queued := make(chan struct{})
+	go func() {
+		for range gateQueue + 2 {
+			auditor.Gate(bridge.GateTiming{Operation: "move", Outcome: bridge.GateAcquired})
+		}
+		close(queued)
+	}()
+	select {
+	case <-queued:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Gate blocked behind a stalled writer")
 	}
 
 	NewAuditor(nil).Gate(bridge.GateTiming{Operation: "move", Outcome: bridge.GateAcquired})

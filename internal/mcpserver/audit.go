@@ -13,7 +13,14 @@ import (
 type Auditor struct {
 	mu     sync.Mutex
 	writer io.Writer
+
+	gateOnce sync.Once
+	gates    chan gateEvent
 }
+
+// gateQueue bounds the gate lines waiting for the writer. Lines beyond it are
+// dropped, so a stalled stderr never delays a Bridge operation or shutdown.
+const gateQueue = 64
 
 // NewAuditor creates an auditor writing to the given diagnostic stream,
 // normally stderr. A nil writer records nothing.
@@ -65,8 +72,9 @@ type gateEvent struct {
 	HoldUs    *int64 `json:"hold_us,omitempty"`
 }
 
-// Gate records one adapter operation's gate timing. The bridge passes only
-// its fixed operation name, outcome and durations.
+// Gate queues one adapter operation's gate timing for a background writer and
+// never blocks. The bridge passes only its fixed operation name, outcome and
+// durations.
 func (auditor *Auditor) Gate(timing bridge.GateTiming) {
 	if auditor == nil {
 		return
@@ -83,7 +91,18 @@ func (auditor *Auditor) Gate(timing bridge.GateTiming) {
 		event.HoldUs = &hold
 	}
 
-	auditor.writeEvent(event)
+	auditor.gateOnce.Do(func() {
+		auditor.gates = make(chan gateEvent, gateQueue)
+		go func() {
+			for event := range auditor.gates {
+				auditor.writeEvent(event)
+			}
+		}()
+	})
+	select {
+	case auditor.gates <- event:
+	default:
+	}
 }
 
 func (auditor *Auditor) writeEvent(event any) {

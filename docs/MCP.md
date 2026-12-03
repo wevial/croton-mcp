@@ -1763,13 +1763,16 @@ or `unknown` for a send, and `accepted`, `not_saved` or `unknown` for
 Every Bridge operation takes the adapter's one-slot operation gate, so reads
 queue behind writes. With audit on, each operation also writes one line with
 only `event` (`bridge_gate`), `operation`, `outcome`, `wait_us` and
-`hold_us`. `operation` is a fixed name such as `get_message` or `move`.
+`hold_us`. `operation` is the fixed name of the Bridge method, such as
+`get_message`, `archive` or `set_seen`.
 `wait_us` is the time in microseconds from requesting the gate to acquiring
 it, and `hold_us` the time from acquiring it to releasing it. `outcome` is
 `acquired`, or `canceled` when the call was cancelled or timed out while
-queued; a `canceled` line has no `hold_us`. The line is written after the
-gate is released, so a slow stderr never lengthens a hold. One tool call can
-log several gate lines, or none when it fails before Bridge.
+queued; a `canceled` line has no `hold_us`. The line is queued after the
+gate is released and written by a background writer. At most 64 lines wait
+for stderr, and further lines are dropped, so a stalled stderr never
+lengthens a hold or delays a call or shutdown. One tool call can log several
+gate lines, or none when it fails before Bridge.
 
 ### Owner-managed HTTPS proxy
 

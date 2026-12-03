@@ -21,14 +21,14 @@ var refusedDestinationAttributes = []string{`\Noselect`, `\NonExistent`, `\All`,
 // existing destination. Self-moves are refused for every UID before any
 // connection is used; the shared batch rules are those of move.
 func (adapter *Adapter) Move(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string) ([]TriageResult, error) {
-	return adapter.moveToName(ctx, mailbox, uidValidity, uids, destination, resolveMoveDestination)
+	return adapter.moveToName(ctx, "move", mailbox, uidValidity, uids, destination, resolveMoveDestination)
 }
 
 // MoveToFolder is Move limited to an ordinary destination: exactly INBOX or a
 // Folders/ folder, never one carrying a system role attribute. A remote call
 // can name only these, whatever the mail it read suggests.
 func (adapter *Adapter) MoveToFolder(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string) ([]TriageResult, error) {
-	return adapter.moveToName(ctx, mailbox, uidValidity, uids, destination, resolveOrdinaryDestination)
+	return adapter.moveToName(ctx, "move_to_folder", mailbox, uidValidity, uids, destination, resolveOrdinaryDestination)
 }
 
 // RestoreFromTrash is MoveToFolder from a source that each fresh listing on
@@ -36,7 +36,7 @@ func (adapter *Adapter) MoveToFolder(ctx context.Context, mailbox string, uidVal
 // name alone never identifies Trash, and the original folder is never
 // inferred: the caller names the ordinary destination.
 func (adapter *Adapter) RestoreFromTrash(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string) ([]TriageResult, error) {
-	return adapter.moveFromRole(ctx, mailbox, uidValidity, uids, `\Trash`, destination)
+	return adapter.moveFromRole(ctx, "restore_from_trash", mailbox, uidValidity, uids, `\Trash`, destination)
 }
 
 // MarkSpam natively moves each UID from INBOX or an ordinary Folders/ source to
@@ -51,7 +51,7 @@ func (adapter *Adapter) MarkSpam(ctx context.Context, mailbox string, uidValidit
 	}
 
 	pinned := ""
-	return adapter.move(ctx, mailbox, uidValidity, uids, func(listing []listedMailbox) (string, bool) {
+	return adapter.move(ctx, "mark_spam", mailbox, uidValidity, uids, func(listing []listedMailbox) (string, bool) {
 		if _, ok := resolveOrdinaryDestination(listing, mailbox); !ok {
 			return "", false
 		}
@@ -70,11 +70,11 @@ func (adapter *Adapter) MarkSpam(ctx context.Context, mailbox string, uidValidit
 // \Junk. The caller never names the destination, and no earlier folder is
 // inferred.
 func (adapter *Adapter) UnmarkSpam(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) ([]TriageResult, error) {
-	return adapter.moveFromRole(ctx, mailbox, uidValidity, uids, `\Junk`, "INBOX")
+	return adapter.moveFromRole(ctx, "unmark_spam", mailbox, uidValidity, uids, `\Junk`, "INBOX")
 }
 
-func (adapter *Adapter) moveFromRole(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, role, destination string) ([]TriageResult, error) {
-	return adapter.moveToName(ctx, mailbox, uidValidity, uids, destination, func(listing []listedMailbox, destination string) (string, bool) {
+func (adapter *Adapter) moveFromRole(ctx context.Context, operation, mailbox string, uidValidity uint32, uids []uint32, role, destination string) ([]TriageResult, error) {
+	return adapter.moveToName(ctx, operation, mailbox, uidValidity, uids, destination, func(listing []listedMailbox, destination string) (string, bool) {
 		if !isRoleSource(listing, mailbox, role) {
 			return "", false
 		}
@@ -83,7 +83,7 @@ func (adapter *Adapter) moveFromRole(ctx context.Context, mailbox string, uidVal
 	})
 }
 
-func (adapter *Adapter) moveToName(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string, resolve func([]listedMailbox, string) (string, bool)) ([]TriageResult, error) {
+func (adapter *Adapter) moveToName(ctx context.Context, operation, mailbox string, uidValidity uint32, uids []uint32, destination string, resolve func([]listedMailbox, string) (string, bool)) ([]TriageResult, error) {
 	if err := validateTriageRequest(mailbox, uidValidity, uids); err != nil {
 		return nil, err
 	}
@@ -97,7 +97,7 @@ func (adapter *Adapter) moveToName(ctx context.Context, mailbox string, uidValid
 		return results, nil
 	}
 
-	return adapter.move(ctx, mailbox, uidValidity, uids, func(listing []listedMailbox) (string, bool) {
+	return adapter.move(ctx, operation, mailbox, uidValidity, uids, func(listing []listedMailbox) (string, bool) {
 		return resolve(listing, destination)
 	})
 }
@@ -105,23 +105,23 @@ func (adapter *Adapter) moveToName(ctx context.Context, mailbox string, uidValid
 // Archive natively moves each UID to the one mailbox the fresh listing marks
 // with the \Archive attribute. See moveToAttribute.
 func (adapter *Adapter) Archive(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) ([]TriageResult, error) {
-	return adapter.moveToAttribute(ctx, mailbox, uidValidity, uids, `\Archive`)
+	return adapter.moveToAttribute(ctx, "archive", mailbox, uidValidity, uids, `\Archive`)
 }
 
 // Trash natively moves each UID to the one mailbox the fresh listing marks
 // with the \Trash attribute. It never deletes, expunges or empties anything.
 // See moveToAttribute.
 func (adapter *Adapter) Trash(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) ([]TriageResult, error) {
-	return adapter.moveToAttribute(ctx, mailbox, uidValidity, uids, `\Trash`)
+	return adapter.moveToAttribute(ctx, "trash", mailbox, uidValidity, uids, `\Trash`)
 }
 
 // Resolve the attribute from each fresh listing before checking for a self-move.
-func (adapter *Adapter) moveToAttribute(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, attribute string) ([]TriageResult, error) {
+func (adapter *Adapter) moveToAttribute(ctx context.Context, operation, mailbox string, uidValidity uint32, uids []uint32, attribute string) ([]TriageResult, error) {
 	if err := validateTriageRequest(mailbox, uidValidity, uids); err != nil {
 		return nil, err
 	}
 
-	return adapter.move(ctx, mailbox, uidValidity, uids, func(listing []listedMailbox) (string, bool) {
+	return adapter.move(ctx, operation, mailbox, uidValidity, uids, func(listing []listedMailbox) (string, bool) {
 		target, ok := resolveAttributeDestination(listing, attribute)
 		if !ok || mailboxIdentityMatches(mailbox, target) {
 			return "", false
@@ -138,10 +138,10 @@ type destinationResolver func([]listedMailbox) (string, bool)
 // Confirm each UID and resolve its destination on the writing session. An
 // unsupported destination refuses the rest of the batch. An uncertain MOVE
 // stops the batch without replay.
-func (adapter *Adapter) move(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, resolve destinationResolver) ([]TriageResult, error) {
+func (adapter *Adapter) move(ctx context.Context, operation, mailbox string, uidValidity uint32, uids []uint32, resolve destinationResolver) ([]TriageResult, error) {
 	results := pendingResults(uids)
 
-	release, err := adapter.acquire(ctx, "move")
+	release, err := adapter.acquire(ctx, operation)
 	if err != nil {
 		return nil, err
 	}
