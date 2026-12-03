@@ -388,12 +388,10 @@ func TestForwardWithAttachments(t *testing.T) {
 		f.mu.Unlock()
 		requireToolError(t, callTool(t, session, forwardAttachmentsTool, forwardAttachArgs(f.id, ids[0], ids[1])), errUnsupported)
 		requireCommands("a source without plain text", structureRead...)
-		f.mu.Lock()
-		f.structure = structure
-		f.mu.Unlock()
 
 		// An incomplete plain section is refused before any part is read.
 		f.mu.Lock()
+		f.structure = structure
 		f.body = forwardText[:len(forwardText)-1]
 		f.mu.Unlock()
 		requireToolError(t, callTool(t, session, forwardAttachmentsTool, forwardAttachArgs(f.id, ids[0])), errUnavailable)
