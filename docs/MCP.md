@@ -1032,12 +1032,14 @@ the COPY is submitted; a denial is `access_denied` with no COPY sent. Once the C
   after the last `STATUS`. The session is discarded and the COPY is never
   replayed. Run a fresh read before any new call.
 
-Croton's check and Bridge's COPY are separate steps. A label change from
-another Proton client that Bridge syncs between them can still make Bridge
-remove and re-add that label, and a failed re-add then leaves it removed.
-Bridge also resolves the label name again for the COPY, so a mailbox that
-takes the name between the last `STATUS` and the COPY receives the message;
-Croton detects that only from the `COPYUID` and reports `unknown`.
+Croton's check and Bridge's COPY are separate steps, and two races between
+them are accepted. A label change from another Proton client that Bridge
+syncs between them can still make Bridge remove and re-add that label, and a
+failed re-add then leaves it removed. Bridge also resolves the label name
+again for the COPY, so a replacement label that takes the name after the last
+`STATUS` receives the message. Croton cannot prevent that; it detects it only
+after the write, from a `COPYUID` naming another UIDVALIDITY, and reports
+`unknown` with no replay.
 
 ## Errors
 
