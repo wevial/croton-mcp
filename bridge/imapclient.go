@@ -440,24 +440,38 @@ func (session *imapSession) CopyUID(ctx context.Context, uid uint32, destination
 // confirmed returns a write's tagged result, an OK as nil or a NO or BAD as
 // CodeIMAPCommand, only once that tagged line is known to be whole: go-imap
 // reports a command's status before it reads the line's end. One NOOP
-// follows, and any server answer to it, OK, NO or BAD, confirms the line, so
-// the NOOP's own status never stands in for the write's. A NOOP the server
-// never answered still confirms the line when the last whole tagged line
-// Bridge sent carried the write's tag, whatever part of the NOOP's reply
-// followed it; a whole OK is then reported as errLostAfterOK wrapping that
-// failure, and a whole NO or BAD as itself. Otherwise the failure is
-// returned, as is a failed write.
+// follows, armed in the guard so its tag is known, and any server answer to
+// it, OK, NO or BAD, confirms the line once that answer's own line was read
+// to its line feed, so the NOOP's own status never stands in for the
+// write's. A NOOP the server never answered whole still confirms the line
+// when the last whole tagged line Bridge sent carried the write's tag,
+// whatever part of the NOOP's reply followed it; a whole OK is then reported
+// as errLostAfterOK wrapping that failure, and a whole NO or BAD as itself.
+// Otherwise the failure is returned, as is a failed write.
 func (session *imapSession) confirmed(ctx context.Context, written error) error {
 	if written != nil && CodeOf(written) != CodeIMAPCommand {
 		return written
 	}
+	tag := session.guard.sentTag()
+	session.guard.arm("NOOP", false)
 	err := session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
-		return session.client.Noop().Wait()
+		answered := session.client.Noop().Wait()
+		var imapError *imap.Error
+		if answered != nil && !errors.As(answered, &imapError) {
+			return answered
+		}
+		if err := session.budget.awaitReplied(ctx, session.guard.sentTag()); err != nil {
+			return err
+		}
+		return answered
 	})
+	if session.guard.disarm() {
+		err = errorCode(CodeIMAPProtocol)
+	}
 	switch {
 	case err == nil || CodeOf(err) == CodeIMAPCommand:
 		return written
-	case !session.budget.replied(session.guard.sentTag()):
+	case !session.budget.replied(tag):
 		return err
 	case written == nil:
 		return fmt.Errorf("%w: %w", errLostAfterOK, err)
@@ -491,9 +505,9 @@ func (session *imapSession) StoreDeleted(ctx context.Context, uid uint32) error 
 
 // ExpungeUID sends exactly one "UID EXPUNGE <uid>" through the guard, never a
 // plain EXPUNGE, so no other \Deleted message in the selected mailbox is
-// removed. An OK that reports no expunged message removed nothing of this
-// call's and fails as CodeIMAPProtocol. Its tagged reply counts only once
-// whole.
+// removed. Its tagged reply counts only once whole. An untagged EXPUNGE names
+// a sequence number, possibly another session's removal, so an OK shows
+// nothing about uid.
 func (session *imapSession) ExpungeUID(ctx context.Context, uid uint32) error {
 	if uid == 0 || !session.SupportsUIDPlus() {
 		return errorCode(CodeUnsupported)
@@ -501,20 +515,7 @@ func (session *imapSession) ExpungeUID(ctx context.Context, uid uint32) error {
 
 	line := "UID EXPUNGE " + strconv.FormatUint(uint64(uid), 10)
 	err := session.dispatchArmed(ctx, line, false, func() func() error {
-		cmd := session.client.UIDExpunge(imap.UIDSetNum(imap.UID(uid)))
-		return func() error {
-			expunged := 0
-			for cmd.Next() != 0 {
-				expunged++
-			}
-			if err := cmd.Close(); err != nil {
-				return err
-			}
-			if expunged == 0 {
-				return errorCode(CodeIMAPProtocol)
-			}
-			return nil
-		}
+		return session.client.UIDExpunge(imap.UIDSetNum(imap.UID(uid))).Close
 	})
 
 	return session.confirmed(ctx, err)
@@ -1628,6 +1629,10 @@ type readBudgetConn struct {
 	exceeded  bool
 	attached  *sectionBudget
 	scanner   sectionScanner
+	// read is closed and replaced after each read, and failed keeps the
+	// first read error, so awaitReplied wakes for each.
+	read   chan struct{}
+	failed error
 }
 
 func newReadBudgetConn(connection net.Conn, idleLimit int) *readBudgetConn {
@@ -1635,6 +1640,7 @@ func newReadBudgetConn(connection net.Conn, idleLimit int) *readBudgetConn {
 		Conn:      connection,
 		idleLimit: idleLimit,
 		remaining: idleLimit,
+		read:      make(chan struct{}),
 	}
 }
 
@@ -1663,6 +1669,40 @@ func (connection *readBudgetConn) replied(tag string) bool {
 	defer connection.mu.Unlock()
 
 	return tag != "" && string(connection.scanner.replied) == tag
+}
+
+// awaitReplied waits until the tagged line carrying tag was read to its line
+// feed, which go-imap reads only after it completes the command, and fails
+// once a read fails or ctx ends first.
+func (connection *readBudgetConn) awaitReplied(ctx context.Context, tag string) error {
+	for {
+		connection.mu.Lock()
+		replied := tag != "" && string(connection.scanner.replied) == tag
+		failed, read := connection.failed, connection.read
+		connection.mu.Unlock()
+		switch {
+		case replied:
+			return nil
+		case failed != nil:
+			return failed
+		}
+
+		select {
+		case <-read:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// signal wakes awaitReplied after a read, keeping its first error. The
+// caller holds mu.
+func (connection *readBudgetConn) signal(err error) {
+	if connection.failed == nil {
+		connection.failed = err
+	}
+	close(connection.read)
+	connection.read = make(chan struct{})
 }
 
 // setSection charges every read to budget until it is cleared with nil,
@@ -1701,6 +1741,7 @@ func (connection *readBudgetConn) Read(buffer []byte) (int, error) {
 	}
 	if limit <= 0 {
 		connection.exceeded = true
+		connection.signal(errIMAPInputLimit)
 		connection.mu.Unlock()
 		return 0, errIMAPInputLimit
 	}
@@ -1720,9 +1761,11 @@ func (connection *readBudgetConn) Read(buffer []byte) (int, error) {
 		}
 		if !section.charge(content) {
 			connection.exceeded = true
+			connection.signal(errIMAPInputLimit)
 			return 0, errIMAPInputLimit
 		}
 	}
+	connection.signal(err)
 	return count, err
 }
 
@@ -2059,7 +2102,7 @@ var errDispatchRefused = errors.New("IMAP write outside the armed command")
 // forwards exactly one write, which must be one complete line: the tag and
 // the armed command, followed by a mailbox for UID MOVE or UID COPY, or
 // nothing more for the exact UID STORE and UID EXPUNGE lines RemoveLabel
-// sends. Any other write, including a COPY/STORE/EXPUNGE fallback of a MOVE,
+// sends and the NOOP that confirms each. Any other write, including a COPY/STORE/EXPUNGE fallback of a MOVE,
 // a plain EXPUNGE, a capability refresh, a second command or a split or
 // literal-bearing line, is refused without forwarding a byte and closes the
 // connection. Disarmed, it is a pass-through.

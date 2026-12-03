@@ -1642,39 +1642,45 @@ On one session, under the shared write slot:
    including a plain `EXPUNGE`, can leave the session while it is in flight.
    go-imap reports a tagged OK, NO or BAD before it reads the line's end, so
    Croton follows each with one `NOOP`. The write's status counts only once
-   its line is known to have ended: Bridge answers that `NOOP`, with OK, NO
-   or BAD, or, when the `NOOP` gets no answer, the write's own tagged line
-   was read to its line feed, even if part of another response followed. The
-   `NOOP`'s own status never replaces the write's.
+   its line is known to have ended: Bridge answers that `NOOP` with OK, NO
+   or BAD and that answer's own line is read to its line feed, or, when the
+   `NOOP` gets no whole answer, the write's own tagged line was read to its
+   line feed, even if part of another response followed. The `NOOP`'s own
+   status never replaces the write's, and the EXPUNGE is never sent after a
+   STORE whose `NOOP` got no whole answer.
+7. After the EXPUNGE's complete OK, one fresh `UID SEARCH` of the view must
+   no longer find the UID. An untagged `EXPUNGE` names a sequence number,
+   not a UID, and may report another client's removal, so neither the OK
+   nor its untagged responses show the label left this message.
 
 A remote bearer is checked at dispatch, as the read-write `SELECT` is
 submitted, as the STORE is submitted and again as the EXPUNGE is submitted.
 A denial before the STORE is `access_denied` with nothing written. Once the
 STORE is sent, the result is `{"outcome": ..., "code": ...}`:
 
-- `applied`: both returned a complete tagged OK, and the EXPUNGE reported a
-  removed message, even if the connection then ended before the EXPUNGE's
-  `NOOP` was answered.
+- `applied`: both returned a complete tagged OK, and the fresh `UID SEARCH`
+  of the view no longer finds the UID.
 - `refused`: the STORE was answered with a complete NO or BAD
   (`unavailable`). No EXPUNGE is sent.
 - `partial`: the STORE returned a complete OK, but the EXPUNGE was answered
   with a complete NO or BAD (`unavailable`), was not sent because the bearer
   was denied (`access_denied`), or was not sent because the connection ended
-  or stalled before the STORE's `NOOP` was answered (`unavailable` or
-  `timed_out`). The view keeps the message marked `\Deleted` and Croton
-  does not clear it. Bridge unlabels through Proton before it answers, so
-  even after a NO the label may be gone once Bridge syncs.
+  or stalled before the STORE's `NOOP` got a whole answer (`unavailable` or
+  `timed_out`). The marker was acknowledged but the removal was not
+  confirmed, and Croton does not clear the marker. Bridge unlabels through
+  Proton before it answers, so even after a NO the label may already be
+  gone. Check the current label view before acting on this result.
 - `unknown`: anything else, such as a dropped connection (`unavailable`),
   even inside an otherwise complete tagged OK, NO or BAD before its final
   newline, or
   an expired command deadline (`timed_out`), at either write. After an
-  uncertain STORE no EXPUNGE is sent. An OK to the EXPUNGE that reports no
-  removed message (`unavailable`) removed nothing of this call's, as when
-  another client cleared the marker first.
+  uncertain STORE no EXPUNGE is sent. An OK to the EXPUNGE is also unknown
+  when the connection then ends before the `UID SEARCH` answers, or when the
+  search still finds the UID (`unavailable`), as when another client
+  cleared the marker first.
 
 Neither write is ever replayed or undone. The session is kept only after a
-denial, which sends nothing, or an `applied` whose last `NOOP` was answered,
-and is otherwise discarded. Run a fresh read before any new call. Another client
+denial, which sends nothing, or an `applied`, and is otherwise discarded. Run a fresh read before any new call. Another client
 that stores a flag Proton does not hold after Croton reads `FLAGS` still has
 it cleared when the removal syncs, and Croton cannot prevent that.
 

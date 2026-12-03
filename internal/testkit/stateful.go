@@ -29,6 +29,10 @@ type StatefulOptions struct {
 	BeforeUIDSearch func()
 	// BeforeUIDCopy runs before the fixture answers an authenticated UID COPY.
 	BeforeUIDCopy func()
+	// BeforeUIDExpunge runs before the fixture answers an authenticated UID
+	// EXPUNGE. The untagged lines it returns, such as another session's
+	// EXPUNGE, lead the reply.
+	BeforeUIDExpunge func() []string
 	// RefuseEmptyUIDSearch answers a UID SEARCH with a UID key in an empty
 	// mailbox with NO, as Bridge v3.27.2 does.
 	RefuseEmptyUIDSearch bool
@@ -380,16 +384,16 @@ func (server *Server) RemoveMessage(name string, uid uint32) error {
 	})
 }
 
-// AddMessageFlag sets one flag on one message of an existing mailbox, as
-// another client's STORE would, without notifying any connection.
-func (server *Server) AddMessageFlag(name string, uid uint32, flag string) error {
+// SetMessageFlag sets or clears one flag on one message of an existing
+// mailbox, as another client's STORE would, without notifying any connection.
+func (server *Server) SetMessageFlag(name string, uid uint32, flag string, set bool) error {
 	return server.withMailbox(name, func(mailbox *statefulMailbox) error {
 		index := slices.IndexFunc(mailbox.messages, func(message *statefulMessage) bool { return message.uid == uid })
 		if index < 0 {
 			return fmt.Errorf("testkit: mailbox %q has no UID %d", name, uid)
 		}
 
-		mailbox.messages[index].setFlag(flag, true)
+		mailbox.messages[index].setFlag(flag, set)
 		return nil
 	})
 }
@@ -661,6 +665,7 @@ func (server *Server) statefulUID(session *statefulSession, tag string, argument
 	}
 
 	subcommand := strings.ToUpper(arguments[0].value)
+	var leading []string
 	switch subcommand {
 	case "SEARCH":
 		if before := server.options.Stateful.BeforeUIDSearch; before != nil {
@@ -678,6 +683,9 @@ func (server *Server) statefulUID(session *statefulSession, tag string, argument
 	case "EXPUNGE":
 		if !server.stateful.uidPlus {
 			return []string{refused(tag, "UID "+subcommand)}
+		}
+		if before := server.options.Stateful.BeforeUIDExpunge; before != nil {
+			leading = before()
 		}
 	default:
 		return []string{tagged(tag, "BAD unsupported UID command")}
@@ -706,7 +714,7 @@ func (server *Server) statefulUID(session *statefulSession, tag string, argument
 	case "STORE":
 		return statefulStore(session, mailbox, tag, arguments[1:], server.stateful.uidPlus)
 	case "EXPUNGE":
-		return statefulExpunge(session, mailbox, tag, arguments[1:])
+		return append(leading, statefulExpunge(session, mailbox, tag, arguments[1:])...)
 	case "COPY":
 		return server.statefulCopy(session, mailbox, tag, arguments[1:])
 	default:

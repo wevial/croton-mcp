@@ -6,8 +6,10 @@ import (
 )
 
 // OutcomePartial reports that the \Deleted marker was acknowledged but the
-// UID EXPUNGE that removes the label was refused or never sent, so the label
-// view keeps the message marked \Deleted.
+// label removal was not confirmed: the UID EXPUNGE was refused or never sent.
+// Bridge may already have removed the label before a refusal, and Croton
+// never clears the marker, so callers must check the current label view
+// before acting on this result.
 const OutcomePartial = "partial"
 
 // RemoveLabel removes the one label whose Labels/ view an opaque ID selects,
@@ -31,10 +33,10 @@ const OutcomePartial = "partial"
 // CodeUnsupported, with nothing written. A remote call selects the view
 // read-write, which clears its \Recent flags, and sends each write only while
 // its bearer is authorized. Neither write is replayed and the marker is never
-// cleared: applied only when both returned whole OKs and the EXPUNGE
-// reported a removal, refused on a whole NO to the STORE, partial when the
-// STORE returned a whole OK but the EXPUNGE was refused, denied or not sent
-// because the session ended, and unknown otherwise.
+// cleared: applied only when both returned whole OKs and a fresh UID SEARCH
+// of the view no longer finds the UID, refused on a whole NO to the STORE,
+// partial when the STORE returned a whole OK but the EXPUNGE was refused,
+// denied or not sent because the session ended, and unknown otherwise.
 func (adapter *Adapter) RemoveLabel(ctx context.Context, identifier string) (TriageResult, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
@@ -66,7 +68,7 @@ func (adapter *Adapter) RemoveLabel(ctx context.Context, identifier string) (Tri
 	if result, done, err := adapter.storeDeleted(ctx, session, id.UID); done {
 		return result, err
 	}
-	return adapter.expungeLabel(ctx, session, id.UID), nil
+	return adapter.expungeLabel(ctx, session, id), nil
 }
 
 // storeDeleted sends the marker under its own command deadline. It reports
@@ -105,37 +107,46 @@ func (adapter *Adapter) storeDeleted(ctx context.Context, session bridgeSession,
 }
 
 // expungeLabel sends the UID EXPUNGE under its own command deadline, after an
-// acknowledged marker that it never clears.
-func (adapter *Adapter) expungeLabel(ctx context.Context, session bridgeSession, uid uint32) TriageResult {
+// acknowledged marker that it never clears, and reports applied only once
+// the UID is gone from the view.
+func (adapter *Adapter) expungeLabel(ctx context.Context, session bridgeSession, id messageIDPayload) TriageResult {
 	operationContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
 
-	err := session.ExpungeUID(operationContext, uid)
+	err := session.ExpungeUID(operationContext, id.UID)
 	if err == nil {
-		return TriageResult{UID: uid, Outcome: OutcomeApplied}
-	}
-	if errors.Is(err, errLostAfterOK) {
-		// The removal was acknowledged before the session ended.
+		// An OK and its untagged EXPUNGEs, which name sequence numbers, can
+		// follow another session clearing the marker and expunging other
+		// mail, so only a search that no longer finds the UID shows the
+		// removal.
+		err = requireSourceUID(operationContext, session, id)
+		if CodeOf(err) == CodeStaleMessageID {
+			return TriageResult{UID: id.UID, Outcome: OutcomeApplied}
+		}
+		if err == nil {
+			err = errorCode(CodeIMAPProtocol)
+		}
 		adapter.invalidate(session)
-		return TriageResult{UID: uid, Outcome: OutcomeApplied}
+		return TriageResult{UID: id.UID, Outcome: OutcomeUnknown, Code: CodeOf(mapIMAPError(operationContext, err))}
 	}
 	if CodeOf(err) == CodeAccessDenied {
-		return TriageResult{UID: uid, Outcome: OutcomePartial, Code: CodeAccessDenied}
+		return TriageResult{UID: id.UID, Outcome: OutcomePartial, Code: CodeAccessDenied}
 	}
 	err = mapIMAPError(operationContext, err)
 	adapter.invalidate(session)
 	switch CodeOf(err) {
 	case CodeUnsupported:
 		// The guard refused the EXPUNGE and closed the connection.
-		return TriageResult{UID: uid, Outcome: OutcomePartial, Code: CodeUnsupported}
+		return TriageResult{UID: id.UID, Outcome: OutcomePartial, Code: CodeUnsupported}
 	case CodeIMAPCommand:
 		// Bridge unlabels through Proton before it answers, so even after a
 		// NO the label may be gone once Bridge syncs.
-		return TriageResult{UID: uid, Outcome: OutcomePartial, Code: CodeIMAPCommand}
+		return TriageResult{UID: id.UID, Outcome: OutcomePartial, Code: CodeIMAPCommand}
 	}
-	// The EXPUNGE may or may not have applied, or an OK removed nothing of
-	// this call's. Drop the session and never replay it.
-	return TriageResult{UID: uid, Outcome: OutcomeUnknown, Code: CodeOf(err)}
+	// The EXPUNGE may or may not have applied, and even a whole OK before
+	// the session ended shows nothing about this UID. Drop the session and
+	// never replay it.
+	return TriageResult{UID: id.UID, Outcome: OutcomeUnknown, Code: CodeOf(err)}
 }
 
 // prepareUnlabel confirms, read-only, the ID's UID in an exact label view and

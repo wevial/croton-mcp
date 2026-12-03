@@ -468,7 +468,7 @@ func TestApplyMailLabel(t *testing.T) {
 			seeds := labelSeeds()
 			seeds.BeforeUIDSearch = func() {
 				if armed.Load() && searches.Add(1) == 2 {
-					if err := server.AddMessageFlag("INBOX", 102, "$Synthetic"); err != nil {
+					if err := server.SetMessageFlag("INBOX", 102, "$Synthetic", true); err != nil {
 						t.Error(err)
 					}
 					want = server.Snapshot()
@@ -1176,6 +1176,33 @@ func TestRemoveMailLabel(t *testing.T) {
 		requireToolError(t, callTool(t, session, removeLabelTool, unlabelArgs(clash[102])), errStaleID)
 		requireUnlabelWire(t, server, mark)
 		requireState(t, server, want)
+
+		// An untagged EXPUNGE names a sequence number, not a UID, so one from
+		// another session is no evidence. A competing writer clears 102's
+		// marker and expunges Labels/Clash 101 while the UID EXPUNGE is
+		// pending: 102 is still in the view, so the result is unknown.
+		t.Run("CompetingWriter", func(t *testing.T) {
+			var server *testkit.Server
+			seeds := unlabelSeeds()
+			seeds.BeforeUIDExpunge = func() []string {
+				if err := server.SetMessageFlag("Labels/Clash", 102, `\Deleted`, false); err != nil {
+					t.Error(err)
+				}
+				if err := server.RemoveMessage("Labels/Clash", 101); err != nil {
+					t.Error(err)
+				}
+				return []string{"* 1 EXPUNGE"}
+			}
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+			session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+			id := labelIDs(t, adapter, "Labels/Clash")[102]
+			before := server.Snapshot()
+			mark := len(server.Commands())
+
+			requireLabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(id)), "unknown:unavailable")
+			requireUnlabelWire(t, server, mark, unlabelWrites("Labels/Clash", 102)...)
+			requireState(t, server, wantUnlabeled(before, "Labels/Clash", 101))
+		})
 	})
 
 	t.Run("Uncertain", func(t *testing.T) {
@@ -1193,7 +1220,9 @@ func TestRemoveMailLabel(t *testing.T) {
 		// replayed: after a lost STORE no EXPUNGE is sent. A refused STORE
 		// sends no EXPUNGE. An acknowledged marker whose EXPUNGE is refused,
 		// or not sent because the session ended after the STORE's whole OK,
-		// even inside another response, is partial, and the marker is left.
+		// even inside another response or inside the confirming NOOP's own
+		// reply, is partial: the removal is unconfirmed and the marker is never
+		// cleared, but a NO can follow a removal Bridge already made.
 		unmarked := func(before []testkit.MailboxState) []testkit.MailboxState {
 			return withoutRecent(before, "Labels/Clash")
 		}
@@ -1220,10 +1249,12 @@ func TestRemoveMailLabel(t *testing.T) {
 			{"StoreRefused", testkit.MutationFault{Command: "UID STORE", UIDs: "102", Refuse: true}, "refused:unavailable", 2, unmarked},
 			{"StoreConfirmationLost", testkit.MutationFault{Command: "NOOP"}, "partial:unavailable", 2, marked},
 			{"StoreConfirmationTruncated", testkit.MutationFault{Command: "NOOP", Truncate: true}, "partial:unavailable", 2, marked},
+			{"StoreConfirmationRefusalTruncated", testkit.MutationFault{Command: "NOOP", Refuse: true, Truncate: true}, "partial:unavailable", 2, marked},
 			{"StoreRefusalTruncated", testkit.MutationFault{Command: "UID STORE", UIDs: "102", Refuse: true, Truncate: true}, "unknown:unavailable", 2, unmarked},
 			{"ExpungeDropped", testkit.MutationFault{Command: "UID EXPUNGE", UIDs: "102"}, "unknown:unavailable", 3, removed},
 			{"ExpungeTruncated", testkit.MutationFault{Command: "UID EXPUNGE", UIDs: "102", Truncate: true}, "unknown:unavailable", 3, removed},
 			{"ExpungeRefused", testkit.MutationFault{Command: "UID EXPUNGE", UIDs: "102", Refuse: true}, "partial:unavailable", 3, marked},
+			{"ExpungeRefusedAfterRemoval", testkit.MutationFault{Command: "UID EXPUNGE", UIDs: "102", No: true}, "partial:unavailable", 3, removed},
 			{"ExpungeRefusalTruncated", testkit.MutationFault{Command: "UID EXPUNGE", UIDs: "102", Refuse: true, Truncate: true}, "unknown:unavailable", 3, marked},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -1256,18 +1287,20 @@ func TestRemoveMailLabel(t *testing.T) {
 
 		// A NO to the NOOP that confirms a write's reply shows that reply was
 		// whole, and never stands in for it: with the STORE's NOOP refused, or
-		// both the STORE's and the EXPUNGE's, the removal is applied. So is
-		// one whose EXPUNGE returned a whole OK before the connection ended
-		// on its NOOP, even inside another response.
+		// both the STORE's and the EXPUNGE's, the removal is applied. One
+		// whose EXPUNGE returned a whole OK before the connection ended on its
+		// NOOP, even inside another response or the NOOP's own reply, is
+		// unknown: no search can then show the UID left the view.
 		refuse := testkit.MutationFault{Command: "NOOP", Refuse: true}
 		for _, tc := range []struct {
-			name   string
-			faults []testkit.MutationFault
+			name, want string
+			faults     []testkit.MutationFault
 		}{
-			{"StoreConfirmationRefused", []testkit.MutationFault{refuse}},
-			{"BothConfirmationsRefused", []testkit.MutationFault{refuse, refuse}},
-			{"ExpungeConfirmationLost", []testkit.MutationFault{refuse, {Command: "NOOP"}}},
-			{"ExpungeConfirmationTruncated", []testkit.MutationFault{refuse, {Command: "NOOP", Truncate: true}}},
+			{"StoreConfirmationRefused", "applied", []testkit.MutationFault{refuse}},
+			{"BothConfirmationsRefused", "applied", []testkit.MutationFault{refuse, refuse}},
+			{"ExpungeConfirmationLost", "unknown:unavailable", []testkit.MutationFault{refuse, {Command: "NOOP"}}},
+			{"ExpungeConfirmationTruncated", "unknown:unavailable", []testkit.MutationFault{refuse, {Command: "NOOP", Truncate: true}}},
+			{"ExpungeConfirmationRefusalTruncated", "unknown:unavailable", []testkit.MutationFault{refuse, {Command: "NOOP", Refuse: true, Truncate: true}}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: unlabelSeeds()})
@@ -1284,7 +1317,7 @@ func TestRemoveMailLabel(t *testing.T) {
 					faults = append(faults, fault)
 				}
 
-				requireLabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(id)), "applied")
+				requireLabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(id)), tc.want)
 				for _, fault := range faults {
 					waitFor(t, fault.Finished(), "faulted NOOP")
 				}
