@@ -697,9 +697,8 @@ three distinct `partId` values from [`list_attachments`](#list_attachments),
 with case-sensitive field names and no other field. Those checks are local
 and happen before any Bridge command, as does the `stale_id` refusal of an
 ID that is not a part ID this Croton process issued, such as a message ID.
-An issued part ID passes them even if its message has since moved; Croton
-then reads the selected message first and returns `stale_id` only when that
-part's turn to be read comes. Croton infers nothing from the selected message: the caller
+An issued part ID passes them even if its message has since moved, and is
+then refused through Bridge as described below. Croton infers nothing from the selected message: the caller
 names every recipient, no text is quoted, and no part is attached unless
 its `partId` is listed, so a part may come from any message in this mailbox.
 
@@ -708,10 +707,14 @@ reading only its root header with `BODY.PEEK[HEADER]`, under the same
 `stale_id`, header bound and `Message-ID` rules. It then reads only the
 selected parts, in the order given, with the reader, checks, per-part limits
 and 96 KiB decoded total of `send_mail_with_attachments`. Unselected parts of
-the selected message are neither fetched nor attached. A part whose message
+the selected message are neither fetched nor attached. Any refusal while
+reading the selected message, such as `stale_id` when it has moved, comes
+first, so a part from the selected message itself that moved with it is
+refused there, before any part is looked up. Otherwise, a part whose message
 has a changed UIDVALIDITY or a missing UID, or whose ID was issued before
 the Bridge session reopened as another login, returns `stale_id` when its
-turn to be read comes, and if every part is read but the session that
+turn to be read comes, unless an earlier selected part's read was already
+refused. If every part is read but the session that
 read the selected message has since closed or reopened, submission refuses
 the reply with `unavailable`. Each refusal happens before SMTP.
 
