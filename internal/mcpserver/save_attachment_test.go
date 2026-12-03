@@ -520,31 +520,35 @@ func TestSaveAttachment(t *testing.T) {
 		takeExports(t, dir)
 
 		// While a section is fetched, every section octet Croton reads counts
-		// against one 384 KiB budget per save, response framing excluded,
-		// quoted status text included. The fixture holds back section octets
-		// past 384 KiB and sends them only to a client still waiting to read
-		// them, so served exceeds 384 KiB if the client read past it. Reads
-		// for a section displaced by a FLAGS-only update for the same UID,
-		// which go-imap drains, a retry and a replay after a reconnect share
-		// the save's budget.
+		// against one 384 KiB budget per save; response framing, status text
+		// and every other string do not. The fixture sends each reply whole,
+		// and the meter counts the section octets the client's transport
+		// returned, beneath every Croton read bound, so it exceeds 384 KiB if
+		// the client read past the budget. Reads for a section displaced by a
+		// FLAGS-only update for the same UID, which go-imap drains, a retry
+		// and a replay after a reconnect share the save's budget.
 		meter := func(flagsFirst, longFirst, dropFirst int) {
+			f.sectionRead()
 			f.mu.Lock()
 			defer f.mu.Unlock()
-			f.flagsFirst, f.longFirst, f.dropFirst, f.served, f.metering = flagsFirst, longFirst, dropFirst, 0, true
+			f.flagsFirst, f.longFirst, f.dropFirst = flagsFirst, longFirst, dropFirst
 		}
-		requireMetered := func(label string) {
+		// requireMetered checks the section octets read, which must be want
+		// unless it is negative, as when a literal refused by its announced
+		// length was partly buffered.
+		requireMetered := func(label string, want int) {
 			t.Helper()
-			f.holding.Wait()
+			read := f.sectionRead()
 			f.mu.Lock()
-			served := f.served
-			f.metering, f.quoted, f.whole = false, false, false
+			f.quoted, f.bareLF, f.status, f.whole = false, false, false, false
 			f.mu.Unlock()
-			if served > bridge.MaxAttachmentEncodedBytes {
-				t.Fatalf("%s read %d section octets, want at most %d", label, served, bridge.MaxAttachmentEncodedBytes)
+			if read > bridge.MaxAttachmentEncodedBytes || (want >= 0 && read != int64(want)) {
+				t.Fatalf("%s read %d section octets, want %d of at most %d", label, read, want, bridge.MaxAttachmentEncodedBytes)
 			}
 		}
 		// A section of exactly 384 KiB saves: 256 KiB in 21 844 base64 lines
-		// of 16 characters and a final line of 24, joined by CRLF.
+		// of 16 characters and a final line of 24, joined by CRLF. A quoted
+		// mailbox name in an untagged STATUS before it is not section data.
 		limit := exportPayload(bridge.MaxAttachmentBytes)
 		encoded := base64.StdEncoding.EncodeToString(limit)
 		var lines []string
@@ -558,9 +562,12 @@ func TestSaveAttachment(t *testing.T) {
 		f.setAttachment(leafStructure("base64", "attachment", len(exact)), exact)
 		partID = listPart(t, session, f.id)
 		meter(0, 0, 0)
+		f.mu.Lock()
+		f.status = true
+		f.mu.Unlock()
 		name = requireSaved(t, save(partID), dir, len(limit))
 		requireCommands("a section at the limit", slices.Concat(structureRead, structureRead, []string{peek(len(exact))})...)
-		requireMetered("a section at the limit")
+		requireMetered("a section at the limit", len(exact))
 		if files := takeExports(t, dir); !bytes.Equal(files[name], limit) || len(files) != 1 {
 			t.Fatal("a section at the limit was not saved")
 		}
@@ -571,7 +578,7 @@ func TestSaveAttachment(t *testing.T) {
 		meter(1, 0, 0)
 		name = requireSaved(t, save(partID), dir, len(payload))
 		requireCommands("a displaced section", slices.Concat(structureRead, structureRead, []string{peek(len(body)), peek(len(body))})...)
-		requireMetered("a displaced section")
+		requireMetered("a displaced section", 2*len(body))
 		if files := takeExports(t, dir); !bytes.Equal(files[name], payload) || len(files) != 1 {
 			t.Fatal("a displaced section was not saved after its retry")
 		}
@@ -580,23 +587,30 @@ func TestSaveAttachment(t *testing.T) {
 		meter(1, 1, 0)
 		requireToolError(t, save(partID), errBoundsExceeded)
 		requireCommands("a longer small displaced section", slices.Concat(structureRead, []string{peek(len(body))})...)
-		requireMetered("a longer small displaced section")
+		requireMetered("a longer small displaced section", -1)
 		requireNoExport(t, dir, "a longer small displaced section")
 		// One at the limit is drained whole and leaves too little for a
-		// retry, which is not sent.
+		// retry, which is not sent, also when its literal header ends in a
+		// bare LF, which go-imap accepts.
 		f.setAttachment(leafStructure("base64", "attachment", len(exact)), exact)
-		partID = listPart(t, session, f.id)
-		meter(1, 0, 0)
-		requireToolError(t, save(partID), errBoundsExceeded)
-		requireCommands("a displaced section at the limit", slices.Concat(structureRead, structureRead, []string{peek(len(exact))})...)
-		requireMetered("a displaced section at the limit")
-		requireNoExport(t, dir, "a displaced section at the limit")
+		for _, bareLF := range []bool{false, true} {
+			label := fmt.Sprintf("a displaced section at the limit (bare LF %t)", bareLF)
+			partID = listPart(t, session, f.id)
+			meter(1, 0, 0)
+			f.mu.Lock()
+			f.bareLF = bareLF
+			f.mu.Unlock()
+			requireToolError(t, save(partID), errBoundsExceeded)
+			requireCommands(label, slices.Concat(structureRead, structureRead, []string{peek(len(exact))})...)
+			requireMetered(label, len(exact))
+			requireNoExport(t, dir, label)
+		}
 		// A displaced literal longer than declared is refused by its announced
 		// length, before go-imap drains any of it.
 		meter(1, 1, 0)
 		requireToolError(t, save(partID), errBoundsExceeded)
 		requireCommands("a longer displaced section", slices.Concat(structureRead, []string{peek(len(exact))})...)
-		requireMetered("a longer displaced section")
+		requireMetered("a longer displaced section", -1)
 		requireNoExport(t, dir, "a longer displaced section")
 		// After Bridge drops the connection following a section at the limit,
 		// the replay on a new connection rechecks the message but sends no
@@ -604,23 +618,22 @@ func TestSaveAttachment(t *testing.T) {
 		meter(0, 0, 1)
 		requireToolError(t, save(partID), errBoundsExceeded)
 		requireCommands("a dropped section at the limit", slices.Concat(structureRead, []string{peek(len(exact))}, structureRead)...)
-		requireMetered("a dropped section at the limit")
+		requireMetered("a dropped section at the limit", len(exact))
 		requireNoExport(t, dir, "a dropped section at the limit")
 		f.setAttachment(leafStructure("base64", "attachment", len(body)), body)
 		partID = listPart(t, session, f.id)
 		meter(0, 0, 1)
 		name = requireSaved(t, save(partID), dir, len(payload))
 		requireCommands("a dropped section", slices.Concat(structureRead, structureRead, []string{peek(len(body))}, structureRead, []string{peek(len(body))})...)
-		requireMetered("a dropped section")
+		requireMetered("a dropped section", 2*len(body))
 		if files := takeExports(t, dir); !bytes.Equal(files[name], payload) || len(files) != 1 {
 			t.Fatal("a dropped section was not saved after its replay")
 		}
 
 		// A quoted section within its declaration saves. Of a section
-		// declared at 384 KiB and answered one octet longer, quoted or as a
-		// literal, the client reads no octet past 384 KiB: it refuses the
-		// literal by its announced length and the quoted string at its last
-		// octet within the budget, rather than wait for more.
+		// declared at 384 KiB and answered one octet longer, the client
+		// reads the quoted string up to the budget and not its first excess
+		// octet, and refuses the literal by its announced length.
 		quote := func(whole bool) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
@@ -632,21 +645,24 @@ func TestSaveAttachment(t *testing.T) {
 		quote(false)
 		name = requireSaved(t, save(listPart(t, session, f.id)), dir, len(payload))
 		requireCommands("a quoted section", slices.Concat(structureRead, structureRead, []string{peek(len(unwrapped))})...)
-		requireMetered("a quoted section")
+		requireMetered("a quoted section", len(unwrapped))
 		if files := takeExports(t, dir); !bytes.Equal(files[name], payload) || len(files) != 1 {
 			t.Fatal("a quoted section was not saved")
 		}
 		over := strings.Repeat("A", bridge.MaxAttachmentEncodedBytes+1)
-		for _, label := range []string{"a quoted overrun", "a literal overrun"} {
+		for _, tc := range []struct {
+			label string
+			want  int
+		}{{"a quoted overrun", bridge.MaxAttachmentEncodedBytes}, {"a literal overrun", -1}} {
 			f.setAttachment(leafStructure("base64", "attachment", bridge.MaxAttachmentEncodedBytes), over)
 			meter(0, 0, 0)
-			if label == "a quoted overrun" {
+			if tc.label == "a quoted overrun" {
 				quote(true)
 			}
 			requireToolError(t, save(listPart(t, session, f.id)), errBoundsExceeded)
-			requireMetered(label)
-			requireCommands(label, slices.Concat(structureRead, structureRead, []string{peek(bridge.MaxAttachmentEncodedBytes)})...)
-			requireNoExport(t, dir, label)
+			requireMetered(tc.label, tc.want)
+			requireCommands(tc.label, slices.Concat(structureRead, structureRead, []string{peek(bridge.MaxAttachmentEncodedBytes)})...)
+			requireNoExport(t, dir, tc.label)
 		}
 
 		// A section declared over 384 KiB, or a 7bit one over 256 KiB, is

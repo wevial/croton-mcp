@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -23,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -92,16 +92,61 @@ type forwardFixture struct {
 	// the section after it; the next longFirst of those drained sections
 	// carry one octet more. The next dropFirst close the connection after
 	// their section, before the tagged completion. quoted answers sections as
-	// quoted strings rather than literals, and whole answers the whole body,
-	// ignoring the partial range. While metering, served counts the section
-	// octets sent. Those past bridge.MaxAttachmentEncodedBytes are held back
-	// and sent only if the client is still connected a second later, waiting
-	// to read them, so served counts every section octet the client's
-	// transport could have returned, and exceeds the limit if the client
-	// reads past it. holding counts replies held back.
-	flagsFirst, longFirst, dropFirst, served int
-	metering, quoted, whole                  bool
-	holding                                  sync.WaitGroup
+	// quoted strings rather than literals, bareLF ends their literal headers
+	// with a bare LF, and status precedes them with an untagged STATUS whose
+	// mailbox is quoted. whole answers the whole body, ignoring the partial
+	// range.
+	flagsFirst, longFirst, dropFirst int
+	quoted, bareLF, status, whole    bool
+
+	// spans records, by client address, where the content of each section
+	// sent lies in its connection's plaintext stream, and read how many
+	// plaintext octets the client's transport has returned on each, counted
+	// beneath every Croton read bound.
+	meter sync.Mutex
+	spans map[string][][2]int64
+	read  map[string]int64
+}
+
+// streamConn counts the plaintext octets written to one connection.
+type streamConn struct {
+	net.Conn
+	written atomic.Int64
+}
+
+func (conn *streamConn) Write(octets []byte) (int, error) {
+	count, err := conn.Conn.Write(octets)
+	conn.written.Add(int64(count))
+	return count, err
+}
+
+// readMeter counts the plaintext octets one client connection returns.
+type readMeter struct {
+	net.Conn
+	f *forwardFixture
+}
+
+func (conn *readMeter) Read(buffer []byte) (int, error) {
+	count, err := conn.Conn.Read(buffer)
+	conn.f.meter.Lock()
+	conn.f.read[conn.LocalAddr().String()] += int64(count)
+	conn.f.meter.Unlock()
+	return count, err
+}
+
+// sectionRead is how many section octets sent since the last call the
+// client's transport has returned, on every connection.
+func (f *forwardFixture) sectionRead() int64 {
+	f.meter.Lock()
+	defer f.meter.Unlock()
+	total := int64(0)
+	for client, spans := range f.spans {
+		for _, span := range spans {
+			total += min(max(f.read[client]-span[0], 0), span[1]-span[0])
+		}
+	}
+	f.spans = map[string][][2]int64{}
+	return total
 }
 
 type sessionCommand struct {
@@ -132,7 +177,9 @@ func newForwardFixture(t *testing.T, bounds bridge.BoundsPatch) *forwardFixture 
 		Port: listener.Addr().(*net.TCPAddr).Port, TLSMode: bridge.TLSModeImplicit,
 		TLS: bridge.TLSConfig{SPKISHA256: fmt.Sprintf("%x", pin)}, CredentialCommand: []string{cat, file},
 	}}
+	config.IMAP.WrapTransport = func(conn net.Conn) net.Conn { return &readMeter{Conn: conn, f: f} }
 	f.config = config
+	f.spans, f.read = map[string][][2]int64{}, map[string]int64{}
 	go func() {
 		for {
 			conn, err := listener.Accept()
@@ -144,7 +191,7 @@ func newForwardFixture(t *testing.T, bounds bridge.BoundsPatch) *forwardFixture 
 			f.connections++
 			session := f.connections
 			f.mu.Unlock()
-			go f.serve(conn, session)
+			go f.serve(&streamConn{Conn: conn}, session)
 		}
 	}()
 
@@ -255,7 +302,7 @@ func (f *forwardFixture) serve(conn net.Conn, session int) {
 				continue
 			}
 			if match := forwardPeek.FindStringSubmatch(command); match != nil {
-				if !f.section(conn, reader, session, tag, match[1], response) {
+				if !f.section(conn, tag, match[1], response) {
 					return
 				}
 				continue
@@ -385,7 +432,7 @@ func (f *forwardFixture) reply(command string) string {
 
 // section answers a numbered PEEK of part with content and reports whether
 // the connection stays open.
-func (f *forwardFixture) section(conn net.Conn, reader *bufio.Reader, session int, tag, part, content string) bool {
+func (f *forwardFixture) section(conn net.Conn, tag, part, content string) bool {
 	f.mu.Lock()
 	update := ""
 	if f.flagsFirst > 0 {
@@ -401,40 +448,24 @@ func (f *forwardFixture) section(conn net.Conn, reader *bufio.Reader, session in
 		f.dropFirst--
 	}
 	open, end := fmt.Sprintf("{%d}\r\n", len(content)), ")\r\n"
+	if f.bareLF {
+		open = fmt.Sprintf("{%d}\n", len(content))
+	}
 	if f.quoted {
 		open, end = `"`, `")`+"\r\n"
 	}
-	sent := len(content)
-	if f.metering {
-		sent = min(sent, max(0, bridge.MaxAttachmentEncodedBytes-f.served))
-		f.served += sent
-	}
-	held := sent < len(content)
-	if held {
-		f.holding.Add(1)
-		defer f.holding.Done()
+	if f.status {
+		update = "* STATUS \"Synthetic \\\"archive\\\"\" (MESSAGES 1)\r\n" + update
 	}
 	f.mu.Unlock()
 
-	if _, err := fmt.Fprintf(conn, "%s* 1 FETCH (UID 1 BODY[%s]<0> %s%s", update, part, open, content[:sent]); err != nil {
-		return false
-	}
-	if held {
-		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
-		_, err := reader.Peek(1)
-		_ = conn.SetReadDeadline(time.Time{})
-		if !errors.Is(err, os.ErrDeadlineExceeded) {
-			f.end(session)
-			return false
-		}
-		f.mu.Lock()
-		f.served += len(content) - sent
-		f.mu.Unlock()
-		if _, err := io.WriteString(conn, content[sent:]); err != nil {
-			return false
-		}
-	}
-	if _, err := io.WriteString(conn, end); err != nil || drop {
+	prefix := fmt.Sprintf("%s* 1 FETCH (UID 1 BODY[%s]<0> %s", update, part, open)
+	start := conn.(*streamConn).written.Load() + int64(len(prefix))
+	client := conn.RemoteAddr().String()
+	f.meter.Lock()
+	f.spans[client] = append(f.spans[client], [2]int64{start, start + int64(len(content))})
+	f.meter.Unlock()
+	if _, err := io.WriteString(conn, prefix+content+end); err != nil || drop {
 		return false
 	}
 	// Status text is free-form, so its quotes open no string.

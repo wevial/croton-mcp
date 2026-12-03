@@ -103,7 +103,7 @@ func (adapter *Adapter) GetMessageAttachmentStructure(ctx context.Context, ident
 // bounded BODYSTRUCTURE must still show the same savable section, which is
 // then read with one BODY.PEEK partial FETCH, so \Seen is unchanged. The
 // whole call reads at most MaxAttachmentEncodedBytes of section octets,
-// response framing excluded, over a FETCH retried after a flags-only reply,
+// other strings and response framing excluded, over a FETCH retried after a flags-only reply,
 // the section that reply displaced and a replay after a reconnect; the
 // transport returns no octet past it, so a quoted section that fills it is
 // refused before its closing quote. A FETCH is sent only while that leaves

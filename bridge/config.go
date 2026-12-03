@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"encoding/json"
+	"net"
 	"net/netip"
 	"path/filepath"
 	"slices"
@@ -49,6 +50,10 @@ type IMAPConfig struct {
 	TLS               TLSConfig `json:"tls"`
 	ConnectTimeoutMs  int       `json:"connectTimeoutMs"`
 	CommandTimeoutMs  int       `json:"commandTimeoutMs"`
+	// WrapTransport, when set, wraps each IMAP connection once TLS is
+	// established, beneath every Croton read bound. Owner configuration
+	// never sets it; tests use it to observe what the client reads.
+	WrapTransport func(net.Conn) net.Conn `json:"-"`
 }
 
 // TLSConfig supplies explicit trust material for the Bridge certificate.
