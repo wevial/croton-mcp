@@ -61,6 +61,9 @@ func sendComposed(ctx context.Context, tool string, mail *bridge.Adapter, cfg br
 		code = errUnavailable
 	}
 	if code == "" {
+		code = distinctParts(mail, partIDs)
+	}
+	if code == "" {
 		var err error
 		message.From, closed, err = mail.Sender(ctx)
 		switch {

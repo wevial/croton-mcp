@@ -337,9 +337,12 @@ func TestComposeWithAttachments(t *testing.T) {
 
 	t.Run("Boundaries", func(t *testing.T) {
 		f := plainForwardFixture(t)
-		// Three parts total exactly 96 KiB; the fourth with the first exceeds it.
-		half := maxComposeAttachmentBytes / 2
-		payloads := [][]byte{exportPayload(half), exportPayload(half - 1), exportPayload(1), exportPayload(half + 1)}
+		// The first three parts total exactly the ticket's 96 KiB, 98 304
+		// bytes; the first and fourth total 98 305.
+		payloads := [][]byte{exportPayload(49152), exportPayload(49151), exportPayload(1), exportPayload(49153)}
+		if len(slices.Concat(payloads[:3]...)) != 96<<10 || len(payloads[0])+len(payloads[3]) != 96<<10+1 {
+			t.Fatal("limit fixtures are not 96 KiB and 96 KiB plus one byte")
+		}
 		f.setParts(payloads...)
 		ids := f.partIDs(t)
 		p := newSMTPPeer(t, "", "")
@@ -352,9 +355,22 @@ func TestComposeWithAttachments(t *testing.T) {
 			}
 		}
 
+		// The case-insensitive INBOX keeps the caller's spelling in the IDs
+		// it issues, so a part listed under inbox is the same part.
+		var lower wireSearch
+		callJSON(t, f.client, "search_mail", map[string]any{"mailbox": "inbox"}, &lower)
+		if len(lower.Results) != 1 {
+			t.Fatal("expected the synthetic message under inbox")
+		}
+		lowerParts := listParts(t, f.client, lower.Results[0].ID)
+		if len(lowerParts) != len(ids) || lowerParts[0].PartID == "" || lowerParts[0].PartID == ids[0] {
+			t.Fatalf("inbox attachments = %+v, want differently spelled part IDs", lowerParts)
+		}
+		f.takeLog()
+
 		// Duplicate, malformed and over-count selections, and any other
 		// selection field, are refused before Bridge. A part ID spelled with
-		// a line break selects the same part.
+		// a line break, or under inbox, selects the same part.
 		withArgs := func(change func(map[string]any)) map[string]any {
 			args := attachArgs(ids[0])
 			change(args)
@@ -367,6 +383,8 @@ func TestComposeWithAttachments(t *testing.T) {
 			{attachArgs(ids[0], ids[0]), errInvalidArgument},
 			{attachArgs(ids[0], ids[1], ids[0]), errInvalidArgument},
 			{attachArgs(ids[0], ids[0][:10]+"\n"+ids[0][10:]), errInvalidArgument},
+			{attachArgs(ids[0], lowerParts[0].PartID), errInvalidArgument},
+			{attachArgs(lowerParts[1].PartID, ids[2], ids[1]), errInvalidArgument},
 			{attachArgs(), errInvalidArgument},
 			{attachArgs(""), errInvalidArgument},
 			{attachArgs(ids[0], ids[1], ids[2], ids[0]+"x"), errBoundsExceeded},
@@ -386,8 +404,9 @@ func TestComposeWithAttachments(t *testing.T) {
 		f.requireNoBridgeCommands(t, "a refused selection")
 		requireNoSMTP("a refused selection")
 
-		// A message ID is no part ID, and a changed generation is stale
-		// after EXAMINE, before any section is read.
+		// A message ID is no part ID and is stale before any Bridge command.
+		// A changed generation is stale after EXAMINE, before any section
+		// is read.
 		requireToolError(t, callTool(t, session, sendAttachmentsTool, attachArgs(f.id)), errStaleID)
 		f.mu.Lock()
 		f.generation++
@@ -420,9 +439,10 @@ func TestComposeWithAttachments(t *testing.T) {
 			t.Fatal("the largest message lost text or attachment bytes")
 		}
 
-		// Loss after DATA returns unknown, spends the slot and is never resent.
+		// Loss after DATA returns unknown and is never resent, even while
+		// quota remains, and it spends its slot.
 		lost := newSMTPPeer(t, "", "lost final reply")
-		requireForwardSetup(t, forwardpolicy.SetLimit(lost.config, forwardLogin, 1))
+		requireForwardSetup(t, forwardpolicy.SetLimit(lost.config, forwardLogin, 2))
 		var lostAudit bytes.Buffer
 		session = seenClient(t, forwardEndpoint(t, f, lost.config, NewAuditor(&lostAudit), authorizeAttachToken), "attach.test", "2026-07-28")
 		requireRemoteOutcome(t, callTool(t, session, sendAttachmentsTool, attachArgs(ids[2])), "unknown")
@@ -430,10 +450,17 @@ func TestComposeWithAttachments(t *testing.T) {
 			t.Fatal("the uncertain message differs from the selection")
 		}
 		f.takeLog()
-		requireToolError(t, callTool(t, session, sendAttachmentsTool, attachArgs(ids[2])), "quota_reached")
 		time.Sleep(100 * time.Millisecond)
 		if lost.connections.Load() != 1 || lost.data.Load() != 1 || len(lost.deliveries) != 0 {
 			t.Fatal("send_mail_with_attachments resent after an unknown outcome")
+		}
+		if forwardpolicy.ReserveQuota(t.Context(), lost.config, forwardLogin) != nil ||
+			forwardpolicy.ReserveQuota(t.Context(), lost.config, forwardLogin) != forwardpolicy.ErrLimit {
+			t.Fatal("the uncertain submission did not spend exactly one slot")
+		}
+		requireToolError(t, callTool(t, session, sendAttachmentsTool, attachArgs(ids[2])), "quota_reached")
+		if lost.connections.Load() != 1 {
+			t.Fatal("an exhausted quota opened SMTP")
 		}
 		const event = `{"event":"tool_call","tool":"send_mail_with_attachments","outcome":"unknown"}` + "\n" +
 			`{"event":"tool_call","tool":"send_mail_with_attachments","outcome":"refused","code":"quota_reached"}` + "\n"

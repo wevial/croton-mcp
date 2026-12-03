@@ -2,7 +2,6 @@ package mcpserver
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"slices"
 
@@ -67,22 +66,30 @@ func composeAttachments(args json.RawMessage) (forwardPreview, []string, string)
 	if len(in.PartIDs) > maxComposeAttachments {
 		return forwardPreview{}, nil, errBoundsExceeded
 	}
-	// Part ID decoding ignores line breaks and unused trailing bits, so two
-	// spellings can select one part. Compare what they decode to.
-	selected := make(map[string]bool, len(in.PartIDs))
-	for _, partID := range in.PartIDs {
-		key := partID
-		if decoded, err := base64.RawURLEncoding.DecodeString(partID); err == nil {
-			key = string(decoded)
-		}
-		if !validMessageIdentifier(partID) || selected[key] {
-			return forwardPreview{}, nil, errInvalidArgument
-		}
-		selected[key] = true
+	if slices.ContainsFunc(in.PartIDs, func(partID string) bool { return !validMessageIdentifier(partID) }) {
+		return forwardPreview{}, nil, errInvalidArgument
 	}
 
 	message, code := composeFields(args, in.sendMailInput)
 	return message, in.PartIDs, code
+}
+
+// distinctParts refuses, before any Bridge command, a selection naming one
+// part twice under any spelling, such as INBOX and inbox, and a part ID the
+// shared reader would refuse as stale.
+func distinctParts(mail *bridge.Adapter, partIDs []string) string {
+	selected := make(map[string]bool, len(partIDs))
+	for _, partID := range partIDs {
+		key, ok := mail.AttachmentPartKey(partID)
+		switch {
+		case !ok:
+			return errStaleID
+		case selected[key]:
+			return errInvalidArgument
+		}
+		selected[key] = true
+	}
+	return ""
 }
 
 // readAttachments decodes each selected part in order through the shared

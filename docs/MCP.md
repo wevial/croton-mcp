@@ -556,22 +556,24 @@ Bridge SMTP settings that [`send_mail`](#send_mail) needs. A `mail.send`
 grant, alone or with any other send scope, never reaches it, and no existing
 grant gains it. Otherwise the catalog omits it and a call by name is refused
 before Bridge: stdio returns an unknown tool error and HTTP returns
-`access_denied`, or an unknown tool error without SMTP settings.
+`access_denied`. Without SMTP settings the listener neither advertises nor
+honours `mail.send_attachments`, so an existing grant loses it: a bearer with
+no other scope is refused with HTTP `401`, and one that keeps another
+scope gets `access_denied`.
 
 It takes the `send_mail` arguments, `to`, `cc`, `bcc`, `subject` and `text`,
 under the same rules, plus `partIds` (required): a list of one to three
 distinct `partId` values from [`list_attachments`](#list_attachments), each
 at most 1366 bytes. Field names are case-sensitive, and any other field, such
 as a path, URL, file name or attachment bytes, returns `invalid_argument`. So
-do an empty list and a `partId` named twice, even spelled differently. More
-than three return `bounds_exceeded`. Each refusal happens before any Bridge
-connection.
+do an empty list and the same part named twice under any spelling, such as
+part IDs listed from one message found under both `INBOX` and `inbox`. More
+than three return `bounds_exceeded`, and a message ID or a part ID from another
+login returns `stale_id`. Each refusal happens before any Bridge command.
 
 From is the current Bridge login, as for `send_mail`. Croton then reads only
 the selected parts, in the order given, with the reader and checks of
-[`save_attachment`](#save_attachment): a part ID from another login or a
-message ID returns `stale_id` before any Bridge command for it, a changed
-UIDVALIDITY or missing UID returns `stale_id` after `EXAMINE`, a section no
+[`save_attachment`](#save_attachment): a changed UIDVALIDITY or missing UID returns `stale_id` after `EXAMINE`, a section no
 longer savable returns `unsupported`, and each section is read with one
 `BODY.PEEK`, so Seen state is unchanged, within the same per-part limits.
 Their decoded total may be at most 96 KiB; Croton stops reading at the part
@@ -854,8 +856,7 @@ that declaration, not a byte count. An entry that
 [`save_attachment`](#save_attachment) can save also has an opaque `partId`:
 a single-part entity with an `attachment` disposition, not a nested message,
 in `base64` or `7bit`. Inline parts, containers, nested messages and other
-encodings have none. The same `partId` selects that attachment for
-[`send_mail_with_attachments`](#send_mail_with_attachments). That includes a part Bridge reports as a single part
+encodings have none. That includes a part Bridge reports as a single part
 with a `multipart/*` type, and every child of a `multipart/digest`, which
 without its own Content-Type is an embedded message that Bridge reports as
 `text/plain`. The contents of an embedded message, including one that
@@ -865,7 +866,10 @@ named or `attachment` container, and its contents are left out without a
 truncation reason. Any other embedded message is not listed and sets the
 `mimeDepth` truncation reason. A part ID that would exceed the message ID length bound
 is left out, and a message ID issued before the Bridge session reopened as
-another login still lists, but with no `partId`. No bytes, headers or read state are returned. An empty list with
+another login still lists, but with no `partId`. Only an entry with a `partId`
+can be selected for
+[`send_mail_with_attachments`](#send_mail_with_attachments), by that same
+`partId`. No bytes, headers or read state are returned. An empty list with
 an empty `truncation` means the structure declared no attachments; with any
 reason it is incomplete.
 
