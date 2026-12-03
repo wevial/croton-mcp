@@ -322,7 +322,7 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, messag
 	}
 
 	readContext, cancel := adapter.operationContext(ctx)
-	drafts, trash, messageID, err := adapter.selectEditedDraft(readContext, session, id)
+	drafts, trash, messageID, err := adapter.selectTrashableDraft(readContext, session, id, true)
 	if err == errPreflightBounds {
 		err = errorCode(CodeBoundsExceeded)
 	}
@@ -408,8 +408,11 @@ func (adapter *Adapter) DiscardDraft(ctx context.Context, identifier string) (st
 		case !sessionOpen(adapter.connectionClosed):
 			// A session Bridge already closed no longer reports MOVE.
 			err = errorCode(CodeBridgeUnreachable)
+		case id.Account != adapter.account:
+			// This session may have reopened as another login since the ID was issued.
+			err = errorCode(CodeStaleMessageID)
 		default:
-			trash, err = adapter.selectDiscardedDraft(readContext, session, id)
+			_, trash, _, err = adapter.selectTrashableDraft(readContext, session, id, false)
 		}
 		err = mapIMAPError(readContext, err)
 		retry := attempt == 0 && adapter.canReplay(readContext, err)
@@ -440,32 +443,6 @@ func (adapter *Adapter) DiscardDraft(ctx context.Context, identifier string) (st
 	return "", errorCode(result.Code)
 }
 
-// selectDiscardedDraft checks the roles and selects the draft as
-// selectTrashableDraft does, reads its root header for its Message-ID and runs
-// checkTrashCopy. It returns the Trash mailbox name.
-func (adapter *Adapter) selectDiscardedDraft(ctx context.Context, session bridgeSession, id messageIDPayload) (string, error) {
-	// This session may have reopened as another login since the ID was issued.
-	if id.Account != adapter.account {
-		return "", errorCode(CodeStaleMessageID)
-	}
-	drafts, trash, err := adapter.selectTrashableDraft(ctx, session, id)
-	if err != nil {
-		return "", err
-	}
-	raw, err := readDraftHeader(ctx, session, id.UID, adapter.config.Bounds.MaxHeaderBytes)
-	if err != nil {
-		return "", err
-	}
-	messageID, err := draftMessageID(raw)
-	if err != nil {
-		return "", err
-	}
-	if err := checkTrashCopy(ctx, session, id, drafts, trash, messageID); err != nil {
-		return "", err
-	}
-	return trash, nil
-}
-
 // trashDraft issues the one native UID MOVE of the draft to trash after
 // prepareMove rechecks its UID and, from a fresh LIST, that the same Drafts
 // and Trash mailboxes still hold their roles. Bridge can label the draft
@@ -482,23 +459,54 @@ func (adapter *Adapter) trashDraft(ctx context.Context, session bridgeSession, i
 	return result
 }
 
-// selectEditedDraft checks the roles and selects the draft as
-// selectTrashableDraft does, reads the original whole, as readPlainDraft and
-// its text do, and runs checkTrashCopy. It returns the Drafts and Trash
-// mailbox names and the original's Message-ID.
-func (adapter *Adapter) selectEditedDraft(ctx context.Context, session bridgeSession, id messageIDPayload) (string, string, string, error) {
-	drafts, trash, err := adapter.selectTrashableDraft(ctx, session, id)
+// selectTrashableDraft requires native MOVE and, from a fresh LIST, the
+// draft's mailbox to be the one Drafts and a different mailbox the one Trash,
+// under draftEditRoles. It then selects Drafts read-write on session and
+// confirms the UIDVALIDITY, that Drafts is not empty and the UID. It reads the
+// draft's root header, or with whole the draft whole as readPlainDraft and its
+// text do, and runs checkTrashCopy. It returns the Drafts and Trash mailbox
+// names and the draft's Message-ID.
+func (adapter *Adapter) selectTrashableDraft(ctx context.Context, session bridgeSession, id messageIDPayload, whole bool) (string, string, string, error) {
+	if !session.SupportsMove() {
+		return "", "", "", errorCode(CodeUnsupported)
+	}
+	listing, err := session.ListMailboxes(ctx, "*", adapter.config.Bounds.MaxFolderResults)
 	if err != nil {
 		return "", "", "", err
 	}
-	plain, err := readPlainDraft(ctx, session, id.UID, adapter.config.Bounds)
+	trash, ok := draftEditRoles(listing, id.Mailbox)
+	if !ok {
+		return "", "", "", errorCode(CodeUnsupported)
+	}
+	drafts, _ := resolveAttributeDestination(listing, `\Drafts`)
+
+	snapshot, err := session.SelectSource(ctx, drafts)
 	if err != nil {
 		return "", "", "", err
 	}
-	if _, err := plain.text(ctx, session, id.UID); err != nil {
+	// Gluon fails a UID search in an empty mailbox, so an empty Drafts is
+	// stale before any search.
+	if snapshot.UIDValidity != id.UIDValidity || snapshot.Messages == 0 {
+		return "", "", "", errorCode(CodeStaleMessageID)
+	}
+	if err := requireMessageUID(ctx, session, id.UID); err != nil {
 		return "", "", "", err
 	}
-	messageID, err := draftMessageID(plain.raw)
+
+	var raw []byte
+	if whole {
+		plain, err := readPlainDraft(ctx, session, id.UID, adapter.config.Bounds)
+		if err != nil {
+			return "", "", "", err
+		}
+		if _, err := plain.text(ctx, session, id.UID); err != nil {
+			return "", "", "", err
+		}
+		raw = plain.raw
+	} else if raw, err = readDraftHeader(ctx, session, id.UID, adapter.config.Bounds.MaxHeaderBytes); err != nil {
+		return "", "", "", err
+	}
+	messageID, err := draftMessageID(raw)
 	if err != nil {
 		return "", "", "", err
 	}
@@ -507,41 +515,6 @@ func (adapter *Adapter) selectEditedDraft(ctx context.Context, session bridgeSes
 	}
 
 	return drafts, trash, messageID, nil
-}
-
-// selectTrashableDraft requires native MOVE and, from a fresh LIST, the
-// draft's mailbox to be the one Drafts and a different mailbox the one Trash,
-// under draftEditRoles. It then selects Drafts read-write on session and
-// confirms the UIDVALIDITY, that Drafts is not empty and the UID. It returns
-// the Drafts and Trash mailbox names.
-func (adapter *Adapter) selectTrashableDraft(ctx context.Context, session bridgeSession, id messageIDPayload) (string, string, error) {
-	if !session.SupportsMove() {
-		return "", "", errorCode(CodeUnsupported)
-	}
-	listing, err := session.ListMailboxes(ctx, "*", adapter.config.Bounds.MaxFolderResults)
-	if err != nil {
-		return "", "", err
-	}
-	trash, ok := draftEditRoles(listing, id.Mailbox)
-	if !ok {
-		return "", "", errorCode(CodeUnsupported)
-	}
-	drafts, _ := resolveAttributeDestination(listing, `\Drafts`)
-
-	snapshot, err := session.SelectSource(ctx, drafts)
-	if err != nil {
-		return "", "", err
-	}
-	// Gluon fails a UID search in an empty mailbox, so an empty Drafts is
-	// stale before any search.
-	if snapshot.UIDValidity != id.UIDValidity || snapshot.Messages == 0 {
-		return "", "", errorCode(CodeStaleMessageID)
-	}
-	if err := requireMessageUID(ctx, session, id.UID); err != nil {
-		return "", "", err
-	}
-
-	return drafts, trash, nil
 }
 
 // draftMessageID returns the one well-formed Message-ID of a draft's root

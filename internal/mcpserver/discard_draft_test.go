@@ -157,6 +157,11 @@ func TestDiscardDraft(t *testing.T) {
 		var audit bytes.Buffer
 		session := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, NewAuditor(&audit), authorizeDraftDiscardToken, 10*time.Second), "draftdiscard.test", "2026-07-28")
 		args := discardArgs(id)
+		set := func(change func()) {
+			f.mu.Lock()
+			change()
+			f.mu.Unlock()
+		}
 
 		// The one MOVE goes to the \Trash holder under its localized name,
 		// never to the mailbox merely named Trash.
@@ -166,15 +171,11 @@ func TestDiscardDraft(t *testing.T) {
 		// Trash is not searched, since Bridge's Gluon fails a UID search there.
 		const header = "From: owner@bridge.test\r\nTo: " + forwardTo + "\r\nSubject: Status\r\nMessage-ID: <saved@client.test>\r\n"
 		f.setRaw(header+"Content-Type: multipart/mixed; boundary=b\r\n\r\n", multiStructure("mixed", plainStructure("Hello"), plainStructure("Hello")), "Hello")
-		f.mu.Lock()
-		f.emptyTrash = true
-		f.mu.Unlock()
+		set(func() { f.emptyTrash = true })
 		f.takeLog()
 		requireDiscard(t, callTool(t, session, discardDraftTool, args), bridge.OutcomeApplied)
 		f.requireDiscardWire(t, f.discardMoved())
-		f.mu.Lock()
-		f.emptyTrash = false
-		f.mu.Unlock()
+		set(func() { f.emptyTrash = false })
 		const event = `{"event":"tool_call","tool":"discard_draft","outcome":"applied"}` + "\n"
 		if audit.String() != strings.Repeat(event, 2) {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
@@ -205,17 +206,13 @@ func TestDiscardDraft(t *testing.T) {
 			editDraftListing + "* LIST (\\HasNoChildren \\Drafts) \"/\" \"Folders/Drafts\"\r\n",
 			strings.Replace(editDraftListing, `(\HasNoChildren \Drafts)`, `(\Noselect \Drafts)`, 1),
 		} {
-			f.mu.Lock()
-			f.listing = listing
-			f.mu.Unlock()
+			set(func() { f.listing = listing })
 			requireToolError(t, callTool(t, session, discardDraftTool, args), errUnsupported)
 			if lines := f.requireNoEditWrite(t); !slices.Equal(lines, []string{`LIST "" "*"`}) {
 				t.Fatalf("an unverified role reached %q", lines)
 			}
 		}
-		f.mu.Lock()
-		f.listing = editDraftListing
-		f.mu.Unlock()
+		set(func() { f.listing = editDraftListing })
 
 		// A stale generation, a missing UID or an empty Drafts is never read.
 		for _, tc := range []struct {
@@ -226,17 +223,13 @@ func TestDiscardDraft(t *testing.T) {
 			{func() { f.generation--; f.expunged = true }, 3},
 			{func() { f.expunged = false; f.emptyDrafts = true }, 2},
 		} {
-			f.mu.Lock()
-			tc.change()
-			f.mu.Unlock()
+			set(tc.change)
 			requireToolError(t, callTool(t, session, discardDraftTool, args), errStaleID)
 			if lines := f.requireNoEditWrite(t); !slices.Equal(lines, f.discardReads()[:tc.reads]) {
 				t.Fatalf("a stale selection reached %q", lines)
 			}
 		}
-		f.mu.Lock()
-		f.emptyDrafts = false
-		f.mu.Unlock()
+		set(func() { f.emptyDrafts = false })
 
 		// Gluon drops an existing Trash membership before a MOVE to Trash,
 		// and Bridge can then delete the message permanently. A draft whose
@@ -252,11 +245,6 @@ func TestDiscardDraft(t *testing.T) {
 		}
 		f.setDraft(forwardTo, draftSubject, draftText)
 		f.takeLog()
-		set := func(change func()) {
-			f.mu.Lock()
-			change()
-			f.mu.Unlock()
-		}
 		set(func() { f.trashCopy = true })
 		requireToolError(t, callTool(t, session, discardDraftTool, args), errUnsupported)
 		if lines := f.requireNoEditWrite(t); !slices.Equal(lines, f.discardReads()[:6]) {
@@ -281,9 +269,7 @@ func TestDiscardDraft(t *testing.T) {
 		_, closed, err := f.store.adapter.Sender(t.Context())
 		requireForwardSetup(t, err)
 		f.login(t, "other@bridge.test")
-		f.mu.Lock()
-		f.conn.Close()
-		f.mu.Unlock()
+		set(func() { f.conn.Close() })
 		waitFor(t, closed, "the Bridge client closing its session")
 		requireToolError(t, callTool(t, session, discardDraftTool, args), errStaleID)
 		f.requireNoBridge(t, "a discard from another login")
