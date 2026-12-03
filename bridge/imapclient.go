@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net"
 	"net/mail"
@@ -769,10 +770,11 @@ func (session *imapSession) UIDFetchBody(ctx context.Context, uid uint32, part [
 	return session.fetchSection(ctx, uid, section, limit, nil)
 }
 
-// sectionBudget is the input octets one attachment read may still take over
-// all its FETCH attempts and reconnects. While a section is fetched, every
-// octet read from the transport is charged to it before go-imap parses it:
-// response framing, quoted or literal section data and drained replies alike.
+// sectionBudget is the section octets one attachment read may still take
+// over all its FETCH attempts and reconnects. While a section is fetched, the
+// transport charges it the string content of every read before go-imap parses
+// it: quoted or literal section data, a drained reply's included, but not the
+// response framing around it.
 type sectionBudget struct {
 	mu        sync.Mutex
 	remaining int
@@ -788,25 +790,12 @@ func (budget *sectionBudget) declare(size int) {
 }
 
 // admits reports whether a FETCH of size octets may be sent: what remains must
-// hold the whole attempt, its response overhead included. That overhead also
-// covers the read go-imap already has in flight when the fetch begins, which
-// its 4 KiB buffer bounds and which is charged when it returns.
+// hold the whole section.
 func (budget *sectionBudget) admits(size int) bool {
 	budget.mu.Lock()
 	defer budget.mu.Unlock()
 
-	return !budget.exceeded && fetchInputBudget(size, 1) <= budget.remaining
-}
-
-// left is how many octets the next read may take.
-func (budget *sectionBudget) left() int {
-	budget.mu.Lock()
-	defer budget.mu.Unlock()
-
-	if budget.exceeded {
-		return 0
-	}
-	return budget.remaining
+	return !budget.exceeded && size <= budget.remaining
 }
 
 // charge takes count octets just read and reports whether the budget held
@@ -846,10 +835,10 @@ func (budget *sectionBudget) spent() bool {
 // fetchExactBody reads one attachment section declared at size octets, which
 // may be zero. Its BODY.PEEK partial asks for one octet more, so a section
 // longer than declared answers with a longer literal, which is refused by its
-// announced length before any of it is read. Every octet read until it
-// returns is charged to budget first, and no FETCH is sent unless budget can
-// still hold the whole attempt. A reply displaced by a flags-only update that
-// is longer than declared refuses the read.
+// announced length before any of it is read. Every section octet read until
+// it returns is charged to budget first, and no FETCH is sent unless budget
+// can still hold the whole section. A reply displaced by a flags-only update
+// that is longer than declared refuses the read.
 func (session *imapSession) fetchExactBody(ctx context.Context, uid uint32, part []int, size int, budget *sectionBudget) ([]byte, error) {
 	if len(part) == 0 || size < 0 || budget == nil {
 		return nil, errorCode(CodeBoundsExceeded)
@@ -1373,7 +1362,8 @@ func (connection *syntheticGreetingConn) Read(buffer []byte) (int, error) {
 
 // readBudgetConn bounds the octets go-imap reads: limit per command, the idle
 // limit between commands, and while an attachment section is fetched, also
-// that section's budget, charged before go-imap sees the octets.
+// that section's budget, charged the string content of each read before
+// go-imap sees it.
 type readBudgetConn struct {
 	net.Conn
 	mu        sync.Mutex
@@ -1381,6 +1371,7 @@ type readBudgetConn struct {
 	remaining int
 	exceeded  bool
 	attached  *sectionBudget
+	scanner   stringScanner
 }
 
 func newReadBudgetConn(connection net.Conn, idleLimit int) *readBudgetConn {
@@ -1423,13 +1414,12 @@ func (connection *readBudgetConn) section() *sectionBudget {
 	return connection.attached
 }
 
+// Read refuses a read whose string content the attached section budget cannot
+// hold, so go-imap never sees the octet that overruns it.
 func (connection *readBudgetConn) Read(buffer []byte) (int, error) {
 	connection.mu.Lock()
 	limit := connection.remaining
-	if connection.attached != nil {
-		limit = min(limit, connection.attached.left())
-	}
-	if limit <= 0 {
+	if limit <= 0 || (connection.attached != nil && connection.attached.spent()) {
 		connection.exceeded = true
 		connection.mu.Unlock()
 		return 0, errIMAPInputLimit
@@ -1443,11 +1433,99 @@ func (connection *readBudgetConn) Read(buffer []byte) (int, error) {
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
 	connection.remaining -= count
-	if connection.attached != nil && !connection.attached.charge(count) {
+	content := connection.scanner.content(buffer[:count])
+	if connection.attached != nil && !connection.attached.charge(content) {
 		connection.exceeded = true
 		return 0, errIMAPInputLimit
 	}
 	return count, err
+}
+
+// stringScanner follows IMAP string syntax across every octet read from
+// Bridge, so the content of quoted and literal strings is told apart from
+// the response framing around it: quotes, escapes and literal headers. A
+// quoted string cannot hold CR or LF, so a line end also closes one, keeping
+// the scanner in step after a stray quote in response text.
+type stringScanner struct {
+	state  scanState
+	length int64
+}
+
+type scanState int
+
+const (
+	scanFraming scanState = iota
+	scanQuoted
+	scanEscaped
+	scanLength
+	scanLengthCR
+	scanLengthLF
+	scanLiteral
+)
+
+// content advances the scanner over octets and returns how many of them are
+// string content.
+func (scanner *stringScanner) content(octets []byte) int {
+	count := 0
+	for index := 0; index < len(octets); index++ {
+		octet := octets[index]
+		switch scanner.state {
+		case scanLiteral:
+			take := min(int64(len(octets)-index), scanner.length)
+			count += int(take)
+			index += int(take) - 1
+			if scanner.length -= take; scanner.length == 0 {
+				scanner.state = scanFraming
+			}
+			continue
+		case scanQuoted:
+			switch octet {
+			case '\\':
+				scanner.state = scanEscaped
+			case '"', '\r', '\n':
+				scanner.state = scanFraming
+			default:
+				count++
+			}
+			continue
+		case scanEscaped:
+			count++
+			scanner.state = scanQuoted
+			continue
+		case scanLength:
+			if octet >= '0' && octet <= '9' && scanner.length <= (math.MaxInt64-9)/10 {
+				scanner.length = scanner.length*10 + int64(octet-'0')
+				continue
+			}
+			if octet == '}' {
+				scanner.state = scanLengthCR
+				continue
+			}
+		case scanLengthCR:
+			if octet == '\r' {
+				scanner.state = scanLengthLF
+				continue
+			}
+		case scanLengthLF:
+			if octet == '\n' {
+				scanner.state = scanFraming
+				if scanner.length > 0 {
+					scanner.state = scanLiteral
+				}
+				continue
+			}
+		}
+		// Framing, or an octet that ends a literal header early, read again
+		// as framing.
+		scanner.state = scanFraming
+		switch octet {
+		case '"':
+			scanner.state = scanQuoted
+		case '{':
+			scanner.state, scanner.length = scanLength, 0
+		}
+	}
+	return count
 }
 
 var errDispatchRefused = errors.New("IMAP write outside the armed native MOVE")

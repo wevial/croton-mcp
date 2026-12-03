@@ -98,8 +98,10 @@ type forwardFixture struct {
 	// sent at once with those before it, and the rest of the reply is held
 	// back. That octet is counted only if the client then waits a second for
 	// more, as it does once it has read it, instead of closing the connection.
+	// holding counts replies held back until that octet is counted.
 	flagsFirst, longFirst, dropFirst, served int
 	metering, quoted, whole                  bool
+	holding                                  sync.WaitGroup
 }
 
 type sessionCommand struct {
@@ -406,7 +408,10 @@ func (f *forwardFixture) section(conn net.Conn, reader *bufio.Reader, session in
 	if f.metering {
 		sent = min(sent, max(0, bridge.MaxAttachmentEncodedBytes-f.served+1))
 		held = f.served+sent > bridge.MaxAttachmentEncodedBytes
-		if !held {
+		if held {
+			f.holding.Add(1)
+			defer f.holding.Done()
+		} else {
 			f.served += sent
 		}
 	}

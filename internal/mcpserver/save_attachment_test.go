@@ -519,25 +519,18 @@ func TestSaveAttachment(t *testing.T) {
 		requireSaved(t, save(listPart(t, session, f.id)), dir, len(payload))
 		takeExports(t, dir)
 
-		// While a section is fetched, every octet Croton reads counts against
-		// one 384 KiB budget per save, response framing included, and a FETCH
-		// is sent only while the budget leaves the section 4 KiB of response
-		// overhead. A section of 380 KiB, the most that leaves, saves: 256 KiB
-		// in 11 603 base64 lines of 16 characters and 8 194 of 20, joined by
-		// CRLF.
-		fetchable := bridge.MaxAttachmentEncodedBytes - 4<<10
+		// While a section is fetched, every section octet Croton reads counts
+		// against one 384 KiB budget per save, response framing excluded. A
+		// section of exactly 384 KiB saves: 256 KiB in 21 844 base64 lines of
+		// 16 characters and a final line of 24, joined by CRLF.
 		limit := exportPayload(bridge.MaxAttachmentBytes)
 		encoded := base64.StdEncoding.EncodeToString(limit)
 		var lines []string
-		for len(encoded) > 0 {
-			width := 16
-			if len(lines) >= 11603 {
-				width = 20
-			}
-			lines, encoded = append(lines, encoded[:width]), encoded[width:]
+		for len(encoded) > 24 {
+			lines, encoded = append(lines, encoded[:16]), encoded[16:]
 		}
-		exact := strings.Join(lines, "\r\n")
-		if len(lines) != 11603+8194 || len(exact) != fetchable {
+		exact := strings.Join(append(lines, encoded), "\r\n")
+		if len(lines) != 21844 || len(exact) != bridge.MaxAttachmentEncodedBytes {
 			t.Fatalf("limit fixture has %d lines and %d octets", len(lines), len(exact))
 		}
 		f.setAttachment(leafStructure("base64", "attachment", len(exact)), exact)
@@ -559,6 +552,7 @@ func TestSaveAttachment(t *testing.T) {
 		}
 		requireMetered := func(label string) {
 			t.Helper()
+			f.holding.Wait()
 			f.mu.Lock()
 			served := f.served
 			f.metering, f.quoted, f.whole = false, false, false
@@ -620,8 +614,9 @@ func TestSaveAttachment(t *testing.T) {
 
 		// go-imap reads a quoted section whole before Croton sees it, so only
 		// the budget bounds it. A quoted section within its declaration
-		// saves. One declared at 384 KiB is not fetched. Neither is the octet
-		// past 384 KiB of a quoted reply that ignores its partial range.
+		// saves. Of a section declared at 384 KiB and answered one octet
+		// longer, quoted or as a literal, the client refuses the read that
+		// carries the octet past 384 KiB rather than wait for more.
 		quote := func(whole bool) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
@@ -638,25 +633,22 @@ func TestSaveAttachment(t *testing.T) {
 			t.Fatal("a quoted section was not saved")
 		}
 		over := strings.Repeat("A", bridge.MaxAttachmentEncodedBytes+1)
-		f.setAttachment(leafStructure("base64", "attachment", bridge.MaxAttachmentEncodedBytes), over)
-		meter(0, 0, 0)
-		quote(false)
-		requireToolError(t, save(listPart(t, session, f.id)), errBoundsExceeded)
-		requireMetered("a quoted section at 384 KiB")
-		requireCommands("a quoted section at 384 KiB", slices.Concat(structureRead, structureRead)...)
-		requireNoExport(t, dir, "a quoted section at 384 KiB")
-		f.setAttachment(leafStructure("base64", "attachment", fetchable), over)
-		meter(0, 0, 0)
-		quote(true)
-		requireToolError(t, save(listPart(t, session, f.id)), errBoundsExceeded)
-		requireMetered("a quoted overrun")
-		requireCommands("a quoted overrun", slices.Concat(structureRead, structureRead, []string{peek(fetchable)})...)
-		requireNoExport(t, dir, "a quoted overrun")
+		for _, label := range []string{"a quoted overrun", "a literal overrun"} {
+			f.setAttachment(leafStructure("base64", "attachment", bridge.MaxAttachmentEncodedBytes), over)
+			meter(0, 0, 0)
+			if label == "a quoted overrun" {
+				quote(true)
+			}
+			requireToolError(t, save(listPart(t, session, f.id)), errBoundsExceeded)
+			requireMetered(label)
+			requireCommands(label, slices.Concat(structureRead, structureRead, []string{peek(bridge.MaxAttachmentEncodedBytes)})...)
+			requireNoExport(t, dir, label)
+		}
 
-		// A section declared over 380 KiB, or a 7bit one over 256 KiB, is
+		// A section declared over 384 KiB, or a 7bit one over 256 KiB, is
 		// refused before it is read.
 		for _, leaf := range []string{
-			leafStructure("base64", "attachment", fetchable+1),
+			leafStructure("base64", "attachment", bridge.MaxAttachmentEncodedBytes+1),
 			leafStructure("7bit", "attachment", bridge.MaxAttachmentBytes+1),
 		} {
 			f.setAttachment(leaf, "")
@@ -667,13 +659,13 @@ func TestSaveAttachment(t *testing.T) {
 		// Base64 one octet under that bound is read whole, and refused before
 		// decoding because it would decode to over 256 KiB, as is a smaller
 		// section that decodes to one byte over.
-		edge := strings.Repeat("A", fetchable-4) + "\r\n\n"
+		edge := strings.Repeat("A", bridge.MaxAttachmentEncodedBytes-4) + "\r\n\n"
 		f.setAttachment(leafStructure("base64", "attachment", len(edge)), edge)
 		requireToolError(t, save(listPart(t, session, f.id)), errBoundsExceeded)
 		requireCommands("an encoded edge", slices.Concat(structureRead, structureRead, []string{peek(len(edge))})...)
 		requireNoExport(t, dir, "an encoded edge")
 		large := wrappedBase64(exportPayload(bridge.MaxAttachmentBytes + 1))
-		if len(large) > fetchable {
+		if len(large) > bridge.MaxAttachmentEncodedBytes {
 			t.Fatal("oversize decoded fixture exceeds the encoded bound")
 		}
 		f.setAttachment(leafStructure("base64", "attachment", len(large)), large)

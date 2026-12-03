@@ -859,13 +859,13 @@ including files the owner has not cleared, returns `bounds_exceeded`.
 Croton confirms the generation and UID with `EXAMINE`, reads a fresh extended
 `BODYSTRUCTURE` within the `bounds.maxMimeParts` and depth limits, and requires
 the same section to be savable still; otherwise the call returns
-`unsupported`. One call reads at most 384 KiB from Bridge while it fetches
-the section, counting every octet before it is parsed: the response around
-the section, quoted or literal section data, a section displaced by a flag
-update for the message, which Croton reads only to discard, and a section
-read before Bridge dropped the connection. Croton sends a fetch only while
-that total leaves room for the whole section and 4 KiB of response around
-it, so a section declared over 380 KiB, or a 7bit section over 256 KiB,
+`unsupported`. One call reads at most 384 KiB of section data from Bridge,
+quoted or literal, not counting the response around it. The total includes a
+section displaced by a flag update for the message, which Croton reads only
+to discard, and a section read before Bridge dropped the connection. The
+read that would carry one octet more returns `bounds_exceeded` before it is
+parsed. Croton sends a fetch only while that total leaves room for the whole
+section, so a section declared over 384 KiB, or a 7bit section over 256 KiB,
 returns `bounds_exceeded` before it is read. Otherwise one `BODY.PEEK`
 partial fetch reads that section, so the message's Seen state is unchanged.
 It asks for one octet more than declared, and a longer section, including

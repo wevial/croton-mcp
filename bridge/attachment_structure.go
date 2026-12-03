@@ -102,16 +102,16 @@ func (adapter *Adapter) GetMessageAttachmentStructure(ctx context.Context, ident
 // authenticated. A fresh EXAMINE confirms its generation and UID, and a fresh
 // bounded BODYSTRUCTURE must still show the same savable section, which is
 // then read with one BODY.PEEK partial FETCH, so \Seen is unchanged. The
-// whole call reads at most MaxAttachmentEncodedBytes of input while it
-// fetches the section, framing included, over a FETCH retried after a
-// flags-only reply, the section that reply displaced and a replay after a
-// reconnect. A FETCH is sent only while that leaves room for the section and
-// 4 KiB of response overhead, so a larger section, or a 7bit one over
-// MaxAttachmentBytes, is refused before it is read. A literal longer than
-// declared is refused before it is read, and a displaced reply longer than
-// declared refuses the call. Base64 whose exact decoded size exceeds
-// MaxAttachmentBytes is refused before it is decoded, and a short or long
-// section or a malformed encoding returns no bytes.
+// whole call reads at most MaxAttachmentEncodedBytes of section octets,
+// response framing excluded, over a FETCH retried after a flags-only reply,
+// the section that reply displaced and a replay after a reconnect; the read
+// that would carry one more is refused before go-imap parses it. A FETCH is
+// sent only while that leaves room for the whole section, so a larger
+// section, or a 7bit one over MaxAttachmentBytes, is refused before it is
+// read. A literal longer than declared is refused before it is read, and a
+// displaced reply longer than declared refuses the call. Base64 whose exact
+// decoded size exceeds MaxAttachmentBytes is refused before it is decoded,
+// and a short or long section or a malformed encoding returns no bytes.
 func (adapter *Adapter) ReadAttachment(ctx context.Context, partID string) ([]byte, error) {
 	id, ok := adapter.openPayload([]byte(attachmentPartDomain), partID)
 	if !ok || id.Part == "" {
