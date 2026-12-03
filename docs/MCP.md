@@ -15,7 +15,7 @@ registration steps are in [INSTALL.md](INSTALL.md).
 - Each inbound frame must be one strictly decoded JSON object of at most
   64 KiB before the SDK sees it.
 - Tool arguments are capped at 24 KiB except for `prepare_forward`,
-  `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail`, `send_draft` and `create_draft`, which may use the space
+  `send_forward`, `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_all_mail`, `send_draft` and `create_draft`, which may use the space
   available in the 64 KiB stdio request frame or HTTP request body.
   Every tool requires one strictly decoded arguments object with no unknown,
   null, duplicate or case-folded-alias fields and no trailing values.
@@ -93,6 +93,8 @@ Archive and Trash are off unless the config explicitly sets
 configuration also names `forward.smtpPort`, `mail.forward` grants
 `send_forward` (see [Remote `send_forward`](#remote-send_forward)),
 `mail.send` grants `send_mail` (see [`send_mail`](#send_mail)),
+`mail.send_attachments` grants `send_mail_with_attachments` (see
+[`send_mail_with_attachments`](#send_mail_with_attachments)),
 `mail.reply` grants `reply_mail` (see [`reply_mail`](#reply_mail)),
 `mail.reply_all` grants `reply_all_mail` (see
 [`reply_all_mail`](#reply_all_mail)) and `mail.draft_send` grants
@@ -168,11 +170,11 @@ reply was lost. Croton reports that UID as unknown and never replays it.
 
 The switch changes availability, not authorization: a bearer still needs the
 exact `mail.seen`, `mail.star`, `mail.move`, `mail.archive`, `mail.trash`,
-`mail.restore`, `mail.spam`, `mail.forward`, `mail.send`, `mail.reply`, `mail.reply_all`, `mail.draft_send`, `mail.draft` or `mail.attachment_export` scope, and no existing grant gains it. Restarting the listener with
+`mail.restore`, `mail.spam`, `mail.forward`, `mail.send`, `mail.send_attachments`, `mail.reply`, `mail.reply_all`, `mail.draft_send`, `mail.draft` or `mail.attachment_export` scope, and no existing grant gains it. Restarting the listener with
 `"writes": {"enabled": false}` removes every HTTP writer, and restarting it with
 `writes.enabled` omitted removes `archive_mail` and `trash_mail`, including for
 previously issued tokens, which keep their other scopes. Removing
-`forward.smtpPort` removes `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail` and `send_draft` the same way, and removing
+`forward.smtpPort` removes `send_forward`, `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_all_mail` and `send_draft` the same way, and removing
 `attachments.exportDir` removes `save_attachment`. The same setting
 controls stdio writes.
 
@@ -544,6 +546,52 @@ full quota returns `quota_reached` before SMTP. The result's `outcome` is
 After `unknown`, the slot stays spent and Croton never resends; check Sent
 yourself.
 
+### `send_mail_with_attachments`
+
+`send_mail_with_attachments` sends one new message with the caller's plain
+text and one to three attachments already in this mailbox, in a single call
+over stdio or HTTP. It needs writes on, its own `mail.send_attachments`
+scope, granted by the stdio `writes.scopes` list or the HTTP grant, and the
+Bridge SMTP settings that [`send_mail`](#send_mail) needs. A `mail.send`
+grant, alone or with any other send scope, never reaches it, and no existing
+grant gains it. Otherwise the catalog omits it and a call by name is refused
+before Bridge: stdio returns an unknown tool error and HTTP returns
+`access_denied`, or an unknown tool error without SMTP settings.
+
+It takes the `send_mail` arguments, `to`, `cc`, `bcc`, `subject` and `text`,
+under the same rules, plus `partIds` (required): a list of one to three
+distinct `partId` values from [`list_attachments`](#list_attachments), each
+at most 1366 bytes. Field names are case-sensitive, and any other field, such
+as a path, URL, file name or attachment bytes, returns `invalid_argument`. So
+do an empty list and a `partId` named twice, even spelled differently. More
+than three return `bounds_exceeded`. Each refusal happens before any Bridge
+connection.
+
+From is the current Bridge login, as for `send_mail`. Croton then reads only
+the selected parts, in the order given, with the reader and checks of
+[`save_attachment`](#save_attachment): a part ID from another login or a
+message ID returns `stale_id` before any Bridge command for it, a changed
+UIDVALIDITY or missing UID returns `stale_id` after `EXAMINE`, a section no
+longer savable returns `unsupported`, and each section is read with one
+`BODY.PEEK`, so Seen state is unchanged, within the same per-part limits.
+Their decoded total may be at most 96 KiB; Croton stops reading at the part
+that exceeds it and returns `bounds_exceeded`. Nothing is read from the export
+directory, and nothing is saved there. Any refusal comes before SMTP. A read
+that reopens the Bridge session returns `unavailable`.
+
+Within the call, Croton fixes the envelope and the complete MIME before SMTP:
+the `send_mail` header with a `multipart/mixed` body of the text as
+quoted-printable `text/plain; charset=UTF-8`, then each attachment in order as
+base64 `application/octet-stream` with `Content-Disposition: attachment` and a
+generated file name, `attachment-1.bin` to `attachment-3.bin`. The sender's
+file names, types and other part headers are never copied, logged or
+returned.
+
+Annotations, approval, the HTTP bearer checks and write slot, the shared
+daily quota, the outcomes and the never-resend rule are those of `send_mail`.
+Each call spends one slot. After `unknown`, the slot stays spent and Croton
+never resends; check Sent yourself.
+
 ### `reply_mail`
 
 `reply_mail` sends one plain-text reply to one selected message in a single
@@ -806,7 +854,8 @@ that declaration, not a byte count. An entry that
 [`save_attachment`](#save_attachment) can save also has an opaque `partId`:
 a single-part entity with an `attachment` disposition, not a nested message,
 in `base64` or `7bit`. Inline parts, containers, nested messages and other
-encodings have none. That includes a part Bridge reports as a single part
+encodings have none. The same `partId` selects that attachment for
+[`send_mail_with_attachments`](#send_mail_with_attachments). That includes a part Bridge reports as a single part
 with a `multipart/*` type, and every child of a `multipart/digest`, which
 without its own Content-Type is an embedded message that Bridge reports as
 `text/plain`. The contents of an embedded message, including one that

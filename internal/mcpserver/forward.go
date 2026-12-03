@@ -48,6 +48,9 @@ type forwardPreview struct {
 	// Cc and Bcc follow To in the envelope. Only send_mail and reply_mail
 	// set them, and the MIME never carries Bcc.
 	Cc, Bcc []string `json:"-"`
+	// Attachments are decoded bytes that only send_mail_with_attachments
+	// sets. Each follows the text as an inert part under a generated name.
+	Attachments [][]byte `json:"-"`
 }
 
 type forwardResult struct {
@@ -501,14 +504,37 @@ func serializeForward(preview forwardPreview, now time.Time) string {
 			wire.WriteString("\r\n ")
 		}
 	}
-	wire.WriteString("\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
+	wire.WriteString("\r\nMIME-Version: 1.0\r\n")
+	// Quoted-printable never writes "=_" and base64 never writes "-", so no
+	// part can contain the delimiter.
+	var boundary string
+	if len(preview.Attachments) > 0 {
+		boundary = "=_" + rand.Text()
+		fmt.Fprintf(&wire, "Content-Type: multipart/mixed; boundary=\"%s\"\r\n\r\n--%s\r\n", boundary, boundary)
+	}
+	wire.WriteString("Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
 
 	qp := quotedprintable.NewWriter(&wire)
 	_, _ = qp.Write([]byte(preview.Body))
 	_ = qp.Close()
-	// End SMTP DATA on a line boundary without adding a decoded body newline.
-	if !strings.HasSuffix(wire.String(), "\r\n") {
-		wire.WriteString("=\r\n")
+	if len(preview.Attachments) == 0 {
+		// End SMTP DATA on a line boundary without adding a decoded body newline.
+		if !strings.HasSuffix(wire.String(), "\r\n") {
+			wire.WriteString("=\r\n")
+		}
+		return wire.String()
 	}
+
+	// Each delimiter's leading CRLF belongs to the delimiter, not the part.
+	for index, content := range preview.Attachments {
+		fmt.Fprintf(&wire, "\r\n--%s\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"attachment-%d.bin\"\r\nContent-Transfer-Encoding: base64\r\n\r\n", boundary, index+1)
+		encoded := base64.StdEncoding.EncodeToString(content)
+		for len(encoded) > 76 {
+			wire.WriteString(encoded[:76] + "\r\n")
+			encoded = encoded[76:]
+		}
+		wire.WriteString(encoded)
+	}
+	fmt.Fprintf(&wire, "\r\n--%s--\r\n", boundary)
 	return wire.String()
 }
