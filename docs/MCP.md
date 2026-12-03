@@ -1058,9 +1058,9 @@ missing UID returns `stale_id`. Each of these refusals writes nothing.
 This check sees only the memberships Bridge's local IMAP view shows when it
 runs. If another mail client copies the original to Trash after Croton's
 last check and before its `MOVE`, Bridge can still delete the original
-permanently. It has not been shown on a supported Bridge that the `MOVE`
-keeps the original in Trash, so do not edit a draft that another client may
-be moving at the same time.
+permanently. Croton accepts this race only for an original that the call has
+just superseded with an acknowledged replacement, so do not edit a draft
+that another client may be moving at the same time.
 
 Croton then issues one `APPEND` of the replacement to Drafts, with only the
 `\Draft` flag, exactly as `create_draft` does. Only after Bridge's tagged
