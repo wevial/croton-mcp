@@ -91,10 +91,10 @@ func labelArgs(id, label string) map[string]any {
 
 func requireLabelOutcome(t *testing.T, result *mcp.CallToolResult, want string) {
 	t.Helper()
-	var got applyLabelResult
+	var got labelResult
 	decodeResult(t, result, &got)
 	outcome, code, _ := strings.Cut(want, ":")
-	if got != (applyLabelResult{Outcome: outcome, Code: code}) {
+	if got != (labelResult{Outcome: outcome, Code: code}) {
 		t.Fatalf("result = %+v, want %s", got, want)
 	}
 }
@@ -163,20 +163,20 @@ func withoutRecent(before []testkit.MailboxState, mailbox string) []testkit.Mail
 	return want
 }
 
-// requireLabelHints checks that apply_label, when listed, is marked as an
-// additive, non-idempotent, closed-world write.
-func requireLabelHints(t *testing.T, session *mcp.ClientSession) {
+// requireLabelHints checks that name, when listed, is marked as a
+// non-idempotent, closed-world write that is destructive or additive.
+func requireLabelHints(t *testing.T, session *mcp.ClientSession, name string, destructive bool) {
 	t.Helper()
 	list, err := session.ListTools(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tool := range list.Tools {
-		if tool.Name != applyLabelTool {
+		if tool.Name != name {
 			continue
 		}
 		hints := tool.Annotations
-		if hints.ReadOnlyHint || hints.DestructiveHint == nil || *hints.DestructiveHint || hints.IdempotentHint || hints.OpenWorldHint == nil || *hints.OpenWorldHint {
+		if hints.ReadOnlyHint || hints.DestructiveHint == nil || *hints.DestructiveHint != destructive || hints.IdempotentHint || hints.OpenWorldHint == nil || *hints.OpenWorldHint {
 			t.Fatalf("%s hints = %+v", tool.Name, hints)
 		}
 	}
@@ -215,7 +215,7 @@ func TestApplyMailLabel(t *testing.T) {
 				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
 				session := connectFramedStdio(t, adapter, tc.writes)
 				requireCatalog(t, session, slices.Concat(readTools, tc.want)...)
-				requireLabelHints(t, session)
+				requireLabelHints(t, session, applyLabelTool, false)
 				if !slices.Contains(tc.want, applyLabelTool) {
 					requireUnknownWriters(t, session, applyLabelTool)
 					if len(server.Commands()) != 0 {
@@ -260,7 +260,7 @@ func TestApplyMailLabel(t *testing.T) {
 			}
 			session := seenClient(t, target, tc.token, tc.version)
 			requireCatalog(t, session, tc.want...)
-			requireLabelHints(t, session)
+			requireLabelHints(t, session, applyLabelTool, false)
 			if !slices.Contains(tc.want, applyLabelTool) {
 				requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(ids[101], "Labels/Work")), errAccessDenied)
 			}
@@ -863,16 +863,6 @@ func unlabelArgs(id string) map[string]any {
 	return map[string]any{"messageId": id}
 }
 
-func requireUnlabelOutcome(t *testing.T, result *mcp.CallToolResult, want string) {
-	t.Helper()
-	var got removeLabelResult
-	decodeResult(t, result, &got)
-	outcome, code, _ := strings.Cut(want, ":")
-	if got != (removeLabelResult{Outcome: outcome, Code: code}) {
-		t.Fatalf("result = %+v, want %s", got, want)
-	}
-}
-
 // requireUnlabelWire checks every command after the first skip: only reads,
 // plus exactly the wanted read-write SELECT, UID STORE and UID EXPUNGE lines,
 // so never a MOVE, COPY, plain EXPUNGE or any other STORE.
@@ -924,25 +914,6 @@ func wantUnlabeled(before []testkit.MailboxState, label string, uid uint32) []te
 	view := slices.IndexFunc(want, func(mailbox testkit.MailboxState) bool { return mailbox.Name == label })
 	want[view].Messages = slices.DeleteFunc(want[view].Messages, func(message testkit.MessageState) bool { return message.UID == uid })
 	return want
-}
-
-// requireUnlabelHints checks that remove_label, when listed, is marked as a
-// destructive, non-idempotent, closed-world write.
-func requireUnlabelHints(t *testing.T, session *mcp.ClientSession) {
-	t.Helper()
-	list, err := session.ListTools(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tool := range list.Tools {
-		if tool.Name != removeLabelTool {
-			continue
-		}
-		hints := tool.Annotations
-		if hints.ReadOnlyHint || hints.DestructiveHint == nil || !*hints.DestructiveHint || hints.IdempotentHint || hints.OpenWorldHint == nil || *hints.OpenWorldHint {
-			t.Fatalf("%s hints = %+v", tool.Name, hints)
-		}
-	}
 }
 
 var unlabelTokens = map[string]owneroauth.BearerAccess{
@@ -1000,7 +971,7 @@ func TestRemoveMailLabel(t *testing.T) {
 				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: unlabelSeeds()})
 				session := connectFramedStdio(t, adapter, tc.writes)
 				requireCatalog(t, session, slices.Concat(readTools, tc.want)...)
-				requireUnlabelHints(t, session)
+				requireLabelHints(t, session, removeLabelTool, true)
 				if !slices.Contains(tc.want, removeLabelTool) {
 					requireUnknownWriters(t, session, removeLabelTool)
 					if len(server.Commands()) != 0 {
@@ -1012,7 +983,7 @@ func TestRemoveMailLabel(t *testing.T) {
 				id := labelIDs(t, adapter, "Labels/Clash")[102]
 				before := server.Snapshot()
 				mark := len(server.Commands())
-				requireUnlabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(id)), "applied")
+				requireLabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(id)), "applied")
 				requireUnlabelWire(t, server, mark, unlabelWrites("Labels/Clash", 102)...)
 				requireState(t, server, wantUnlabeled(before, "Labels/Clash", 102))
 			})
@@ -1046,7 +1017,7 @@ func TestRemoveMailLabel(t *testing.T) {
 			}
 			session := seenClient(t, target, tc.token, tc.version)
 			requireCatalog(t, session, tc.want...)
-			requireUnlabelHints(t, session)
+			requireLabelHints(t, session, removeLabelTool, true)
 			if !slices.Contains(tc.want, removeLabelTool) {
 				requireToolError(t, callTool(t, session, removeLabelTool, unlabelArgs(clash[102])), errAccessDenied)
 			}
@@ -1115,7 +1086,7 @@ func TestRemoveMailLabel(t *testing.T) {
 		requireState(t, server, want)
 
 		// The verified selection permits the marked call.
-		requireUnlabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(clash[102])), "applied")
+		requireLabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(clash[102])), "applied")
 		requireUnlabelWire(t, server, mark, unlabelWrites("Labels/Clash", 102)...)
 		requireState(t, server, wantUnlabeled(want, "Labels/Clash", 102))
 
@@ -1192,13 +1163,13 @@ func TestRemoveMailLabel(t *testing.T) {
 		before := server.Snapshot()
 		mark := len(server.Commands())
 
-		requireUnlabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(clash[102])), "applied")
+		requireLabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(clash[102])), "applied")
 		want := wantUnlabeled(before, "Labels/Clash", 102)
 		requireState(t, server, want)
-		requireUnlabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(clash[103])), "applied")
+		requireLabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(clash[103])), "applied")
 		want = wantUnlabeled(want, "Labels/Clash", 103)
 		requireState(t, server, want)
-		requireUnlabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(kept)), "applied")
+		requireLabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(kept)), "applied")
 		want = wantUnlabeled(want, "Labels/Kept", 102)
 		requireState(t, server, want)
 		requireUnlabelWire(t, server, mark, slices.Concat(
@@ -1272,7 +1243,7 @@ func TestRemoveMailLabel(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				requireUnlabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(clash[102])), tc.want)
+				requireLabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(clash[102])), tc.want)
 				waitFor(t, fault.Finished(), "faulted reply")
 				want := tc.state(before)
 				requireState(t, server, want)
@@ -1280,7 +1251,7 @@ func TestRemoveMailLabel(t *testing.T) {
 				// The next call logs in again and never replays 102 or
 				// clears its marker.
 				first := logins(server)
-				requireUnlabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(clash[103])), "applied")
+				requireLabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(clash[103])), "applied")
 				if logins(server) != first+1 {
 					t.Fatal("the faulted session was reused")
 				}
@@ -1310,7 +1281,7 @@ func TestRemoveMailLabel(t *testing.T) {
 				}
 				session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeUnlabelToken, 3*time.Second), "unlabel.test", "2026-07-28")
 
-				requireUnlabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(id)), "unknown:timed_out")
+				requireLabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(id)), "unknown:timed_out")
 				waitFor(t, fault.Finished(), "held connection closed")
 				requireUnlabelWire(t, server, mark, unlabelWrites("Labels/Clash", 102)[:tc.writes]...)
 				requireState(t, server, tc.state(before))
@@ -1325,7 +1296,7 @@ func TestRemoveMailLabel(t *testing.T) {
 			before := server.Snapshot()
 			mark := len(server.Commands())
 
-			requireUnlabelOutcome(t, callTool(t, seenClient(t, unlabelEndpoint(t, adapter, 2), "unlabel.test", "2026-07-28"), removeLabelTool, unlabelArgs(id)), "partial:access_denied")
+			requireLabelOutcome(t, callTool(t, seenClient(t, unlabelEndpoint(t, adapter, 2), "unlabel.test", "2026-07-28"), removeLabelTool, unlabelArgs(id)), "partial:access_denied")
 			requireUnlabelWire(t, server, mark, unlabelWrites("Labels/Clash", 102)[:2]...)
 			requireState(t, server, marked(before))
 		})

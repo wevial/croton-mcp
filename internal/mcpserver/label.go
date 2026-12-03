@@ -21,11 +21,12 @@ type applyLabelInput struct {
 	Label     string `json:"label"`
 }
 
-// applyLabelResult reports the one COPY Croton sent, or, with no COPY sent,
-// already_labelled when the label view already held the message and
-// label_state_unknown when the bounded check could not settle that. Every
-// refusal before the COPY is a tool error instead.
-type applyLabelResult struct {
+// labelResult reports the label write Croton sent: apply_label's one COPY,
+// or, with no COPY sent, already_labelled when the label view already held
+// the message and label_state_unknown when the bounded check could not settle
+// that, and remove_label's STORE and UID EXPUNGE. Every refusal before the
+// first write is a tool error instead.
+type labelResult struct {
 	Outcome string `json:"outcome"`
 	Code    string `json:"code,omitempty"`
 }
@@ -61,9 +62,9 @@ func runApplyLabel(ctx context.Context, deps Options, arguments json.RawMessage)
 
 	switch outcome.Outcome {
 	case bridge.OutcomeAlreadyLabelled, bridge.OutcomeLabelStateUnknown:
-		return &applyLabelResult{Outcome: outcome.Outcome}, ""
+		return &labelResult{Outcome: outcome.Outcome}, ""
 	}
-	result := applyLabelResult{Outcome: sanitizeTriageOutcome(outcome.Outcome)}
+	result := labelResult{Outcome: sanitizeTriageOutcome(outcome.Outcome)}
 	if outcome.Code != "" {
 		result.Code = mapAdapterError(&bridge.Error{Code: outcome.Code})
 	}
@@ -81,13 +82,6 @@ type LabelRemover interface {
 
 type removeLabelInput struct {
 	MessageID string `json:"messageId"`
-}
-
-// removeLabelResult reports the STORE and UID EXPUNGE Croton sent. Every
-// refusal before the STORE is a tool error instead.
-type removeLabelResult struct {
-	Outcome string `json:"outcome"`
-	Code    string `json:"code,omitempty"`
 }
 
 // removeLabelToolDefinition is remove_label on both transports.
@@ -119,7 +113,7 @@ func runRemoveLabel(ctx context.Context, deps Options, arguments json.RawMessage
 		return nil, mapAdapterError(err)
 	}
 
-	result := removeLabelResult{Outcome: bridge.OutcomePartial}
+	result := labelResult{Outcome: bridge.OutcomePartial}
 	if outcome.Outcome != bridge.OutcomePartial {
 		result.Outcome = sanitizeTriageOutcome(outcome.Outcome)
 	}
