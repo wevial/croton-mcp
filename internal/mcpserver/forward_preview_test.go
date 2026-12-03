@@ -87,14 +87,17 @@ type forwardFixture struct {
 
 	// move advertises native MOVE to connections opened after it is set.
 	// Each UID MOVE is answered by moveReply as appendReply answers an
-	// APPEND. afterAppend runs, under mu, once each literal is complete.
-	// trashCopy answers a Message-ID search with UID 1. emptyTrash examines
+	// APPEND, or, for "bare", by an OK with no COPYUID, as Gluon answers a
+	// MOVE of a UID no longer there. Otherwise its OK follows a COPYUID
+	// naming the UID. afterAppend runs, under mu, once each literal is
+	// complete. trashCopy answers a Message-ID search with UID 1. emptyTrash examines
 	// Papierkorb with no message and, as Bridge's Gluon does, fails a UID
 	// search there. afterTrashSearch runs, under mu, once each Message-ID
-	// search is answered.
-	move, trashCopy, emptyTrash   bool
-	moveReply                     string
-	afterAppend, afterTrashSearch func()
+	// search is answered. emptyDrafts selects Drafts with no message and
+	// likewise fails a UID search.
+	move, trashCopy, emptyTrash, emptyDrafts bool
+	moveReply                                string
+	afterAppend, afterTrashSearch            func()
 
 	// seen is the message's \Seen flag, reported in its FLAGS. A FETCH of
 	// a section without PEEK, even under EXAMINE, or a STORE adding \Seen
@@ -331,8 +334,13 @@ func (f *forwardFixture) serve(conn net.Conn, session int) {
 			case "NO":
 				fmt.Fprintf(conn, "%s NO refused\r\n", tag)
 				continue
+			case "bare":
+				// Gluon's OK for a MOVE of a UID no longer there.
+			default:
+				f.mu.Lock()
+				response = fmt.Sprintf("* OK [COPYUID %d 1 1] moved\r\n* 1 EXPUNGE\r\n", f.generation)
+				f.mu.Unlock()
 			}
-			response = "* 1 EXPUNGE\r\n"
 		case authenticated:
 			response = f.reply(command)
 			if response == "BAD" {
@@ -433,6 +441,10 @@ func (f *forwardFixture) reply(command string) string {
 		return f.listing
 	case command == `EXAMINE "Papierkorb"` && f.emptyTrash:
 		return fmt.Sprintf("* 0 EXISTS\r\n* OK [UIDVALIDITY %d] generation\r\n* OK [UIDNEXT 1] next\r\n", f.generation)
+	case command == `SELECT "Entw&APw-rfe"` && f.emptyDrafts:
+		return fmt.Sprintf("* 0 EXISTS\r\n* OK [UIDVALIDITY %d] generation\r\n* OK [UIDNEXT 2] next\r\n", f.generation)
+	case strings.HasPrefix(command, "UID SEARCH ") && f.emptyDrafts:
+		return "BAD"
 	case strings.HasPrefix(command, "EXAMINE "), strings.HasPrefix(command, "SELECT "):
 		return fmt.Sprintf("* 1 EXISTS\r\n* OK [UIDVALIDITY %d] generation\r\n* OK [UIDNEXT 2] next\r\n", f.generation)
 	case strings.HasPrefix(command, "UID SEARCH ") && strings.Contains(command, ` HEADER "Message-ID" `):

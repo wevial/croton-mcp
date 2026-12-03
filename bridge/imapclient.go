@@ -62,7 +62,7 @@ type bridgeSession interface {
 	StoreSeen(context.Context, uint32, bool) error
 	StoreFlagged(context.Context, uint32, bool) error
 	SupportsMove() bool
-	MoveUID(context.Context, uint32, string) error
+	MoveUID(context.Context, uint32, string) (bool, error)
 	AppendDraft(context.Context, string, string) (bool, error)
 	Logout(context.Context) error
 	Abort() error
@@ -331,13 +331,14 @@ func (session *imapSession) SupportsMove() bool {
 // substitutes COPY, STORE \Deleted and EXPUNGE whenever its cached
 // capabilities lack MOVE, and a server response can replace that cache at any
 // moment, so a capability check alone cannot keep the dispatch native. The
-// check refuses early; the dispatch guard is what enforces it.
-func (session *imapSession) MoveUID(ctx context.Context, uid uint32, destination string) error {
+// check refuses early; the dispatch guard is what enforces it. It also
+// reports whether the reply's COPYUID names uid as moved.
+func (session *imapSession) MoveUID(ctx context.Context, uid uint32, destination string) (bool, error) {
 	if uid == 0 || destination == "" {
-		return errorCode(CodeIMAPProtocol)
+		return false, errorCode(CodeIMAPProtocol)
 	}
 	if !session.SupportsMove() {
-		return errorCode(CodeUnsupported)
+		return false, errorCode(CodeUnsupported)
 	}
 
 	return session.dispatchMove(ctx, uid, destination)
@@ -347,9 +348,10 @@ func (session *imapSession) MoveUID(ctx context.Context, uid uint32, destination
 // one complete "<tag> UID MOVE <uid> ..." line. A fallback write is refused
 // before reaching the transport and closes the connection, so the outcome is
 // a definite refusal with nothing sent.
-func (session *imapSession) dispatchMove(ctx context.Context, uid uint32, destination string) error {
+func (session *imapSession) dispatchMove(ctx context.Context, uid uint32, destination string) (bool, error) {
 	session.guard.arm(uid)
 
+	moved := false
 	err := session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
 		var cmd *imapclient.MoveCommand
 		send := func() {
@@ -359,15 +361,19 @@ func (session *imapSession) dispatchMove(ctx context.Context, uid uint32, destin
 			return errorCode(CodeAccessDenied)
 		}
 
-		_, err := cmd.Wait()
+		data, err := cmd.Wait()
+		if data != nil {
+			sources, ok := data.SourceUIDs.(imap.UIDSet)
+			moved = ok && sources.Contains(imap.UID(uid))
+		}
 		return err
 	})
 
 	if session.guard.disarm() {
-		return errorCode(CodeUnsupported)
+		return false, errorCode(CodeUnsupported)
 	}
 
-	return err
+	return moved, err
 }
 
 // AppendDraft sends exactly one APPEND of message to mailbox with the single

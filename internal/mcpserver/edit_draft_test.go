@@ -391,6 +391,16 @@ func TestEditDraft(t *testing.T) {
 		}
 		f.mu.Lock()
 		f.expunged = false
+		f.emptyDrafts = true
+		f.mu.Unlock()
+		// An empty Drafts under the same generation is stale before any
+		// search.
+		requireToolError(t, callTool(t, session, editDraftTool, args), errStaleID)
+		if lines := f.requireNoEditWrite(t); !slices.Equal(lines, f.editReads()[:2]) {
+			t.Fatalf("an empty Drafts reached %q", lines)
+		}
+		f.mu.Lock()
+		f.emptyDrafts = false
 		f.mu.Unlock()
 
 		// An original that is not one complete plain-text entity is refused
@@ -472,7 +482,14 @@ func TestEditDraft(t *testing.T) {
 			t.Fatalf("a draft removed during the Trash search reached %q", lines)
 		}
 		f.mu.Lock()
-		f.expunged, f.afterTrashSearch = false, nil
+		f.expunged, f.afterTrashSearch = false, func() { f.emptyDrafts = true }
+		f.mu.Unlock()
+		requireToolError(t, callTool(t, session, editDraftTool, args), errStaleID)
+		if lines := f.requireNoEditWrite(t); !slices.Equal(lines, f.editReads()[:9]) {
+			t.Fatalf("a Drafts emptied during the Trash search reached %q", lines)
+		}
+		f.mu.Lock()
+		f.emptyDrafts, f.afterTrashSearch = false, nil
 		f.mu.Unlock()
 
 		// Without native MOVE, nothing reaches Bridge.
@@ -568,6 +585,12 @@ func TestEditDraft(t *testing.T) {
 		requireEdit(t, callTool(t, hung, editDraftTool, args), "accepted", bridge.OutcomeUnknown, errTimedOut)
 		_, conn = f.requireEditWire(t, 1, f.editMoved()...)
 		f.requireEnded(t, conn)
+		quiet()
+		// Gluon answers a bare OK, with no COPYUID, when the original left
+		// Drafts before the MOVE reached it, so its place is unknown too.
+		set(func() { f.moveReply = "bare" })
+		requireEdit(t, callTool(t, session, editDraftTool, args), "accepted", bridge.OutcomeUnknown, errUnavailable)
+		f.requireEditWire(t, 1, f.editMoved()...)
 		quiet()
 		set(func() { f.moveReply = "" })
 

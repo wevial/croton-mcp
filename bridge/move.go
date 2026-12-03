@@ -158,7 +158,7 @@ func (adapter *Adapter) move(ctx context.Context, mailbox string, uidValidity ui
 
 	written := false
 	for index, uid := range uids {
-		result, stop := adapter.moveUID(ctx, session, uid, resolve)
+		result, stop := adapter.moveUID(ctx, session, uid, resolve, false)
 		results[index] = result
 		if result.Code == CodeUnsupported {
 			refuseRemaining(results[index+1:])
@@ -210,8 +210,10 @@ func refuseRemaining(results []TriageResult) {
 }
 
 // moveUID dispatches one UID MOVE after prepareMove validated it. It reports
-// whether every later UID must be left unattempted.
-func (adapter *Adapter) moveUID(ctx context.Context, session bridgeSession, uid uint32, resolve destinationResolver) (TriageResult, bool) {
+// whether every later UID must be left unattempted. With confirm, an OK whose
+// COPYUID does not name uid as moved is OutcomeUnknown: Gluon answers a bare
+// OK when the UID was no longer there to move.
+func (adapter *Adapter) moveUID(ctx context.Context, session bridgeSession, uid uint32, resolve destinationResolver, confirm bool) (TriageResult, bool) {
 	target, refusal, stop := adapter.prepareMove(ctx, session, uid, resolve)
 	if target == "" {
 		return refusal, stop
@@ -220,7 +222,10 @@ func (adapter *Adapter) moveUID(ctx context.Context, session bridgeSession, uid 
 	operationContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
 
-	err := session.MoveUID(operationContext, uid, target)
+	moved, err := session.MoveUID(operationContext, uid, target)
+	if err == nil && confirm && !moved {
+		return TriageResult{UID: uid, Outcome: OutcomeUnknown, Code: CodeIMAPProtocol}, false
+	}
 	if err == nil {
 		return TriageResult{UID: uid, Outcome: OutcomeApplied}, false
 	}

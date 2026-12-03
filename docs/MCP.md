@@ -1037,7 +1037,7 @@ that the listing marks `\Drafts`, under the `create_draft` target rules, and
 the listing must also show one selectable mailbox marked `\Trash`, other
 than Drafts, under the `trash_mail` rules. Otherwise the call returns
 `unsupported` before `SELECT`. Croton then selects Drafts, confirms the
-UIDVALIDITY and UID, and reads `BODYSTRUCTURE`, the root header and the
+UIDVALIDITY, that Drafts is not empty and the UID, and reads `BODYSTRUCTURE`, the root header and the
 whole body with bounded `BODY.PEEK` fetches. A stale ID returns `stale_id`.
 The original must be one complete `text/plain` entity under the `send_draft`
 structure, header, size and text decoding checks, but it may hold any
@@ -1052,8 +1052,8 @@ message permanently. So the original must hold exactly one well-formed
 `Message-ID`; otherwise the call returns `unsupported`. Croton then
 examines Trash and, unless it is empty, searches it for that `Message-ID`.
 Any match, even another message with the same `Message-ID`, returns
-`unsupported`. It then selects Drafts again; a changed UIDVALIDITY or a
-missing UID returns `stale_id`. Each of these refusals writes nothing.
+`unsupported`. It then selects Drafts again; a changed UIDVALIDITY, an
+empty Drafts or a missing UID returns `stale_id`. Each of these refusals writes nothing.
 
 This check sees only the memberships Bridge's local IMAP view shows when it
 runs. If another mail client copies the original to Trash after Croton's
@@ -1085,7 +1085,8 @@ The result reports the two writes separately:
 `unknown`, and `accepted` is Bridge's acknowledgment only, not sync.
 `original` uses the triage result vocabulary:
 
-- `applied`: the `MOVE` returned OK, so the original is in Trash.
+- `applied`: the `MOVE` returned OK with a `COPYUID` naming the original, so
+  the original is in Trash.
 - `not_attempted`: no `MOVE` was sent. This is always the case unless the
   replacement is `accepted`. After `accepted`, the code says why: a bearer
   denial (`access_denied`), a session that closed (`unavailable`) or a
@@ -1094,16 +1095,22 @@ The result reports the two writes separately:
   `not_found`), Drafts changed generation (`stale_id`), or a copy is now in
   Trash, a role changed or `MOVE` is no longer advertised (`unsupported`). The original
   stays where it was.
-- `unknown`: the `MOVE` was sent but Bridge refused it (`unavailable`) or
+- `unknown`: the `MOVE` was sent but Bridge refused it (`unavailable`),
+  answered OK without a `COPYUID` naming the original (`unavailable`), or
   its reply was lost or late. Bridge can label the original Trash and still
-  refuse the `MOVE`, so the original may be in Drafts, in Trash or in both.
+  refuse the `MOVE`, and answers a bare OK when the original already left
+  Drafts, so the original may be in Drafts, in Trash, in both or elsewhere.
 
 Croton never repeats the `APPEND` or the `MOVE`, never deletes either
 message and never compensates. A lost `APPEND` completion leaves the
 original untouched, but the replacement may also have been saved. After
 any outcome other than `accepted` with `applied`, check Drafts and Trash
-before retrying: a retry appends another replacement. Each Bridge command
-runs under `imap.commandTimeoutMs`.
+before retrying: a retry appends another replacement. Deadlines of
+`imap.commandTimeoutMs` cover groups of commands, not each one: the `LIST`,
+selections and reads of the original and Trash before the `APPEND` share one, the `APPEND` has its own, the Trash and
+source rechecks after it share another, the UID check and `LIST` before the
+`MOVE` share another, and the `MOVE` has its own. Set the timeout for the
+slowest group, such as a Trash search after the other reads.
 
 ### `list_attachments`
 

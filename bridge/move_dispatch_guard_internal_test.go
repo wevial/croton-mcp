@@ -90,7 +90,7 @@ func TestDispatchMoveRefusesFallbackAfterCapabilityChange(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	err := session.dispatchMove(ctx, 101, "Folders/Existing")
+	_, err := session.dispatchMove(ctx, 101, "Folders/Existing")
 	if CodeOf(err) != CodeUnsupported {
 		t.Fatalf("dispatchMove after capability change = %v, want %s", err, CodeUnsupported)
 	}
@@ -107,7 +107,7 @@ func TestDispatchMoveSendsOneNativeMove(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if err := session.MoveUID(ctx, 101, "Folders/Existing"); err != nil {
+	if _, err := session.MoveUID(ctx, 101, "Folders/Existing"); err != nil {
 		t.Fatalf("MoveUID: %v", err)
 	}
 

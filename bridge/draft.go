@@ -271,17 +271,18 @@ type DraftEdit struct {
 // one session a fresh LIST must show a unique selectable \Drafts holder
 // holding the ID's mailbox and a different unique \Trash holder, under the
 // rules of resolveAttributeDestination, and the server must advertise native
-// MOVE. SELECT then confirms the UIDVALIDITY and UID, the original must be
-// a complete plain-text draft whose whole body decodes, under readPlainDraft
-// and its text, with one well-formed Message-ID, and checkTrashCopy must find
-// no copy of it in Trash. Any failure so far is returned and nothing is
+// MOVE. SELECT then confirms the UIDVALIDITY, a nonempty Drafts and the UID,
+// the original must be a complete plain-text draft whose whole body decodes,
+// under readPlainDraft and its text, with one well-formed Message-ID, and
+// checkTrashCopy must find no copy of it in Trash. Any failure so far is returned and nothing is
 // written.
 //
 // The single APPEND follows AppendDraft. Only after its tagged OK does
 // EditDraft recheck the session, login and account, Trash under
 // checkTrashCopy, the source UID and both roles from a fresh LIST, then issue one native UID MOVE to the same Trash
-// mailbox through the write guard. A tagged NO to that MOVE is
-// OutcomeUnknown, not a refusal. Neither command is ever repeated, and a
+// mailbox through the write guard. A tagged NO to that MOVE, or an OK whose
+// COPYUID does not name the original as moved, is OutcomeUnknown, not a
+// refusal. Neither command is ever repeated, and a
 // lost APPEND completion leaves the original untouched.
 func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, message string, closed <-chan struct{}) (DraftEdit, error) {
 	if closed == nil || !ValidForwardMailbox(login) || message == "" ||
@@ -351,7 +352,7 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, messag
 	edit.Original, _ = adapter.moveUID(ctx, session, id.UID, func(listing []listedMailbox) (string, bool) {
 		target, ok := draftEditRoles(listing, id.Mailbox)
 		return target, ok && target == trash
-	})
+	}, true)
 	// Bridge can label the original Trash and still answer NO when removing
 	// its Drafts label fails, so a tagged NO leaves its place unknown.
 	if edit.Original.Outcome == OutcomeRefused && edit.Original.Code == CodeIMAPCommand {
@@ -382,7 +383,9 @@ func (adapter *Adapter) selectEditedDraft(ctx context.Context, session bridgeSes
 	if err != nil {
 		return "", "", "", err
 	}
-	if snapshot.UIDValidity != id.UIDValidity {
+	// Gluon fails a UID search in an empty mailbox, so an empty Drafts is
+	// stale before any search.
+	if snapshot.UIDValidity != id.UIDValidity || snapshot.Messages == 0 {
 		return "", "", "", errorCode(CodeStaleMessageID)
 	}
 	if err := requireMessageUID(ctx, session, id.UID); err != nil {
@@ -413,7 +416,7 @@ func (adapter *Adapter) selectEditedDraft(ctx context.Context, session bridgeSes
 
 // checkTrashCopy refuses with CodeUnsupported when the Trash mailbox shows a
 // message whose Message-ID contains the original's, then selects Drafts again
-// and confirms its generation and the original's UID. Gluon removes a
+// and confirms its generation, that it is not empty and the original's UID. Gluon removes a
 // message's existing Trash membership before it moves the message to Trash,
 // and Bridge can then delete the message permanently, so the original must
 // not already be in Trash. Another message with the same Message-ID refuses
@@ -443,7 +446,7 @@ func checkTrashCopy(ctx context.Context, session bridgeSession, id messageIDPayl
 	if err != nil {
 		return err
 	}
-	if selected.UIDValidity != id.UIDValidity {
+	if selected.UIDValidity != id.UIDValidity || selected.Messages == 0 {
 		return errorCode(CodeStaleMessageID)
 	}
 	return requireMessageUID(ctx, session, id.UID)
