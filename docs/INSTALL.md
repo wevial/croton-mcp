@@ -103,6 +103,7 @@ JSON: unknown, null, duplicate and case-folded-alias fields fail.
 | `forward.rememberedRecipients` | `[]` | initial list of up to 100 bare mailbox addresses per Bridge login |
 | `forward.autoRemember` | true | remember a form-confirmed recipient after final Bridge acceptance |
 | `forward.dailyLimit` | 10 | initial reservation limit per login, from 1 to 100 per rolling 24 hours |
+| `attachments.exportDir` | none | absolute path to the owner's private directory on the Croton host for `save_attachment`; see [Save attachments on the Croton host](#save-attachments-on-the-croton-host) |
 
 ## 5. Register with your MCP client
 
@@ -327,14 +328,17 @@ mail writes over both stdio and HTTP. Omitted or true, stdio also lists
 configured, `send_mail`, `reply_mail`, `reply_all_mail` and `send_draft`
 when `forward.smtpPort` and `forward.stateDir` are valid (see [MCP.md](MCP.md#send_mail)), and
 `create_draft`, which needs no SMTP settings (see
-[MCP.md](MCP.md#create_draft)). An HTTP client paired with `mail.seen` lists
+[MCP.md](MCP.md#create_draft)), and `save_attachment` when
+`attachments.exportDir` is set (see
+[Save attachments on the Croton host](#save-attachments-on-the-croton-host)). An HTTP client paired with `mail.seen` lists
 `mark_read` and `mark_unread`, one paired with `mail.star` lists
 `star_mail` and `unstar_mail`, one paired with `mail.move` lists
 `move_mail`, one paired with `mail.restore` lists `restore_from_trash`, one
 paired with `mail.spam` lists `mark_spam` and `unmark_spam`, one
 paired with `mail.label_apply` lists `apply_label`, one
-paired with `mail.draft` lists `create_draft`, and one
-paired with `mail.forward`,
+paired with `mail.draft` lists `create_draft`, one paired with
+`mail.attachment_export` lists `save_attachment` when `attachments.exportDir`
+is set, and one paired with `mail.forward`,
 `mail.send`, `mail.reply`, `mail.reply_all` or `mail.draft_send` lists
 `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail` or `send_draft`
 when forward SMTP settings are configured (see [MCP.md](MCP.md#terminal-paired-loopback-http)).
@@ -383,6 +387,7 @@ To narrow stdio writes, add a `scopes` list to the same section:
 | `mail.reply_all` | `reply_all_mail` |
 | `mail.draft_send` | `send_draft` |
 | `mail.draft` | `create_draft` |
+| `mail.attachment_export` | `save_attachment` |
 
 Omitting `scopes` allows every supported local write; an empty list allows
 none. A nonempty list allows only the writers it names; the others are
@@ -402,6 +407,37 @@ The setting makes tools available; it approves no call and grants no HTTP
 scope. Croton cannot tell whether a human approved a write, so use a client
 that prompts before each write and leave auto-approval off; otherwise a
 prompt-injected client could mark, move, archive or trash mail.
+
+### Save attachments on the Croton host
+
+`save_attachment` writes one selected attachment into a directory on the
+machine that runs Croton, never to the client's device. Create the
+directory yourself, owned by the user that runs Croton and with mode `0700`,
+on a path with no symlinks, not append-only or immutable and, on macOS, with
+no ACL entries. The filesystem must rename without replacing, as ext4, XFS,
+Btrfs, tmpfs and APFS do. On Linux, saving also needs the `statx` system call
+(Linux 4.11 or later, not blocked by a syscall filter). Then name it:
+
+```sh
+umask 077 && mkdir -p /home/you/croton-exports
+```
+
+```json
+"attachments": {"exportDir": "/home/you/croton-exports"}
+```
+
+The path must be absolute and clean, and not `/`, or startup stops. Croton
+never creates, repairs or empties the directory, and never removes or
+changes a file it did not create. With writes on, stdio lists
+`save_attachment` when `writes.scopes` allows `mail.attachment_export`, and an
+HTTP client can pair with `mail.attachment_export`. Each save adds one mode
+`0600` file named `attachment-` and 32 hexadecimal digits; the sender's file
+name is not used. A save that fails with `cleanup_failed` leaves a hidden
+`.croton-` file; delete it. The directory holds at most 32 entries, so copy saved files
+elsewhere and delete them to make room. Croton never opens or runs a saved
+file; treat each one as untrusted sender content. Removing `exportDir` and
+restarting removes `save_attachment` from both transports. See
+[MCP.md](MCP.md#save_attachment).
 
 ### Migrating from `mutations` and `remoteWrites`
 

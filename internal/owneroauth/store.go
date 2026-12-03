@@ -32,6 +32,7 @@ type Settings struct {
 	RemoteWrites       bool   // owner config permits terminal grants of mail.seen, mail.move, mail.draft, mail.star, mail.restore, mail.spam and mail.label_apply
 	ExplicitWrites     bool   // owner config explicitly enabled writes, also permitting mail.archive and mail.trash
 	RemoteForward      bool   // with RemoteWrites, owner config names Bridge SMTP for mail.forward, mail.send, mail.reply, mail.reply_all and mail.draft_send
+	RemoteExport       bool   // with RemoteWrites, owner config names attachments.exportDir for mail.attachment_export
 	BasePath           string // validated serve prefix, empty at the host root
 	BehindHTTPSProxy   bool   // owner configured an HTTPS origin for the loopback listener
 	PairingWindow      time.Duration
@@ -164,10 +165,11 @@ const (
 	ScopeLabelApply = "mail.label_apply"
 	ScopeReplyAll   = "mail.reply_all"
 	ScopeDraftSend  = "mail.draft_send"
+	ScopeExport     = "mail.attachment_export"
 )
 
 // writeScopes each admit exactly the HTTP writers mapped to them.
-var writeScopes = []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward, ScopeSend, ScopeReply, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam, ScopeLabelApply, ScopeReplyAll, ScopeDraftSend}
+var writeScopes = []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, ScopeForward, ScopeSend, ScopeReply, ScopeDraft, ScopeStar, ScopeRestore, ScopeSpam, ScopeLabelApply, ScopeReplyAll, ScopeDraftSend, ScopeExport}
 
 // SetWrites applies the owner's writes.enabled. Omitted or true permits the
 // Seen, Move, Draft, Star, Restore, Spam and Label Apply scopes. Remote Archive
@@ -175,6 +177,18 @@ var writeScopes = []string{ScopeSeen, ScopeMove, ScopeArchive, ScopeTrash, Scope
 func (s *Settings) SetWrites(writes bridge.WritesConfig) {
 	s.RemoteWrites = writes.On()
 	s.ExplicitWrites = writes.Enabled != nil && *writes.Enabled
+}
+
+// SetExport applies the owner's attachments section after SetWrites. With
+// writes on, a named export directory permits mail.attachment_export, and
+// SetExport returns the directory that HTTP save_attachment writes into;
+// otherwise it returns the empty string.
+func (s *Settings) SetExport(attachments bridge.AttachmentsConfig) string {
+	s.RemoteExport = s.RemoteWrites && attachments.ExportDir != ""
+	if !s.RemoteExport {
+		return ""
+	}
+	return attachments.ExportDir
 }
 
 // Scopes lists every scope the configuration enables. Both metadata documents
@@ -189,6 +203,9 @@ func (s Settings) Scopes() oauth2.Arguments {
 	}
 	if s.RemoteForward {
 		scopes = append(scopes, ScopeForward, ScopeSend, ScopeReply, ScopeReplyAll, ScopeDraftSend)
+	}
+	if s.RemoteExport {
+		scopes = append(scopes, ScopeExport)
 	}
 	return scopes
 }

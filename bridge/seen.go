@@ -26,14 +26,15 @@ type writeDispatchKey struct{}
 // WithWriteDispatch binds a remote call to a guard that submits one STORE or
 // MOVE while its bearer is authorized. The guard runs after each UID's checks.
 // A forward passes it before reserving quota, before MAIL FROM and to send
-// its final dot, never while waiting for a lock or an SMTP reply.
+// its final dot, never while waiting for a lock or an SMTP reply. A saved
+// attachment passes it to publish its complete file.
 func WithWriteDispatch(ctx context.Context, dispatch func(func()) bool) context.Context {
 	return context.WithValue(ctx, writeDispatchKey{}, dispatch)
 }
 
-// dispatchWrite submits send directly for a local call. A remote call submits
+// DispatchWrite submits send directly for a local call. A remote call submits
 // only through its guard and reports false when the guard refuses.
-func dispatchWrite(ctx context.Context, send func()) bool {
+func DispatchWrite(ctx context.Context, send func()) bool {
 	dispatch, remote := ctx.Value(writeDispatchKey{}).(func(func()) bool)
 	if !remote {
 		send()

@@ -264,6 +264,9 @@ type attachmentResult struct {
 	Disposition     string `json:"disposition,omitempty"`
 	HasDeclaredSize bool   `json:"hasDeclaredSize"`
 	DeclaredSize    *int64 `json:"declaredSize,omitempty"`
+	// PartID, from list_attachments only, selects a savable section for
+	// save_attachment.
+	PartID string `json:"partId,omitempty"`
 }
 
 // messageTruncation names every limit that shaped a get_message result. Only
@@ -669,6 +672,10 @@ func runListAttachments(ctx context.Context, deps Options, arguments json.RawMes
 	for _, entry := range structure.Attachments {
 		attachments = append(attachments, entry.AttachmentMetadata)
 	}
+	results := attachmentResults(attachments)
+	for index, entry := range structure.Attachments {
+		results[index].PartID = entry.PartID
+	}
 	truncation := attachmentListTruncation{
 		MIMEParts:   structure.Truncation.MIMEParts,
 		MIMEDepth:   structure.Truncation.MIMEDepth,
@@ -680,7 +687,7 @@ func runListAttachments(ctx context.Context, deps Options, arguments json.RawMes
 		Mailbox:     structure.Mailbox,
 		UIDValidity: structure.UIDValidity,
 		UID:         structure.UID,
-		Attachments: attachmentResults(attachments),
+		Attachments: results,
 		Truncation:  truncation,
 		Truncated:   truncation.any(),
 	}, ""

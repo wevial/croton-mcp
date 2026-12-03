@@ -53,7 +53,7 @@ func TestAdvertisedScopes(t *testing.T) {
 				t.Fatalf("protected resource scopes %v, want %v", resource, server)
 			}
 
-			handler, err := mcpserver.NewHTTP(origin, "", settings.Scopes(), false, nil, nil, nil, nil, time.Second, a.Access, a)
+			handler, err := mcpserver.NewHTTP(origin, "", settings.Scopes(), false, nil, nil, nil, "", nil, time.Second, a.Access, a)
 			if err != nil {
 				t.Fatal(err)
 			}

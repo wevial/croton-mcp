@@ -70,6 +70,9 @@ type messageIDPayload struct {
 	UID         uint32 `json:"u"`
 	// Account is the adapter's account count when the ID was issued.
 	Account uint64 `json:"a,omitempty"`
+	// Part is the dotted MIME section of an attachment part ID, sealed under
+	// attachmentPartDomain. Message IDs never carry it.
+	Part string `json:"p,omitempty"`
 }
 
 // SearchQuery accepts structured, bounded search criteria. It deliberately

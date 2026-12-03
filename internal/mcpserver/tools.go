@@ -41,6 +41,7 @@ const (
 	errInternal        = "internal"
 	errAccessDenied    = "access_denied"
 	errBusy            = "busy"
+	errCleanupFailed   = "cleanup_failed"
 )
 
 // toolFunc validates raw arguments authoritatively and returns either a

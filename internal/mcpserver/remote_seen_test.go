@@ -44,7 +44,7 @@ func timedEndpoint(t *testing.T, mail Mail, enabled bool, forward *bridge.Forwar
 		}
 	}
 
-	handler, err := NewHTTP("http://"+s.Listener.Addr().String(), "", nil, false, mail, dispatchWrite, forward, audit, timeout, access, http.NotFoundHandler())
+	handler, err := NewHTTP("http://"+s.Listener.Addr().String(), "", nil, false, mail, dispatchWrite, forward, "", audit, timeout, access, http.NotFoundHandler())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ var (
 	seenTools      = []string{"mark_read", "mark_unread"}
 	starTools      = []string{"star_mail", "unstar_mail"}
 	triageTools    = slices.Concat([]string{"apply_label", "archive_mail", "mark_read", "mark_spam", "mark_unread", "move_mail", "restore_from_trash", "trash_mail", "unmark_spam"}, starTools)
-	mailWriteTools = append(slices.Clone(triageTools), sendForwardTool, sendMailTool, replyMailTool, replyAllMailTool, sendDraftTool, createDraftTool)
+	mailWriteTools = append(slices.Clone(triageTools), sendForwardTool, sendMailTool, replyMailTool, replyAllMailTool, sendDraftTool, createDraftTool, saveAttachmentTool)
 	stdioReads     = append(slices.Clone(readTools), "prepare_forward")
 )
 

@@ -836,3 +836,46 @@ func TestWritesConfig(t *testing.T) {
 		t.Fatal("catalog or revoked call reached Bridge")
 	}
 }
+
+// TestAttachmentExportConfig requires both transports to take
+// attachments.exportDir from the owner configuration. Stdio lists
+// save_attachment. For serve, the bearer challenge advertises
+// mail.attachment_export, owner approval grants it and the paired client
+// lists save_attachment.
+func TestAttachmentExportConfig(t *testing.T) {
+	path := writeServerConfig(t, fixtureBridge(t))
+	editConfig(t, path, func(cfg map[string]any) {
+		cfg["attachments"] = map[string]string{"exportDir": "/croton-exports.test"}
+	})
+	listsSave := func(session *mcp.ClientSession) bool {
+		t.Helper()
+		result, err := session.ListTools(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(result.Tools, func(tool *mcp.Tool) bool { return tool.Name == "save_attachment" })
+	}
+
+	var stderr bytes.Buffer
+	client := mcp.NewClient(&mcp.Implementation{Name: "stdio.test", Version: "1"}, nil)
+	stdio, err := client.Connect(t.Context(), &mcp.CommandTransport{Command: serverCommand(t, path, &stderr)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdio.Close()
+	if !listsSave(stdio) {
+		t.Fatal("stdio with an export directory does not list save_attachment")
+	}
+
+	p := startHTTP(t, path, nil)
+	headers, _ := p.request(t, "GET", "/mcp", "", "", http.StatusUnauthorized)
+	if !strings.HasSuffix(headers.Get("WWW-Authenticate"), ` mail.spam mail.label_apply mail.attachment_export"`) {
+		t.Fatal("bearer challenge omits mail.attachment_export")
+	}
+	paired := approveClient(t, p, "mail.read", "mail.attachment_export")
+	paired.tokens(t, p, paired.exchangeForm(t, p))
+	if !listsSave(p.session(t, paired.Access, "2026-07-28")) {
+		t.Fatal("a paired mail.attachment_export client does not list save_attachment")
+	}
+	p.stop(t)
+}
