@@ -1099,8 +1099,9 @@ func (server *Server) statefulCopy(session *statefulSession, source *statefulMai
 // protonFlags is flags as Bridge rebuilds them from Proton metadata: Gluon
 // updates Proton only for \Seen, \Flagged and the forwarded pair, which
 // Bridge always maps back together, Bridge rebuilds \Answered from reply
-// metadata, and \Deleted and \Recent are kept per mailbox. Every keyword and
-// \Draft is treated as held only by Gluon, so it is dropped.
+// metadata, and \Deleted and \Recent are kept per mailbox. Every \Answered
+// is treated as matching reply metadata, so it is kept, and every keyword and
+// \Draft as held only by Gluon, so it is dropped.
 func protonFlags(flags []string) []string {
 	kept := make([]string, 0, len(flags))
 	var forwarded, dollarForwarded bool

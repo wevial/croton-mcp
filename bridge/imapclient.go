@@ -669,7 +669,9 @@ func metadataReadState(flags []imap.Flag) ReadState {
 // Gluon updates only for \Seen, \Flagged and the forwarded pair, always set
 // together, and rebuilds \Answered from reply metadata; \Deleted and \Recent
 // are kept per mailbox. A keyword or \Draft may be held only by Gluon and
-// would be cleared, and a lone forwarded flag would gain its pair.
+// would be cleared, and a lone forwarded flag would gain its pair. An
+// \Answered stored or removed over IMAP is also held only by Gluon, but looks
+// the same as one matching reply metadata, so it is allowed and may be reset.
 func labelSyncKeepsFlags(flags []imap.Flag) bool {
 	var forwarded, dollarForwarded bool
 	for _, flag := range flags {

@@ -1328,10 +1328,13 @@ On one session, under the shared write slot, every check is read-only:
    message's `FLAGS`, and one that also carries a keyword, `\Draft` or only
    one of the forwarded pair, which Bridge may hold only locally and would
    clear or complete, fails with `unsupported`. `\Answered`, `\Deleted` and
-   `\Recent` are kept and are allowed. An `\Answered` that an IMAP client
-   stored without a Proton reply looks the same and is held only locally, so
-   it is cleared when the label syncs; that loss is accepted. A result from
-   step 4 itself is returned without these checks.
+   `\Recent` are allowed. Proton does not hold an `\Answered` that an IMAP
+   client stored or removed: Bridge keeps that change only locally, and IMAP
+   shows it the same as one that matches Proton's reply metadata. When the
+   label syncs, Bridge sets `\Answered` from that metadata again, so a stored
+   one on a message without a Proton reply is cleared and a removed one on a
+   replied message returns. A result from step 4 itself is returned without
+   these checks.
 6. Only then is the source selected read-write, which Bridge requires for
    COPY and which clears Bridge's `\Recent` flags in that mailbox. A remote
    call submits that `SELECT` through the same authorization check as the
@@ -1344,7 +1347,8 @@ On one session, under the shared write slot, every check is read-only:
    the session while it is in flight. There is no MOVE, STORE, EXPUNGE or
    COPY to a folder: the message keeps its folder, UID, persistent flags and
    other labels, including after Bridge resets its flags as the label
-   syncs.
+   syncs, except an `\Answered` that differs from Proton's reply metadata,
+   as step 5 describes.
 
 Every failure above is a tool error and sends no COPY. One that follows the
 read-write `SELECT`, such as a source changed in between or a timeout during
