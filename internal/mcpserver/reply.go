@@ -51,22 +51,36 @@ func replyMail(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 	var in replyMailInput
 	var message forwardPreview
 	code := errInvalidArgument
-	if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && validMessageIdentifier(in.MessageID) && in.Text != "" {
-		if code = checkRecipients(in.To, in.Cc, in.Bcc); code == "" {
-			message.To, message.Cc, message.Bcc = in.To, in.Cc, in.Bcc
-			message.Body, code = authoredText(args, in.Text)
-		}
+	if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) {
+		message, code = replyFields(args, in)
 	}
-	return sendReply(ctx, replyMailTool, mail, cfg, in.MessageID, message, code, audit)
+	return sendReply(ctx, replyMailTool, mail, cfg, in.MessageID, message, nil, code, audit)
+}
+
+// replyFields checks one caller-authored reply. Its recipients and text come
+// only from the arguments, never from mail.
+func replyFields(args json.RawMessage, in replyMailInput) (forwardPreview, string) {
+	if !validMessageIdentifier(in.MessageID) || in.Text == "" {
+		return forwardPreview{}, errInvalidArgument
+	}
+	if code := checkRecipients(in.To, in.Cc, in.Bcc); code != "" {
+		return forwardPreview{}, code
+	}
+	body, code := authoredText(args, in.Text)
+	return forwardPreview{To: in.To, Cc: in.Cc, Bcc: in.Bcc, Body: body}, code
 }
 
 // sendReply reads the parent of a checked reply unless code already refused
-// it, threads the reply under that parent and submits it from the login on
-// the session that read the parent. A reply to all must name exactly the
-// envelope that the parent and login project.
-func sendReply(ctx context.Context, tool string, mail *bridge.Adapter, cfg bridge.ForwardConfig, id string, message forwardPreview, code string, audit *Auditor) *mcp.CallToolResult {
+// it, then the selected attachments, if any, threads the reply under that
+// parent and submits it from the login on the session that read the parent.
+// A reply to all must name exactly the envelope that the parent and login
+// project.
+func sendReply(ctx context.Context, tool string, mail *bridge.Adapter, cfg bridge.ForwardConfig, id string, message forwardPreview, partIDs []string, code string, audit *Auditor) *mcp.CallToolResult {
 	if code == "" && mail == nil {
 		code = errUnavailable
+	}
+	if code == "" {
+		code = distinctParts(mail, partIDs)
 	}
 
 	var closed <-chan struct{}
@@ -87,6 +101,11 @@ func sendReply(ctx context.Context, tool string, mail *bridge.Adapter, cfg bridg
 			message.From, message.Subject, message.Parent = parent.Login, replySubject(parent.Subject), parent.MessageID
 			closed = parent.ConnectionClosed
 		}
+	}
+	// A part read that reopens the session changes closed, so SubmitForward
+	// then refuses the message.
+	if code == "" {
+		message.Attachments, code = readAttachments(ctx, mail, partIDs)
 	}
 	return submitOnce(ctx, tool, mail, cfg, message, closed, code, audit)
 }

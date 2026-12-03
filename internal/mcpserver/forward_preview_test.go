@@ -90,6 +90,10 @@ type forwardFixture struct {
 	// sets it.
 	seen bool
 
+	// expunged answers every UID SEARCH with no UID, as for a message moved
+	// or expunged under an unchanged UIDVALIDITY.
+	expunged bool
+
 	// The next flagsFirst numbered PEEKs are each answered after a FLAGS-only
 	// update for the same UID, which go-imap takes as the reply and so drains
 	// the section after it; the next longFirst of those drained sections
@@ -397,6 +401,9 @@ func (f *forwardFixture) reply(command string) string {
 	case strings.HasPrefix(command, "EXAMINE "):
 		return fmt.Sprintf("* 1 EXISTS\r\n* OK [UIDVALIDITY %d] generation\r\n* OK [UIDNEXT 2] next\r\n", f.generation)
 	case strings.HasPrefix(command, "UID SEARCH "):
+		if f.expunged {
+			return "* SEARCH\r\n"
+		}
 		return "* SEARCH 1\r\n"
 	case command == "UID FETCH 1 (UID BODYSTRUCTURE)":
 		return "* 1 FETCH (UID 1 BODYSTRUCTURE " + f.structure + ")\r\n"

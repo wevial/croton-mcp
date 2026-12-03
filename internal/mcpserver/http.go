@@ -35,8 +35,8 @@ type httpDispatch struct {
 // ordinary-folder move_mail, archive_mail, trash_mail, restore_from_trash,
 // mark_spam, unmark_spam, create_draft over a Bridge adapter, with forward
 // SMTP settings, send_forward, send_mail, send_mail_with_attachments,
-// reply_mail, reply_all_mail and send_draft and, with an export directory,
-// save_attachment can be registered over HTTP.
+// reply_mail, reply_mail_with_attachments, reply_all_mail and send_draft and,
+// with an export directory, save_attachment can be registered over HTTP.
 func NewHTTP(origin, basePath string, scopes []string, public bool, mail Mail, dispatchWrite func(scope, token string, send func()) bool, forward *bridge.ForwardConfig, exportDir string, audit *Auditor, timeout time.Duration, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" || authorize == nil || oauth == nil || timeout <= 0 {
@@ -209,6 +209,7 @@ var writeScopes = map[string]string{
 	sendDraftTool:        owneroauth.ScopeDraftSend,
 	saveAttachmentTool:   owneroauth.ScopeExport,
 	sendAttachmentsTool:  owneroauth.ScopeSendAttachments,
+	replyAttachmentsTool: owneroauth.ScopeReplyAttachments,
 }
 
 // All paired clients of this account share one write slot.

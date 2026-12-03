@@ -55,7 +55,7 @@ func replyAllMail(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardC
 			message.Body, code = authoredText(args, in.Text)
 		}
 	}
-	return sendReply(ctx, replyAllMailTool, mail, cfg, in.MessageID, message, code, audit)
+	return sendReply(ctx, replyAllMailTool, mail, cfg, in.MessageID, message, nil, code, audit)
 }
 
 // sameEnvelope reports whether message names exactly the parent's projected
