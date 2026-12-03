@@ -47,15 +47,9 @@ func registerSendMail(server *mcp.Server, options Options, mail *bridge.Adapter,
 		if req != nil && req.Params != nil {
 			args = req.Params.Arguments
 		}
-		return sendMail(ctx, mail, cfg, args, options.Audit), nil
+		message, code := composeMail(args)
+		return sendComposed(ctx, sendMailTool, mail, cfg, message, nil, code, options.Audit), nil
 	})
-}
-
-// sendMail addresses the message from the current Bridge login and submits
-// it on that login's session.
-func sendMail(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConfig, args json.RawMessage, audit *Auditor) *mcp.CallToolResult {
-	message, code := composeMail(args)
-	return sendComposed(ctx, sendMailTool, mail, cfg, message, nil, code, audit)
 }
 
 // sendComposed addresses message from the current Bridge login, reads the
