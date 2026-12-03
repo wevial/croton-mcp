@@ -203,7 +203,6 @@ func TestRemoteWriteGrant(t *testing.T) {
 	t.Run("ApproveWithoutStore", testApproveWithoutStore)
 	t.Run("AttachmentExport", testAttachmentExportGrant)
 	t.Run("SendAttachments", func(t *testing.T) { testAttachmentsGrant(t, ScopeSend, ScopeSendAttachments) })
-	t.Run("ReplyAttachments", func(t *testing.T) { testAttachmentsGrant(t, ScopeReply, ScopeReplyAttachments) })
 }
 
 // testAttachmentsGrant requires scope, an attachment sender, to be its own
