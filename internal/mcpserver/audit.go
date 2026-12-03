@@ -16,10 +16,15 @@ type Auditor struct {
 
 	// gates holds gate lines not yet written. While it is nonempty, one
 	// writer goroutine drains it and gateDone is open until that writer ends.
+	// gateRoom wakes callers waiting for the backlog to shrink.
 	gateMu   sync.Mutex
+	gateRoom sync.Cond
 	gates    []gateEvent
 	gateDone chan struct{}
 }
+
+// gateBacklog bounds the gate lines waiting for the writer.
+const gateBacklog = 1024
 
 // NewAuditor creates an auditor writing to the given diagnostic stream,
 // normally stderr. A nil writer records nothing.
@@ -28,7 +33,9 @@ func NewAuditor(writer io.Writer) *Auditor {
 		return nil
 	}
 
-	return &Auditor{writer: writer}
+	auditor := &Auditor{writer: writer}
+	auditor.gateRoom.L = &auditor.gateMu
+	return auditor
 }
 
 // auditEvent is the complete allowlisted tool audit vocabulary. Every field is
@@ -71,9 +78,11 @@ type gateEvent struct {
 	HoldUs    *int64 `json:"hold_us,omitempty"`
 }
 
-// Gate queues one adapter operation's gate timing for a background writer. It
-// never blocks and never drops a line. The bridge passes only its fixed
-// operation name, outcome and durations.
+// Gate queues one adapter operation's gate timing for a background writer and
+// never drops a line. It waits only while gateBacklog lines are already
+// queued, as a tool-call line waits on a stalled writer. The bridge calls it
+// after releasing the gate and passes only its fixed operation name, outcome
+// and durations.
 func (auditor *Auditor) Gate(timing bridge.GateTiming) {
 	if auditor == nil {
 		return
@@ -92,6 +101,9 @@ func (auditor *Auditor) Gate(timing bridge.GateTiming) {
 
 	auditor.gateMu.Lock()
 	defer auditor.gateMu.Unlock()
+	for len(auditor.gates) >= gateBacklog {
+		auditor.gateRoom.Wait()
+	}
 	auditor.gates = append(auditor.gates, event)
 	if auditor.gateDone == nil {
 		auditor.gateDone = make(chan struct{})
@@ -102,19 +114,18 @@ func (auditor *Auditor) Gate(timing bridge.GateTiming) {
 func (auditor *Auditor) writeGates(done chan struct{}) {
 	for {
 		auditor.gateMu.Lock()
-		batch := auditor.gates
-		auditor.gates = nil
-		if len(batch) == 0 {
+		if len(auditor.gates) == 0 {
 			auditor.gateDone = nil
 			auditor.gateMu.Unlock()
 			close(done)
 			return
 		}
+		event := auditor.gates[0]
+		auditor.gates = auditor.gates[1:]
+		auditor.gateRoom.Broadcast()
 		auditor.gateMu.Unlock()
 
-		for _, event := range batch {
-			auditor.writeEvent(event)
-		}
+		auditor.writeEvent(event)
 	}
 }
 

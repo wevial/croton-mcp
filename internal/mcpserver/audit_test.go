@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -112,9 +113,9 @@ func TestAuditGateLines(t *testing.T) {
 		}
 	}
 
-	// A stalled writer neither blocks Gate nor loses a line, and Flush returns
-	// only once every queued line is written.
-	const stalled = 100
+	// A stalled writer holds Gate at the backlog bound without losing a line,
+	// and Flush returns only once every queued line is written.
+	const stalled = gateBacklog + 2 // one in the writer, the backlog, one waiting
 	queued := make(chan struct{})
 	go func() {
 		for range stalled {
@@ -122,13 +123,28 @@ func TestAuditGateLines(t *testing.T) {
 		}
 		close(queued)
 	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		auditor.gateMu.Lock()
+		backlog := len(auditor.gates)
+		auditor.gateMu.Unlock()
+		if backlog == gateBacklog {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("backlog = %d, want %d", backlog, gateBacklog)
+		}
+		runtime.Gosched()
+	}
 	select {
 	case <-queued:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Gate blocked behind a stalled writer")
+		t.Fatal("Gate queued past the backlog bound")
+	default:
 	}
+
 	flushed := make(chan struct{})
 	go func() {
+		<-queued
 		auditor.Flush()
 		close(flushed)
 	}()

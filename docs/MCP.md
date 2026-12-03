@@ -1770,10 +1770,12 @@ it, and `hold_us` the time from acquiring it to releasing it. `outcome` is
 `acquired`, or `canceled` when the call was cancelled or timed out while
 queued; a `canceled` line has no `hold_us`. The line is queued after the
 gate is released and written in order by a background writer, so a stalled
-stderr never lengthens a hold or delays the next Bridge call; no line is
-dropped. At shutdown Croton waits up to one second for queued lines to
-reach stderr. One tool call can log several gate lines, or none when it fails
-before Bridge.
+stderr never lengthens a hold. Up to 1024 lines can wait for stderr without
+delaying a call; beyond that, the call that would log one waits for stderr,
+as a tool-call line does. At shutdown Croton waits up to one second for
+queued lines to reach stderr, and lines still queued then, including the
+`close` line, are lost. One tool call can log several gate lines, or none
+when it fails before Bridge.
 
 ### Owner-managed HTTPS proxy
 
