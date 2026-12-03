@@ -491,7 +491,11 @@ Stdio lists `send_mail` only when these settings are valid. With
 `forward.enabled` true, they stop startup, as for stdio `send_forward`.
 Otherwise the catalog omits `send_mail` and a call by name is refused
 before Bridge: stdio returns an unknown tool error and HTTP
-returns `access_denied`, or an unknown tool error without SMTP settings.
+returns `access_denied`. When a restart removes the SMTP settings or turns
+writes off, the listener neither advertises nor honours `mail.send`, so an
+existing grant loses it: a bearer left with no scope is refused with HTTP
+`401` before MCP dispatch, and one that keeps another scope, such as
+`mail.read`, gets `access_denied` when it calls `send_mail`.
 
 | Argument | Rule |
 | --- | --- |
@@ -556,10 +560,11 @@ Bridge SMTP settings that [`send_mail`](#send_mail) needs. A `mail.send`
 grant, alone or with any other send scope, never reaches it, and no existing
 grant gains it. Otherwise the catalog omits it and a call by name is refused
 before Bridge: stdio returns an unknown tool error and HTTP returns
-`access_denied`. Without SMTP settings the listener neither advertises nor
-honours `mail.send_attachments`, so an existing grant loses it: a bearer with
-no other scope is refused with HTTP `401`, and one that keeps another
-scope gets `access_denied`.
+`access_denied`. When a restart removes the SMTP settings or turns writes
+off, the listener neither advertises nor honours `mail.send_attachments`, so
+an existing grant loses it: a bearer left with no scope is refused with HTTP
+`401` before MCP dispatch, and one that keeps another scope, such as
+`mail.read`, gets `access_denied` when it calls the writer.
 
 It takes the `send_mail` arguments, `to`, `cc`, `bcc`, `subject` and `text`,
 under the same rules, plus `partIds` (required): a list of one to three
@@ -568,12 +573,18 @@ at most 1366 bytes. Field names are case-sensitive, and any other field, such
 as a path, URL, file name or attachment bytes, returns `invalid_argument`. So
 do an empty list and the same part named twice under any spelling, such as
 part IDs listed from one message found under both `INBOX` and `inbox`. More
-than three return `bounds_exceeded`, and a message ID or a part ID from another
-login returns `stale_id`. Each refusal happens before any Bridge command.
+than three return `bounds_exceeded`, and a message ID, or an ID this Croton
+process did not issue, returns `stale_id`. These checks are local, so each
+of these refusals happens before any Bridge command.
 
 From is the current Bridge login, as for `send_mail`. Croton then reads only
 the selected parts, in the order given, with the reader and checks of
-[`save_attachment`](#save_attachment): a changed UIDVALIDITY or missing UID returns `stale_id` after `EXAMINE`, a section no
+[`save_attachment`](#save_attachment). A part ID issued before the Bridge
+session reopened as another login passes the local checks and returns
+`stale_id` only when its turn to be read comes: by then Croton has already
+confirmed the current login, which may log in to Bridge again, and has
+already read any earlier selected part. A changed UIDVALIDITY or missing UID
+returns `stale_id` after `EXAMINE`, a section no
 longer savable returns `unsupported`, and each section is read with one
 `BODY.PEEK`, so Seen state is unchanged, within the same per-part limits.
 Their decoded total may be at most 96 KiB; Croton stops reading at the part

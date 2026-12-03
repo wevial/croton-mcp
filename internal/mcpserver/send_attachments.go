@@ -75,8 +75,9 @@ func composeAttachments(args json.RawMessage) (forwardPreview, []string, string)
 }
 
 // distinctParts refuses, before any Bridge command, a selection naming one
-// part twice under any spelling, such as INBOX and inbox, and a part ID the
-// shared reader would refuse as stale.
+// part twice under any spelling, such as INBOX and inbox, and an ID this
+// adapter did not issue as a part ID. A part ID from a previous login passes;
+// readAttachments refuses it when its turn to be read comes.
 func distinctParts(mail *bridge.Adapter, partIDs []string) string {
 	selected := make(map[string]bool, len(partIDs))
 	for _, partID := range partIDs {

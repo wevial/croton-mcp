@@ -172,8 +172,9 @@ func (adapter *Adapter) ReadAttachment(ctx context.Context, partID string) ([]by
 // UIDVALIDITY, UID and section, with the case-insensitive INBOX in one
 // spelling. Two IDs select the same part exactly when their keys are equal.
 // The key is for comparison on this adapter only and never leaves it. It
-// sends no Bridge command, and an ID ReadAttachment would refuse as stale
-// has no key.
+// sends no Bridge command. A message ID or an ID this adapter did not issue
+// has no key. An ID from a previous login still has one; only ReadAttachment
+// refuses it, inside its Bridge operation.
 func (adapter *Adapter) AttachmentPartKey(partID string) (string, bool) {
 	id, ok := adapter.openPayload([]byte(attachmentPartDomain), partID)
 	if !ok || id.Part == "" {
