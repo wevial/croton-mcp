@@ -896,16 +896,6 @@ func unlabelWrites(label string, uid uint32) []string {
 	}
 }
 
-// wantMarked is before with \Recent cleared in label, as the read-write
-// SELECT does, and uid there marked \Deleted.
-func wantMarked(before []testkit.MailboxState, label string, uid uint32) []testkit.MailboxState {
-	want := withoutRecent(before, label)
-	view := slices.IndexFunc(want, func(mailbox testkit.MailboxState) bool { return mailbox.Name == label })
-	index := slices.IndexFunc(want[view].Messages, func(message testkit.MessageState) bool { return message.UID == uid })
-	want[view].Messages[index].Flags = append(slices.Clone(want[view].Messages[index].Flags), `\Deleted`)
-	return want
-}
-
 // wantUnlabeled is before with \Recent cleared in label and uid gone from it
 // alone. Every folder, every other label view and every other message of
 // label, \Deleted or not, keep their UIDs and flags.
@@ -1207,14 +1197,18 @@ func TestRemoveMailLabel(t *testing.T) {
 		// session and is never replayed: after a lost STORE no EXPUNGE is
 		// sent. A refused STORE sends no EXPUNGE. An acknowledged marker
 		// whose EXPUNGE is refused is partial, and the marker is left.
+		unmarked := func(before []testkit.MailboxState) []testkit.MailboxState {
+			return withoutRecent(before, "Labels/Clash")
+		}
 		marked := func(before []testkit.MailboxState) []testkit.MailboxState {
-			return wantMarked(before, "Labels/Clash", 102)
+			want := unmarked(before)
+			view := slices.IndexFunc(want, func(mailbox testkit.MailboxState) bool { return mailbox.Name == "Labels/Clash" })
+			index := slices.IndexFunc(want[view].Messages, func(message testkit.MessageState) bool { return message.UID == 102 })
+			want[view].Messages[index].Flags = append(slices.Clone(want[view].Messages[index].Flags), `\Deleted`)
+			return want
 		}
 		removed := func(before []testkit.MailboxState) []testkit.MailboxState {
 			return wantUnlabeled(before, "Labels/Clash", 102)
-		}
-		unmarked := func(before []testkit.MailboxState) []testkit.MailboxState {
-			return withoutRecent(before, "Labels/Clash")
 		}
 		for _, tc := range []struct {
 			name  string
