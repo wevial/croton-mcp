@@ -869,7 +869,7 @@ func TestAttachmentExportConfig(t *testing.T) {
 
 	p := startHTTP(t, path, nil)
 	headers, _ := p.request(t, "GET", "/mcp", "", "", http.StatusUnauthorized)
-	if !strings.HasSuffix(headers.Get("WWW-Authenticate"), ` mail.spam mail.attachment_export"`) {
+	if !strings.HasSuffix(headers.Get("WWW-Authenticate"), ` mail.spam mail.draft_edit mail.attachment_export"`) {
 		t.Fatal("bearer challenge omits mail.attachment_export")
 	}
 	paired := approveClient(t, p, "mail.read", "mail.attachment_export")
