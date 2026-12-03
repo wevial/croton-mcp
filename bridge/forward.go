@@ -226,7 +226,10 @@ func (plan *forwardSelection) visit(structure bodyStructure, path []int, parent 
 	if parent == "multipart/related" && attached {
 		return errorCode(CodeUnsupported)
 	}
-	nested := entity.mediaType == "message/rfc822" || entity.mediaType == "message/global"
+	// Gluon, behind Bridge, renders an embedded message with a multipart
+	// body as multipart/rfc822. Its contents stay opaque, as for list_attachments.
+	nested := entity.mediaType == "message/rfc822" || entity.mediaType == "message/global" ||
+		entity.mediaType == "multipart/rfc822" || entity.mediaType == "multipart/global"
 	if nested && (attached || (parent == mixed && plan.section != nil)) {
 		plan.omissions.AttachedMessages++
 		return nil

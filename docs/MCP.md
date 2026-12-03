@@ -428,7 +428,9 @@ and each inline resource counts as a file or an attached message.
 Both BODYSTRUCTURE and the original MIME header must declare `type="text/html"`.
 Without a `start` parameter, the first child is the HTML root.
 Files and attached messages require explicit `text_only: true` consent.
-Their content is never fetched.
+An embedded message with a multipart body, which Bridge reports as
+`multipart/rfc822`, counts as an attached message. Their content is never
+fetched.
 
 An ID issued before the Bridge session reopened as another login returns
 `stale_id` before any Bridge read for it. The tool uses one read-only Bridge

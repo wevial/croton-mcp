@@ -193,6 +193,15 @@ func TestForwardWithAttachments(t *testing.T) {
 		payloads := [][]byte{exportPayload(3000), []byte("not selected"), exportPayload(57)}
 		encoded := f.setForward(payloads...)
 		ids := f.partIDs(t)
+		// Section 5 is an embedded message with a multipart body, which
+		// Bridge's Gluon renders as multipart/rfc822.
+		embedded := `(("text" "plain" ("charset" "utf-8") NIL NIL "7bit" 5 1 NIL NIL NIL NIL) ("application" "octet-stream" ("name" "inner.bin") NIL NIL "base64" 8 NIL ("attachment" ("filename" "inner.bin")) NIL NIL) "rfc822" NIL NIL NIL NIL)`
+		withEmbedded := func(entity string) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.structure = strings.TrimSuffix(f.structure, ` "mixed" NIL NIL NIL NIL)`) + " " + entity + ` "mixed" NIL NIL NIL NIL)`
+		}
+		withEmbedded(embedded)
 		p := newSMTPPeer(t, "", "")
 		var audit bytes.Buffer
 		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeForwardAttachToken), "fwdattach.test", "2026-07-28")
@@ -201,11 +210,12 @@ func TestForwardWithAttachments(t *testing.T) {
 		// addresses, and the authored text imitates headers.
 		text := "Note é\r\n--=_BOUNDARY\n.\n..dots\nFrom: trap@sender.test\nTo: trap@sender.test\n"
 		args := map[string]any{"messageId": f.id, "to": forwardTo, "text": text, "partIds": []string{ids[2], ids[0]}, "omitUnselected": true}
-		requireForwardOutcome(t, callTool(t, session, forwardAttachmentsTool, args), "accepted", 1, 0)
+		requireForwardOutcome(t, callTool(t, session, forwardAttachmentsTool, args), "accepted", 1, 1)
 
 		// One session reads the source and then only the two selected
 		// sections, each with BODY.PEEK in the order given, so \Seen is
-		// unchanged and the unselected section 3 is never fetched.
+		// unchanged and neither the unselected section 3 nor any section of
+		// the embedded message 5 is ever fetched.
 		log, _ := f.takeLog()
 		want := slices.Concat(sourceRead, []string{sectionPeek("4", len(encoded[2])), sectionPeek("2", len(encoded[0]))})
 		if got := commandLines(log); !slices.Equal(got, want) {
@@ -257,6 +267,19 @@ func TestForwardWithAttachments(t *testing.T) {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}
 		requireNoHostileNames(t, "the audit log", audit.String())
+
+		// With an attachment disposition, the embedded message is still an
+		// omitted attached message, not a file, and is still never fetched.
+		f.setForward(payloads...)
+		withEmbedded(strings.Replace(embedded, `"rfc822" NIL NIL NIL NIL)`, `"rfc822" NIL ("attachment" ("filename" "fwd.eml")) NIL NIL)`, 1))
+		requireForwardOutcome(t, callTool(t, session, forwardAttachmentsTool, args), "accepted", 1, 1)
+		log, _ = f.takeLog()
+		if got, want := commandLines(log), slices.Concat(sourceRead, []string{sectionPeek("4", len(encoded[2])), sectionPeek("2", len(encoded[0]))}); !slices.Equal(got, want) {
+			t.Fatalf("Bridge commands = %q, want %q", got, want)
+		}
+		if got := decodeAttached(t, (<-p.deliveries).message); len(got.attachments) != 2 {
+			t.Fatal("the forward beside an attached embedded message lost an attachment")
+		}
 	})
 
 	t.Run("Refuse", func(t *testing.T) {
