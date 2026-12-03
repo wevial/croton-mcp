@@ -538,6 +538,37 @@ func TestSaveAttachment(t *testing.T) {
 			t.Fatal("a section at the limit was not saved")
 		}
 
+		// A FLAGS-only update for the same UID ahead of the section displaces
+		// it, and go-imap drains the section. The retry shares one 384 KiB
+		// budget with the drained reply: a small section is fetched again and
+		// saved, but one at the limit is refused without a second fetch, so
+		// at most 384 KiB of section octets were ever served.
+		displace := func() {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.flagsFirst, f.served = 1, 0
+		}
+		f.setAttachment(leafStructure("base64", "attachment", len(body)), body)
+		partID = listPart(t, session, f.id)
+		displace()
+		name = requireSaved(t, save(partID), dir, len(payload))
+		requireCommands("a displaced section", slices.Concat(structureRead, structureRead, []string{peek(len(body)), peek(len(body))})...)
+		if files := takeExports(t, dir); !bytes.Equal(files[name], payload) || len(files) != 1 {
+			t.Fatal("a displaced section was not saved after its retry")
+		}
+		f.setAttachment(leafStructure("base64", "attachment", len(exact)), exact)
+		partID = listPart(t, session, f.id)
+		displace()
+		requireToolError(t, save(partID), errBoundsExceeded)
+		requireCommands("a displaced section at the limit", slices.Concat(structureRead, structureRead, []string{peek(len(exact))})...)
+		requireNoExport(t, dir, "a displaced section at the limit")
+		f.mu.Lock()
+		served := f.served
+		f.mu.Unlock()
+		if served > bridge.MaxAttachmentEncodedBytes {
+			t.Fatalf("a displaced section at the limit served %d section octets, want at most %d", served, bridge.MaxAttachmentEncodedBytes)
+		}
+
 		// A section declared over 384 KiB, or a 7bit one over 256 KiB, is
 		// refused before it is read.
 		for _, leaf := range []string{

@@ -864,7 +864,10 @@ the same section to be savable still; otherwise the call returns
 `BODY.PEEK` partial fetch reads that section, so the message's Seen state is
 unchanged. It asks for one octet more than declared but never reads past the
 declaration: a longer section, including any octet of a section declared
-empty, returns `bounds_exceeded` from its literal's announced length. Base64 must decode
+empty, returns `bounds_exceeded` from its literal's announced length. If a
+flag update for the message arrives in place of the section, Croton fetches
+it once more only when the input already read leaves room for the whole
+section within 384 KiB; otherwise the call returns `bounds_exceeded`. Base64 must decode
 strictly, ignoring only line breaks; one whose decoded size would exceed
 256 KiB returns `bounds_exceeded` before it is decoded. 7bit must contain no
 NUL or 8-bit octet, CR and LF only as CRLF, and no line over 998 octets.

@@ -85,6 +85,11 @@ type forwardFixture struct {
 	// a section without PEEK, even under EXAMINE, or a STORE adding \Seen
 	// sets it.
 	seen bool
+
+	// The next flagsFirst numbered PEEKs are each answered after a FLAGS-only
+	// update for the same UID, which go-imap takes as the reply and so drains
+	// the section after it. served counts the section octets answered.
+	flagsFirst, served int
 }
 
 type sessionCommand struct {
@@ -355,7 +360,13 @@ func (f *forwardFixture) reply(command string) string {
 	}
 	n, _ := strconv.Atoi(match[2])
 	content := f.body[:min(n, len(f.body))]
-	return fmt.Sprintf("* 1 FETCH (UID 1 BODY[%s]<0> {%d}\r\n%s)\r\n", match[1], len(content), content)
+	f.served += len(content)
+	update := ""
+	if f.flagsFirst > 0 {
+		f.flagsFirst--
+		update = "* 1 FETCH (UID 1 FLAGS ())\r\n"
+	}
+	return fmt.Sprintf("%s* 1 FETCH (UID 1 BODY[%s]<0> {%d}\r\n%s)\r\n", update, match[1], len(content), content)
 }
 
 func (f *forwardFixture) requireTranscript(t *testing.T, fetches ...string) {
