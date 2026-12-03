@@ -177,8 +177,8 @@ func testUnpairDuringDispatch(t *testing.T) {
 	const token = "organize.test"
 	err := a.db.Update(func(tx *bolt.Tx) error {
 		return put(tx, "access", token, access{
-			BearerAccess: BearerAccess{Client: client, Scopes: []string{ScopeOrganize}},
-			Resource:     issuer + "/mcp", Expires: time.Now().Add(time.Hour),
+			BearerAccess: BearerAccess{Client: client, Scopes: []string{ScopeOrganize}}, Grouped: true,
+			Resource: issuer + "/mcp", Expires: time.Now().Add(time.Hour),
 		})
 	})
 	if err != nil {
@@ -227,8 +227,8 @@ func testApproveDuringDispatch(t *testing.T) {
 	const token = "organize.test"
 	err := a.db.Update(func(tx *bolt.Tx) error {
 		return put(tx, "access", token, access{
-			BearerAccess: BearerAccess{Client: secret(), Scopes: []string{ScopeOrganize}},
-			Resource:     issuer + "/mcp", Expires: time.Now().Add(time.Hour),
+			BearerAccess: BearerAccess{Client: secret(), Scopes: []string{ScopeOrganize}}, Grouped: true,
+			Resource: issuer + "/mcp", Expires: time.Now().Add(time.Hour),
 		})
 	})
 	if err != nil {

@@ -2,8 +2,13 @@ package mcpserver
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -155,7 +160,6 @@ func listedTool(t *testing.T, session *mcp.ClientSession, name string) *mcp.Tool
 
 var (
 	readTools      = []string{"get_message", "get_thread", "list_attachments", "list_folders", "search_mail", "select_digest_candidates"}
-	seenTools      = []string{"mark_read", "mark_unread"}
 	starTools      = []string{"star_mail", "unstar_mail"}
 	triageTools    = slices.Concat([]string{"apply_label", "archive_mail", "mark_read", "mark_spam", "mark_unread", "move_mail", "remove_label", "restore_from_trash", "trash_mail", "unmark_spam"}, starTools)
 	organizeTools  = slices.Concat(triageTools, []string{createDraftTool, editDraftTool, discardDraftTool})
@@ -334,21 +338,100 @@ func TestRemoteSeen(t *testing.T) {
 	})
 }
 
-// requireRefused calls each writer by name, as a client with a cached or
-// guessed catalog would, and requires the bearer check or the SDK to refuse
-// it before its handler runs.
+// requireRefused calls each writer by name over HTTP, as a client with a
+// cached or guessed catalog would, and requires the bearer check to deny it
+// before its handler runs.
 func requireRefused(t *testing.T, session *mcp.ClientSession, names ...string) {
 	t.Helper()
 	for _, name := range names {
-		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: writerArgs(name)})
-		if err != nil {
-			if !strings.Contains(err.Error(), "unknown tool") {
-				t.Fatalf("%s: %v", name, err)
-			}
-			continue
-		}
-		requireToolError(t, result, errAccessDenied)
+		requireToolError(t, callTool(t, session, name, writerArgs(name)), errAccessDenied)
 	}
+}
+
+// ownerStateDir returns a private OAuth state directory with trusted
+// ancestors and a short owner socket path.
+func ownerStateDir(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.EvalSymlinks("/tmp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := os.MkdirTemp(root, "croton-oauth-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(parent) })
+	return filepath.Join(parent, "state")
+}
+
+// pairOwner pairs one client for scope through a's endpoints and terminal
+// owner approval, as the owner and an MCP client would, and returns its
+// access token.
+func pairOwner(t *testing.T, a *owneroauth.Authority, dir, origin, scope string) string {
+	t.Helper()
+	const redirect, verifier = "http://127.0.0.1/callback", "synthetic.test-verifier-0123456789abcdef0123456789abcdef"
+	stop, err := a.ListenOwner(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	serve := func(method, path, contentType, body string, cookies []*http.Cookie, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, origin+path, strings.NewReader(body))
+		r.Header.Set("Origin", origin)
+		if contentType != "" {
+			r.Header.Set("Content-Type", contentType)
+		}
+		for _, cookie := range cookies {
+			r.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("%s %s returned HTTP %d", method, path, w.Code)
+		}
+		return w
+	}
+	field := func(w *httptest.ResponseRecorder, pattern string) string {
+		t.Helper()
+		match := regexp.MustCompile(pattern).FindStringSubmatch(w.Body.String())
+		if match == nil {
+			t.Fatalf("response lacks %s", pattern)
+		}
+		return match[1]
+	}
+	const form = "application/x-www-form-urlencoded"
+
+	var handoff bytes.Buffer
+	if err := owneroauth.Terminal(t.Context(), dir, "pair", &handoff); err != nil {
+		t.Fatal(err)
+	}
+	_, fragment, _ := strings.Cut(strings.TrimSpace(handoff.String()), "#")
+	owner := field(serve("POST", "/owner/pair", form, url.Values{"handoff": {fragment}}.Encode(), nil, http.StatusOK), `data-owner="([^"]+)"`)
+	client := field(serve("POST", "/register", "application/json", `{"redirect_uris":["`+redirect+`"]}`, nil, http.StatusCreated), `"client_id":"([^"]+)"`)
+	query := url.Values{
+		"client_id": {client}, "redirect_uri": {redirect}, "response_type": {"code"}, "scope": {scope},
+		"code_challenge": {oauth2.S256ChallengeFromVerifier(verifier)}, "code_challenge_method": {"S256"}, "resource": {origin + "/mcp"},
+	}
+	authorized := serve("GET", "/authorize?"+query.Encode(), "", "", nil, http.StatusOK)
+	cookies := authorized.Result().Cookies()
+	request := url.Values{"owner": {owner}, "request": {field(authorized, `name="request" value="([^"]+)"`)}}
+	code := field(serve("POST", "/owner/signin", form, request.Encode(), cookies, http.StatusOK), `<strong>([^<]+)</strong>`)
+	if err := owneroauth.Terminal(t.Context(), dir, "approve", struct {
+		io.Reader
+		io.Writer
+	}{strings.NewReader(code + "\n"), io.Discard}); err != nil {
+		t.Fatal(err)
+	}
+	callback, err := url.Parse(serve("POST", "/owner/finish", form, request.Encode(), cookies, http.StatusSeeOther).Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exchange := url.Values{
+		"grant_type": {"authorization_code"}, "code": {callback.Query().Get("code")}, "client_id": {client},
+		"redirect_uri": {redirect}, "resource": {origin + "/mcp"}, "code_verifier": {verifier},
+	}
+	return field(serve("POST", "/token", form, exchange.Encode(), nil, http.StatusOK), `"access_token":"([^"]+)"`)
 }
 
 func TestGroupedMailPolicy(t *testing.T) {
@@ -424,7 +507,7 @@ func TestGroupedMailPolicy(t *testing.T) {
 		peer := newSMTPPeer(t, "", "")
 		smtp := peer.config
 		smtp.Enabled = false
-		endpoint := func(writes bridge.WritesConfig, smtpReady bool, export string) *httptest.Server {
+		endpoint := func(writes bridge.WritesConfig, smtpReady bool, export string, audit *Auditor) *httptest.Server {
 			var settings owneroauth.Settings
 			settings.SetWrites(writes)
 			var forward *bridge.ForwardConfig
@@ -437,12 +520,13 @@ func TestGroupedMailPolicy(t *testing.T) {
 				grant.Scopes = settings.EffectiveScopes(grant.Scopes, true)
 				return grant, ok && len(grant.Scopes) > 0
 			}
-			return httpEndpoint(t, adapter, settings, forward, exportDir, nil, access, 10*time.Second)
+			return httpEndpoint(t, adapter, settings, forward, exportDir, audit, access, 10*time.Second)
 		}
-		full := endpoint(bridge.WritesConfig{Enabled: &on}, true, t.TempDir())
-		omitted := endpoint(bridge.WritesConfig{}, true, "")
-		noSMTP := endpoint(bridge.WritesConfig{Enabled: &on}, false, t.TempDir())
-		disabled := endpoint(bridge.WritesConfig{Enabled: &off}, true, t.TempDir())
+		var audit bytes.Buffer
+		full := endpoint(bridge.WritesConfig{Enabled: &on}, true, t.TempDir(), nil)
+		omitted := endpoint(bridge.WritesConfig{}, true, "", NewAuditor(&audit))
+		noSMTP := endpoint(bridge.WritesConfig{Enabled: &on}, false, t.TempDir(), nil)
+		disabled := endpoint(bridge.WritesConfig{Enabled: &off}, true, t.TempDir(), nil)
 
 		organize := append(slices.Clone(organizeTools), saveAttachmentTool)
 		for _, tc := range []struct {
@@ -474,18 +558,65 @@ func TestGroupedMailPolicy(t *testing.T) {
 		if len(remote.Commands()) != 0 || peer.connections.Load() != 0 {
 			t.Fatal("refused call reached Bridge or SMTP")
 		}
+		// A writer the configuration leaves out is denied and audited.
+		if !strings.Contains(audit.String(), `{"event":"tool_call","tool":"archive_mail","outcome":"error","code":"access_denied"}`) {
+			t.Fatal("a cached archive_mail denial was not audited")
+		}
 
-		// Granted writers dispatch, and the export directory alone brings
-		// save_attachment to an organize grant.
+		// Granted writers dispatch.
 		before := remote.Snapshot()
 		session := seenClient(t, full, "all.test", "2025-11-25")
 		requireOutcomes(t, callTool(t, session, markReadTool, triageArgs([]uint32{101}, "")), []uint32{101}, "applied")
 		requireState(t, remote, wantSeen(before, true, 101))
 		requireToolError(t, callTool(t, session, sendMailTool, unsent), errInvalidArgument)
-		organizer := seenClient(t, omitted, "organize.test", "2026-07-28")
-		requireRefused(t, organizer, saveAttachmentTool)
-		organizer = seenClient(t, endpoint(bridge.WritesConfig{}, false, t.TempDir()), "organize.test", "2026-07-28")
-		requireCatalog(t, organizer, without(organize, []string{archiveMailTool, trashMailTool})...)
-		requireToolError(t, callTool(t, organizer, saveAttachmentTool, map[string]any{"partId": ""}), errInvalidArgument)
+	})
+
+	// A bearer the owner's authority issued before export was configured
+	// saves an attachment once the listener restarts over the same OAuth
+	// store with an export directory: its organize grant needs no pairing.
+	t.Run("Export", func(t *testing.T) {
+		f := plainForwardFixture(t)
+		payload := exportPayload(600)
+		body := wrappedBase64(payload)
+		f.setAttachment(leafStructure("base64", "attachment", len(body)), body)
+		partID := listPart(t, f.client, f.id)
+		f.takeLog()
+		exportDir := newExportDir(t)
+
+		var current atomic.Pointer[http.Handler]
+		s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { (*current.Load()).ServeHTTP(w, r) }))
+		origin := "http://" + s.Listener.Addr().String()
+		s.Start()
+		t.Cleanup(s.Close)
+		state := ownerStateDir(t)
+		listen := func(export string) *owneroauth.Authority {
+			settings := owneroauth.Defaults()
+			settings.SetWrites(bridge.WritesConfig{})
+			a, err := owneroauth.Open(state, origin, settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler, err := NewHTTP(origin, settings, false, f.store.adapter, a.DispatchWrite, nil, settings.SetExport(bridge.AttachmentsConfig{ExportDir: export}), nil, 10*time.Second, a.Access, a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			current.Store(&handler)
+			return a
+		}
+
+		a := listen("")
+		token := pairOwner(t, a, state, origin, "mail.read mail.organize")
+		requireRefused(t, seenClient(t, s, token, "2026-07-28"), saveAttachmentTool)
+		if err := a.Close(); err != nil {
+			t.Fatal(err)
+		}
+		a = listen(exportDir)
+		t.Cleanup(func() { _ = a.Close() })
+		session := seenClient(t, s, token, "2026-07-28")
+		listedTool(t, session, saveAttachmentTool)
+		name := requireSaved(t, callTool(t, session, saveAttachmentTool, saveArgs(partID)), exportDir, len(payload))
+		if files := takeExports(t, exportDir); !bytes.Equal(files[name], payload) || len(files) != 1 {
+			t.Fatal("the earlier organize grant did not publish the attachment")
+		}
 	})
 }

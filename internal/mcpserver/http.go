@@ -90,7 +90,23 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 	}
 
 	server := New(Options{Mail: mail, seen: seen, starrer: starrer, folders: folders, archiver: archiver, trasher: trasher, restorer: restorer, spammer: spammer, labeler: labeler, labelRemover: labelRemover, smtp: smtp, drafts: drafts, ExportDir: exportDir, attachments: attachments, Audit: audit})
-	server.sdk.AddReceivingMiddleware(scopedTools(dispatchWrite, authorize, audit))
+	// offered reports whether New registered a writer, so a cached call to one
+	// this configuration leaves out, such as archive_mail without the explicit
+	// switch, is denied and audited like an ungranted one.
+	offered := func(name string) bool {
+		switch name {
+		case archiveMailTool:
+			return archiver != nil
+		case trashMailTool:
+			return trasher != nil
+		case saveAttachmentTool:
+			return attachments != nil
+		case createDraftTool, editDraftTool, discardDraftTool:
+			return drafts != nil
+		}
+		return mailGroups[name] != bridge.WriteGroupSend || smtp != nil
+	}
+	server.sdk.AddReceivingMiddleware(scopedTools(dispatchWrite, offered, authorize, audit))
 	// The SDK deliberately detaches legacy sessions from the POST context.
 	// Restore its deadline and shutdown signal for Bridge operations on every version.
 	server.sdk.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
@@ -200,7 +216,7 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 }
 
 // All paired clients of this account share one write slot.
-func scopedTools(dispatchWrite func(group, token string, send func()) bool, authorize func(string) (owneroauth.BearerAccess, bool), audit *Auditor) mcp.Middleware {
+func scopedTools(dispatchWrite func(group, token string, send func()) bool, offered func(string) bool, authorize func(string) (owneroauth.BearerAccess, bool), audit *Auditor) mcp.Middleware {
 	writeSlot := make(chan struct{}, 1)
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
@@ -216,7 +232,7 @@ func scopedTools(dispatchWrite func(group, token string, send func()) bool, auth
 			access, valid := authorize(dispatch.token)
 			allowed := func(name string) bool {
 				if group, write := mailGroups[name]; write {
-					return valid && access.Client != "" && dispatchWrite != nil && access.Scopes.Has(group)
+					return valid && access.Client != "" && dispatchWrite != nil && offered(name) && access.Scopes.Has(group)
 				}
 				return valid && access.Scopes.Has(owneroauth.ScopeRead)
 			}

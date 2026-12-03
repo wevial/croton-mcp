@@ -1241,9 +1241,8 @@ owner retrieves and clears exported files on the host. It needs writes on,
 `mail.organize` granted by the stdio `writes.groups` list or the HTTP grant.
 Naming the directory makes it available to an existing `mail.organize` grant
 without a new pairing. Otherwise the catalog omits `save_attachment` and a
-call by name is refused before Bridge: stdio returns an unknown tool error,
-and HTTP returns `access_denied` without `mail.organize` or an unknown tool
-error without an export directory.
+call by name is refused before Bridge: stdio returns an unknown tool error
+and HTTP returns `access_denied`.
 
 The only argument is `partId` (required), from `list_attachments`, at most
 1366 bytes. The field name is case-sensitive, and any other field, such as a

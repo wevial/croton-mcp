@@ -184,7 +184,8 @@ func TestReplyWithAttachments(t *testing.T) {
 		} {
 			requireToolError(t, callTool(t, session, replyAttachmentsTool, tc.args), tc.want)
 		}
-		requireToolError(t, callTool(t, session, replyMailTool, replyAttachArgs(f.id, ids[0])), errAccessDenied)
+		// The plain reply, in the same group, takes no partIds.
+		requireToolError(t, callTool(t, session, replyMailTool, replyAttachArgs(f.id, ids[0])), errInvalidArgument)
 		f.requireNoBridgeCommands(t, "a refused selection")
 		requireNoSMTP("a refused selection")
 

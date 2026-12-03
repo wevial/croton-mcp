@@ -267,7 +267,8 @@ func TestForwardWithAttachments(t *testing.T) {
 		} {
 			requireToolError(t, callTool(t, session, forwardAttachmentsTool, tc.args), tc.want)
 		}
-		requireToolError(t, callTool(t, session, sendForwardTool, forwardAttachArgs(f.id, ids[0])), errAccessDenied)
+		// The plain forward, in the same group, takes no partIds.
+		requireToolError(t, callTool(t, session, sendForwardTool, forwardAttachArgs(f.id, ids[0])), errInvalidArgument)
 		f.requireNoBridgeCommands(t, "a refused selection")
 		requireNoSMTP("a refused selection")
 
