@@ -1021,12 +1021,15 @@ checked at dispatch, as the read-write `SELECT` is submitted and again as
 the COPY is submitted; a denial is `access_denied` with no COPY sent. Once the COPY is sent, the result is
 `{"outcome": ..., "code": ...}`:
 
-- `applied`: the COPY returned OK with a `COPYUID` naming the message's UID,
-  the label UIDVALIDITY the checks verified and one new label UID.
+- `applied`: the COPY returned a complete tagged OK line with a `COPYUID`
+  naming the message's UID, the label UIDVALIDITY the checks verified and one
+  new label UID. Croton follows it with one `NOOP`, which completes only once
+  that line has ended.
 - `unknown`: anything else. Bridge applies the label through Proton before it
   updates its own state, so even a NO or BAD (`unavailable`) may follow an
-  applied label, as may a dropped connection (`unavailable`) or an expired
-  command deadline (`timed_out`). An OK without that `COPYUID`
+  applied label, as may a dropped connection (`unavailable`), even inside
+  an otherwise matching tagged OK line before its final newline, or an
+  expired command deadline (`timed_out`). An OK without that `COPYUID`
   (`unavailable`) may have copied nothing, as when another client moved the
   message after the last UID check. An OK whose `COPYUID` names another label
   UIDVALIDITY (`unavailable`) went to a mailbox that took the label's name

@@ -4,7 +4,8 @@ import "fmt"
 
 // MutationFault selects one stateful mutation for a one-shot fault. The
 // fixture applies the target, then drops the connection without writing any
-// response line, unless No asks for a tagged NO instead.
+// response line, unless No asks for a tagged NO or Truncate for a cut reply
+// instead.
 type MutationFault struct {
 	// Command is "UID STORE", "UID MOVE" or "UID COPY".
 	Command string
@@ -16,6 +17,10 @@ type MutationFault struct {
 	// No answers the applied target with a tagged NO and keeps the
 	// connection open, as Bridge can after Proton accepted the change.
 	No bool
+	// Truncate writes the applied target's own response, then drops the
+	// connection after the tagged line's carriage return, before its line
+	// feed.
+	Truncate bool
 }
 
 // FaultHandle observes one armed fault.
@@ -72,12 +77,14 @@ func (server *Server) claimFault(command Command, authenticated bool) *FaultHand
 	return nil
 }
 
-// runFault applies the target and withholds every response line. The caller
-// closes the connection and then calls finish.
-func (server *Server) runFault(session *statefulSession, command Command, tag string) {
-	if arguments, err := tokenizeArguments(command.Raw); err == nil {
-		server.statefulUID(session, tag, arguments)
+// runFault applies the target and returns the response lines it withholds.
+// The caller closes the connection and then calls finish.
+func (server *Server) runFault(session *statefulSession, command Command, tag string) []string {
+	arguments, err := tokenizeArguments(command.Raw)
+	if err != nil {
+		return nil
 	}
+	return server.statefulUID(session, tag, arguments)
 }
 
 func (handle *FaultHandle) finish() {

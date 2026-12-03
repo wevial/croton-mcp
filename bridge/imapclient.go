@@ -371,12 +371,15 @@ func (session *imapSession) dispatchMove(ctx context.Context, uid uint32, destin
 // answer OK to a UID COPY of a UID that is gone and copy nothing, and resolves
 // destination again, so an OK without a COPYUID naming uid, the destination
 // generation uidValidity and one destination UID fails as CodeIMAPProtocol.
+// go-imap completes a command before it reads the tagged line's end, so a
+// NOOP after the OK is a decoder-ordering barrier: it completes only once that
+// line was whole, and fails if the connection ended inside it.
 func (session *imapSession) CopyUID(ctx context.Context, uid uint32, destination string, uidValidity uint32) error {
 	if uid == 0 || destination == "" || uidValidity == 0 {
 		return errorCode(CodeIMAPProtocol)
 	}
 
-	return session.dispatchArmed(ctx, "UID COPY", uid, func() func() error {
+	err := session.dispatchArmed(ctx, "UID COPY", uid, func() func() error {
 		cmd := session.client.Copy(imap.UIDSetNum(imap.UID(uid)), destination)
 		return func() error {
 			data, err := cmd.Wait()
@@ -391,6 +394,20 @@ func (session *imapSession) CopyUID(ctx context.Context, uid uint32, destination
 			}
 			return nil
 		}
+	})
+	if err != nil {
+		return err
+	}
+
+	return session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
+		if err := session.client.Noop().Wait(); err != nil {
+			var imapError *imap.Error
+			if errors.As(err, &imapError) {
+				return err
+			}
+			return io.EOF
+		}
+		return nil
 	})
 }
 

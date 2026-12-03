@@ -666,6 +666,30 @@ func TestApplyMailLabel(t *testing.T) {
 			requireCopies(t, server, 0, `UID COPY 103 "Labels/Work"`, `UID COPY 105 "Labels/Work"`)
 		})
 
+		// Bridge applies the COPY and sends a matching tagged OK with its
+		// COPYUID, but the connection ends after the line's carriage return,
+		// before its line feed, so the reply is incomplete.
+		t.Run("Truncated", func(t *testing.T) {
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
+			session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+			ids := labelIDs(t, adapter, "INBOX")
+			before := server.Snapshot()
+			fault, err := server.InjectFault(testkit.MutationFault{Command: "UID COPY", UIDs: "103", Truncate: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(ids[103], "Labels/Work")), "unknown:unavailable")
+			waitFor(t, fault.Finished(), "truncated COPY reply")
+			want := wantLabeled(before, "INBOX", "Labels/Work", 103)
+			requireState(t, server, want)
+
+			// The next call opens a fresh session and never replays 103.
+			requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(ids[105], "Labels/Work")), "applied")
+			requireState(t, server, wantLabeled(want, "INBOX", "Labels/Work", 105))
+			requireCopies(t, server, 0, `UID COPY 103 "Labels/Work"`, `UID COPY 105 "Labels/Work"`)
+		})
+
 		// Bridge applies the label through Proton and still answers NO.
 		t.Run("RefusedAfterApply", func(t *testing.T) {
 			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
