@@ -43,9 +43,9 @@ var errIMAPInputLimit = errors.New("IMAP response exceeds input budget")
 // StoreFlagged, MoveUID, CopyUID and AppendDraft are the only mutating
 // surfaces: a read-write selection of the source mailbox, a single-UID
 // incremental STORE of only \Seen or only \Flagged and a single-UID native
-// MOVE, reached only from the opt-in triage path and EditDraft, a single-UID
-// COPY, reached only from ApplyLabel, and one \Draft APPEND, reached only from
-// AppendDraft and EditDraft.
+// MOVE, reached only from the opt-in triage path, EditDraft and DiscardDraft,
+// a single-UID COPY, reached only from ApplyLabel, and one \Draft APPEND,
+// reached only from AppendDraft and EditDraft.
 type bridgeSession interface {
 	Authenticate(context.Context, Credentials) error
 	List(context.Context, int) ([]Folder, error)

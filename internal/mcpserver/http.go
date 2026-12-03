@@ -33,7 +33,8 @@ type httpDispatch struct {
 // NewHTTP mounts a scoped SDK server and the owner's OAuth endpoints on
 // the exact configured origin. Only the Seen and Flagged writers, the
 // ordinary-folder move_mail, archive_mail, trash_mail, restore_from_trash,
-// mark_spam, unmark_spam, apply_label, create_draft and edit_draft over a
+// mark_spam, unmark_spam, apply_label, create_draft, edit_draft and
+// discard_draft over a
 // Bridge adapter, with forward SMTP settings, send_forward, send_mail,
 // send_mail_with_attachments, reply_mail, reply_mail_with_attachments,
 // forward_with_attachments, reply_all_mail and send_draft and, with an export
@@ -216,6 +217,7 @@ var writeScopes = map[string]string{
 	replyAttachmentsTool:   owneroauth.ScopeReplyAttachments,
 	forwardAttachmentsTool: owneroauth.ScopeForwardAttachments,
 	editDraftTool:          owneroauth.ScopeDraftEdit,
+	discardDraftTool:       owneroauth.ScopeDraftDiscard,
 }
 
 // All paired clients of this account share one write slot.
