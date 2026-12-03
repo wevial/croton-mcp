@@ -348,11 +348,7 @@ func registerRemoteForward(server *mcp.Server, options Options) {
 		InputSchema: forwardInputSchema(),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		var args json.RawMessage
-		if req != nil && req.Params != nil {
-			args = req.Params.Arguments
-		}
-		return options.sendRemoteForward(ctx, args), nil
+		return options.sendRemoteForward(ctx, toolArguments(req)), nil
 	})
 }
 

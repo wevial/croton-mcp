@@ -43,8 +43,9 @@ var errIMAPInputLimit = errors.New("IMAP response exceeds input budget")
 // StoreFlagged, MoveUID, CopyUID and AppendDraft are the only mutating
 // surfaces: a read-write selection of the source mailbox, a single-UID
 // incremental STORE of only \Seen or only \Flagged and a single-UID native
-// MOVE, reached only from the opt-in triage path, a single-UID COPY, reached
-// only from ApplyLabel, and one \Draft APPEND, reached only from AppendDraft.
+// MOVE, reached only from the opt-in triage path and EditDraft, a single-UID
+// COPY, reached only from ApplyLabel, and one \Draft APPEND, reached only from
+// AppendDraft and EditDraft.
 type bridgeSession interface {
 	Authenticate(context.Context, Credentials) error
 	List(context.Context, int) ([]Folder, error)
@@ -63,7 +64,7 @@ type bridgeSession interface {
 	StoreSeen(context.Context, uint32, bool) error
 	StoreFlagged(context.Context, uint32, bool) error
 	SupportsMove() bool
-	MoveUID(context.Context, uint32, string) error
+	MoveUID(context.Context, uint32, string) (bool, error)
 	CopyUID(context.Context, uint32, string, uint32) error
 	AppendDraft(context.Context, string, string) (bool, error)
 	Logout(context.Context) error
@@ -343,13 +344,14 @@ func (session *imapSession) SupportsMove() bool {
 // substitutes COPY, STORE \Deleted and EXPUNGE whenever its cached
 // capabilities lack MOVE, and a server response can replace that cache at any
 // moment, so a capability check alone cannot keep the dispatch native. The
-// check refuses early; the dispatch guard is what enforces it.
-func (session *imapSession) MoveUID(ctx context.Context, uid uint32, destination string) error {
+// check refuses early; the dispatch guard is what enforces it. It also
+// reports whether the reply's COPYUID names uid as moved.
+func (session *imapSession) MoveUID(ctx context.Context, uid uint32, destination string) (bool, error) {
 	if uid == 0 || destination == "" {
-		return errorCode(CodeIMAPProtocol)
+		return false, errorCode(CodeIMAPProtocol)
 	}
 	if !session.SupportsMove() {
-		return errorCode(CodeUnsupported)
+		return false, errorCode(CodeUnsupported)
 	}
 
 	return session.dispatchMove(ctx, uid, destination)
@@ -359,14 +361,24 @@ func (session *imapSession) MoveUID(ctx context.Context, uid uint32, destination
 // one complete "<tag> UID MOVE <uid> ..." line. A fallback write is refused
 // before reaching the transport and closes the connection, so the outcome is
 // a definite refusal with nothing sent.
-func (session *imapSession) dispatchMove(ctx context.Context, uid uint32, destination string) error {
-	return session.dispatchArmed(ctx, "UID MOVE", uid, func() func() error {
+func (session *imapSession) dispatchMove(ctx context.Context, uid uint32, destination string) (bool, error) {
+	moved := false
+	err := session.dispatchArmed(ctx, "UID MOVE", uid, func() func() error {
 		cmd := session.client.Move(imap.UIDSetNum(imap.UID(uid)), destination)
 		return func() error {
-			_, err := cmd.Wait()
+			data, err := cmd.Wait()
+			if data != nil {
+				sources, ok := data.SourceUIDs.(imap.UIDSet)
+				moved = ok && sources.Contains(imap.UID(uid))
+			}
 			return err
 		}
 	})
+	if err != nil {
+		return false, err
+	}
+
+	return moved, nil
 }
 
 // CopyUID sends exactly one UID COPY of a single UID through the same guard,
@@ -551,6 +563,9 @@ func (session *imapSession) UIDSearchWindow(ctx context.Context, query SearchQue
 	}
 	if query.Subject != "" {
 		criteria.Header = append(criteria.Header, imap.SearchCriteriaHeaderField{Key: "SUBJECT", Value: query.Subject})
+	}
+	if query.messageID != "" {
+		criteria.Header = append(criteria.Header, imap.SearchCriteriaHeaderField{Key: "Message-ID", Value: query.messageID})
 	}
 	if query.Unread {
 		criteria.NotFlag = append(criteria.NotFlag, imap.FlagSeen)

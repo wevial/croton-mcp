@@ -3,7 +3,6 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -37,11 +36,7 @@ func registerSendDraft(server *mcp.Server, options Options, mail *bridge.Adapter
 		}, []string{"messageId", "to", "subject", "text"}),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		var args json.RawMessage
-		if req != nil && req.Params != nil {
-			args = req.Params.Arguments
-		}
-		return sendDraft(ctx, mail, cfg, args, options.Audit), nil
+		return sendDraft(ctx, mail, cfg, toolArguments(req), options.Audit), nil
 	})
 }
 
@@ -52,22 +47,9 @@ func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 	var in sendDraftInput
 	var message forwardPreview
 	code := errInvalidArgument
-	// encoding/json matches field names case-insensitively, so require the
-	// schema's exact spellings.
-	var fields map[string]json.RawMessage
-	exact := strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && json.Unmarshal(args, &fields) == nil
-	for key := range fields {
-		exact = exact && slices.Contains([]string{"messageId", "to", "subject", "text"}, key)
-	}
-	if exact && validMessageIdentifier(in.MessageID) && in.Subject != nil && in.Text != nil && bridge.ValidForwardMailbox(in.To) {
-		// As for create_draft, CR, CRLF and LF each end one line, and the
-		// text is bounded as received.
-		code = errBoundsExceeded
-		if len(*in.Text) <= maxSendTextBytes {
-			text := strings.ReplaceAll(strings.ReplaceAll(*in.Text, "\r\n", "\n"), "\r", "\n")
-			message, code = authoredMessage(args, *in.Subject, text)
-		}
-		message.To = in.To
+	if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && exactFields(args, "messageId", "to", "subject", "text") &&
+		validMessageIdentifier(in.MessageID) {
+		message, code = draftMessage(args, createDraftInput{To: &in.To, Subject: in.Subject, Text: in.Text})
 	}
 	if code == "" && mail == nil {
 		code = errUnavailable

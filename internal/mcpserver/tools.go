@@ -214,14 +214,32 @@ func allowlistMiddleware() mcp.Middleware {
 	}
 }
 
+// toolArguments returns the raw arguments of a call, nil when it has none.
+func toolArguments(request *mcp.CallToolRequest) json.RawMessage {
+	if request == nil || request.Params == nil {
+		return nil
+	}
+	return request.Params.Arguments
+}
+
+// exactFields reports whether args names only the given keys, spelled
+// exactly: encoding/json matches field names case-insensitively.
+func exactFields(args json.RawMessage, keys ...string) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(args, &fields) != nil {
+		return false
+	}
+	for key := range fields {
+		if !slices.Contains(keys, key) {
+			return false
+		}
+	}
+	return true
+}
+
 func makeHandler(definition toolDefinition, options Options) mcp.ToolHandler {
 	return func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		var arguments json.RawMessage
-		if request != nil && request.Params != nil {
-			arguments = request.Params.Arguments
-		}
-
-		result, errCode := runTool(ctx, definition, options, arguments)
+		result, errCode := runTool(ctx, definition, options, toolArguments(request))
 		if errCode != "" {
 			options.Audit.ToolCall(definition.name, "error", errCode, false)
 			return errorResult(errCode), nil
