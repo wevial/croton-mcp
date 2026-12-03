@@ -48,8 +48,9 @@ type forwardPreview struct {
 	// Cc and Bcc follow To in the envelope. Only send_mail and reply_mail
 	// set them, and the MIME never carries Bcc.
 	Cc, Bcc []string `json:"-"`
-	// Attachments are decoded bytes that only send_mail_with_attachments
-	// sets. Each follows the text as an inert part under a generated name.
+	// Attachments are decoded bytes that only send_mail_with_attachments and
+	// reply_mail_with_attachments set. Each follows the text as an inert part
+	// under a generated name.
 	Attachments [][]byte `json:"-"`
 }
 
