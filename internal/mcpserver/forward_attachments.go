@@ -53,8 +53,7 @@ func registerForwardAttachments(server *mcp.Server, options Options, mail *bridg
 		// The source read checks that every part is a distinct section of
 		// this message before any Bridge command.
 		if code == "" {
-			source := forwardInput{MessageID: in.MessageID, To: in.To, Text: in.Text, TextOnly: in.OmitUnselected}
-			preview, closed, code = renderForwardParts(ctx, mail, args, source, in.PartIDs)
+			preview, closed, code = renderForwardParts(ctx, mail, args, forwardInput{MessageID: in.MessageID, To: in.To, Text: in.Text, TextOnly: in.OmitUnselected}, in.PartIDs)
 		}
 		return submitOnce(ctx, forwardAttachmentsTool, mail, cfg, preview, closed, code, &preview.Omissions, options.Audit), nil
 	})
