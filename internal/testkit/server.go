@@ -476,6 +476,15 @@ func (server *Server) handle(rawConnection net.Conn, connectionID int) {
 					}
 					continue
 				}
+				if fault.selector.Reset {
+					_ = server.writeLine(writer, tagged(tag, "OK NOOP completed"))
+					if tcp, ok := rawConnection.(*net.TCPConn); ok {
+						_ = tcp.SetLinger(0)
+					}
+					_ = connection.Close()
+					fault.finish()
+					return
+				}
 				lines := []string{"* OK fault before the NOOP's reply"}
 				if fault.selector.Command != "NOOP" {
 					lines = server.runFault(session, command, tag)

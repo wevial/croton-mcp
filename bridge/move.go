@@ -267,7 +267,7 @@ func (adapter *Adapter) prepareMove(ctx context.Context, session bridgeSession, 
 		return "", adapter.abandonUID(operationContext, session, uid, err), true
 	}
 
-	listing, err := session.ListMailboxes(operationContext, "*", adapter.config.Bounds.MaxFolderResults)
+	listing, err := session.ListMailboxes(operationContext, adapter.config.Bounds.MaxFolderResults)
 	if err != nil {
 		return "", adapter.abandonUID(operationContext, session, uid, err), true
 	}

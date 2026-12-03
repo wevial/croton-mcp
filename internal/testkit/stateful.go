@@ -30,6 +30,8 @@ type StatefulOptions struct {
 	IMAP4rev2 bool
 	// BeforeUIDSearch runs before the fixture answers an authenticated UID SEARCH.
 	BeforeUIDSearch func()
+	// BeforeList runs before the fixture answers an authenticated LIST.
+	BeforeList func()
 	// BeforeUIDCopy runs before the fixture answers an authenticated UID COPY.
 	BeforeUIDCopy func()
 	// BeforeUIDExpunge runs before the fixture answers an authenticated UID
@@ -517,6 +519,10 @@ func refused(tag, command string) string {
 }
 
 func (server *Server) statefulList(tag string, arguments []imapToken) []string {
+	if before := server.options.Stateful.BeforeList; before != nil {
+		before()
+	}
+
 	server.stateful.mu.Lock()
 	defer server.stateful.mu.Unlock()
 

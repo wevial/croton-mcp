@@ -135,7 +135,7 @@ func (adapter *Adapter) resolveLabelTarget(ctx context.Context, session bridgeSe
 		adapter.invalidate(session)
 		return "", mapIMAPError(operationContext, err)
 	}
-	listing, err := session.ListMailboxes(operationContext, "*", adapter.config.Bounds.MaxFolderResults)
+	listing, err := session.ListMailboxes(operationContext, adapter.config.Bounds.MaxFolderResults)
 	if err != nil {
 		adapter.invalidate(session)
 		return "", mapIMAPError(operationContext, err)
@@ -153,14 +153,16 @@ func (adapter *Adapter) resolveLabelTarget(ctx context.Context, session bridgeSe
 
 // requireSourceUID confirms the ID's UID in the open source. Bridge answers NO
 // to a UID SEARCH in an empty mailbox, so a NO for a source a read-only STATUS
-// then shows empty, as when its last message left after it was opened, is a
-// stale ID.
+// then shows empty in the ID's own generation, as when its last message left
+// after it was opened, is a stale ID. STATUS names the mailbox, so an empty
+// one of another generation, as when the source was renamed and another took
+// its name, shows nothing about the source.
 func requireSourceUID(ctx context.Context, session bridgeSession, id messageIDPayload) error {
 	err := requireMessageUID(ctx, session, id.UID)
 	if err == nil || CodeOf(err) == CodeStaleMessageID || CodeOf(mapIMAPError(ctx, err)) != CodeIMAPCommand {
 		return err
 	}
-	if status, statusErr := session.Status(ctx, id.Mailbox); statusErr == nil && status.Messages == 0 {
+	if status, statusErr := session.Status(ctx, id.Mailbox); statusErr == nil && status.Messages == 0 && status.UIDValidity == id.UIDValidity {
 		return errorCode(CodeStaleMessageID)
 	}
 	return err

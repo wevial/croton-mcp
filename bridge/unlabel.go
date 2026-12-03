@@ -6,7 +6,8 @@ import (
 )
 
 // OutcomePartial reports that the \Deleted marker was acknowledged but the
-// label removal was not confirmed: the UID EXPUNGE was refused or never sent.
+// label removal was not confirmed: the UID EXPUNGE was refused or never
+// reached Bridge.
 // Bridge may already have removed the label before a refusal, and Croton
 // never clears the marker, so callers must check the current label view
 // before acting on this result.
@@ -23,21 +24,22 @@ const OutcomePartial = "partial"
 // Proton unlabel of that label: the message keeps its folder and other
 // labels. Bridge deletes messages permanently only when expunged from Trash or
 // Drafts, so the view must be one selectable, role-free Labels/ entry on a
-// fresh LIST, both before the read-write SELECT and again, with its reply
-// whole, just before the STORE. The server must advertise UIDPLUS itself, not
-// only IMAP4rev2, so the EXPUNGE names the one UID and never another \Deleted
-// message in the view. Bridge resets the
-// message's flags from Proton when the label syncs, so a message with a flag
-// that reset would change is refused as CodeUnsupported.
+// fresh LIST, both before the read-write SELECT and again as the last command
+// before the STORE, which is sent as soon as that LIST's own tagged reply is
+// read whole. The server must advertise UIDPLUS itself, not only IMAP4rev2,
+// so the EXPUNGE names the one UID and never another \Deleted message in the
+// view. Bridge resets the message's flags from Proton when the label syncs,
+// so a message with a flag that reset would change is refused as
+// CodeUnsupported.
 //
 // A stale ID fails as CodeStaleMessageID and any other mismatch as
 // CodeUnsupported, with nothing written. A remote call selects the view
 // read-write, which clears its \Recent flags, and sends each write only while
 // its bearer is authorized. Neither write is replayed and the marker is never
 // cleared: applied only when both returned whole OKs and a fresh UID SEARCH
-// of the view, with its tagged reply whole, no longer finds the UID, refused on a whole NO to the STORE,
-// partial when the STORE returned a whole OK but the EXPUNGE was refused,
-// denied or not sent because the session ended, and unknown otherwise.
+// of the view, with its tagged reply whole, no longer finds the UID, refused
+// on a whole NO to the STORE, partial when the STORE returned a whole OK but
+// the EXPUNGE was refused or never reached Bridge, and unknown otherwise.
 func (adapter *Adapter) RemoveLabel(ctx context.Context, identifier string) (TriageResult, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
@@ -79,27 +81,26 @@ func (adapter *Adapter) storeDeleted(ctx context.Context, session bridgeSession,
 	defer cancel()
 
 	err := session.StoreDeleted(operationContext, uid)
-	if err == nil {
+	switch {
+	case err == nil:
 		return TriageResult{}, false, nil
-	}
-	if errors.Is(err, errLostAfterOK) {
+	case errors.Is(err, errLostAfterOK):
 		// The marker was acknowledged, but the session ended after it, so
 		// no EXPUNGE follows.
 		adapter.invalidate(session)
 		return TriageResult{UID: uid, Outcome: OutcomePartial, Code: CodeOf(err)}, true, nil
+	case errors.Is(err, errNotSent):
+		// Nothing reached Bridge, so the call fails as a request error. Only
+		// a refused dispatch leaves the session usable.
+		if CodeOf(err) != CodeAccessDenied {
+			adapter.invalidate(session)
+		}
+		return TriageResult{}, true, errorCode(CodeOf(err))
 	}
-	// Nothing is sent when the write dispatch or the guard refuses, so
-	// either is a request error.
-	if CodeOf(err) == CodeAccessDenied {
-		return TriageResult{}, true, err
-	}
-	// The session classified err under this deadline, so a whole NO stays
-	// a refusal even when its confirming NOOP outlasted the deadline.
+	// The session classified err apart from this deadline, so a whole NO
+	// stays a refusal even when the deadline expired after it was read.
 	adapter.invalidate(session)
-	switch CodeOf(err) {
-	case CodeUnsupported:
-		return TriageResult{}, true, err
-	case CodeIMAPCommand:
+	if CodeOf(err) == CodeIMAPCommand {
 		// A tagged NO or BAD refused the marker, and no EXPUNGE follows.
 		return TriageResult{UID: uid, Outcome: OutcomeRefused, Code: CodeIMAPCommand}, true, nil
 	}
@@ -135,16 +136,17 @@ func (adapter *Adapter) expungeLabel(ctx context.Context, session bridgeSession,
 		adapter.invalidate(session)
 		return TriageResult{UID: id.UID, Outcome: OutcomeUnknown, Code: CodeOf(mapIMAPError(operationContext, err))}
 	}
-	if CodeOf(err) == CodeAccessDenied {
-		return TriageResult{UID: id.UID, Outcome: OutcomePartial, Code: CodeAccessDenied}
+	if errors.Is(err, errNotSent) {
+		// The dispatch or the guard refused the EXPUNGE, or the connection
+		// had ended, so it never reached Bridge.
+		if CodeOf(err) != CodeAccessDenied {
+			adapter.invalidate(session)
+		}
+		return TriageResult{UID: id.UID, Outcome: OutcomePartial, Code: CodeOf(err)}
 	}
 	// As for the STORE, err keeps the session's classification.
 	adapter.invalidate(session)
-	switch CodeOf(err) {
-	case CodeUnsupported:
-		// The guard refused the EXPUNGE and closed the connection.
-		return TriageResult{UID: id.UID, Outcome: OutcomePartial, Code: CodeUnsupported}
-	case CodeIMAPCommand:
+	if CodeOf(err) == CodeIMAPCommand {
 		// Bridge unlabels through Proton before it answers, so even after a
 		// NO the label may be gone once Bridge syncs.
 		return TriageResult{UID: id.UID, Outcome: OutcomePartial, Code: CodeIMAPCommand}
@@ -157,8 +159,10 @@ func (adapter *Adapter) expungeLabel(ctx context.Context, session bridgeSession,
 
 // prepareUnlabel confirms, read-only, the ID's UID in an exact label view and
 // flags Bridge's reset keeps, then selects the view read-write and confirms
-// its generation, UID and exact label listing again, with that listing's
-// reply whole, just before the STORE.
+// its generation, UID and exact label listing again. That LIST is the last
+// command before the STORE, and ListMailboxes returns it only once its own
+// tagged reply was read whole, so no round trip separates the role check
+// from the STORE.
 func (adapter *Adapter) prepareUnlabel(ctx context.Context, session bridgeSession, id messageIDPayload) error {
 	operationContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
@@ -178,7 +182,7 @@ func (adapter *Adapter) prepareUnlabel(ctx context.Context, session bridgeSessio
 	// Bridge resolves the view by its name, so the name must still be one
 	// exact user label, never a folder, Trash or Drafts.
 	requireLabel := func() error {
-		listing, err := session.ListMailboxes(operationContext, "*", adapter.config.Bounds.MaxFolderResults)
+		listing, err := session.ListMailboxes(operationContext, adapter.config.Bounds.MaxFolderResults)
 		if err != nil {
 			return abandon(err)
 		}
@@ -222,13 +226,5 @@ func (adapter *Adapter) prepareUnlabel(ctx context.Context, session bridgeSessio
 	if err := requireUID(); err != nil {
 		return err
 	}
-	if err := requireLabel(); err != nil {
-		return err
-	}
-	// go-imap returns the LIST before it reads its tagged line's end, so
-	// the STORE waits until Settle shows that line was whole.
-	if err := session.Settle(operationContext); err != nil {
-		return abandon(err)
-	}
-	return nil
+	return requireLabel()
 }

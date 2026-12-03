@@ -867,13 +867,19 @@ func unlabelArgs(id string) map[string]any {
 
 // requireUnlabelWire checks every command after the first skip: only reads,
 // plus exactly the wanted read-write SELECT, UID STORE and UID EXPUNGE lines,
-// so never a MOVE, COPY, plain EXPUNGE or any other STORE.
+// so never a MOVE, COPY, plain EXPUNGE or any other STORE. Each STORE directly
+// follows the LIST that last checked the view's role.
 func requireUnlabelWire(t *testing.T, server *testkit.Server, skip int, want ...string) {
 	t.Helper()
 	reads := []string{"CAPABILITY", "LOGIN", "EXAMINE", "LIST", "STATUS", "UID SEARCH", "UID FETCH", "NOOP"}
 	var writes []string
+	previous := ""
 	for _, recorded := range server.Commands()[skip:] {
 		command := testkit.ParseTranscriptCommand(recorded)
+		if command.Verb == "UID STORE" && previous != "LIST" {
+			t.Fatalf("UID STORE at sequence %d follows %s, not the role-checking LIST", command.Sequence, previous)
+		}
+		previous = command.Verb
 		switch {
 		case !command.TLS:
 			t.Fatalf("plaintext command at sequence %d", command.Sequence)
@@ -922,14 +928,22 @@ func authorizeUnlabelToken(token string) (owneroauth.BearerAccess, bool) {
 }
 
 // unlabelEndpoint is an HTTP endpoint whose write dispatch admits only the
-// first allow submissions of an authorized bearer.
-func unlabelEndpoint(t *testing.T, adapter *bridge.Adapter, allow int32) *httptest.Server {
+// first allow submissions of an authorized bearer, each sent once a non-nil
+// hold returns for its 1-based count.
+func unlabelEndpoint(t *testing.T, adapter *bridge.Adapter, allow int32, hold func(int32)) *httptest.Server {
 	t.Helper()
 	var dispatches atomic.Int32
 	server := httptest.NewUnstartedServer(nil)
 	handler, err := NewHTTP("http://"+server.Listener.Addr().String(), "", nil, false, adapter, func(scope, token string, send func()) bool {
-		if grant, ok := authorizeUnlabelToken(token); !ok || grant.Client == "" || !grant.Scopes.Has(scope) || dispatches.Add(1) > allow {
+		if grant, ok := authorizeUnlabelToken(token); !ok || grant.Client == "" || !grant.Scopes.Has(scope) {
 			return false
+		}
+		count := dispatches.Add(1)
+		if count > allow {
+			return false
+		}
+		if hold != nil {
+			hold(count)
 		}
 		send()
 		return true
@@ -1104,18 +1118,20 @@ func TestRemoveMailLabel(t *testing.T) {
 		}
 
 		// The view's label role is checked again after the read-write SELECT,
-		// just before the STORE: a view that gains the Trash or Drafts role,
-		// from which Bridge deletes mail permanently, gets no STORE. The second
-		// UID SEARCH is the UID check after the SELECT.
+		// by the LIST that is the last command before the STORE, which follows
+		// as soon as that LIST's own reply is whole, with no round trip in
+		// between: a view that gains the Trash or Drafts role, from which
+		// Bridge deletes mail permanently, as late as Bridge can still show it
+		// there gets no STORE. The second LIST is that final one.
 		for _, role := range []string{`\Trash`, `\Drafts`} {
-			t.Run("RoleDriftBeforeStore"+role, func(t *testing.T) {
+			t.Run("RoleDriftAtFinalList"+role, func(t *testing.T) {
 				var armed atomic.Bool
-				var searches atomic.Int32
+				var lists atomic.Int32
 				var server *testkit.Server
 				var want []testkit.MailboxState
 				seeds := unlabelSeeds()
-				seeds.BeforeUIDSearch = func() {
-					if armed.Load() && searches.Add(1) == 2 {
+				seeds.BeforeList = func() {
+					if armed.Load() && lists.Add(1) == 2 {
 						if err := server.SetMailboxAttributes("Labels/Clash", role); err != nil {
 							t.Error(err)
 						}
@@ -1184,7 +1200,7 @@ func TestRemoveMailLabel(t *testing.T) {
 			before := server.Snapshot()
 			mark := len(server.Commands())
 
-			requireToolError(t, callTool(t, seenClient(t, unlabelEndpoint(t, adapter, 0), "unlabel.test", "2026-07-28"), removeLabelTool, unlabelArgs(id)), errAccessDenied)
+			requireToolError(t, callTool(t, seenClient(t, unlabelEndpoint(t, adapter, 0, nil), "unlabel.test", "2026-07-28"), removeLabelTool, unlabelArgs(id)), errAccessDenied)
 			requireUnlabelWire(t, server, mark)
 			requireState(t, server, before)
 		})
@@ -1282,10 +1298,6 @@ func TestRemoveMailLabel(t *testing.T) {
 		removed := func(before []testkit.MailboxState) []testkit.MailboxState {
 			return wantUnlabeled(before, "Labels/Clash", 102)
 		}
-		// Each removal's first NOOP settles the final LIST before the STORE.
-		// A NO to it still shows that reply whole, so each fault below follows
-		// one that refuses it and lands on the boundary it names.
-		settled := testkit.MutationFault{Command: "NOOP", Refuse: true}
 		for _, tc := range []struct {
 			name  string
 			fault testkit.MutationFault
@@ -1313,9 +1325,6 @@ func TestRemoveMailLabel(t *testing.T) {
 				clash := labelIDs(t, adapter, "Labels/Clash")
 				before := server.Snapshot()
 				mark := len(server.Commands())
-				if _, err := server.InjectFault(settled); err != nil {
-					t.Fatal(err)
-				}
 				fault, err := server.InjectFault(tc.fault)
 				if err != nil {
 					t.Fatal(err)
@@ -1362,7 +1371,7 @@ func TestRemoveMailLabel(t *testing.T) {
 				before := server.Snapshot()
 				mark := len(server.Commands())
 				var faults []*testkit.FaultHandle
-				for _, selector := range slices.Concat([]testkit.MutationFault{settled}, tc.faults) {
+				for _, selector := range tc.faults {
 					fault, err := server.InjectFault(selector)
 					if err != nil {
 						t.Fatal(err)
@@ -1409,6 +1418,37 @@ func TestRemoveMailLabel(t *testing.T) {
 			requireState(t, server, wantUnlabeled(before, "Labels/Clash", 102))
 		})
 
+		// After the EXPUNGE's OK, Bridge answers NO to the search of a view
+		// that is now empty, and the view's name holds an empty mailbox of
+		// another generation, as when the label was renamed and another took
+		// its name. That STATUS shows nothing about the UID: unknown.
+		t.Run("VerificationOtherGeneration", func(t *testing.T) {
+			var server *testkit.Server
+			var want []testkit.MailboxState
+			seeds := unlabelSeeds()
+			seeds.RefuseEmptyUIDSearch = true
+			seeds.BeforeUIDExpunge = func() []string {
+				for _, uid := range []uint32{101, 102, 103} {
+					if err := server.RemoveMessage("Labels/Clash", uid); err != nil {
+						t.Error(err)
+					}
+				}
+				if err := server.ReplaceUIDValidity("Labels/Clash", 9099); err != nil {
+					t.Error(err)
+				}
+				want = server.Snapshot()
+				return nil
+			}
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+			session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+			id := labelIDs(t, adapter, "Labels/Clash")[102]
+			mark := len(server.Commands())
+
+			requireLabelOutcome(t, callTool(t, session, removeLabelTool, unlabelArgs(id)), "unknown:unavailable")
+			requireUnlabelWire(t, server, mark, unlabelWrites("Labels/Clash", 102)...)
+			requireState(t, server, want)
+		})
+
 		// Bridge holds a reply past the request deadline: unknown, with no
 		// EXPUNGE after a held STORE.
 		for _, tc := range []struct {
@@ -1448,8 +1488,8 @@ func TestRemoveMailLabel(t *testing.T) {
 			writes     int
 			state      func([]testkit.MailboxState) []testkit.MailboxState
 		}{
-			{"StoreRefusedConfirmationHeld", "refused:unavailable", []testkit.MutationFault{settled, {Command: "UID STORE", UIDs: "102", Refuse: true}, held}, 2, unmarked},
-			{"ExpungeRefusedConfirmationHeld", "partial:unavailable", []testkit.MutationFault{settled, settled, {Command: "UID EXPUNGE", UIDs: "102", Refuse: true}, held}, 3, marked},
+			{"StoreRefusedConfirmationHeld", "refused:unavailable", []testkit.MutationFault{{Command: "UID STORE", UIDs: "102", Refuse: true}, held}, 2, unmarked},
+			{"ExpungeRefusedConfirmationHeld", "partial:unavailable", []testkit.MutationFault{refuse, {Command: "UID EXPUNGE", UIDs: "102", Refuse: true}, held}, 3, marked},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: unlabelSeeds()})
@@ -1483,7 +1523,37 @@ func TestRemoveMailLabel(t *testing.T) {
 			before := server.Snapshot()
 			mark := len(server.Commands())
 
-			requireLabelOutcome(t, callTool(t, seenClient(t, unlabelEndpoint(t, adapter, 2), "unlabel.test", "2026-07-28"), removeLabelTool, unlabelArgs(id)), "partial:access_denied")
+			requireLabelOutcome(t, callTool(t, seenClient(t, unlabelEndpoint(t, adapter, 2, nil), "unlabel.test", "2026-07-28"), removeLabelTool, unlabelArgs(id)), "partial:access_denied")
+			requireUnlabelWire(t, server, mark, unlabelWrites("Labels/Clash", 102)[:2]...)
+			requireState(t, server, marked(before))
+		})
+
+		// The connection is reset after the STORE's NOOP got a whole OK, and
+		// the EXPUNGE is submitted only then: it never reaches Bridge, so the
+		// result is partial, not unknown, and the marker is left.
+		t.Run("ExpungeNeverSent", func(t *testing.T) {
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: unlabelSeeds()})
+			id := labelIDs(t, adapter, "Labels/Clash")[102]
+			before := server.Snapshot()
+			mark := len(server.Commands())
+			fault, err := server.InjectFault(testkit.MutationFault{Command: "NOOP", Reset: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The third submission, after the SELECT and the STORE, is the
+			// EXPUNGE.
+			hold := func(count int32) {
+				if count != 3 {
+					return
+				}
+				select {
+				case <-fault.Finished():
+				case <-time.After(2 * time.Second):
+					t.Error("the connection was not reset before the EXPUNGE")
+				}
+			}
+
+			requireLabelOutcome(t, callTool(t, seenClient(t, unlabelEndpoint(t, adapter, 3, hold), "unlabel.test", "2026-07-28"), removeLabelTool, unlabelArgs(id)), "partial:unavailable")
 			requireUnlabelWire(t, server, mark, unlabelWrites("Labels/Clash", 102)[:2]...)
 			requireState(t, server, marked(before))
 		})

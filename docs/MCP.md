@@ -1635,11 +1635,12 @@ On one session, under the shared write slot:
    STORE and which clears Bridge's `\Recent` flags in that view. The
    generation and UID are checked again, and a last fresh `LIST` must still
    show the exact user label, or the call fails with `stale_id` or
-   `unsupported` with no STORE. go-imap returns that `LIST` before it reads
-   its tagged line's end, so one `NOOP` follows, as in step 6, and the STORE
-   is sent only once that line is known to have ended. A `LIST` reply that
-   is cut or stalls before then fails with `unavailable` or `timed_out`,
-   with no STORE.
+   `unsupported` with no STORE. That `LIST` is the last command before the
+   STORE. go-imap returns it before it reads its tagged line's end, so
+   Croton waits until that line itself is read to its line feed, and sends
+   the STORE right after it, with no other command or round trip in between.
+   A `LIST` reply that is cut or stalls before then fails with `unavailable`
+   or `timed_out`, with no STORE.
 6. One `UID STORE <uid> +FLAGS.SILENT (\Deleted)` is sent, then, once its
    complete tagged OK is read, one `UID EXPUNGE <uid>`. Each goes through the
    same one-command dispatch guard as a native MOVE, so no other command,
@@ -1658,24 +1659,28 @@ On one session, under the shared write slot:
    nor its untagged responses show the label left this message. The search's
    tagged reply, or that of the `STATUS` that follows Bridge's NO to a search
    of an emptied view, counts only once complete, shown by one more `NOOP` as
-   in step 6.
+   in step 6. That `STATUS` names the view, so it shows the removal only when
+   the view is empty in the ID's own UIDVALIDITY.
 
 A remote bearer is checked at dispatch, as the read-write `SELECT` is
 submitted, as the STORE is submitted and again as the EXPUNGE is submitted.
-A denial before the STORE is `access_denied` with nothing written. Once the
+A denial before the STORE is `access_denied` with nothing written, and a
+STORE that never reached Bridge because the connection had already ended
+fails with `unavailable` or `timed_out`, also with nothing written. Once the
 STORE is sent, the result is `{"outcome": ..., "code": ...}`:
 
 - `applied`: both returned a complete tagged OK, and the fresh `UID SEARCH`
   of the view, with its tagged reply complete, no longer finds the UID.
 - `refused`: the STORE was answered with a complete NO or BAD
-  (`unavailable`), even if its `NOOP` then stalled past the deadline. No
-  EXPUNGE is sent.
+  (`unavailable`), even if the deadline expired once it was read or its
+  `NOOP` then stalled past the deadline. No EXPUNGE is sent.
 - `partial`: the STORE returned a complete OK, but the EXPUNGE was answered
-  with a complete NO or BAD (`unavailable`), even if its `NOOP` then stalled
-  past the deadline, was not sent because the bearer
-  was denied (`access_denied`), or was not sent because the connection ended
-  or stalled before the STORE's `NOOP` got a whole answer (`unavailable` or
-  `timed_out`). The marker was acknowledged but the removal was not
+  with a complete NO or BAD (`unavailable`), even if the deadline expired
+  once it was read or its `NOOP` then stalled past the deadline, or the
+  EXPUNGE never reached Bridge: the bearer was denied (`access_denied`), the
+  connection ended or stalled before the STORE's `NOOP` got a whole answer,
+  or it ended after that answer and before the EXPUNGE was written
+  (`unavailable` or `timed_out`). The marker was acknowledged but the removal was not
   confirmed, and Croton does not clear the marker. Bridge unlabels through
   Proton before it answers, so even after a NO the label may already be
   gone. Check the current label view before acting on this result.
@@ -1685,9 +1690,13 @@ STORE is sent, the result is `{"outcome": ..., "code": ...}`:
   an expired command deadline (`timed_out`), at either write. After an
   uncertain STORE no EXPUNGE is sent. An OK to the EXPUNGE is also unknown
   when the connection then ends before the `UID SEARCH` reply is complete,
-  even after the search's result and inside its tagged OK, or when the search
+  even after the search's result and inside its tagged OK, when the search
   still finds the UID (`unavailable`), as when another client cleared the
-  marker first.
+  marker first, or when the search is refused and the `STATUS` that follows
+  shows the view's name now holds another generation (`unavailable`), as
+  when the label was renamed and another took its name. An EXPUNGE written
+  to a connection that then ended is also unknown, since Bridge may have
+  read it.
 
 Neither write is ever replayed or undone. The session is kept only after a
 denial, which sends nothing, or an `applied`, and is otherwise discarded. Run a fresh read before any new call. Another client

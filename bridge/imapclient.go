@@ -43,6 +43,10 @@ var errIMAPInputLimit = errors.New("IMAP response exceeds input budget")
 // ended or stalled after it.
 var errLostAfterOK = errors.New("IMAP connection lost after a whole OK")
 
+// errNotSent wraps the failure of a write whose line never reached the
+// connection whole, so Bridge cannot have run it.
+var errNotSent = errors.New("IMAP write not sent")
+
 // bridgeSession intentionally exposes only Croton-owned operations. The
 // concrete go-imap client never escapes this file. SelectSource, StoreSeen,
 // StoreFlagged, MoveUID, CopyUID, StoreDeleted, ExpungeUID and AppendDraft are
@@ -56,7 +60,7 @@ var errLostAfterOK = errors.New("IMAP connection lost after a whole OK")
 type bridgeSession interface {
 	Authenticate(context.Context, Credentials) error
 	List(context.Context, int) ([]Folder, error)
-	ListMailboxes(context.Context, string, int) ([]listedMailbox, error)
+	ListMailboxes(context.Context, int) ([]listedMailbox, error)
 	Status(context.Context, string) (MailboxStatus, error)
 	Examine(context.Context, string) (mailboxSnapshot, error)
 	SelectSource(context.Context, string) (mailboxSnapshot, error)
@@ -190,7 +194,7 @@ func waitForCapabilities(client *imapclient.Client) error {
 }
 
 func (session *imapSession) List(ctx context.Context, limit int) ([]Folder, error) {
-	mailboxes, err := session.ListMailboxes(ctx, "*", limit)
+	mailboxes, err := session.ListMailboxes(ctx, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -203,12 +207,16 @@ func (session *imapSession) List(ctx context.Context, limit int) ([]Folder, erro
 	return folders, nil
 }
 
-// ListMailboxes sends one ordinary LIST "" <pattern> without selection or
-// RETURN options and keeps each entry's attributes.
-func (session *imapSession) ListMailboxes(ctx context.Context, pattern string, limit int) ([]listedMailbox, error) {
+// ListMailboxes sends one ordinary LIST "" "*" without selection or RETURN
+// options and keeps each entry's attributes. go-imap returns the listing
+// before it reads its tagged line's end, so the LIST is armed in the guard,
+// which makes its tag known, and the listing counts only once that line was
+// read to its line feed, with no other command in between.
+func (session *imapSession) ListMailboxes(ctx context.Context, limit int) ([]listedMailbox, error) {
 	var mailboxes []listedMailbox
+	session.guard.arm(`LIST "" "*"`, false)
 	err := session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
-		command := session.client.List("", pattern, nil)
+		command := session.client.List("", "*", nil)
 		for data := command.Next(); data != nil; data = command.Next() {
 			if len(mailboxes) == limit {
 				_ = session.conn.Close()
@@ -222,8 +230,14 @@ func (session *imapSession) ListMailboxes(ctx context.Context, pattern string, l
 			mailboxes = append(mailboxes, listedMailbox{Name: data.Mailbox, Delimiter: data.Delim, Attributes: attributes})
 		}
 
-		return command.Close()
+		if err := command.Close(); err != nil {
+			return err
+		}
+		return session.budget.awaitReplied(ctx, session.guard.sentTag())
 	})
+	if session.guard.disarm() {
+		return nil, errorCode(CodeIMAPProtocol)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -438,21 +452,47 @@ func (session *imapSession) CopyUID(ctx context.Context, uid uint32, destination
 	})
 }
 
-// confirmed returns a write's tagged result, an OK as nil or a NO or BAD as
-// CodeIMAPCommand, only once Settle shows that tagged line was whole: go-imap
-// reports a command's status before it reads the line's end, and the NOOP's
-// own status never stands in for the write's. A NOOP the server never
-// answered whole still confirms the line when the last whole tagged line
-// Bridge sent carried the write's tag, whatever part of the NOOP's reply
-// followed it; a whole OK is then reported as errLostAfterOK wrapping that
-// failure, and a whole NO or BAD as itself. Otherwise the failure is
-// returned, as is a failed write.
-func (session *imapSession) confirmed(ctx context.Context, written error) error {
-	if written != nil && CodeOf(written) != CodeIMAPCommand {
-		return written
-	}
+// writeConfirmed sends one armed line through the write dispatch and returns
+// its tagged result, an OK as nil or a NO or BAD as CodeIMAPCommand, only
+// once Settle shows that tagged line was whole: go-imap reports a command's
+// status before it reads the line's end, and the NOOP's own status never
+// stands in for the write's. The status go-imap returned is kept apart from
+// the deadline, so a whole NO read before the deadline expired stays a
+// refusal. A NOOP the server never answered whole still confirms the line
+// when the last whole tagged line Bridge sent carried the write's tag,
+// whatever part of the NOOP's reply followed it; a whole OK is then reported
+// as errLostAfterOK wrapping that failure, and a whole NO or BAD as itself.
+// A line that never reached the connection whole, because the dispatch or the
+// guard refused it or the connection had already ended, fails as errNotSent
+// wrapping the reason. Otherwise the failure is returned.
+func (session *imapSession) writeConfirmed(ctx context.Context, line string, issue func() func() error) error {
+	var status error
+	answered := false
+	err := session.dispatchArmed(ctx, line, false, func() func() error {
+		wait := issue()
+		return func() error {
+			status = wait()
+			var imapError *imap.Error
+			answered = status == nil || errors.As(status, &imapError)
+			return status
+		}
+	})
 	tag := session.guard.sentTag()
-	err := session.Settle(ctx)
+	switch {
+	case tag == "":
+		if err == nil {
+			err = errorCode(CodeIMAPProtocol)
+		}
+		return fmt.Errorf("%w: %w", errNotSent, err)
+	case !answered:
+		return err
+	}
+
+	var written error
+	if status != nil {
+		written = errorCode(CodeIMAPCommand)
+	}
+	err = session.Settle(ctx)
 	switch {
 	case err == nil:
 		return written
@@ -471,6 +511,9 @@ func (session *imapSession) confirmed(ctx context.Context, written error) error 
 // BAD, read to its own line feed shows each earlier line was read to its
 // own. Otherwise Settle fails.
 func (session *imapSession) Settle(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return mapIMAPError(ctx, err)
+	}
 	session.guard.arm("NOOP", false)
 	err := session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
 		answered := session.client.Noop().Wait()
@@ -499,34 +542,31 @@ func (session *imapSession) SupportsUIDPlus() bool {
 // session while it is in flight. Its tagged reply counts only once whole.
 func (session *imapSession) StoreDeleted(ctx context.Context, uid uint32) error {
 	if uid == 0 {
-		return errorCode(CodeIMAPProtocol)
+		return fmt.Errorf("%w: %w", errNotSent, errorCode(CodeIMAPProtocol))
 	}
 
 	store := &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagDeleted}}
 	line := "UID STORE " + strconv.FormatUint(uint64(uid), 10) + ` +FLAGS.SILENT (\Deleted)`
-	err := session.dispatchArmed(ctx, line, false, func() func() error {
+	return session.writeConfirmed(ctx, line, func() func() error {
 		return session.client.Store(imap.UIDSetNum(imap.UID(uid)), store, nil).Close
 	})
-
-	return session.confirmed(ctx, err)
 }
 
 // ExpungeUID sends exactly one "UID EXPUNGE <uid>" through the guard, never a
 // plain EXPUNGE, so no other \Deleted message in the selected mailbox is
-// removed. Its tagged reply counts only once whole. An untagged EXPUNGE names
-// a sequence number, possibly another session's removal, so an OK shows
-// nothing about uid.
+// removed. go-imap has no fallback for it, and RemoveLabel requires the
+// server's own UIDPLUS before any write. Its tagged reply counts only once
+// whole. An untagged EXPUNGE names a sequence number, possibly another
+// session's removal, so an OK shows nothing about uid.
 func (session *imapSession) ExpungeUID(ctx context.Context, uid uint32) error {
-	if uid == 0 || !session.SupportsUIDPlus() {
-		return errorCode(CodeUnsupported)
+	if uid == 0 {
+		return fmt.Errorf("%w: %w", errNotSent, errorCode(CodeIMAPProtocol))
 	}
 
 	line := "UID EXPUNGE " + strconv.FormatUint(uint64(uid), 10)
-	err := session.dispatchArmed(ctx, line, false, func() func() error {
+	return session.writeConfirmed(ctx, line, func() func() error {
 		return session.client.UIDExpunge(imap.UIDSetNum(imap.UID(uid))).Close
 	})
-
-	return session.confirmed(ctx, err)
 }
 
 // dispatchArmed arms the guard for one command line, issues it through the
@@ -2110,10 +2150,11 @@ var errDispatchRefused = errors.New("IMAP write outside the armed command")
 // forwards exactly one write, which must be one complete line: the tag and
 // the armed command, followed by a mailbox for UID MOVE or UID COPY, or
 // nothing more for the exact UID STORE and UID EXPUNGE lines RemoveLabel
-// sends and the NOOP Settle sends. Any other write, including a COPY/STORE/EXPUNGE fallback of a MOVE,
-// a plain EXPUNGE, a capability refresh, a second command or a split or
-// literal-bearing line, is refused without forwarding a byte and closes the
-// connection. Disarmed, it is a pass-through.
+// sends, the NOOP Settle sends and the LIST ListMailboxes sends. Any other
+// write, including a COPY/STORE/EXPUNGE fallback of a MOVE, a plain EXPUNGE,
+// a capability refresh, a second command or a split or literal-bearing line,
+// is refused without forwarding a byte and closes the connection. Disarmed,
+// it is a pass-through.
 type dispatchGuardConn struct {
 	net.Conn
 	mu      sync.Mutex
@@ -2122,7 +2163,7 @@ type dispatchGuardConn struct {
 	tripped bool
 	command string
 	mailbox bool
-	// sent is the tag of the line forwarded while last armed.
+	// sent is the tag of the line written whole while last armed.
 	sent string
 }
 
@@ -2134,7 +2175,8 @@ func (connection *dispatchGuardConn) arm(command string, mailbox bool) {
 	connection.command, connection.mailbox, connection.sent = command, mailbox, ""
 }
 
-// sentTag is the tag of the line forwarded while last armed, or "".
+// sentTag is the tag of the line written whole to the connection while last
+// armed, or "" when none was.
 func (connection *dispatchGuardConn) sentTag() string {
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
@@ -2161,11 +2203,19 @@ func (connection *dispatchGuardConn) Write(buffer []byte) (int, error) {
 			return 0, errDispatchRefused
 		}
 		connection.used = true
-		connection.sent, _, _ = strings.Cut(string(buffer), " ")
 	}
+	armed := connection.armed
 	connection.mu.Unlock()
 
-	return connection.Conn.Write(buffer)
+	count, err := connection.Conn.Write(buffer)
+	// Bridge runs a command only once its line end arrives, and a line cut
+	// short, or a TLS record not written whole, never delivers it.
+	if armed && count == len(buffer) {
+		connection.mu.Lock()
+		connection.sent, _, _ = strings.Cut(string(buffer), " ")
+		connection.mu.Unlock()
+	}
+	return count, err
 }
 
 // armedLine accepts only "<tag> " + command + "\r\n", or with mailbox set
