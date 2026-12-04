@@ -1,7 +1,6 @@
 package mcpserver
 
 import (
-	"bytes"
 	"context"
 	"net"
 	"net/http"
@@ -294,7 +293,7 @@ func TestRemoteSeen(t *testing.T) {
 		requireState(t, server, wantSeen(want, true, 105))
 	})
 	t.Run("Admission", func(t *testing.T) {
-		var audit bytes.Buffer
+		var audit auditLog
 		var revoked atomic.Bool
 		var checks atomic.Int32
 		access := func(token string) (owneroauth.BearerAccess, bool) {
@@ -318,7 +317,7 @@ func TestRemoteSeen(t *testing.T) {
 
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
 		before := server.Snapshot()
-		endpoint := seenEndpoint(t, adapter, true, NewAuditor(&audit), access)
+		endpoint := seenEndpoint(t, adapter, true, audit.Auditor(), access)
 		one := seenClient(t, endpoint, "both.test", "2026-07-28")
 		two := seenClient(t, endpoint, "seen.test", "2026-07-28")
 		defer resume()
@@ -367,10 +366,10 @@ func TestRemoteSeen(t *testing.T) {
 				return authorizeSeenToken(token)
 			}
 
-			var audit bytes.Buffer
+			var audit auditLog
 			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
 			before := server.Snapshot()
-			session := seenClient(t, seenEndpoint(t, adapter, true, NewAuditor(&audit), access), "seen.test", "2025-11-25")
+			session := seenClient(t, seenEndpoint(t, adapter, true, audit.Auditor(), access), "seen.test", "2025-11-25")
 			uids := []uint32{101, 103, 105}
 			requireOutcomes(t, callTool(t, session, "mark_read", triageArgs(uids, "")), uids,
 				"applied", "not_attempted:access_denied", "not_attempted")

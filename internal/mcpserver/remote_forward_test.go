@@ -351,9 +351,9 @@ func TestRemoteForward(t *testing.T) {
 		preview := f.prepare(t, false).Preview
 		args := f.arguments(false)
 
-		var audit bytes.Buffer
+		var audit auditLog
 		p := newSMTPPeer(t, "", "")
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeForwardToken), "forward.test", "2026-07-28")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeForwardToken), "forward.test", "2026-07-28")
 		requireRemoteOutcome(t, callTool(t, session, sendForwardTool, args), "accepted")
 		if p.connections.Load() != 1 || p.rcpt.Load() != 1 || p.data.Load() != 1 {
 			t.Fatal("expected one SMTP transaction with one recipient")

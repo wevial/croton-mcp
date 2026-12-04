@@ -1,7 +1,6 @@
 package mcpserver
 
 import (
-	"bytes"
 	"cmp"
 	"crypto/tls"
 	"io"
@@ -155,8 +154,8 @@ func TestReplyMail(t *testing.T) {
 	t.Run("Wire", func(t *testing.T) {
 		f := plainForwardFixture(t)
 		p := newSMTPPeer(t, "", "")
-		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeReplyToken), "reply.test", "2026-07-28")
+		var audit auditLog
+		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeReplyToken), "reply.test", "2026-07-28")
 
 		// The parent's From, Reply-To, To and Bcc all name other addresses.
 		text := "Reply line é\r\n.\n..dots\n\tTabbed\nFrom: trap@sender.test\nIn-Reply-To: <trap@sender.test>\n"
@@ -243,8 +242,8 @@ func TestReplyMail(t *testing.T) {
 	t.Run("Refuse", func(t *testing.T) {
 		f := plainForwardFixture(t)
 		p := newSMTPPeer(t, "", "")
-		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeReplyToken), "reply.test", "2026-07-28")
+		var audit auditLog
+		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeReplyToken), "reply.test", "2026-07-28")
 		args := replyArgs(f.id, forwardTo, "Thanks")
 
 		// Malformed, oversize or caller-threaded input stops before Bridge.
@@ -351,7 +350,7 @@ func TestReplyMail(t *testing.T) {
 			once.Do(func() { close(reached) })
 			send()
 			return true
-		}, &cfg, "", NewAuditor(&audit), 10*time.Second, authorizeReplyToken, http.NotFoundHandler())
+		}, &cfg, "", audit.Auditor(), 10*time.Second, authorizeReplyToken, http.NotFoundHandler())
 		requireForwardSetup(t, err)
 		server.Config.Handler = handler
 		server.Start()

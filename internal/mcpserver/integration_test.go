@@ -230,8 +230,8 @@ func TestReadToolsOverTheWire(t *testing.T) {
 	t.Parallel()
 
 	server, adapter := startIntegrationAdapter(t, wireFixture())
-	var audit bytes.Buffer
-	session := connectTestClient(t, Options{Mail: adapter, Audit: NewAuditor(&audit)})
+	var audit auditLog
+	session := connectTestClient(t, Options{Mail: adapter, Audit: audit.Auditor()})
 	privateSentinels := []string{
 		testkit.SyntheticAttachmentDecoded,
 		base64.StdEncoding.EncodeToString([]byte(testkit.SyntheticAttachmentDecoded)),

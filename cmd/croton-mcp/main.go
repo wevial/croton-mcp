@@ -208,8 +208,8 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 		return err
 	}
 	adapter.AuditGate(auditor.Gate)
-	// Logout keeps its command timeout; then queued gate lines, the close
-	// line included, get one second to reach stderr.
+	// Logout keeps its command timeout; then queued audit lines, the close
+	// gate line included, get one second to reach stderr.
 	defer func() {
 		_ = adapter.Close()
 		waitForCleanup(auditor.Flush)

@@ -203,8 +203,8 @@ func TestSendDraft(t *testing.T) {
 	t.Run("Wire", func(t *testing.T) {
 		f, id := draftSendFixture(t, bridge.BoundsPatch{})
 		p := newSMTPPeer(t, "", "")
-		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeDraftSendToken), "draftsend.test", "2026-07-28")
+		var audit auditLog
+		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeDraftSendToken), "draftsend.test", "2026-07-28")
 
 		// A draft from another client may name its recipient with a display
 		// name and a differently cased domain, and use 8bit text.
@@ -288,8 +288,8 @@ func TestSendDraft(t *testing.T) {
 	t.Run("RefuseAndUnknown", func(t *testing.T) {
 		f, id := draftSendFixture(t, bridge.BoundsPatch{})
 		p := newSMTPPeer(t, "", "")
-		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeDraftSendToken), "draftsend.test", "2026-07-28")
+		var audit auditLog
+		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeDraftSendToken), "draftsend.test", "2026-07-28")
 		args := sendDraftArgs(id, forwardTo, draftSubject, draftText)
 
 		// Malformed or oversize input stops before Bridge.
@@ -466,7 +466,7 @@ func TestSendDraft(t *testing.T) {
 		lost := newSMTPPeer(t, "", "lost final reply")
 		requireForwardSetup(t, forwardpolicy.SetLimit(lost.config, forwardLogin, 1))
 		audit.Reset()
-		session = seenClient(t, forwardEndpoint(t, f, lost.config, NewAuditor(&audit), authorizeDraftSendToken), "draftsend.test", "2026-07-28")
+		session = seenClient(t, forwardEndpoint(t, f, lost.config, audit.Auditor(), authorizeDraftSendToken), "draftsend.test", "2026-07-28")
 		requireRemoteOutcome(t, callTool(t, session, sendDraftTool, args), "unknown")
 		if got := <-lost.deliveries; got.to != rcptLines(forwardTo) {
 			t.Fatal("the unknown send had a different envelope")

@@ -1,7 +1,6 @@
 package mcpserver
 
 import (
-	"bytes"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -17,8 +16,8 @@ func TestOversizeResultsShrinkToValidBoundedJSON(t *testing.T) {
 	for index := range folders {
 		folders[index] = bridge.Folder{Name: "Folders/" + strings.Repeat("х", 200), Delimiter: "/"}
 	}
-	var audit bytes.Buffer
-	session := connectTestClient(t, Options{Audit: NewAuditor(&audit), Mail: &fakeMail{
+	var audit auditLog
+	session := connectTestClient(t, Options{Audit: audit.Auditor(), Mail: &fakeMail{
 		folders:  folders,
 		metadata: identity("opaque-big", 101),
 		body:     []byte("Subject: Oversize\r\n\r\n" + strings.Repeat("☃", 80000) + "\r\n"),
@@ -57,8 +56,8 @@ func TestUnshrinkableOversizeResultIsBoundsExceeded(t *testing.T) {
 	t.Parallel()
 
 	huge := strings.Repeat("é", maxToolResultBytes)
-	var audit bytes.Buffer
-	session := connectTestClient(t, Options{Audit: NewAuditor(&audit), Mail: &fakeMail{
+	var audit auditLog
+	session := connectTestClient(t, Options{Audit: audit.Auditor(), Mail: &fakeMail{
 		metadata:  bridge.MessageMetadata{ID: huge, Mailbox: "INBOX", UIDValidity: 3001, UID: 7},
 		body:      []byte("Subject: Oversize identity\r\n\r\nbody\r\n"),
 		structure: bridge.MessageAttachmentStructure{ID: "opaque-target", Mailbox: huge, UIDValidity: 3001, UID: 7},

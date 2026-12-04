@@ -1771,10 +1771,9 @@ it, and `hold_us` the time from acquiring it to releasing it. `outcome` is
 queued; a `canceled` line has no `hold_us`. The line is queued after the
 gate is released and written in order by a background writer, so a stalled
 stderr never lengthens a hold or delays a call, its cancellation or its
-timeout. A `tool_call` line is written directly only while no other audit
-line is queued or being written; otherwise it joins the same queue, so a
-stalled line never delays a tool response. Up to 1024 lines can wait for
-stderr. Past that, Croton counts each further line instead of queuing it, and
+timeout. `tool_call` lines join the same queue, even when it is empty, so a
+stalled stderr never delays a tool response. Up to 1024 lines of either kind
+can wait for stderr. Past that, Croton counts each further line instead of queuing it, and
 writes the counts in order once stderr has room as one line with only
 `event` (`audit_dropped`), `tool_call`, `acquired` and `canceled`: the number
 of lost `tool_call` lines and of lost `bridge_gate` lines with each outcome. At

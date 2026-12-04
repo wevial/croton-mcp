@@ -11,12 +11,11 @@ import (
 // Auditor emits allowlisted, metadata-only audit events as JSON lines. A nil
 // Auditor is valid and records nothing.
 type Auditor struct {
-	// mu serializes writes to writer.
-	mu     sync.Mutex
 	writer io.Writer
 
 	// queued holds lines not yet written. While it is nonempty, one writer
-	// goroutine drains it and writing is open until that writer ends.
+	// goroutine drains it and writing is open until that writer ends, so only
+	// that goroutine ever writes to writer.
 	// dropped counts lines refused at the backlog bound since the last
 	// audit_dropped line.
 	queueMu sync.Mutex
@@ -51,9 +50,8 @@ type auditEvent struct {
 
 // ToolCall records one tool invocation outcome. Callers pass only the static
 // tool name, outcome and error code constants, never caller input or error
-// detail. It writes the line itself only while no other line is queued or
-// being written; otherwise it queues the line behind them, so a stalled gate
-// line never delays a tool response.
+// detail. Like Gate, it only queues the line, even when the writer is idle,
+// so a stalled stderr never delays a tool response.
 func (auditor *Auditor) ToolCall(tool, outcome, code string, truncated bool) {
 	if auditor == nil {
 		return
@@ -68,12 +66,6 @@ func (auditor *Auditor) ToolCall(tool, outcome, code string, truncated bool) {
 	}
 
 	auditor.queueMu.Lock()
-	if auditor.writing == nil && auditor.mu.TryLock() {
-		auditor.queueMu.Unlock()
-		defer auditor.mu.Unlock()
-		writeLine(auditor.writer, event)
-		return
-	}
 	defer auditor.queueMu.Unlock()
 	auditor.queue(event, &auditor.dropped.ToolCall)
 }
@@ -170,9 +162,7 @@ func (auditor *Auditor) writeQueued(done chan struct{}) {
 		auditor.queued = auditor.queued[1:]
 		auditor.queueMu.Unlock()
 
-		auditor.mu.Lock()
 		writeLine(auditor.writer, event)
-		auditor.mu.Unlock()
 	}
 }
 
@@ -191,7 +181,7 @@ func (auditor *Auditor) Flush() {
 	}
 }
 
-// writeLine writes one event as a JSON line. Call it with mu held.
+// writeLine writes one event as a JSON line.
 func writeLine(writer io.Writer, event any) {
 	encoded, err := json.Marshal(event)
 	if err != nil {

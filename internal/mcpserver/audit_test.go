@@ -4,16 +4,58 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/wevial/croton-mcp/bridge"
 )
 
-func auditLines(t *testing.T, buffer *bytes.Buffer) []map[string]any {
+// auditLog collects one test's audit lines. Audit writes are queued, so its
+// reads first flush the auditor it made.
+type auditLog struct {
+	auditor *Auditor
+
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+// Auditor returns a new auditor writing to the log.
+func (audit *auditLog) Auditor() *Auditor {
+	audit.auditor = NewAuditor(audit)
+	return audit.auditor
+}
+
+func (audit *auditLog) Write(line []byte) (int, error) {
+	audit.mu.Lock()
+	defer audit.mu.Unlock()
+	return audit.buffer.Write(line)
+}
+
+func (audit *auditLog) String() string {
+	return string(audit.Bytes())
+}
+
+func (audit *auditLog) Bytes() []byte {
+	audit.auditor.Flush()
+	audit.mu.Lock()
+	defer audit.mu.Unlock()
+	return bytes.Clone(audit.buffer.Bytes())
+}
+
+func (audit *auditLog) Reset() {
+	audit.auditor.Flush()
+	audit.mu.Lock()
+	defer audit.mu.Unlock()
+	audit.buffer.Reset()
+}
+
+func auditLines(t *testing.T, buffer fmt.Stringer) []map[string]any {
 	t.Helper()
 
 	var lines []map[string]any
@@ -44,9 +86,9 @@ func requireAllowlistedKeys(t *testing.T, event map[string]any) {
 func TestAuditNeverRecordsInputsOrWrappedErrors(t *testing.T) {
 	t.Parallel()
 
-	var buffer bytes.Buffer
+	var buffer auditLog
 	mail := &fakeMail{err: errors.New("LOGIN secret-user@mail.test hunter2 at 127.0.0.1:1143")}
-	session := connectTestClient(t, Options{Mail: mail, Audit: NewAuditor(&buffer)})
+	session := connectTestClient(t, Options{Mail: mail, Audit: buffer.Auditor()})
 
 	requireToolError(t, callTool(t, session, "search_mail", map[string]any{
 		"mailbox": "Secret-Mailbox-Name",
@@ -287,5 +329,50 @@ func TestAuditToolCallBehindStalledLine(t *testing.T) {
 				t.Fatalf("lines = %v, want %v", events, want)
 			}
 		})
+	}
+}
+
+// With stderr a pipe that gate lines have filled and the writer idle, a tool
+// call still returns: it queues its line rather than writing it.
+func TestAuditToolCallBehindFullPipe(t *testing.T) {
+	t.Parallel()
+
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+	t.Cleanup(func() { _ = writer.Close() })
+
+	// A backlog of gate lines overfills the pipe. The deadline fails the
+	// line that finds it full and those after, so the writer goes idle.
+	auditor := NewAuditor(writer)
+	if err := writer.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for range backlog {
+		auditor.Gate(bridge.GateTiming{Operation: "move", Outcome: bridge.GateAcquired})
+	}
+	auditor.Flush()
+	if err := writer.SetWriteDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	// The last page may still take a few bytes; top it up to full.
+	if _, err := writer.Write(bytes.Repeat([]byte("\n"), 4096)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("pipe was not nearly full: %v", err)
+	}
+	if err := writer.SetWriteDeadline(time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+
+	called := make(chan struct{})
+	go func() {
+		auditor.ToolCall("list_folders", "ok", "", false)
+		close(called)
+	}()
+	select {
+	case <-called:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ToolCall blocked on a full stderr pipe")
 	}
 }

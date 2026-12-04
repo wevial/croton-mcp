@@ -204,8 +204,8 @@ func TestForwardWithAttachments(t *testing.T) {
 		}
 		withEmbedded(embedded)
 		p := newSMTPPeer(t, "", "")
-		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeForwardAttachToken), "fwdattach.test", "2026-07-28")
+		var audit auditLog
+		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeForwardAttachToken), "fwdattach.test", "2026-07-28")
 
 		// The original's From, To, Reply-To and Bcc all name other
 		// addresses, and the authored text imitates headers.
@@ -294,8 +294,8 @@ func TestForwardWithAttachments(t *testing.T) {
 		ids := f.partIDs(t)
 		p := newSMTPPeer(t, "", "")
 		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 1))
-		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeForwardAttachToken), "fwdattach.test", "2026-07-28")
+		var audit auditLog
+		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeForwardAttachToken), "fwdattach.test", "2026-07-28")
 		requireNoSMTP := func(label string) {
 			t.Helper()
 			if p.connections.Load() != 0 {
@@ -498,8 +498,8 @@ func TestForwardWithAttachments(t *testing.T) {
 		// quota remains, and it spends its slot.
 		lost := newSMTPPeer(t, "", "lost final reply")
 		requireForwardSetup(t, forwardpolicy.SetLimit(lost.config, forwardLogin, 2))
-		var lostAudit bytes.Buffer
-		lostSession := seenClient(t, forwardEndpoint(t, f, lost.config, NewAuditor(&lostAudit), authorizeForwardAttachToken), "fwdattach.test", "2026-07-28")
+		var lostAudit auditLog
+		lostSession := seenClient(t, forwardEndpoint(t, f, lost.config, lostAudit.Auditor(), authorizeForwardAttachToken), "fwdattach.test", "2026-07-28")
 		requireForwardOutcome(t, callTool(t, lostSession, forwardAttachmentsTool, forwardAttachArgs(f.id, ids[1])), "unknown", 2, 0)
 		if got := decodeAttached(t, (<-lost.deliveries).message); len(got.attachments) != 1 || !bytes.Equal(got.attachments[0], payloads[1]) {
 			t.Fatal("the uncertain forward differs from the selection")
