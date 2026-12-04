@@ -182,7 +182,8 @@ func TestReplyMail(t *testing.T) {
 		f := plainForwardFixture(t)
 		p := newSMTPPeer(t, "", "")
 		var audit auditLog
-		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeGroupToken), "send.test", "2026-07-28")
+		auditor := audit.Auditor()
+		session := seenClient(t, forwardEndpoint(t, f, p.config, auditor, authorizeGroupToken), "send.test", "2026-07-28")
 		args := replyArgs(f.id, forwardTo, "Thanks")
 
 		// Malformed, oversize or caller-threaded input stops before Bridge.
@@ -289,7 +290,7 @@ func TestReplyMail(t *testing.T) {
 			once.Do(func() { close(reached) })
 			send()
 			return true
-		}, &cfg, "", audit.Auditor(), 10*time.Second, authorizeGroupToken, http.NotFoundHandler())
+		}, &cfg, "", auditor, 10*time.Second, authorizeGroupToken, http.NotFoundHandler())
 		requireForwardSetup(t, err)
 		server.Config.Handler = handler
 		server.Start()
