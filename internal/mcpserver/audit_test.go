@@ -113,54 +113,47 @@ func TestAuditGateLines(t *testing.T) {
 		}
 	}
 
-	// A stalled writer never blocks Gate. Past the backlog bound it counts
-	// lines by outcome and reports them in order, and Flush returns only once
-	// every queued line and count is written.
+	// A stalled writer never blocks Gate or ToolCall. Past the backlog bound
+	// they count lines by event and outcome and report them in order, and
+	// Flush returns only once every queued line and count is written.
 	waitBacklog := func(want int) {
 		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
-		for {
-			auditor.gateMu.Lock()
-			backlog := len(auditor.gates)
-			auditor.gateMu.Unlock()
-			if backlog == want {
-				return
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("backlog = %d, want %d", backlog, want)
-			}
-			runtime.Gosched()
-		}
+		waitQueued(t, auditor, want)
 	}
-	gate := func(operation, outcome string) {
+	nonblocking := func(record func()) {
 		t.Helper()
 		queued := make(chan struct{})
 		go func() {
-			auditor.Gate(bridge.GateTiming{Operation: operation, Outcome: outcome})
+			record()
 			close(queued)
 		}()
 		select {
 		case <-queued:
 		case <-time.After(5 * time.Second):
-			t.Fatal("Gate blocked on a stalled writer")
+			t.Fatal("audit blocked on a stalled writer")
 		}
+	}
+	gate := func(operation, outcome string) {
+		t.Helper()
+		nonblocking(func() { auditor.Gate(bridge.GateTiming{Operation: operation, Outcome: outcome}) })
 	}
 
 	gate("move", bridge.GateAcquired) // held by the stalled writer
 	waitBacklog(0)
-	for range gateBacklog {
+	for range backlog {
 		gate("get_message", bridge.GateCanceled)
 	}
 	gate("archive", bridge.GateAcquired)
 	gate("archive", bridge.GateCanceled)
-	waitBacklog(gateBacklog)
+	nonblocking(func() { auditor.ToolCall("list_folders", "ok", "", false) })
+	waitBacklog(backlog)
 
 	// Once a line is written, the count takes the freed slot ahead of any
 	// later line, and the next line past the bound starts a new count.
 	<-lines
-	waitBacklog(gateBacklog - 1)
+	waitBacklog(backlog - 1)
 	gate("trash", bridge.GateAcquired)
-	waitBacklog(gateBacklog)
+	waitBacklog(backlog)
 
 	flushed := make(chan struct{})
 	go func() {
@@ -183,14 +176,14 @@ func TestAuditGateLines(t *testing.T) {
 		}
 		return nil
 	}
-	for written := range gateBacklog {
+	for written := range backlog {
 		if event := next(); event["operation"] != "get_message" {
 			t.Fatalf("queued line %d = %v, want get_message", written, event)
 		}
 	}
 	for _, expected := range []map[string]any{
-		{"event": "bridge_gate_dropped", "acquired": 1.0, "canceled": 1.0},
-		{"event": "bridge_gate_dropped", "acquired": 1.0, "canceled": 0.0},
+		{"event": "audit_dropped", "tool_call": 1.0, "acquired": 1.0, "canceled": 1.0},
+		{"event": "audit_dropped", "tool_call": 0.0, "acquired": 1.0, "canceled": 0.0},
 	} {
 		if event := next(); !reflect.DeepEqual(event, expected) {
 			t.Fatalf("drop line = %v, want %v", event, expected)
@@ -204,4 +197,95 @@ func TestAuditGateLines(t *testing.T) {
 
 	NewAuditor(nil).Flush()
 	NewAuditor(nil).Gate(bridge.GateTiming{Operation: "move", Outcome: bridge.GateAcquired})
+}
+
+// waitQueued waits until the auditor holds want lines for its writer.
+func waitQueued(t *testing.T, auditor *Auditor, want int) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		auditor.queueMu.Lock()
+		queued := len(auditor.queued)
+		auditor.queueMu.Unlock()
+		if queued == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("queued lines = %d, want %d", queued, want)
+		}
+		runtime.Gosched()
+	}
+}
+
+// stallWriter signals each write on entered and holds it until release is
+// closed.
+type stallWriter struct {
+	entered chan struct{}
+	release chan struct{}
+	lines   lineWriter
+}
+
+func (writer stallWriter) Write(line []byte) (int, error) {
+	writer.entered <- struct{}{}
+	<-writer.release
+	return writer.lines.Write(line)
+}
+
+// A tool call returns while a gate line or another tool line is stalled on
+// the writer, and its line follows the stalled one.
+func TestAuditToolCallBehindStalledLine(t *testing.T) {
+	t.Parallel()
+
+	for _, stalled := range []struct {
+		name   string
+		record func(*Auditor)
+		want   map[string]any
+	}{
+		{"Gate", func(auditor *Auditor) {
+			auditor.Gate(bridge.GateTiming{Operation: "list_folders", Outcome: bridge.GateAcquired})
+		}, map[string]any{"event": "bridge_gate", "operation": "list_folders", "outcome": "acquired", "wait_us": 0.0, "hold_us": 0.0}},
+		{"ToolCall", func(auditor *Auditor) {
+			auditor.ToolCall("move_mail", "ok", "", false)
+		}, map[string]any{"event": "tool_call", "tool": "move_mail", "outcome": "ok"}},
+	} {
+		t.Run(stalled.name, func(t *testing.T) {
+			t.Parallel()
+
+			writer := stallWriter{entered: make(chan struct{}, 2), release: make(chan struct{}), lines: make(lineWriter, 2)}
+			auditor := NewAuditor(writer)
+			go stalled.record(auditor)
+			select {
+			case <-writer.entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("stalled line was not written")
+			}
+
+			called := make(chan struct{})
+			go func() {
+				auditor.ToolCall("list_folders", "ok", "", false)
+				close(called)
+			}()
+			select {
+			case <-called:
+			case <-time.After(5 * time.Second):
+				t.Fatal("ToolCall waited for a stalled line")
+			}
+
+			close(writer.release)
+			var buffer bytes.Buffer
+			for range 2 {
+				select {
+				case line := <-writer.lines:
+					buffer.Write(line)
+				case <-time.After(5 * time.Second):
+					t.Fatal("line was not written")
+				}
+			}
+			want := []map[string]any{stalled.want, {"event": "tool_call", "tool": "list_folders", "outcome": "ok"}}
+			if events := auditLines(t, &buffer); !reflect.DeepEqual(events, want) {
+				t.Fatalf("lines = %v, want %v", events, want)
+			}
+		})
+	}
 }
