@@ -51,7 +51,7 @@ func DispatchWrite(ctx context.Context, send func()) bool {
 // without dispatch, and an uncertain completion stops all further writes and
 // is never replayed.
 func (adapter *Adapter) SetSeen(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, seen bool) ([]TriageResult, error) {
-	return adapter.storeFlags(ctx, mailbox, uidValidity, uids, func(ctx context.Context, session bridgeSession, uid uint32) error {
+	return adapter.storeFlags(ctx, "set_seen", mailbox, uidValidity, uids, func(ctx context.Context, session bridgeSession, uid uint32) error {
 		return session.StoreSeen(ctx, uid, seen)
 	})
 }
@@ -59,7 +59,7 @@ func (adapter *Adapter) SetSeen(ctx context.Context, mailbox string, uidValidity
 // SetFlagged adds or removes only the \Flagged flag, under the same rules as
 // SetSeen. \Seen and every other flag are left as they are.
 func (adapter *Adapter) SetFlagged(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, flagged bool) ([]TriageResult, error) {
-	return adapter.storeFlags(ctx, mailbox, uidValidity, uids, func(ctx context.Context, session bridgeSession, uid uint32) error {
+	return adapter.storeFlags(ctx, "set_flagged", mailbox, uidValidity, uids, func(ctx context.Context, session bridgeSession, uid uint32) error {
 		return session.StoreFlagged(ctx, uid, flagged)
 	})
 }
@@ -67,15 +67,16 @@ func (adapter *Adapter) SetFlagged(ctx context.Context, mailbox string, uidValid
 // storeUID sends the one fixed-flag STORE of a SetSeen or SetFlagged call.
 type storeUID func(ctx context.Context, session bridgeSession, uid uint32) error
 
-func (adapter *Adapter) storeFlags(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, store storeUID) ([]TriageResult, error) {
+func (adapter *Adapter) storeFlags(ctx context.Context, operation, mailbox string, uidValidity uint32, uids []uint32, store storeUID) ([]TriageResult, error) {
 	if err := validateTriageRequest(mailbox, uidValidity, uids); err != nil {
 		return nil, err
 	}
 
-	if err := adapter.acquire(ctx); err != nil {
+	release, err := adapter.acquire(ctx, operation)
+	if err != nil {
 		return nil, err
 	}
-	defer func() { adapter.gate <- struct{}{} }()
+	defer release()
 
 	session, err := adapter.openTriageSource(ctx, mailbox, uidValidity)
 	if err != nil {

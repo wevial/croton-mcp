@@ -1,7 +1,6 @@
 package mcpserver
 
 import (
-	"bytes"
 	"io"
 	"mime"
 	"mime/quotedprintable"
@@ -83,8 +82,8 @@ func TestSendMail(t *testing.T) {
 	t.Run("Wire", func(t *testing.T) {
 		f := plainForwardFixture(t)
 		p := newSMTPPeer(t, "", "")
-		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeGroupToken), "send.test", "2026-07-28")
+		var audit auditLog
+		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeGroupToken), "send.test", "2026-07-28")
 
 		subject := "Status\tReady " + strings.Repeat("Résumé ✓ ", (maxSendSubjectBytes-13)/len("Résumé ✓ "))
 		subject += strings.Repeat("s", maxSendSubjectBytes-len(subject))
@@ -300,8 +299,8 @@ func TestSendMail(t *testing.T) {
 
 		lost := newSMTPPeer(t, "", "lost final reply")
 		requireForwardSetup(t, forwardpolicy.SetLimit(lost.config, forwardLogin, 1))
-		var audit bytes.Buffer
-		session = seenClient(t, forwardEndpoint(t, f, lost.config, NewAuditor(&audit), authorizeGroupToken), "send.test", "2026-07-28")
+		var audit auditLog
+		session = seenClient(t, forwardEndpoint(t, f, lost.config, audit.Auditor(), authorizeGroupToken), "send.test", "2026-07-28")
 		requireRemoteOutcome(t, callTool(t, session, sendMailTool, args), "unknown")
 		if lost.connections.Load() != 1 || lost.data.Load() != 1 || len(lost.deliveries) != 1 {
 			t.Fatal("expected one submission attempt and no retry")
@@ -362,8 +361,8 @@ func TestMailRecipientRoles(t *testing.T) {
 		p := newSMTPPeer(t, "", "")
 		// Two ten-recipient calls fit a quota of two, then a third is refused.
 		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 2))
-		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeRolesToken), "roles.test", "2026-07-28")
+		var audit auditLog
+		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeRolesToken), "roles.test", "2026-07-28")
 		for _, tool := range tools {
 			requireRemoteOutcome(t, callTool(t, session, tool, rolesArgs(f, tool, cc, bcc)), "accepted")
 			got := <-p.deliveries
@@ -479,8 +478,8 @@ func TestMailRecipientRoles(t *testing.T) {
 	t.Run("Unknown", func(t *testing.T) {
 		f := plainForwardFixture(t)
 		lost := newSMTPPeer(t, "", "lost final reply")
-		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, lost.config, NewAuditor(&audit), authorizeRolesToken), "roles.test", "2026-07-28")
+		var audit auditLog
+		session := seenClient(t, forwardEndpoint(t, f, lost.config, audit.Auditor(), authorizeRolesToken), "roles.test", "2026-07-28")
 		for i, tool := range tools {
 			requireRemoteOutcome(t, callTool(t, session, tool, rolesArgs(f, tool, cc, bcc)), "unknown")
 			if got := <-lost.deliveries; got.to != envelope {

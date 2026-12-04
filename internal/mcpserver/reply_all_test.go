@@ -1,7 +1,6 @@
 package mcpserver
 
 import (
-	"bytes"
 	"mime"
 	"net/mail"
 	"slices"
@@ -78,8 +77,8 @@ func TestReplyAllMail(t *testing.T) {
 	t.Run("Wire", func(t *testing.T) {
 		f := plainForwardFixture(t)
 		p := newSMTPPeer(t, "", "")
-		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeGroupToken), "send.test", "2026-07-28")
+		var audit auditLog
+		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeGroupToken), "send.test", "2026-07-28")
 
 		cases := []struct {
 			header, to string
@@ -148,8 +147,8 @@ func TestReplyAllMail(t *testing.T) {
 		f := plainForwardFixture(t)
 		f.setHeader(replyAllHeader)
 		p := newSMTPPeer(t, "", "")
-		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeGroupToken), "send.test", "2026-07-28")
+		var audit auditLog
+		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeGroupToken), "send.test", "2026-07-28")
 		args := replyAllArgs(f.id, replyAllTo, replyAllCc, "Thanks")
 
 		// Malformed, oversize or Bcc input stops before Bridge.

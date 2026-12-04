@@ -4,14 +4,28 @@ import (
 	"encoding/json"
 	"io"
 	"sync"
+
+	"github.com/wevial/croton-mcp/bridge"
 )
 
 // Auditor emits allowlisted, metadata-only audit events as JSON lines. A nil
 // Auditor is valid and records nothing.
 type Auditor struct {
-	mu     sync.Mutex
 	writer io.Writer
+
+	// queued holds lines not yet written. While it is nonempty, one writer
+	// goroutine drains it and writing is open until that writer ends, so only
+	// that goroutine ever writes to writer.
+	// dropped counts lines refused at the backlog bound since the last
+	// audit_dropped line.
+	queueMu sync.Mutex
+	queued  []any
+	dropped droppedEvent
+	writing chan struct{}
 }
+
+// backlog bounds the lines waiting for the writer.
+const backlog = 1024
 
 // NewAuditor creates an auditor writing to the given diagnostic stream,
 // normally stderr. A nil writer records nothing.
@@ -36,7 +50,8 @@ type auditEvent struct {
 
 // ToolCall records one tool invocation outcome. Callers pass only the static
 // tool name, outcome and error code constants, never caller input or error
-// detail.
+// detail. Like Gate, it only queues the line, even when the writer is idle,
+// so a stalled stderr never delays a tool response.
 func (auditor *Auditor) ToolCall(tool, outcome, code string, truncated bool) {
 	if auditor == nil {
 		return
@@ -50,16 +65,128 @@ func (auditor *Auditor) ToolCall(tool, outcome, code string, truncated bool) {
 		Truncated: truncated,
 	}
 
-	auditor.writeEvent(event)
+	auditor.queueMu.Lock()
+	defer auditor.queueMu.Unlock()
+	auditor.queue(event, &auditor.dropped.ToolCall)
 }
 
-func (auditor *Auditor) writeEvent(event any) {
+// gateEvent is one Bridge operation's wait for the adapter's operation gate
+// and, once acquired, its hold, in microseconds. A cancelled wait has no hold.
+type gateEvent struct {
+	Event     string `json:"event"`
+	Operation string `json:"operation"`
+	Outcome   string `json:"outcome"`
+	WaitUs    int64  `json:"wait_us"`
+	HoldUs    *int64 `json:"hold_us,omitempty"`
+}
+
+// droppedEvent counts, by tool call or gate outcome, the lines refused while
+// the backlog was full.
+type droppedEvent struct {
+	Event    string `json:"event"`
+	ToolCall int64  `json:"tool_call"`
+	Acquired int64  `json:"acquired"`
+	Canceled int64  `json:"canceled"`
+}
+
+// Gate queues one adapter operation's gate timing for a background writer and
+// never blocks, so a stalled stderr never delays a Bridge call or its
+// cancellation. While backlog lines are already queued it counts the line
+// instead, and the writer reports the count in order as one audit_dropped
+// line. The bridge calls it after releasing the gate and
+// passes only its fixed operation name, outcome and durations.
+func (auditor *Auditor) Gate(timing bridge.GateTiming) {
+	if auditor == nil {
+		return
+	}
+
+	event := gateEvent{
+		Event:     "bridge_gate",
+		Operation: timing.Operation,
+		Outcome:   timing.Outcome,
+		WaitUs:    timing.Wait.Microseconds(),
+	}
+	if timing.Outcome == bridge.GateAcquired {
+		hold := timing.Hold.Microseconds()
+		event.HoldUs = &hold
+	}
+
+	auditor.queueMu.Lock()
+	defer auditor.queueMu.Unlock()
+	if timing.Outcome == bridge.GateAcquired {
+		auditor.queue(event, &auditor.dropped.Acquired)
+	} else {
+		auditor.queue(event, &auditor.dropped.Canceled)
+	}
+}
+
+// queue appends one line for the writer, starting it if idle, or past the
+// backlog bound increments count instead. Call it with queueMu held.
+func (auditor *Auditor) queue(event any, count *int64) {
+	if auditor.dropped != (droppedEvent{}) && len(auditor.queued) < backlog {
+		auditor.queued = append(auditor.queued, auditor.takeDropped())
+	}
+	if len(auditor.queued) >= backlog {
+		*count++
+		return
+	}
+	auditor.queued = append(auditor.queued, event)
+	if auditor.writing == nil {
+		auditor.writing = make(chan struct{})
+		go auditor.writeQueued(auditor.writing)
+	}
+}
+
+// takeDropped returns the pending drop count as a line and resets it. Call it
+// with queueMu held.
+func (auditor *Auditor) takeDropped() droppedEvent {
+	event := auditor.dropped
+	event.Event = "audit_dropped"
+	auditor.dropped = droppedEvent{}
+	return event
+}
+
+func (auditor *Auditor) writeQueued(done chan struct{}) {
+	for {
+		auditor.queueMu.Lock()
+		if len(auditor.queued) == 0 && auditor.dropped != (droppedEvent{}) {
+			auditor.queued = append(auditor.queued, auditor.takeDropped())
+		}
+		if len(auditor.queued) == 0 {
+			auditor.writing = nil
+			auditor.queueMu.Unlock()
+			close(done)
+			return
+		}
+		event := auditor.queued[0]
+		auditor.queued = auditor.queued[1:]
+		auditor.queueMu.Unlock()
+
+		writeLine(auditor.writer, event)
+	}
+}
+
+// Flush waits until every line queued so far has been written. Bound it at
+// shutdown: a stalled writer never finishes.
+func (auditor *Auditor) Flush() {
+	if auditor == nil {
+		return
+	}
+
+	auditor.queueMu.Lock()
+	done := auditor.writing
+	auditor.queueMu.Unlock()
+	if done != nil {
+		<-done
+	}
+}
+
+// writeLine writes one event as a JSON line.
+func writeLine(writer io.Writer, event any) {
 	encoded, err := json.Marshal(event)
 	if err != nil {
 		return
 	}
 
-	auditor.mu.Lock()
-	defer auditor.mu.Unlock()
-	_, _ = auditor.writer.Write(append(encoded, '\n'))
+	_, _ = writer.Write(append(encoded, '\n'))
 }

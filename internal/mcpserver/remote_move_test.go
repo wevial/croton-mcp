@@ -1,7 +1,6 @@
 package mcpserver
 
 import (
-	"bytes"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -127,7 +126,7 @@ func TestRemoteMove(t *testing.T) {
 	})
 
 	t.Run("Unknown", func(t *testing.T) {
-		var audit bytes.Buffer
+		var audit auditLog
 		pending, release := make(chan struct{}), make(chan struct{})
 		resume := sync.OnceFunc(func() { close(release) })
 		defer resume()
@@ -139,7 +138,7 @@ func TestRemoteMove(t *testing.T) {
 
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
 		before := server.Snapshot()
-		endpoint := seenEndpoint(t, adapter, true, NewAuditor(&audit), authorizeGroupToken)
+		endpoint := seenEndpoint(t, adapter, true, audit.Auditor(), authorizeGroupToken)
 		one := seenClient(t, endpoint, "all.test", "2026-07-28")
 		two := seenClient(t, endpoint, "organize.test", "2026-07-28")
 		fault, err := server.InjectFault(testkit.MutationFault{Command: "UID MOVE", UIDs: "103"})

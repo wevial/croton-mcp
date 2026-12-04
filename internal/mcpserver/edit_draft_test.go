@@ -1,7 +1,6 @@
 package mcpserver
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"mime"
@@ -197,8 +196,8 @@ func TestEditDraft(t *testing.T) {
 	t.Run("Wire", func(t *testing.T) {
 		f, id := editDraftFixture(t, true)
 		p := newSMTPPeer(t, "", "")
-		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeGroupToken), "organize.test", "2026-07-28")
+		var audit auditLog
+		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeGroupToken), "organize.test", "2026-07-28")
 
 		// Nothing of the original is kept: not its recipients, Cc,
 		// Message-ID, subject or text.
@@ -453,8 +452,8 @@ func TestEditDraft(t *testing.T) {
 
 	t.Run("Partial", func(t *testing.T) {
 		f, id := editDraftFixture(t, true)
-		var audit bytes.Buffer
-		session := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, NewAuditor(&audit), authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28")
+		var audit auditLog
+		session := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, audit.Auditor(), authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28")
 		args := editDraftArgs(id, draftSubject, draftText)
 		set := func(change func()) {
 			f.mu.Lock()

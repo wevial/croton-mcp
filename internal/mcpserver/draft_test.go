@@ -1,7 +1,6 @@
 package mcpserver
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"mime"
@@ -174,8 +173,8 @@ func TestCreateDraft(t *testing.T) {
 	t.Run("Wire", func(t *testing.T) {
 		f := draftFixture(t)
 		p := newSMTPPeer(t, "", "")
-		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeGroupToken), "organize.test", "2026-07-28")
+		var audit auditLog
+		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeGroupToken), "organize.test", "2026-07-28")
 
 		// The ticket fixes these ceilings in bytes, independent of the code.
 		const subjectBytes, textBytes = 512, 16384

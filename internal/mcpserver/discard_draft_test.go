@@ -1,7 +1,6 @@
 package mcpserver
 
 import (
-	"bytes"
 	"slices"
 	"strings"
 	"testing"
@@ -88,8 +87,8 @@ func TestDiscardDraft(t *testing.T) {
 
 	t.Run("Wire", func(t *testing.T) {
 		f, id := editDraftFixture(t, true)
-		var audit bytes.Buffer
-		session := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, NewAuditor(&audit), authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28")
+		var audit auditLog
+		session := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, audit.Auditor(), authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28")
 		args := discardArgs(id)
 		set := func(change func()) {
 			f.mu.Lock()
@@ -217,8 +216,8 @@ func TestDiscardDraft(t *testing.T) {
 
 	t.Run("Unknown", func(t *testing.T) {
 		f, id := editDraftFixture(t, true)
-		var audit bytes.Buffer
-		session := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, NewAuditor(&audit), authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28")
+		var audit auditLog
+		session := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, audit.Auditor(), authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28")
 		hung := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeGroupToken, time.Second), "organize.test", "2026-07-28")
 		args := discardArgs(id)
 

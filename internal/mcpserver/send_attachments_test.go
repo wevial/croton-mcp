@@ -196,8 +196,8 @@ func TestComposeWithAttachments(t *testing.T) {
 		encoded := f.setParts(payloads...)
 		ids := f.partIDs(t)
 		p := newSMTPPeer(t, "", "")
-		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeGroupToken), "send.test", "2026-07-28")
+		var audit auditLog
+		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeGroupToken), "send.test", "2026-07-28")
 
 		text := "First line é\r\n--=_BOUNDARY\n.\n..dots\n\tTabbed\nContent-Type: text/html\n--\n"
 		cc, bcc := []string{"second@copy.test"}, []string{"one@blind.test"}
@@ -272,8 +272,8 @@ func TestComposeWithAttachments(t *testing.T) {
 		f.setParts(payloads...)
 		ids := f.partIDs(t)
 		p := newSMTPPeer(t, "", "")
-		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeGroupToken), "send.test", "2026-07-28")
+		var audit auditLog
+		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeGroupToken), "send.test", "2026-07-28")
 		requireNoSMTP := func(label string) {
 			t.Helper()
 			if p.connections.Load() != 0 {
@@ -396,8 +396,8 @@ func TestComposeWithAttachments(t *testing.T) {
 		// quota remains, and it spends its slot.
 		lost := newSMTPPeer(t, "", "lost final reply")
 		requireForwardSetup(t, forwardpolicy.SetLimit(lost.config, forwardLogin, 2))
-		var lostAudit bytes.Buffer
-		session = seenClient(t, forwardEndpoint(t, f, lost.config, NewAuditor(&lostAudit), authorizeGroupToken), "send.test", "2026-07-28")
+		var lostAudit auditLog
+		session = seenClient(t, forwardEndpoint(t, f, lost.config, lostAudit.Auditor(), authorizeGroupToken), "send.test", "2026-07-28")
 		requireRemoteOutcome(t, callTool(t, session, sendAttachmentsTool, attachArgs(ids[2])), "unknown")
 		if got := decodeAttached(t, (<-lost.deliveries).message); len(got.attachments) != 1 || !bytes.Equal(got.attachments[0], payloads[2]) {
 			t.Fatal("the uncertain message differs from the selection")

@@ -31,7 +31,9 @@ import (
 
 func main() {
 	if err := run(context.Background(), os.Args[1:], os.Stderr, owneroauth.Defaults()); err != nil {
-		fmt.Fprintf(os.Stderr, "croton-mcp: %v\n", err)
+		// An audit line stalled on stderr may still hold its write lock, so
+		// the error gets the same one-second bound before exit.
+		waitForCleanup(func() { fmt.Fprintf(os.Stderr, "croton-mcp: %v\n", err) })
 		os.Exit(1)
 	}
 }
@@ -205,7 +207,13 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 	if err != nil {
 		return err
 	}
-	defer func() { _ = adapter.Close() }()
+	adapter.AuditGate(auditor.Gate)
+	// Logout keeps its command timeout; then queued audit lines, the close
+	// gate line included, get one second to reach stderr.
+	defer func() {
+		_ = adapter.Close()
+		waitForCleanup(auditor.Flush)
+	}()
 
 	options := mcpserver.Options{Mail: adapter, Triage: adapter, Forward: mcpserver.NewForwardPreviews(adapter), Audit: auditor, Writes: loaded.Writes.On(), WriteGroups: loaded.Writes.Groups, ExportDir: loaded.Attachments.ExportDir}
 	options.Forward.Submission = loaded.Forward
@@ -275,7 +283,21 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 	if err != nil {
 		return err
 	}
-	defer waitForCleanup(func() { _ = adapter.Close() })
+	adapter.AuditGate(auditor.Gate)
+	// Close gets one second. With auditing on, the flush then gets one more,
+	// first for a late Close to queue its gate line and then for queued lines
+	// to reach stderr.
+	closed := make(chan struct{})
+	if auditor != nil {
+		defer waitForCleanup(func() {
+			<-closed
+			auditor.Flush()
+		})
+	}
+	defer waitForCleanup(func() {
+		_ = adapter.Close()
+		close(closed)
+	})
 
 	settings.SetWrites(cfg.Writes)
 	settings.RemoteForward = settings.RemoteWrites && cfg.Forward.SMTPConfigured()

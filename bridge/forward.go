@@ -73,7 +73,7 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 	bounds := adapter.config.Bounds
 	budget := &sectionBudget{remaining: MaxAttachmentEncodedBytes}
 	var source ForwardSource
-	err = adapter.execute(ctx, func(ctx context.Context, session bridgeSession) error {
+	err = adapter.execute(ctx, "read_forward_source", func(ctx context.Context, session bridgeSession) error {
 		// This session may have reopened as another login since the ID was issued.
 		if id.Account != adapter.account {
 			return errorCode(CodeStaleMessageID)

@@ -1749,6 +1749,32 @@ Otherwise the line logs the result's `outcome`: `accepted`, `not_submitted`
 or `unknown` for a send, and `accepted`, `not_saved` or `unknown` for
 `create_draft`.
 
+Every Bridge operation takes the adapter's one-slot operation gate, so reads
+queue behind writes. With audit on, each operation also writes one line with
+only `event` (`bridge_gate`), `operation`, `outcome`, `wait_us` and
+`hold_us`. `operation` is the fixed name of the Bridge method, such as
+`get_message`, `archive` or `set_seen`.
+`wait_us` is the time in microseconds from requesting the gate to acquiring
+it, and `hold_us` the time from acquiring it to releasing it. `outcome` is
+`acquired`, or `canceled` when the call was cancelled or timed out while
+queued; a `canceled` line has no `hold_us`. The line is queued after the
+gate is released and written in order by a background writer, so a stalled
+stderr never lengthens a hold or delays a call, its cancellation or its
+timeout. `tool_call` lines join the same queue, even when it is empty, so a
+stalled stderr never delays a tool response. Up to 1024 lines of either kind
+can wait for stderr. Past that, Croton counts each further line instead of queuing it, and
+writes the counts in order once stderr has room as one line with only
+`event` (`audit_dropped`), `tool_call`, `acquired` and `canceled`: the number
+of lost `tool_call` lines and of lost `bridge_gate` lines with each outcome. At
+shutdown over stdio, Croton lets the Bridge logout run to its command
+timeout, then waits up to one second for queued lines, including the `close`
+line, to reach stderr. Over HTTP it waits up to one second to close the
+Bridge session, then up to one more for a late close to finish and for
+queued lines. Lines still queued then are lost. When Croton exits with an
+error, it waits up to one more second to write the error to a stalled stderr,
+then exits with status 1 regardless. One tool call can log
+several gate lines, or none when it fails before Bridge.
+
 ### Owner-managed HTTPS proxy
 
 Start the loopback backend with an explicit external origin. For example, run

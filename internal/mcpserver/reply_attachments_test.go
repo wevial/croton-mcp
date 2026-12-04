@@ -70,8 +70,8 @@ func TestReplyWithAttachments(t *testing.T) {
 		encoded := f.setParts(payloads...)
 		ids := f.partIDs(t)
 		p := newSMTPPeer(t, "", "")
-		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeGroupToken), "send.test", "2026-07-28")
+		var audit auditLog
+		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeGroupToken), "send.test", "2026-07-28")
 
 		// The parent's From, Reply-To, To and Bcc all name other addresses.
 		text := "Reply line é\r\n--=_BOUNDARY\n.\n..dots\nFrom: trap@sender.test\nIn-Reply-To: <trap@sender.test>\n"
@@ -142,8 +142,8 @@ func TestReplyWithAttachments(t *testing.T) {
 		ids := f.partIDs(t)
 		p := newSMTPPeer(t, "", "")
 		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 1))
-		var audit bytes.Buffer
-		session := seenClient(t, forwardEndpoint(t, f, p.config, NewAuditor(&audit), authorizeGroupToken), "send.test", "2026-07-28")
+		var audit auditLog
+		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeGroupToken), "send.test", "2026-07-28")
 		requireNoSMTP := func(label string) {
 			t.Helper()
 			if p.connections.Load() != 0 {
@@ -270,8 +270,8 @@ func TestReplyWithAttachments(t *testing.T) {
 		// quota remains, and it spends its slot.
 		lost := newSMTPPeer(t, "", "lost final reply")
 		requireForwardSetup(t, forwardpolicy.SetLimit(lost.config, forwardLogin, 2))
-		var lostAudit bytes.Buffer
-		lostSession := seenClient(t, forwardEndpoint(t, f, lost.config, NewAuditor(&lostAudit), authorizeGroupToken), "send.test", "2026-07-28")
+		var lostAudit auditLog
+		lostSession := seenClient(t, forwardEndpoint(t, f, lost.config, lostAudit.Auditor(), authorizeGroupToken), "send.test", "2026-07-28")
 		requireRemoteOutcome(t, callTool(t, lostSession, replyAttachmentsTool, replyAttachArgs(f.id, ids[1])), "unknown")
 		if got := decodeAttached(t, (<-lost.deliveries).message); len(got.attachments) != 1 || !bytes.Equal(got.attachments[0], payloads[1]) {
 			t.Fatal("the uncertain reply differs from the selection")

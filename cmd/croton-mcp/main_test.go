@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -209,7 +210,7 @@ func TestHTTPTransportDefaultStdioCatalogAndAudit(t *testing.T) {
 		}
 		for key := range event {
 			switch key {
-			case "event", "tool", "outcome", "code", "truncated":
+			case "event", "tool", "outcome", "code", "truncated", "operation", "wait_us", "hold_us":
 			default:
 				t.Fatalf("stderr audit key %q not allowlisted: %q", key, line)
 			}
@@ -404,8 +405,84 @@ func TestOversizeStdioFrameFailsClosedWithoutContentLeak(t *testing.T) {
 	if strings.Contains(stderr.String(), secret) || strings.Contains(stderr.String(), "mail.test") {
 		t.Fatalf("oversize frame leaked content: %q", stderr.String())
 	}
-	if got := strings.TrimSpace(stderr.String()); got != "croton-mcp: server unavailable" {
-		t.Fatalf("stderr = %q, want static server failure", got)
+	// Closing the adapter logs one metadata-only gate line beside the static failure.
+	lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
+	var static int
+	for _, line := range lines {
+		if line == "croton-mcp: server unavailable" {
+			static++
+			continue
+		}
+		var event map[string]any
+		if err := json.Unmarshal([]byte(line), &event); err != nil || event["event"] != "bridge_gate" || event["operation"] != "close" {
+			t.Fatalf("stderr line = %q, want static server failure or close gate line", line)
+		}
+		for key := range event {
+			switch key {
+			case "event", "operation", "outcome", "wait_us", "hold_us":
+			default:
+				t.Fatalf("close gate key %q not allowlisted: %q", key, line)
+			}
+		}
+	}
+	if static != 1 || len(lines) > 2 {
+		t.Fatalf("stderr = %q, want one static server failure and at most one close gate line", stderr.String())
+	}
+}
+
+// With too little room on stderr for the close gate line, the audit writer
+// stays blocked holding stderr; the static failure still exits within its bound.
+func TestStdioFailureExitsBehindStalledStderr(t *testing.T) {
+	server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS})
+	if err != nil {
+		t.Fatalf("start fake server: %v", err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+
+	stderrRead, stderrWrite, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("stderr pipe: %v", err)
+	}
+	defer stderrRead.Close()
+	defer stderrWrite.Close()
+	if err := stderrWrite.SetWriteDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+		t.Skipf("pipe write deadline unavailable: %v", err)
+	}
+	if _, err := stderrWrite.Write(make([]byte, 1<<20)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("fill stderr pipe: %v", err)
+	}
+	// 64 bytes fit the static failure but not one close gate line.
+	if _, err := io.ReadFull(stderrRead, make([]byte, 64)); err != nil {
+		t.Fatalf("free stderr room: %v", err)
+	}
+
+	command := serverCommand(t, writeServerConfig(t, server), nil)
+	command.Stderr = stderrWrite
+	stdin, err := command.StdinPipe()
+	if err != nil {
+		t.Fatalf("stdin pipe: %v", err)
+	}
+	if err := command.Start(); err != nil {
+		t.Fatalf("start server: %v", err)
+	}
+	_, writeErr := io.WriteString(stdin, strings.Repeat("S", 64*1024)+"\n")
+	_ = stdin.Close()
+	if writeErr != nil {
+		t.Fatalf("write oversize frame: %v", writeErr)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- command.Wait() }()
+	select {
+	case err := <-done:
+		var exitError *exec.ExitError
+		if !isExitCode(err, 1, &exitError) {
+			t.Fatalf("exit status = %v, want exit code 1", err)
+		}
+	case <-time.After(10 * time.Second):
+		_ = command.Process.Kill()
+		<-done
+		t.Fatal("server did not exit within 10s behind a stalled stderr")
 	}
 }
 

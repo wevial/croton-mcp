@@ -176,7 +176,7 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 	}
 
 	var page SearchPage
-	err = adapter.execute(ctx, func(operationContext context.Context, session bridgeSession) error {
+	err = adapter.execute(ctx, "search_mail_page", func(operationContext context.Context, session bridgeSession) error {
 		attemptResults := make([]MessageMetadata, 0)
 		resume := make([]string, 0)
 		bytesLeft := adapter.config.Bounds.MaxOutputBytes - 2 // JSON array brackets.

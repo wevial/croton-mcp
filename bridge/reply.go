@@ -38,17 +38,17 @@ const maxReplyMessageIDBytes = 998 - len("In-Reply-To: ")
 // msg-id, so a later duplicate cannot hide behind a first-value projection.
 // Only Subject and Message-ID are decoded.
 func (adapter *Adapter) ReadReplyParent(ctx context.Context, identifier string) (ReplyParent, error) {
-	return adapter.readReplyParent(ctx, identifier, false)
+	return adapter.readReplyParent(ctx, "read_reply_parent", identifier, false)
 }
 
 // ReadReplyAllParent is ReadReplyParent that also projects the expected
 // reply-all envelope from the same header and the login that read it (see
 // replyAllEnvelope). A header it cannot project is CodeUnsupported.
 func (adapter *Adapter) ReadReplyAllParent(ctx context.Context, identifier string) (ReplyParent, error) {
-	return adapter.readReplyParent(ctx, identifier, true)
+	return adapter.readReplyParent(ctx, "read_reply_all_parent", identifier, true)
 }
 
-func (adapter *Adapter) readReplyParent(ctx context.Context, identifier string, all bool) (ReplyParent, error) {
+func (adapter *Adapter) readReplyParent(ctx context.Context, operation, identifier string, all bool) (ReplyParent, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
 		return ReplyParent{}, err
@@ -56,7 +56,7 @@ func (adapter *Adapter) readReplyParent(ctx context.Context, identifier string, 
 
 	limit := adapter.config.Bounds.MaxHeaderBytes
 	var parent ReplyParent
-	err = adapter.execute(ctx, func(ctx context.Context, session bridgeSession) error {
+	err = adapter.execute(ctx, operation, func(ctx context.Context, session bridgeSession) error {
 		// This session may have reopened as another login since the ID was issued.
 		if id.Account != adapter.account {
 			return errorCode(CodeStaleMessageID)

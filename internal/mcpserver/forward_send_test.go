@@ -747,8 +747,8 @@ func TestForwardSend(t *testing.T) {
 				p := newSMTPPeer(t, "", tc.fault)
 				store := NewForwardPreviews(f.store.adapter)
 				store.Submission = p.config
-				var audit bytes.Buffer
-				server := New(Options{Mail: store.adapter, Forward: store, Audit: NewAuditor(&audit), Writes: true})
+				var audit auditLog
+				server := New(Options{Mail: store.adapter, Forward: store, Audit: audit.Auditor(), Writes: true})
 				local, remote := net.Pipe()
 				ss, err := server.sdk.Connect(t.Context(), stdioframe.NewTransport(local, local), nil)
 				requireForwardSetup(t, err)
