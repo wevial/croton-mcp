@@ -1779,8 +1779,8 @@ shutdown over stdio, Croton lets the Bridge logout run to its command
 timeout, then waits up to one second for queued lines, including the `close`
 line, to reach stderr. Over HTTP it waits up to one second to close the
 Bridge session, then up to one more for a late close to finish and for
-queued lines. Lines still queued then are lost. One tool call can log several gate lines,
-or none when it fails before Bridge.
+queued lines. Lines still queued then are lost. One tool call can log
+several gate lines, or none when it fails before Bridge.
 
 ### Owner-managed HTTPS proxy
 
