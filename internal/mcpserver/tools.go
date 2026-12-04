@@ -59,7 +59,7 @@ func toolDefinitions() []toolDefinition {
 	return []toolDefinition{
 		{
 			name:        "list_folders",
-			description: "List mailbox folders available through the local Proton Mail Bridge.",
+			description: "List the mailboxes available through the local Proton Mail Bridge. Each entry carries the exact name other tools take, its delimiter and its kind: folder for Folders and every mailbox under it, where moving mail removes it from its old place; label for Labels and every mailbox under it, where labelling keeps mail where it is and labels stack; system for INBOX, Drafts, Sent, Starred, Archive, All Mail, Spam, Trash and any other top-level mailbox.",
 			schema:      objectSchema(nil, nil),
 			run:         runListFolders,
 		},

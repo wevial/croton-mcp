@@ -16,6 +16,25 @@ import (
 type folderResult struct {
 	Name      string `json:"name"`
 	Delimiter string `json:"delimiter,omitempty"`
+	Kind      string `json:"kind"`
+}
+
+// mailboxKind classifies the exact Bridge mailbox name by its Folders or
+// Labels root under the delimiter the server reports for it: a folder holds
+// mail that moves into it, a label tags mail that stays where it is, and every
+// other top-level mailbox is a system one.
+func mailboxKind(name, delimiter string) string {
+	under := func(root string) bool {
+		return name == root || delimiter != "" && strings.HasPrefix(name, root+delimiter)
+	}
+	switch {
+	case under("Folders"):
+		return "folder"
+	case under("Labels"):
+		return "label"
+	default:
+		return "system"
+	}
 }
 
 type listFoldersResult struct {
@@ -45,7 +64,7 @@ func runListFolders(ctx context.Context, deps Options, arguments json.RawMessage
 
 	result := listFoldersResult{Folders: make([]folderResult, 0, len(folders))}
 	for _, folder := range folders {
-		result.Folders = append(result.Folders, folderResult{Name: folder.Name, Delimiter: folder.Delimiter})
+		result.Folders = append(result.Folders, folderResult{Name: folder.Name, Delimiter: folder.Delimiter, Kind: mailboxKind(folder.Name, folder.Delimiter)})
 	}
 
 	return &result, ""
