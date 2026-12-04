@@ -24,6 +24,66 @@ func identity(id string, uid uint32) bridge.MessageMetadata {
 	return bridge.MessageMetadata{ID: id, Mailbox: "INBOX", UIDValidity: 3001, UID: uid, Subject: "Plan"}
 }
 
+func TestListFoldersKind(t *testing.T) {
+	t.Parallel()
+
+	want := []folderResult{
+		{Name: "INBOX", Delimiter: "/", Kind: "system"},
+		{Name: "Drafts", Delimiter: "/", Kind: "system"},
+		{Name: "Sent", Delimiter: "/", Kind: "system"},
+		{Name: "Starred", Delimiter: "/", Kind: "system"},
+		{Name: "Archive", Delimiter: "/", Kind: "system"},
+		{Name: "All Mail", Delimiter: "/", Kind: "system"},
+		{Name: "Spam", Delimiter: "/", Kind: "system"},
+		{Name: "Trash", Delimiter: "/", Kind: "system"},
+		{Name: "Scheduled", Delimiter: "/", Kind: "system"},
+		{Name: "Foldersmith", Delimiter: "/", Kind: "system"},
+		{Name: "Folders", Delimiter: "/", Kind: "folder"},
+		{Name: "Folders/Work", Delimiter: "/", Kind: "folder"},
+		{Name: "Folders/Work/2026", Delimiter: "/", Kind: "folder"},
+		{Name: "Labels", Delimiter: "/", Kind: "label"},
+		{Name: "Labels/Work", Delimiter: "/", Kind: "label"},
+		{Name: "Labels", Kind: "label"},
+		{Name: "Labels/Work", Kind: "system"},
+		{Name: "Folders.Receipts", Delimiter: ".", Kind: "folder"},
+		{Name: "Folders/Receipts", Delimiter: ".", Kind: "system"},
+	}
+	folders := make([]bridge.Folder, len(want))
+	for index, entry := range want {
+		folders[index] = bridge.Folder{Name: entry.Name, Delimiter: entry.Delimiter}
+	}
+
+	var listed listFoldersResult
+	decodeResult(t, callTool(t, connectTestClient(t, Options{Mail: &fakeMail{folders: folders}}), "list_folders", map[string]any{}), &listed)
+	if listed.Truncated || len(listed.Folders) != len(want) {
+		t.Fatalf("list_folders = %+v", listed)
+	}
+	for index, entry := range listed.Folders {
+		if entry != want[index] {
+			t.Fatalf("entry %d = %+v, want %+v", index, entry, want[index])
+		}
+	}
+
+	// Shrinking an oversize listing keeps whole entries, each with its kind.
+	oversize := make([]bridge.Folder, 900)
+	for index := range oversize {
+		root := []string{"Folders/", "Labels/", "Archive "}[index%3]
+		oversize[index] = bridge.Folder{Name: root + strings.Repeat("х", 200), Delimiter: "/"}
+	}
+	result := callTool(t, connectTestClient(t, Options{Mail: &fakeMail{folders: oversize}}), "list_folders", map[string]any{})
+	var kept listFoldersResult
+	decodeResult(t, result, &kept)
+	if len(resultText(t, result)) > maxToolResultBytes || !kept.Truncated || len(kept.Folders) == 0 || len(kept.Folders) >= len(oversize) {
+		t.Fatalf("folders kept %d of %d (truncated %v)", len(kept.Folders), len(oversize), kept.Truncated)
+	}
+	for index, entry := range kept.Folders {
+		kind := []string{"folder", "label", "system"}[index%3]
+		if entry != (folderResult{Name: oversize[index].Name, Delimiter: "/", Kind: kind}) {
+			t.Fatalf("entry %d altered by truncation: %.40q %q", index, entry.Name, entry.Kind)
+		}
+	}
+}
+
 func TestToolErrorsMapBridgeCodesStably(t *testing.T) {
 	t.Parallel()
 

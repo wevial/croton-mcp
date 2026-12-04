@@ -377,8 +377,20 @@ marking it `metadataTruncated`.
 
 ### `list_folders`
 
-`{"folders": [{"name", "delimiter"}], "truncated"}`, at most
+`{"folders": [{"name", "delimiter", "kind"}], "truncated"}`, at most
 `bounds.maxFolderResults` (default 200, ceiling 1000) entries.
+
+`name` is the exact Bridge mailbox name every other tool takes. `kind` comes
+from that name and the server's `delimiter`:
+
+- `folder`: `Folders` and every mailbox under it. Moving mail into a folder
+  removes it from its old place.
+- `label`: `Labels` and every mailbox under it. A label tags mail where it
+  is, and labels stack.
+- `system`: INBOX, Drafts, Sent, Starred, Archive, All Mail, Spam, Trash and
+  any other top-level mailbox.
+
+A folder and a label can share a leaf name; `kind` tells them apart.
 
 ### `search_mail`
 

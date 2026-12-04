@@ -12,28 +12,11 @@ import (
 func TestOversizeResultsShrinkToValidBoundedJSON(t *testing.T) {
 	t.Parallel()
 
-	folders := make([]bridge.Folder, 900)
-	for index := range folders {
-		folders[index] = bridge.Folder{Name: "Folders/" + strings.Repeat("х", 200), Delimiter: "/"}
-	}
 	var audit auditLog
 	session := connectTestClient(t, Options{Audit: audit.Auditor(), Mail: &fakeMail{
-		folders:  folders,
 		metadata: identity("opaque-big", 101),
 		body:     []byte("Subject: Oversize\r\n\r\n" + strings.Repeat("☃", 80000) + "\r\n"),
 	}})
-
-	listed := callTool(t, session, "list_folders", map[string]any{})
-	var kept listFoldersResult
-	decodeResult(t, listed, &kept)
-	if len(resultText(t, listed)) > maxToolResultBytes || !kept.Truncated || len(kept.Folders) == 0 || len(kept.Folders) >= len(folders) {
-		t.Fatalf("folders kept %d of %d (truncated %v)", len(kept.Folders), len(folders), kept.Truncated)
-	}
-	for _, folder := range kept.Folders {
-		if folder != (folderResult{Name: folders[0].Name, Delimiter: "/"}) {
-			t.Fatalf("folder entry altered by truncation: %.40q", folder.Name)
-		}
-	}
 
 	message := callTool(t, session, "get_message", map[string]any{"messageId": "opaque-big"})
 	var decoded getMessageResult
