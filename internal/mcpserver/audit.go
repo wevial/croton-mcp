@@ -16,10 +16,11 @@ type Auditor struct {
 
 	// gates holds gate lines not yet written. While it is nonempty, one
 	// writer goroutine drains it and gateDone is open until that writer ends.
-	// gateRoom wakes callers waiting for the backlog to shrink.
+	// dropped counts lines refused at the backlog bound since the last
+	// bridge_gate_dropped line.
 	gateMu   sync.Mutex
-	gateRoom sync.Cond
-	gates    []gateEvent
+	gates    []any
+	dropped  gateDroppedEvent
 	gateDone chan struct{}
 }
 
@@ -33,9 +34,7 @@ func NewAuditor(writer io.Writer) *Auditor {
 		return nil
 	}
 
-	auditor := &Auditor{writer: writer}
-	auditor.gateRoom.L = &auditor.gateMu
-	return auditor
+	return &Auditor{writer: writer}
 }
 
 // auditEvent is the complete allowlisted tool audit vocabulary. Every field is
@@ -78,11 +77,20 @@ type gateEvent struct {
 	HoldUs    *int64 `json:"hold_us,omitempty"`
 }
 
+// gateDroppedEvent counts, by outcome, the gate lines refused while the
+// backlog was full.
+type gateDroppedEvent struct {
+	Event    string `json:"event"`
+	Acquired int64  `json:"acquired"`
+	Canceled int64  `json:"canceled"`
+}
+
 // Gate queues one adapter operation's gate timing for a background writer and
-// never drops a line. It waits only while gateBacklog lines are already
-// queued, as a tool-call line waits on a stalled writer. The bridge calls it
-// after releasing the gate and passes only its fixed operation name, outcome
-// and durations.
+// never blocks, so a stalled stderr never delays a Bridge call or its
+// cancellation. While gateBacklog lines are already queued it counts the line
+// instead, and the writer reports the count in order as one
+// bridge_gate_dropped line. The bridge calls it after releasing the gate and
+// passes only its fixed operation name, outcome and durations.
 func (auditor *Auditor) Gate(timing bridge.GateTiming) {
 	if auditor == nil {
 		return
@@ -101,8 +109,16 @@ func (auditor *Auditor) Gate(timing bridge.GateTiming) {
 
 	auditor.gateMu.Lock()
 	defer auditor.gateMu.Unlock()
-	for len(auditor.gates) >= gateBacklog {
-		auditor.gateRoom.Wait()
+	if auditor.dropped != (gateDroppedEvent{}) && len(auditor.gates) < gateBacklog {
+		auditor.gates = append(auditor.gates, auditor.takeDropped())
+	}
+	if len(auditor.gates) >= gateBacklog {
+		if timing.Outcome == bridge.GateAcquired {
+			auditor.dropped.Acquired++
+		} else {
+			auditor.dropped.Canceled++
+		}
+		return
 	}
 	auditor.gates = append(auditor.gates, event)
 	if auditor.gateDone == nil {
@@ -111,9 +127,21 @@ func (auditor *Auditor) Gate(timing bridge.GateTiming) {
 	}
 }
 
+// takeDropped returns the pending drop count as a line and resets it. Call it
+// with gateMu held.
+func (auditor *Auditor) takeDropped() gateDroppedEvent {
+	event := auditor.dropped
+	event.Event = "bridge_gate_dropped"
+	auditor.dropped = gateDroppedEvent{}
+	return event
+}
+
 func (auditor *Auditor) writeGates(done chan struct{}) {
 	for {
 		auditor.gateMu.Lock()
+		if len(auditor.gates) == 0 && auditor.dropped != (gateDroppedEvent{}) {
+			auditor.gates = append(auditor.gates, auditor.takeDropped())
+		}
 		if len(auditor.gates) == 0 {
 			auditor.gateDone = nil
 			auditor.gateMu.Unlock()
@@ -122,7 +150,6 @@ func (auditor *Auditor) writeGates(done chan struct{}) {
 		}
 		event := auditor.gates[0]
 		auditor.gates = auditor.gates[1:]
-		auditor.gateRoom.Broadcast()
 		auditor.gateMu.Unlock()
 
 		auditor.writeEvent(event)

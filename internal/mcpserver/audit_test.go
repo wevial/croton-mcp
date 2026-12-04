@@ -113,48 +113,87 @@ func TestAuditGateLines(t *testing.T) {
 		}
 	}
 
-	// A stalled writer holds Gate at the backlog bound without losing a line,
-	// and Flush returns only once every queued line is written.
-	const stalled = gateBacklog + 2 // one in the writer, the backlog, one waiting
-	queued := make(chan struct{})
-	go func() {
-		for range stalled {
-			auditor.Gate(bridge.GateTiming{Operation: "get_message", Outcome: bridge.GateCanceled})
+	// A stalled writer never blocks Gate. Past the backlog bound it counts
+	// lines by outcome and reports them in order, and Flush returns only once
+	// every queued line and count is written.
+	waitBacklog := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			auditor.gateMu.Lock()
+			backlog := len(auditor.gates)
+			auditor.gateMu.Unlock()
+			if backlog == want {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("backlog = %d, want %d", backlog, want)
+			}
+			runtime.Gosched()
 		}
-		close(queued)
-	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		auditor.gateMu.Lock()
-		backlog := len(auditor.gates)
-		auditor.gateMu.Unlock()
-		if backlog == gateBacklog {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("backlog = %d, want %d", backlog, gateBacklog)
-		}
-		runtime.Gosched()
 	}
-	select {
-	case <-queued:
-		t.Fatal("Gate queued past the backlog bound")
-	default:
+	gate := func(operation, outcome string) {
+		t.Helper()
+		queued := make(chan struct{})
+		go func() {
+			auditor.Gate(bridge.GateTiming{Operation: operation, Outcome: outcome})
+			close(queued)
+		}()
+		select {
+		case <-queued:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Gate blocked on a stalled writer")
+		}
 	}
+
+	gate("move", bridge.GateAcquired) // held by the stalled writer
+	waitBacklog(0)
+	for range gateBacklog {
+		gate("get_message", bridge.GateCanceled)
+	}
+	gate("archive", bridge.GateAcquired)
+	gate("archive", bridge.GateCanceled)
+	waitBacklog(gateBacklog)
+
+	// Once a line is written, the count takes the freed slot ahead of any
+	// later line, and the next line past the bound starts a new count.
+	<-lines
+	waitBacklog(gateBacklog - 1)
+	gate("trash", bridge.GateAcquired)
+	waitBacklog(gateBacklog)
 
 	flushed := make(chan struct{})
 	go func() {
-		<-queued
 		auditor.Flush()
 		close(flushed)
 	}()
-	for written := range stalled {
+	next := func() map[string]any {
+		t.Helper()
 		select {
 		case <-flushed:
-			t.Fatalf("Flush returned with %d lines unwritten", stalled-written)
-		case <-lines:
+			t.Fatal("Flush returned with lines unwritten")
+		case line := <-lines:
+			var event map[string]any
+			if err := json.Unmarshal(line, &event); err != nil {
+				t.Fatalf("audit line is not JSON: %q", line)
+			}
+			return event
 		case <-time.After(5 * time.Second):
-			t.Fatalf("queued line %d was not written", written)
+			t.Fatal("queued line was not written")
+		}
+		return nil
+	}
+	for written := range gateBacklog {
+		if event := next(); event["operation"] != "get_message" {
+			t.Fatalf("queued line %d = %v, want get_message", written, event)
+		}
+	}
+	for _, expected := range []map[string]any{
+		{"event": "bridge_gate_dropped", "acquired": 1.0, "canceled": 1.0},
+		{"event": "bridge_gate_dropped", "acquired": 1.0, "canceled": 0.0},
+	} {
+		if event := next(); !reflect.DeepEqual(event, expected) {
+			t.Fatalf("drop line = %v, want %v", event, expected)
 		}
 	}
 	select {
