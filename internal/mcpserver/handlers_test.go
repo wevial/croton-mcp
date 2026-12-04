@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 
@@ -24,33 +25,60 @@ func identity(id string, uid uint32) bridge.MessageMetadata {
 	return bridge.MessageMetadata{ID: id, Mailbox: "INBOX", UIDValidity: 3001, UID: uid, Subject: "Plan"}
 }
 
+// wireFolders decodes list_folders by its documented JSON keys, independently
+// of the production result structs.
+type wireFolders struct {
+	Folders   []map[string]string `json:"folders"`
+	Truncated bool                `json:"truncated"`
+}
+
+// wireFolder is the documented list_folders entry; delimiter is omitted when
+// the server reports none.
+func wireFolder(name, delimiter, kind string) map[string]string {
+	entry := map[string]string{"name": name, "kind": kind}
+	if delimiter != "" {
+		entry["delimiter"] = delimiter
+	}
+	return entry
+}
+
 func TestListFoldersKind(t *testing.T) {
 	t.Parallel()
 
-	want := []folderResult{
-		{Name: "INBOX", Delimiter: "/", Kind: "system"},
-		{Name: "Foldersmith", Delimiter: "/", Kind: "system"},
-		{Name: "Folders", Delimiter: "/", Kind: "folder"},
-		{Name: "Folders/Work/2026", Delimiter: "/", Kind: "folder"},
-		{Name: "Labels/Work", Delimiter: "/", Kind: "label"},
-		{Name: "Labels", Kind: "label"},
-		{Name: "Labels/Work", Kind: "system"},
-		{Name: "Folders.Receipts", Delimiter: ".", Kind: "folder"},
-		{Name: "Folders/Receipts", Delimiter: ".", Kind: "system"},
+	want := []map[string]string{
+		wireFolder("INBOX", "/", "system"),
+		wireFolder("Drafts", "/", "system"),
+		wireFolder("Sent", "/", "system"),
+		wireFolder("Starred", "/", "system"),
+		wireFolder("Archive", "/", "system"),
+		wireFolder("All Mail", "/", "system"),
+		wireFolder("Spam", "/", "system"),
+		wireFolder("Trash", "/", "system"),
+		wireFolder("Scheduled", "/", "system"),
+		wireFolder("Foldersmith", "/", "system"),
+		wireFolder("Folders", "/", "folder"),
+		wireFolder("Folders/Work", "/", "folder"),
+		wireFolder("Folders/Work/2026", "/", "folder"),
+		wireFolder("Labels", "/", "label"),
+		wireFolder("Labels/Work", "/", "label"),
+		wireFolder("Labels", "", "label"),
+		wireFolder("Labels/Work", "", "system"),
+		wireFolder("Folders.Receipts", ".", "folder"),
+		wireFolder("Folders/Receipts", ".", "system"),
 	}
 	folders := make([]bridge.Folder, len(want))
 	for index, entry := range want {
-		folders[index] = bridge.Folder{Name: entry.Name, Delimiter: entry.Delimiter}
+		folders[index] = bridge.Folder{Name: entry["name"], Delimiter: entry["delimiter"]}
 	}
 
-	var listed listFoldersResult
+	var listed wireFolders
 	decodeResult(t, callTool(t, connectTestClient(t, Options{Mail: &fakeMail{folders: folders}}), "list_folders", map[string]any{}), &listed)
 	if listed.Truncated || len(listed.Folders) != len(want) {
 		t.Fatalf("list_folders = %+v", listed)
 	}
 	for index, entry := range listed.Folders {
-		if entry != want[index] {
-			t.Fatalf("entry %d = %+v, want %+v", index, entry, want[index])
+		if !maps.Equal(entry, want[index]) {
+			t.Fatalf("entry %d = %v, want %v", index, entry, want[index])
 		}
 	}
 
@@ -61,15 +89,15 @@ func TestListFoldersKind(t *testing.T) {
 		oversize[index] = bridge.Folder{Name: root + strings.Repeat("х", 200), Delimiter: "/"}
 	}
 	result := callTool(t, connectTestClient(t, Options{Mail: &fakeMail{folders: oversize}}), "list_folders", map[string]any{})
-	var kept listFoldersResult
+	var kept wireFolders
 	decodeResult(t, result, &kept)
 	if len(resultText(t, result)) > maxToolResultBytes || !kept.Truncated || len(kept.Folders) == 0 || len(kept.Folders) >= len(oversize) {
 		t.Fatalf("folders kept %d of %d (truncated %v)", len(kept.Folders), len(oversize), kept.Truncated)
 	}
 	for index, entry := range kept.Folders {
 		kind := []string{"folder", "label", "system"}[index%3]
-		if entry != (folderResult{Name: oversize[index].Name, Delimiter: "/", Kind: kind}) {
-			t.Fatalf("entry %d altered by truncation: %.40q %q", index, entry.Name, entry.Kind)
+		if !maps.Equal(entry, wireFolder(oversize[index].Name, "/", kind)) {
+			t.Fatalf("entry %d altered by truncation: %.40q %q", index, entry["name"], entry["kind"])
 		}
 	}
 }
