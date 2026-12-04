@@ -31,7 +31,9 @@ import (
 
 func main() {
 	if err := run(context.Background(), os.Args[1:], os.Stderr, owneroauth.Defaults()); err != nil {
-		fmt.Fprintf(os.Stderr, "croton-mcp: %v\n", err)
+		// An audit line stalled on stderr may still hold its write lock, so
+		// the error gets the same one-second bound before exit.
+		waitForCleanup(func() { fmt.Fprintf(os.Stderr, "croton-mcp: %v\n", err) })
 		os.Exit(1)
 	}
 }
@@ -282,13 +284,16 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 		return err
 	}
 	adapter.AuditGate(auditor.Gate)
-	// Close gets one second. The flush then gets one more, first for a late
-	// Close to queue its gate line and then for queued lines to reach stderr.
+	// Close gets one second. With auditing on, the flush then gets one more,
+	// first for a late Close to queue its gate line and then for queued lines
+	// to reach stderr.
 	closed := make(chan struct{})
-	defer waitForCleanup(func() {
-		<-closed
-		auditor.Flush()
-	})
+	if auditor != nil {
+		defer waitForCleanup(func() {
+			<-closed
+			auditor.Flush()
+		})
+	}
 	defer waitForCleanup(func() {
 		_ = adapter.Close()
 		close(closed)

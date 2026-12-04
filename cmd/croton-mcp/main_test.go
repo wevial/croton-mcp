@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -426,6 +427,62 @@ func TestOversizeStdioFrameFailsClosedWithoutContentLeak(t *testing.T) {
 	}
 	if static != 1 || len(lines) > 2 {
 		t.Fatalf("stderr = %q, want one static server failure and at most one close gate line", stderr.String())
+	}
+}
+
+// With too little room on stderr for the close gate line, the audit writer
+// stays blocked holding stderr; the static failure still exits within its bound.
+func TestStdioFailureExitsBehindStalledStderr(t *testing.T) {
+	server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS})
+	if err != nil {
+		t.Fatalf("start fake server: %v", err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+
+	stderrRead, stderrWrite, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("stderr pipe: %v", err)
+	}
+	defer stderrRead.Close()
+	defer stderrWrite.Close()
+	if err := stderrWrite.SetWriteDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+		t.Skipf("pipe write deadline unavailable: %v", err)
+	}
+	if _, err := stderrWrite.Write(make([]byte, 1<<20)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("fill stderr pipe: %v", err)
+	}
+	// 64 bytes fit the static failure but not one close gate line.
+	if _, err := io.ReadFull(stderrRead, make([]byte, 64)); err != nil {
+		t.Fatalf("free stderr room: %v", err)
+	}
+
+	command := serverCommand(t, writeServerConfig(t, server), nil)
+	command.Stderr = stderrWrite
+	stdin, err := command.StdinPipe()
+	if err != nil {
+		t.Fatalf("stdin pipe: %v", err)
+	}
+	if err := command.Start(); err != nil {
+		t.Fatalf("start server: %v", err)
+	}
+	_, writeErr := io.WriteString(stdin, strings.Repeat("S", 64*1024)+"\n")
+	_ = stdin.Close()
+	if writeErr != nil {
+		t.Fatalf("write oversize frame: %v", writeErr)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- command.Wait() }()
+	select {
+	case err := <-done:
+		var exitError *exec.ExitError
+		if !isExitCode(err, 1, &exitError) {
+			t.Fatalf("exit status = %v, want exit code 1", err)
+		}
+	case <-time.After(10 * time.Second):
+		_ = command.Process.Kill()
+		<-done
+		t.Fatal("server did not exit within 10s behind a stalled stderr")
 	}
 }
 
