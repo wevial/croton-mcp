@@ -8,12 +8,14 @@ import (
 	"time"
 )
 
-// queueContext reports the first time an operation waits on it. acquire takes
-// its request time before it waits, so the report follows the queue point.
+// queueContext reports the first time an operation waits on it, and stamps
+// queuedAt at that moment, before the waiter blocks. acquire takes its request
+// time before it waits, so queuedAt follows the queue point.
 type queueContext struct {
 	context.Context
-	once   sync.Once
-	queued chan struct{}
+	once     sync.Once
+	queued   chan struct{}
+	queuedAt time.Time
 }
 
 func newQueueContext(parent context.Context) *queueContext {
@@ -21,7 +23,10 @@ func newQueueContext(parent context.Context) *queueContext {
 }
 
 func (ctx *queueContext) Done() <-chan struct{} {
-	ctx.once.Do(func() { close(ctx.queued) })
+	ctx.once.Do(func() {
+		ctx.queuedAt = time.Now()
+		close(ctx.queued)
+	})
 	return ctx.Context.Done()
 }
 
@@ -54,20 +59,23 @@ func receive[T any](t *testing.T, channel <-chan T, what string) T {
 }
 
 // hold starts an operation named holder that keeps the gate until release is
-// closed, and returns once it holds the gate.
+// closed, and returns once it holds the gate with the time stamped inside the
+// operation, after the gate was acquired.
 func hold(t *testing.T, adapter *Adapter, release <-chan struct{}) (time.Time, <-chan error) {
 	t.Helper()
+	var startedAt time.Time
 	started := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
 		done <- adapter.execute(context.Background(), "holder", func(context.Context, bridgeSession) error {
+			startedAt = time.Now()
 			close(started)
 			<-release
 			return nil
 		})
 	}()
 	receive(t, started, "holder start")
-	return time.Now(), done
+	return startedAt, done
 }
 
 func TestGateTiming(t *testing.T) {
@@ -82,7 +90,7 @@ func TestGateTiming(t *testing.T) {
 			queuedDone <- adapter.execute(queue, "queued", func(context.Context, bridgeSession) error { return nil })
 		}()
 		receive(t, queue.queued, "queue point")
-		queuedAt := time.Now()
+		queuedAt := queue.queuedAt
 
 		releasedAt := time.Now()
 		close(release)
@@ -122,7 +130,7 @@ func TestGateTiming(t *testing.T) {
 			})
 		}()
 		receive(t, queue.queued, "queue point")
-		queuedAt := time.Now()
+		queuedAt := queue.queuedAt
 
 		cancelledAt := time.Now()
 		cancel()
