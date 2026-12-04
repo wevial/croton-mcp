@@ -359,7 +359,7 @@ func (p *httpProcess) checkDiscovery(t *testing.T) {
 	issuer := p.origin + p.basePath
 	metadataPath := "/.well-known/oauth-protected-resource" + p.basePath + "/mcp"
 	headers, _ := p.request(t, "GET", p.basePath+"/mcp", "", "", http.StatusUnauthorized)
-	if headers.Get("WWW-Authenticate") != `Bearer resource_metadata="`+p.origin+metadataPath+`", scope="mail.read mail.seen mail.move mail.draft mail.star mail.restore mail.spam mail.label_apply mail.label_remove mail.draft_edit mail.draft_discard"` {
+	if headers.Get("WWW-Authenticate") != `Bearer resource_metadata="`+p.origin+metadataPath+`", scope="mail.read mail.organize"` {
 		t.Fatal("incorrect resource metadata URL in bearer challenge")
 	}
 
@@ -792,14 +792,16 @@ func TestWritesConfig(t *testing.T) {
 
 	p := startHTTP(t, path, nil)
 	checkCatalog(p.session(t, p.pair(t), "2026-07-28"), 6)
-	paired := approveClient(t, p, "mail.read", "mail.seen")
+	// Without an explicit writes.enabled, Archive and Trash stay off.
+	organize := []string{"apply_label", "create_draft", "discard_draft", "edit_draft", "mark_read", "mark_spam", "mark_unread", "move_mail", "remove_label", "restore_from_trash", "star_mail", "unmark_spam", "unstar_mail"}
+	paired := approveClient(t, p, "mail.read", "mail.organize")
 	paired.tokens(t, p, paired.exchangeForm(t, p))
-	checkCatalog(p.session(t, paired.Access, "2026-07-28"), 8, "mark_read", "mark_unread")
+	checkCatalog(p.session(t, paired.Access, "2026-07-28"), 6+len(organize), organize...)
 
-	revoked := approveClient(t, p, "mail.seen")
+	revoked := approveClient(t, p, "mail.organize")
 	revoked.tokens(t, p, revoked.exchangeForm(t, p))
 	cached := p.session(t, revoked.Access, "2026-07-28")
-	checkCatalog(cached, 2, "mark_read", "mark_unread")
+	checkCatalog(cached, len(organize), organize...)
 	if _, err := adminCommand(t, p.dir, "unpair", revoked.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -839,9 +841,7 @@ func TestWritesConfig(t *testing.T) {
 
 // TestAttachmentExportConfig requires both transports to take
 // attachments.exportDir from the owner configuration. Stdio lists
-// save_attachment. For serve, the bearer challenge advertises
-// mail.attachment_export, owner approval grants it and the paired client
-// lists save_attachment.
+// save_attachment, and so does a client paired for mail.organize over serve.
 func TestAttachmentExportConfig(t *testing.T) {
 	path := writeServerConfig(t, fixtureBridge(t))
 	editConfig(t, path, func(cfg map[string]any) {
@@ -868,14 +868,10 @@ func TestAttachmentExportConfig(t *testing.T) {
 	}
 
 	p := startHTTP(t, path, nil)
-	headers, _ := p.request(t, "GET", "/mcp", "", "", http.StatusUnauthorized)
-	if !strings.HasSuffix(headers.Get("WWW-Authenticate"), ` mail.spam mail.label_apply mail.label_remove mail.draft_edit mail.draft_discard mail.attachment_export"`) {
-		t.Fatal("bearer challenge omits mail.attachment_export")
-	}
-	paired := approveClient(t, p, "mail.read", "mail.attachment_export")
+	paired := approveClient(t, p, "mail.read", "mail.organize")
 	paired.tokens(t, p, paired.exchangeForm(t, p))
 	if !listsSave(p.session(t, paired.Access, "2026-07-28")) {
-		t.Fatal("a paired mail.attachment_export client does not list save_attachment")
+		t.Fatal("a paired mail.organize client does not list save_attachment")
 	}
 	p.stop(t)
 }

@@ -51,6 +51,52 @@ func OpenFixture(t *testing.T, settings Settings) *Authority {
 	return openTest(t, privateDir(t), settings)
 }
 
+// PregroupFixture stores what an approval for scopes left before mail groups:
+// an unredeemed code, returned as its exchange form, and, for another client,
+// an access token with its refresh family. Nil scopes store records from
+// before scope support.
+func PregroupFixture(t *testing.T, a *Authority, scopes []string) (url.Values, string, tokenPair) {
+	t.Helper()
+	code, req := approvedGrant(t, a, "authorization_code", "refresh_token")
+	client, pair := secret(), tokenPair{Access: secret(), Refresh: secret()}
+	expires := a.settings.Now().Add(time.Hour)
+	record := func(fields map[string]any) map[string]any {
+		delete(fields, "Grouped")
+		delete(fields, "Scopes")
+		if scopes != nil {
+			fields["Scopes"] = scopes
+		}
+		return fields
+	}
+	err := a.db.Update(func(tx *bolt.Tx) error {
+		codes := tx.Bucket([]byte("codes"))
+		var stored map[string]any
+		if json.Unmarshal(codes.Get(digest(code)), &stored) != nil {
+			return errState
+		}
+		if err := putRecord(codes, digest(code), record(stored)); err != nil {
+			return err
+		}
+		if err := put(tx, "access", pair.Access, record(map[string]any{"Client": client, "Resource": issuer + "/mcp", "Expires": expires})); err != nil {
+			return err
+		}
+		family, err := tx.Bucket([]byte("families")).CreateBucket(digest(client))
+		if err != nil {
+			return err
+		}
+		if err := putRecord(family, []byte("current"), record(map[string]any{
+			"Resource": issuer + "/mcp", "Access": digest(pair.Access), "Refresh": digest(pair.Refresh), "Expires": expires,
+		})); err != nil {
+			return err
+		}
+		return recordClient(tx, client, "pregroup.test")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return codeForm(code, req), client, pair
+}
+
 // PairedRefreshFixture exchanges an approved code at the token endpoint with the pairing window closed.
 func PairedRefreshFixture(t *testing.T, settings Settings) (*Authority, string, tokenPair) {
 	t.Helper()
@@ -335,8 +381,8 @@ func TestOwnerOAuthRefreshTransaction(t *testing.T) {
 	requireGrantDenial(t, PostToken(a, refreshForm(client, replacement.Refresh)))
 }
 
-// pairScopes approves and exchanges a refresh-enabled grant for scope.
-func pairScopes(t *testing.T, a *Authority, scope string) (string, tokenPair) {
+// PairFixture approves and exchanges a refresh-enabled grant for scope.
+func PairFixture(t *testing.T, a *Authority, scope string) (string, tokenPair) {
 	t.Helper()
 	owner, err := a.claim(startWindow(t, a).Fragment)
 	if err != nil {
@@ -404,17 +450,17 @@ func TestRefreshFamilyScope(t *testing.T) {
 	on.SetWrites(bridge.WritesConfig{})
 	dir := privateDir(t)
 	a := openTest(t, dir, on)
-	client, pair := pairScopes(t, a, "mail.read mail.seen")
-	writer, seen := pairScopes(t, a, ScopeSeen)
-	replayed, first := pairScopes(t, a, "mail.read mail.seen")
-	second := rotate(t, a, replayed, first, "mail.read mail.seen")
+	client, pair := PairFixture(t, a, "mail.read mail.organize")
+	writer, organized := PairFixture(t, a, ScopeOrganize)
+	replayed, first := PairFixture(t, a, "mail.read mail.organize")
+	second := rotate(t, a, replayed, first, "mail.read mail.organize")
 	requireGrantDenial(t, PostToken(a, refreshForm(replayed, first.Refresh)))
-	revoked, current := pairScopes(t, a, "mail.read mail.seen")
+	revoked, current := PairFixture(t, a, "mail.read mail.organize")
 	if err := unpair(a.db, revoked); err != nil {
 		t.Fatal(err)
 	}
-	narrowed, explicit := pairScopes(t, a, "mail.read mail.seen")
-	legacy, read := pairScopes(t, a, ScopeRead)
+	narrowed, explicit := PairFixture(t, a, "mail.read mail.organize")
+	legacy, read := PairFixture(t, a, ScopeRead)
 	// A family from before scope support lacks the Scopes field.
 	if err := a.db.Update(func(tx *bolt.Tx) error {
 		return putRecord(tx.Bucket([]byte("families")).Bucket(digest(legacy)), []byte("current"), map[string]any{
@@ -430,22 +476,22 @@ func TestRefreshFamilyScope(t *testing.T) {
 	}
 
 	// Later refreshes prove that no refusal consumed the presented token.
-	requireInvalidScope(t, a, client, pair, ScopeMove)
-	requireInvalidScope(t, a, client, pair, "mail.read mail.move")
+	requireInvalidScope(t, a, client, pair, ScopeSend)
+	requireInvalidScope(t, a, client, pair, "mail.read mail.send")
 	if _, ok := a.Access(pair.Access); !ok {
 		t.Fatal("refusal revoked the current bearer")
 	}
 
 	a = reopenTest(t, a, dir, off)
 	requireEnded()
-	for _, disabled := range []string{ScopeSeen, "mail.read mail.seen"} {
+	for _, disabled := range []string{ScopeOrganize, "mail.read mail.organize"} {
 		requireInvalidScope(t, a, client, pair, disabled)
 		if bearer, ok := a.Access(pair.Access); !ok || !bearer.Scopes.ExactOne(ScopeRead) {
 			t.Fatalf("scope %q refusal left the current bearer unable to read", disabled)
 		}
 	}
-	requireGrantDenial(t, PostToken(a, refreshForm(writer, seen.Refresh)))
-	requireInvalidScope(t, a, writer, seen, ScopeRead)
+	requireGrantDenial(t, PostToken(a, refreshForm(writer, organized.Refresh)))
+	requireInvalidScope(t, a, writer, organized, ScopeRead)
 	pair = rotate(t, a, client, pair, ScopeRead)
 	// An explicit subset narrows the grant even while writes are off.
 	form := refreshForm(narrowed, explicit.Refresh)
@@ -456,11 +502,11 @@ func TestRefreshFamilyScope(t *testing.T) {
 	a = reopenTest(t, a, dir, on)
 	requireEnded()
 	requireScope(t, a, pair, ScopeRead)
-	rotate(t, a, client, pair, "mail.read mail.seen")
-	rotate(t, a, writer, seen, ScopeSeen)
+	rotate(t, a, client, pair, "mail.read mail.organize")
+	rotate(t, a, writer, organized, ScopeOrganize)
 	explicit = rotate(t, a, narrowed, explicit, ScopeRead)
-	requireInvalidScope(t, a, narrowed, explicit, ScopeSeen)
-	for _, write := range []string{ScopeSeen, ScopeMove, ScopeDraft, "mail.read mail.seen"} {
+	requireInvalidScope(t, a, narrowed, explicit, ScopeOrganize)
+	for _, write := range []string{ScopeOrganize, ScopeSend, "mail.read mail.organize"} {
 		requireInvalidScope(t, a, legacy, read, write)
 	}
 	read = rotate(t, a, legacy, read, ScopeRead)

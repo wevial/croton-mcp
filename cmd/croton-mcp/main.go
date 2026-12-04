@@ -215,7 +215,7 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 		waitForCleanup(auditor.Flush)
 	}()
 
-	options := mcpserver.Options{Mail: adapter, Triage: adapter, Forward: mcpserver.NewForwardPreviews(adapter), Audit: auditor, Writes: loaded.Writes.On(), WriteScopes: loaded.Writes.Scopes, ExportDir: loaded.Attachments.ExportDir}
+	options := mcpserver.Options{Mail: adapter, Triage: adapter, Forward: mcpserver.NewForwardPreviews(adapter), Audit: auditor, Writes: loaded.Writes.On(), WriteGroups: loaded.Writes.Groups, ExportDir: loaded.Attachments.ExportDir}
 	options.Forward.Submission = loaded.Forward
 
 	server := mcpserver.New(options)
@@ -325,7 +325,7 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 	if settings.RemoteWrites {
 		dispatchWrite = authority.DispatchWrite
 	}
-	handler, err := mcpserver.NewHTTP(origin, settings.BasePath, settings.Scopes(), publicOrigin != "", adapter, dispatchWrite, forward, exportDir, auditor, time.Duration(validated.IMAP.CommandTimeoutMs)*time.Millisecond, authority.Access, authority)
+	handler, err := mcpserver.NewHTTP(origin, settings, publicOrigin != "", adapter, dispatchWrite, forward, exportDir, auditor, time.Duration(validated.IMAP.CommandTimeoutMs)*time.Millisecond, authority.Access, authority)
 	if err != nil {
 		return err
 	}

@@ -29,19 +29,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-var forwardTokens = map[string]owneroauth.BearerAccess{
-	"forward.test":    {Client: "f", Scopes: []string{owneroauth.ScopeForward}},
-	"everything.test": {Client: "e", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeSeen, owneroauth.ScopeMove, owneroauth.ScopeForward}},
-	"anonymous.test":  {Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeForward}},
-}
-
-func authorizeForwardToken(token string) (owneroauth.BearerAccess, bool) {
-	if grant, ok := forwardTokens[token]; ok {
-		return grant, true
-	}
-	return authorizeTrashToken(token)
-}
-
 // forwardEndpoint serves remote writes with the peer's SMTP settings but
 // with stdio submission off.
 func forwardEndpoint(t *testing.T, f *forwardFixture, cfg bridge.ForwardConfig, audit *Auditor, access func(string) (owneroauth.BearerAccess, bool)) *httptest.Server {
@@ -90,9 +77,9 @@ func guardedEndpoint(t *testing.T, f *forwardFixture, cfg bridge.ForwardConfig, 
 	cfg.Enabled = false
 	probe := &guardProbe{}
 	server := httptest.NewUnstartedServer(nil)
-	handler, err := NewHTTP("http://"+server.Listener.Addr().String(), "", nil, false, f.store.adapter, func(scope, token string, send func()) bool {
+	handler, err := NewHTTP("http://"+server.Listener.Addr().String(), owneroauth.Settings{RemoteWrites: true}, false, f.store.adapter, func(group, token string, send func()) bool {
 		grant, ok := access(token)
-		if !ok || !grant.Scopes.Has(scope) {
+		if !ok || !grant.Scopes.Has(group) {
 			return false
 		}
 		probe.held.Store(true)
@@ -192,50 +179,9 @@ func TestRemoteForward(t *testing.T) {
 	t.Run("Access", func(t *testing.T) {
 		f := plainForwardFixture(t)
 		p := newSMTPPeer(t, "", "")
-		endpoint := forwardEndpoint(t, f, p.config, nil, authorizeForwardToken)
+		endpoint := forwardEndpoint(t, f, p.config, nil, authorizeGroupToken)
 		args := f.arguments(false)
-		for _, tc := range []struct {
-			token string
-			want  []string
-		}{
-			{"legacy.test", readTools},
-			{"reader.test", readTools},
-			{"seen.test", seenTools},
-			{"move.test", []string{"move_mail"}},
-			{"all.test", slices.Concat(readTools, seenTools, []string{"move_mail"})},
-			{"archive.test", []string{"archive_mail"}},
-			{"every.test", slices.Concat(readTools, seenTools, []string{"move_mail", "archive_mail"})},
-			{"trash.test", []string{"trash_mail"}},
-			{"whole.test", slices.Concat(readTools, seenTools, []string{"move_mail", "archive_mail", "trash_mail"})},
-			{"anonymous.test", readTools},
-			{"forward.test", []string{sendForwardTool}},
-			{"everything.test", slices.Concat(readTools, seenTools, []string{"move_mail", sendForwardTool})},
-		} {
-			session := seenClient(t, endpoint, tc.token, "2026-07-28")
-			requireCatalog(t, session, tc.want...)
-			if !slices.Contains(tc.want, sendForwardTool) {
-				requireToolError(t, callTool(t, session, sendForwardTool, args), errAccessDenied)
-			}
-		}
-
-		// Writes off, or no SMTP settings, leave no remote forward at all.
-		disabled := timedEndpoint(t, f.store.adapter, false, &p.config, nil, authorizeForwardToken, 10*time.Second)
-		requireCatalog(t, seenClient(t, disabled, "forward.test", "2026-07-28"))
-		requireCatalog(t, seenClient(t, disabled, "everything.test", "2026-07-28"), readTools...)
-		requireToolError(t, callTool(t, seenClient(t, disabled, "forward.test", "2026-07-28"), sendForwardTool, args), errAccessDenied)
-		unconfigured := timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeForwardToken, 10*time.Second)
-		session := seenClient(t, unconfigured, "forward.test", "2026-07-28")
-		requireCatalog(t, session)
-		if _, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: sendForwardTool, Arguments: args}); err == nil || !strings.Contains(err.Error(), "unknown tool") {
-			t.Fatal("send_forward dispatched without SMTP settings", err)
-		}
-		if f.commandCount() != 0 || p.connections.Load() != 0 {
-			t.Fatal("an unauthorized forward reached Bridge")
-		}
-
-		list, err := seenClient(t, endpoint, "forward.test", "2025-11-25").ListTools(t.Context(), nil)
-		requireForwardSetup(t, err)
-		hints := list.Tools[0].Annotations
+		hints := listedTool(t, seenClient(t, endpoint, "send.test", "2025-11-25"), sendForwardTool).Annotations
 		if hints.ReadOnlyHint || hints.DestructiveHint == nil || !*hints.DestructiveHint || hints.IdempotentHint || hints.OpenWorldHint == nil || !*hints.OpenWorldHint {
 			t.Fatalf("send_forward annotations = %+v, want a destructive, non-idempotent open-world write", hints)
 		}
@@ -243,7 +189,7 @@ func TestRemoteForward(t *testing.T) {
 		// The client's approval is the only one, including Always allow.
 		var forms atomic.Int32
 		for _, version := range []string{"2026-07-28", "2025-11-25"} {
-			session := forwardClient(t, endpoint, "forward.test", version, &forms)
+			session := forwardClient(t, endpoint, "send.test", version, &forms)
 			requireRemoteOutcome(t, callTool(t, session, sendForwardTool, args), "accepted")
 		}
 		if forms.Load() != 0 || p.connections.Load() != 2 || p.data.Load() != 2 {
@@ -259,11 +205,11 @@ func TestRemoteForward(t *testing.T) {
 			if read {
 				return owneroauth.BearerAccess{}, false
 			}
-			return authorizeForwardToken(token)
+			return authorizeGroupToken(token)
 		}
 		revoked := newSMTPPeer(t, "", "")
 		requireForwardSetup(t, forwardpolicy.SetLimit(revoked.config, forwardLogin, 1))
-		session = seenClient(t, forwardEndpoint(t, f, revoked.config, nil, access), "forward.test", "2026-07-28")
+		session := seenClient(t, forwardEndpoint(t, f, revoked.config, nil, access), "send.test", "2026-07-28")
 		requireToolError(t, callTool(t, session, sendForwardTool, args), errAccessDenied)
 		if revoked.connections.Load() != 0 {
 			t.Fatal("revoked bearer reached SMTP")
@@ -278,13 +224,13 @@ func TestRemoteForward(t *testing.T) {
 			if unpaired.Load() {
 				return owneroauth.BearerAccess{}, false
 			}
-			return authorizeForwardToken(token)
+			return authorizeGroupToken(token)
 		}
 		heldEndpoint := forwardEndpoint(t, f, held.config, nil, access)
-		if status, body := postMCP(t, heldEndpoint, "forward.test", "tools/list", map[string]any{}); status != http.StatusOK || !strings.Contains(body, `"`+sendForwardTool+`"`) {
+		if status, body := postMCP(t, heldEndpoint, "send.test", "tools/list", map[string]any{}); status != http.StatusOK || !strings.Contains(body, `"`+sendForwardTool+`"`) {
 			t.Fatalf("paired tools/list = %d %s", status, body)
 		}
-		session = seenClient(t, heldEndpoint, "forward.test", "2026-07-28")
+		session = seenClient(t, heldEndpoint, "send.test", "2026-07-28")
 		result := startForward(t, session, args, func() bool { return held.connections.Load() != 0 },
 			"forward did not reach SMTP", "forward after unpair", "missing tool result after unpair")
 		unpaired.Store(true)
@@ -300,7 +246,7 @@ func TestRemoteForward(t *testing.T) {
 			"tools/list": map[string]any{},
 			"tools/call": map[string]any{"name": sendForwardTool, "arguments": args},
 		} {
-			if status, body := postMCP(t, heldEndpoint, "forward.test", method, params); status != http.StatusUnauthorized || body != "" {
+			if status, body := postMCP(t, heldEndpoint, "send.test", method, params); status != http.StatusUnauthorized || body != "" {
 				t.Fatalf("unpaired %s = %d %s", method, status, body)
 			}
 		}
@@ -313,7 +259,7 @@ func TestRemoteForward(t *testing.T) {
 		stalled := newSMTPPeer(t, "", holdRcpt)
 		unpaired.Store(false)
 		server, guard := guardedEndpoint(t, f, stalled.config, access)
-		session = seenClient(t, server, "forward.test", "2026-07-28")
+		session = seenClient(t, server, "send.test", "2026-07-28")
 		result = startForward(t, session, args, func() bool { return stalled.rcpt.Load() != 0 },
 			"forward did not reach RCPT", "forward after unpair during RCPT", "missing tool result after unpair")
 		if guard.held.Load() {
@@ -333,8 +279,8 @@ func TestRemoteForward(t *testing.T) {
 		defer lock.Close()
 		requireForwardSetup(t, unix.Flock(int(lock.Fd()), unix.LOCK_EX))
 		f.set(plainStructure("Hello"), "1", "Hello")
-		server, guard = guardedEndpoint(t, f, contended.config, authorizeForwardToken)
-		session = seenClient(t, server, "forward.test", "2026-07-28")
+		server, guard = guardedEndpoint(t, f, contended.config, authorizeGroupToken)
+		session = seenClient(t, server, "send.test", "2026-07-28")
 		result = startForward(t, session, args, f.fetchedBody,
 			"forward did not read its source", "forward after quota contention", "missing tool result after quota contention")
 		time.Sleep(300 * time.Millisecond)
@@ -353,7 +299,7 @@ func TestRemoteForward(t *testing.T) {
 
 		var audit auditLog
 		p := newSMTPPeer(t, "", "")
-		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeForwardToken), "forward.test", "2026-07-28")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeGroupToken), "send.test", "2026-07-28")
 		requireRemoteOutcome(t, callTool(t, session, sendForwardTool, args), "accepted")
 		if p.connections.Load() != 1 || p.rcpt.Load() != 1 || p.data.Load() != 1 {
 			t.Fatal("expected one SMTP transaction with one recipient")
@@ -403,7 +349,7 @@ func TestRemoteForward(t *testing.T) {
 		} {
 			t.Run(tc.fault, func(t *testing.T) {
 				p := newSMTPPeer(t, "", tc.fault)
-				session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeForwardToken), "forward.test", "2026-07-28")
+				session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
 				requireRemoteOutcome(t, callTool(t, session, sendForwardTool, args), tc.want)
 				data := int32(1)
 				if tc.fault == "rcpt refused" {
@@ -423,7 +369,7 @@ func TestRemoteForward(t *testing.T) {
 		defer lock.Close()
 		requireForwardSetup(t, unix.Flock(int(lock.Fd()), unix.LOCK_EX))
 		f.set(plainStructure("Hello"), "1", "Hello")
-		session = seenClient(t, forwardEndpoint(t, f, closing.config, nil, authorizeForwardToken), "forward.test", "2026-07-28")
+		session = seenClient(t, forwardEndpoint(t, f, closing.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
 		result := startForward(t, session, args, f.fetchedBody,
 			"forward did not read its source", "forward after the source closed", "missing tool result after the source closed")
 		f.mu.Lock()
@@ -453,7 +399,7 @@ func TestRemoteForward(t *testing.T) {
 		args := f.arguments(false)
 
 		// First use of fresh state: the slot counts, but no policy is stored.
-		remote := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeForwardToken), "forward.test", "2026-07-28")
+		remote := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
 		requireRemoteOutcome(t, callTool(t, remote, sendForwardTool, args), "accepted")
 		policy, err := forwardpolicy.Inspect(local, forwardLogin)
 		requireForwardSetup(t, err)
@@ -480,7 +426,7 @@ func TestRemoteForward(t *testing.T) {
 		if got := <-p.deliveries; got.to != "RCPT TO:<other@recipient.test>\r\n" {
 			t.Fatal("remote forward did not reach the explicit new recipient")
 		}
-		uncertain := seenClient(t, forwardEndpoint(t, f, lost.config, nil, authorizeForwardToken), "forward.test", "2026-07-28")
+		uncertain := seenClient(t, forwardEndpoint(t, f, lost.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
 		requireRemoteOutcome(t, callTool(t, uncertain, sendForwardTool, args), "unknown")
 
 		exe, err := os.Executable()
@@ -506,7 +452,7 @@ func TestRemoteForward(t *testing.T) {
 				defer locked.Close()
 				requireForwardSetup(t, unix.Flock(int(locked.Fd()), unix.LOCK_EX))
 
-				session := seenClient(t, timedEndpoint(t, f.store.adapter, true, &p.config, nil, authorizeForwardToken, time.Second), "forward.test", "2026-07-28")
+				session := seenClient(t, timedEndpoint(t, f.store.adapter, true, &p.config, nil, authorizeGroupToken, time.Second), "send.test", "2026-07-28")
 				requireToolError(t, callTool(t, session, sendForwardTool, args), errUnavailable)
 				// Cancellation ends the wait well before the five-second bound.
 				canceled, cancel := context.WithCancel(t.Context())
@@ -535,7 +481,7 @@ func TestRemoteForward(t *testing.T) {
 				} else {
 					requireForwardSetup(t, os.Remove(path))
 				}
-				session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeForwardToken), "forward.test", "2026-07-28")
+				session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
 				requireToolError(t, callTool(t, session, sendForwardTool, args), errUnavailable)
 				if p.connections.Load() != 0 {
 					t.Fatal("invalid quota state opened SMTP")

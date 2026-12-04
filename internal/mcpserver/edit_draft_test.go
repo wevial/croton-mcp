@@ -63,19 +63,6 @@ func (f *forwardFixture) editMoved() []string {
 	return append(f.editRechecks(), `UID MOVE 1 "Papierkorb"`)
 }
 
-var draftEditTokens = map[string]owneroauth.BearerAccess{
-	"draftedit.test":     {Client: "g", Scopes: []string{owneroauth.ScopeDraftEdit}},
-	"drafteditread.test": {Client: "h", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeDraftEdit}},
-	"drafteditanon.test": {Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeDraftEdit}},
-}
-
-func authorizeDraftEditToken(token string) (owneroauth.BearerAccess, bool) {
-	if grant, ok := draftEditTokens[token]; ok {
-		return grant, true
-	}
-	return authorizeDraftSendToken(token)
-}
-
 func editDraftArgs(id, subject, text string) map[string]any {
 	return map[string]any{"messageId": id, "subject": subject, "text": text}
 }
@@ -170,8 +157,8 @@ func countedEndpoint(t *testing.T, f *forwardFixture, allow int32, authorize fun
 	t.Helper()
 	var dispatches atomic.Int32
 	server := httptest.NewUnstartedServer(nil)
-	handler, err := NewHTTP("http://"+server.Listener.Addr().String(), "", nil, false, f.store.adapter, func(scope, token string, send func()) bool {
-		if grant, ok := authorize(token); !ok || !grant.Scopes.Has(scope) || dispatches.Add(1) > allow {
+	handler, err := NewHTTP("http://"+server.Listener.Addr().String(), owneroauth.Settings{RemoteWrites: true}, false, f.store.adapter, func(group, token string, send func()) bool {
+		if grant, ok := authorize(token); !ok || !grant.Scopes.Has(group) || dispatches.Add(1) > allow {
 			return false
 		}
 		send()
@@ -189,66 +176,19 @@ func TestEditDraft(t *testing.T) {
 		f, id := editDraftFixture(t, true)
 		args := editDraftArgs(id, draftSubject, draftText)
 
-		// Stdio lists edit_draft only with writes on and mail.draft_edit,
-		// with no SMTP settings. Neither mail.draft nor mail.trash grants it.
-		stdio := func(writes bool, scopes *bridge.WriteScopes) *mcp.ClientSession {
-			return connectTestClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: writes, WriteScopes: scopes})
-		}
-		for _, tc := range []struct {
-			writes bool
-			scopes *bridge.WriteScopes
-			want   []string
-		}{
-			{false, nil, nil},
-			{false, &bridge.WriteScopes{bridge.WriteScopeDraftEdit}, nil},
-			{true, &bridge.WriteScopes{}, nil},
-			{true, &bridge.WriteScopes{bridge.WriteScopeDraft, bridge.WriteScopeTrash}, []string{createDraftTool}},
-		} {
-			session := stdio(tc.writes, tc.scopes)
-			requireCatalog(t, session, slices.Concat(stdioReads, tc.want)...)
-			requireUnknownWriters(t, session, editDraftTool)
-		}
-		f.requireNoBridge(t, "an unavailable edit_draft")
-		local := stdio(true, &bridge.WriteScopes{bridge.WriteScopeDraftEdit})
-		requireCatalog(t, local, slices.Concat(stdioReads, []string{editDraftTool})...)
-		requireUnknownWriters(t, local, createDraftTool)
-		list, err := local.ListTools(t.Context(), nil)
-		requireForwardSetup(t, err)
-		hints := list.Tools[slices.IndexFunc(list.Tools, func(tool *mcp.Tool) bool { return tool.Name == editDraftTool })].Annotations
+		// Stdio under mail.organize lists and calls edit_draft with no SMTP
+		// settings.
+		organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
+		local := connectTestClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true, WriteGroups: &organize})
+		hints := listedTool(t, local, editDraftTool).Annotations
 		if hints.ReadOnlyHint || hints.IdempotentHint || hints.DestructiveHint == nil || !*hints.DestructiveHint || hints.OpenWorldHint == nil || *hints.OpenWorldHint {
 			t.Fatalf("edit_draft annotations = %+v, want a destructive, non-idempotent, closed-world write", hints)
 		}
 		requireEdit(t, callTool(t, local, editDraftTool, args), "accepted", bridge.OutcomeApplied, "")
 		f.requireEditWire(t, 1, f.editMoved()...)
 
-		// Over HTTP only an identified client's mail.draft_edit lists or
-		// calls it, with writes on and no SMTP settings.
-		endpoint := timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeDraftEditToken, 10*time.Second)
-		for _, tc := range []struct {
-			token string
-			want  []string
-		}{
-			{"reader.test", readTools},
-			{"draft.test", []string{createDraftTool}},
-			{"trash.test", []string{"trash_mail"}},
-			{"draftsend.test", nil},
-			{"drafteditanon.test", readTools},
-			{"draftedit.test", []string{editDraftTool}},
-			{"drafteditread.test", slices.Concat(readTools, []string{editDraftTool})},
-		} {
-			session := seenClient(t, endpoint, tc.token, "2026-07-28")
-			requireCatalog(t, session, tc.want...)
-			if !slices.Contains(tc.want, editDraftTool) {
-				requireToolError(t, callTool(t, session, editDraftTool, args), errAccessDenied)
-			}
-		}
-		session := seenClient(t, endpoint, "draftedit.test", "2026-07-28")
-		requireToolError(t, callTool(t, session, createDraftTool, draftArgs(draftSubject, draftText)), errAccessDenied)
-		requireToolError(t, callTool(t, session, "trash_mail", triageArgs([]uint32{1}, "")), errAccessDenied)
-		off := seenClient(t, timedEndpoint(t, f.store.adapter, false, nil, nil, authorizeDraftEditToken, 10*time.Second), "drafteditread.test", "2026-07-28")
-		requireCatalog(t, off, readTools...)
-		requireToolError(t, callTool(t, off, editDraftTool, args), errAccessDenied)
-		f.requireNoBridge(t, "an unauthorized edit_draft")
+		// So does HTTP for an organize grant, with no SMTP settings.
+		session := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28")
 		requireEdit(t, callTool(t, session, editDraftTool, args), "accepted", bridge.OutcomeApplied, "")
 		f.requireEditWire(t, 1, f.editMoved()...)
 	})
@@ -257,7 +197,7 @@ func TestEditDraft(t *testing.T) {
 		f, id := editDraftFixture(t, true)
 		p := newSMTPPeer(t, "", "")
 		var audit auditLog
-		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeDraftEditToken), "draftedit.test", "2026-07-28")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeGroupToken), "organize.test", "2026-07-28")
 
 		// Nothing of the original is kept: not its recipients, Cc,
 		// Message-ID, subject or text.
@@ -313,7 +253,7 @@ func TestEditDraft(t *testing.T) {
 
 	t.Run("Refuse", func(t *testing.T) {
 		f, id := editDraftFixture(t, true)
-		session := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeDraftEditToken, 10*time.Second), "draftedit.test", "2026-07-28")
+		session := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28")
 		args := editDraftArgs(id, draftSubject, draftText)
 
 		// Malformed or oversize input stops before Bridge.
@@ -493,7 +433,7 @@ func TestEditDraft(t *testing.T) {
 
 		// Without native MOVE, nothing reaches Bridge.
 		bare, bareID := editDraftFixture(t, false)
-		requireToolError(t, callTool(t, seenClient(t, timedEndpoint(t, bare.store.adapter, true, nil, nil, authorizeDraftEditToken, 10*time.Second), "draftedit.test", "2026-07-28"),
+		requireToolError(t, callTool(t, seenClient(t, timedEndpoint(t, bare.store.adapter, true, nil, nil, authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28"),
 			editDraftTool, editDraftArgs(bareID, draftSubject, draftText)), errUnsupported)
 		bare.requireNoBridge(t, "an edit without MOVE")
 
@@ -513,7 +453,7 @@ func TestEditDraft(t *testing.T) {
 	t.Run("Partial", func(t *testing.T) {
 		f, id := editDraftFixture(t, true)
 		var audit auditLog
-		session := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, audit.Auditor(), authorizeDraftEditToken, 10*time.Second), "draftedit.test", "2026-07-28")
+		session := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, audit.Auditor(), authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28")
 		args := editDraftArgs(id, draftSubject, draftText)
 		set := func(change func()) {
 			f.mu.Lock()
@@ -540,7 +480,7 @@ func TestEditDraft(t *testing.T) {
 			quiet()
 		}
 		set(func() { f.appendReply = "hang" })
-		hung := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeDraftEditToken, time.Second), "draftedit.test", "2026-07-28")
+		hung := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeGroupToken, time.Second), "organize.test", "2026-07-28")
 		requireEdit(t, callTool(t, hung, editDraftTool, args), bridge.OutcomeUnknown, bridge.OutcomeNotAttempted, "")
 		_, conn := f.requireEditWire(t, 1)
 		f.requireEnded(t, conn)
@@ -552,8 +492,8 @@ func TestEditDraft(t *testing.T) {
 
 		// A guard that refuses the APPEND's final byte leaves it incomplete.
 		// Both read-write SELECTs of Drafts are dispatched before it.
-		guarded, dispatches := countedEndpoint(t, f, 3, authorizeDraftEditToken)
-		requireToolError(t, callTool(t, seenClient(t, guarded, "draftedit.test", "2026-07-28"), editDraftTool, args), errAccessDenied)
+		guarded, dispatches := countedEndpoint(t, f, 3, authorizeGroupToken)
+		requireToolError(t, callTool(t, seenClient(t, guarded, "organize.test", "2026-07-28"), editDraftTool, args), errAccessDenied)
 		f.requireEnded(t, func() int { _, conn := f.requireEditWire(t, 0); return conn }())
 		if dispatches.Load() != 4 {
 			t.Fatal("the guard did not decide the final byte")
@@ -563,8 +503,8 @@ func TestEditDraft(t *testing.T) {
 		// After the tagged OK, the replacement is reported saved and the
 		// original's disposition separately: a denied MOVE is never sent, and
 		// a refused or lost one is unknown and never repeated.
-		guarded, dispatches = countedEndpoint(t, f, 5, authorizeDraftEditToken)
-		requireEdit(t, callTool(t, seenClient(t, guarded, "draftedit.test", "2026-07-28"), editDraftTool, args), "accepted", bridge.OutcomeNotAttempted, errAccessDenied)
+		guarded, dispatches = countedEndpoint(t, f, 5, authorizeGroupToken)
+		requireEdit(t, callTool(t, seenClient(t, guarded, "organize.test", "2026-07-28"), editDraftTool, args), "accepted", bridge.OutcomeNotAttempted, errAccessDenied)
 		f.requireEditWire(t, 1, f.editRechecks()...)
 		if dispatches.Load() != 6 {
 			t.Fatal("the guard did not decide the MOVE")

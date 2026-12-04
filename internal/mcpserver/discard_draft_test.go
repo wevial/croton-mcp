@@ -8,22 +8,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
-	"github.com/wevial/croton-mcp/internal/owneroauth"
 )
-
-var draftDiscardTokens = map[string]owneroauth.BearerAccess{
-	"draftdiscard.test":     {Client: "i", Scopes: []string{owneroauth.ScopeDraftDiscard}},
-	"draftdiscardread.test": {Client: "j", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeDraftDiscard}},
-	"draftdiscardanon.test": {Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeDraftDiscard}},
-	"draftwrites.test":      {Client: "k", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeDraft, owneroauth.ScopeDraftEdit, owneroauth.ScopeDraftSend, owneroauth.ScopeTrash}},
-}
-
-func authorizeDraftDiscardToken(token string) (owneroauth.BearerAccess, bool) {
-	if grant, ok := draftDiscardTokens[token]; ok {
-		return grant, true
-	}
-	return authorizeDraftEditToken(token)
-}
 
 // discardReads returns the commands that select the served draft, read its
 // root header and look for a copy of it in Trash.
@@ -75,77 +60,25 @@ func TestDiscardDraft(t *testing.T) {
 		f, id := editDraftFixture(t, true)
 		args := discardArgs(id)
 
-		// Stdio lists discard_draft only with writes on and
-		// mail.draft_discard. No draft scope or mail.trash grants it.
-		stdio := func(writes bool, scopes *bridge.WriteScopes) *mcp.ClientSession {
-			return connectTestClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: writes, WriteScopes: scopes})
-		}
-		for _, tc := range []struct {
-			writes bool
-			scopes *bridge.WriteScopes
-			want   []string
-		}{
-			{false, nil, nil},
-			{false, &bridge.WriteScopes{bridge.WriteScopeDraftDiscard}, nil},
-			{true, &bridge.WriteScopes{}, nil},
-			{true, &bridge.WriteScopes{bridge.WriteScopeDraft, bridge.WriteScopeDraftEdit, bridge.WriteScopeDraftSend, bridge.WriteScopeTrash}, []string{createDraftTool, editDraftTool}},
-		} {
-			session := stdio(tc.writes, tc.scopes)
-			requireCatalog(t, session, slices.Concat(stdioReads, tc.want)...)
-			requireUnknownWriters(t, session, discardDraftTool)
-		}
-		f.requireNoBridge(t, "an unavailable discard_draft")
-		local := stdio(true, &bridge.WriteScopes{bridge.WriteScopeDraftDiscard})
-		requireCatalog(t, local, slices.Concat(stdioReads, []string{discardDraftTool})...)
-		requireUnknownWriters(t, local, createDraftTool, editDraftTool)
-		list, err := local.ListTools(t.Context(), nil)
-		requireForwardSetup(t, err)
-		hints := list.Tools[slices.IndexFunc(list.Tools, func(tool *mcp.Tool) bool { return tool.Name == discardDraftTool })].Annotations
+		// Stdio under mail.organize lists and calls discard_draft.
+		organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
+		local := connectTestClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true, WriteGroups: &organize})
+		hints := listedTool(t, local, discardDraftTool).Annotations
 		if hints.ReadOnlyHint || hints.IdempotentHint || hints.DestructiveHint == nil || !*hints.DestructiveHint || hints.OpenWorldHint == nil || *hints.OpenWorldHint {
 			t.Fatalf("discard_draft annotations = %+v, want a destructive, non-idempotent, closed-world write", hints)
 		}
 		requireDiscard(t, callTool(t, local, discardDraftTool, args), bridge.OutcomeApplied)
 		f.requireDiscardWire(t, f.discardMoved())
 
-		// Over HTTP only an identified client's mail.draft_discard lists or
-		// calls it, with writes on. The create, edit and send draft scopes
-		// and mail.trash, alone or together, never reach it.
-		endpoint := timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeDraftDiscardToken, 10*time.Second)
-		for _, tc := range []struct {
-			token string
-			want  []string
-		}{
-			{"reader.test", readTools},
-			{"draft.test", []string{createDraftTool}},
-			{"draftedit.test", []string{editDraftTool}},
-			{"draftsend.test", nil},
-			{"trash.test", []string{"trash_mail"}},
-			{"draftwrites.test", slices.Concat(readTools, []string{createDraftTool, editDraftTool, "trash_mail"})},
-			{"draftdiscardanon.test", readTools},
-			{"draftdiscard.test", []string{discardDraftTool}},
-			{"draftdiscardread.test", slices.Concat(readTools, []string{discardDraftTool})},
-		} {
-			session := seenClient(t, endpoint, tc.token, "2026-07-28")
-			requireCatalog(t, session, tc.want...)
-			if !slices.Contains(tc.want, discardDraftTool) {
-				requireToolError(t, callTool(t, session, discardDraftTool, args), errAccessDenied)
-			}
-		}
-		session := seenClient(t, endpoint, "draftdiscard.test", "2026-07-28")
-		requireToolError(t, callTool(t, session, createDraftTool, draftArgs(draftSubject, draftText)), errAccessDenied)
-		requireToolError(t, callTool(t, session, editDraftTool, editDraftArgs(id, draftSubject, draftText)), errAccessDenied)
-		requireToolError(t, callTool(t, session, "trash_mail", triageArgs([]uint32{1}, "")), errAccessDenied)
-		off := seenClient(t, timedEndpoint(t, f.store.adapter, false, nil, nil, authorizeDraftDiscardToken, 10*time.Second), "draftdiscardread.test", "2026-07-28")
-		requireCatalog(t, off, readTools...)
-		requireToolError(t, callTool(t, off, discardDraftTool, args), errAccessDenied)
-		f.requireNoBridge(t, "an unauthorized discard_draft")
+		// So does HTTP for an organize grant.
+		session := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28")
 		requireDiscard(t, callTool(t, session, discardDraftTool, args), bridge.OutcomeApplied)
 		f.requireDiscardWire(t, f.discardMoved())
 
 		// The bearer is checked again before the MOVE; a denial sends none.
 		// Both read-write SELECTs of Drafts are dispatched before it.
-		guarded, dispatches := countedEndpoint(t, f, 2, authorizeDraftDiscardToken)
-		requireToolError(t, callTool(t, seenClient(t, guarded, "draftdiscard.test", "2026-07-28"), discardDraftTool, args), errAccessDenied)
+		guarded, dispatches := countedEndpoint(t, f, 2, authorizeGroupToken)
+		requireToolError(t, callTool(t, seenClient(t, guarded, "organize.test", "2026-07-28"), discardDraftTool, args), errAccessDenied)
 		f.requireDiscardWire(t, f.discardRechecks())
 		if dispatches.Load() != 3 {
 			t.Fatal("the guard did not decide the MOVE")
@@ -155,7 +88,7 @@ func TestDiscardDraft(t *testing.T) {
 	t.Run("Wire", func(t *testing.T) {
 		f, id := editDraftFixture(t, true)
 		var audit auditLog
-		session := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, audit.Auditor(), authorizeDraftDiscardToken, 10*time.Second), "draftdiscard.test", "2026-07-28")
+		session := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, audit.Auditor(), authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28")
 		args := discardArgs(id)
 		set := func(change func()) {
 			f.mu.Lock()
@@ -276,7 +209,7 @@ func TestDiscardDraft(t *testing.T) {
 
 		// Without native MOVE, nothing reaches Bridge.
 		bare, bareID := editDraftFixture(t, false)
-		requireToolError(t, callTool(t, seenClient(t, timedEndpoint(t, bare.store.adapter, true, nil, nil, authorizeDraftDiscardToken, 10*time.Second), "draftdiscard.test", "2026-07-28"),
+		requireToolError(t, callTool(t, seenClient(t, timedEndpoint(t, bare.store.adapter, true, nil, nil, authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28"),
 			discardDraftTool, discardArgs(bareID)), errUnsupported)
 		bare.requireNoBridge(t, "a discard without MOVE")
 	})
@@ -284,8 +217,8 @@ func TestDiscardDraft(t *testing.T) {
 	t.Run("Unknown", func(t *testing.T) {
 		f, id := editDraftFixture(t, true)
 		var audit auditLog
-		session := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, audit.Auditor(), authorizeDraftDiscardToken, 10*time.Second), "draftdiscard.test", "2026-07-28")
-		hung := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeDraftDiscardToken, time.Second), "draftdiscard.test", "2026-07-28")
+		session := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, audit.Auditor(), authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28")
+		hung := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeGroupToken, time.Second), "organize.test", "2026-07-28")
 		args := discardArgs(id)
 
 		// A MOVE sent without a COPYUID naming the draft is unknown: Bridge

@@ -62,50 +62,52 @@ type Options struct {
 	// reply_mail_with_attachments, forward_with_attachments, reply_all_mail or
 	// send_draft is listed or callable.
 	Writes bool
-	// WriteScopes is the owner's writes.scopes list, loaded at startup. It
+	// WriteGroups is the owner's writes.groups list, loaded at startup. It
 	// narrows the stdio writers that Writes allows; nil allows all of them.
-	WriteScopes *bridge.WriteScopes
+	WriteGroups *bridge.WriteGroups
 	// ExportDir is the owner's attachments.exportDir. Stdio lists
-	// save_attachment only when it is set and Writes and WriteScopes allow it.
+	// save_attachment only when it is set and Writes and WriteGroups allow it.
 	ExportDir string
 	// attachments registers save_attachment. NewHTTP sets it with ExportDir.
 	attachments AttachmentReader
 }
 
-// localWriteScopes maps each stdio writer to the owner scope that grants it.
-// Discovery and dispatch both follow it: a writer it does not grant is never
-// registered, so the SDK refuses a call by name before any handler runs.
-var localWriteScopes = map[string]string{
-	markReadTool:           bridge.WriteScopeSeen,
-	markUnreadTool:         bridge.WriteScopeSeen,
-	starMailTool:           bridge.WriteScopeStar,
-	unstarMailTool:         bridge.WriteScopeStar,
-	moveMailTool:           bridge.WriteScopeMove,
-	archiveMailTool:        bridge.WriteScopeArchive,
-	trashMailTool:          bridge.WriteScopeTrash,
-	restoreFromTrashTool:   bridge.WriteScopeRestore,
-	markSpamTool:           bridge.WriteScopeSpam,
-	unmarkSpamTool:         bridge.WriteScopeSpam,
-	applyLabelTool:         bridge.WriteScopeLabelApply,
-	removeLabelTool:        bridge.WriteScopeLabelRemove,
-	sendForwardTool:        bridge.WriteScopeForward,
-	sendMailTool:           bridge.WriteScopeSend,
-	replyMailTool:          bridge.WriteScopeReply,
-	replyAllMailTool:       bridge.WriteScopeReplyAll,
-	createDraftTool:        bridge.WriteScopeDraft,
-	sendDraftTool:          bridge.WriteScopeDraftSend,
-	saveAttachmentTool:     bridge.WriteScopeExport,
-	sendAttachmentsTool:    bridge.WriteScopeSendAttachments,
-	replyAttachmentsTool:   bridge.WriteScopeReplyAttachments,
-	forwardAttachmentsTool: bridge.WriteScopeForwardAttachments,
-	editDraftTool:          bridge.WriteScopeDraftEdit,
-	discardDraftTool:       bridge.WriteScopeDraftDiscard,
+// mailGroups maps each writer to the mail group that grants it, on stdio by
+// the owner's writes.groups and over HTTP by the bearer's scopes, which share
+// the group identifiers. Discovery and dispatch both follow it; a writer the
+// configuration does not make available is never registered, so the SDK
+// refuses a call by name before any handler runs.
+var mailGroups = map[string]string{
+	markReadTool:           bridge.WriteGroupOrganize,
+	markUnreadTool:         bridge.WriteGroupOrganize,
+	starMailTool:           bridge.WriteGroupOrganize,
+	unstarMailTool:         bridge.WriteGroupOrganize,
+	moveMailTool:           bridge.WriteGroupOrganize,
+	archiveMailTool:        bridge.WriteGroupOrganize,
+	trashMailTool:          bridge.WriteGroupOrganize,
+	restoreFromTrashTool:   bridge.WriteGroupOrganize,
+	markSpamTool:           bridge.WriteGroupOrganize,
+	unmarkSpamTool:         bridge.WriteGroupOrganize,
+	applyLabelTool:         bridge.WriteGroupOrganize,
+	removeLabelTool:        bridge.WriteGroupOrganize,
+	createDraftTool:        bridge.WriteGroupOrganize,
+	editDraftTool:          bridge.WriteGroupOrganize,
+	discardDraftTool:       bridge.WriteGroupOrganize,
+	saveAttachmentTool:     bridge.WriteGroupOrganize,
+	sendMailTool:           bridge.WriteGroupSend,
+	replyMailTool:          bridge.WriteGroupSend,
+	replyAllMailTool:       bridge.WriteGroupSend,
+	sendForwardTool:        bridge.WriteGroupSend,
+	sendDraftTool:          bridge.WriteGroupSend,
+	sendAttachmentsTool:    bridge.WriteGroupSend,
+	replyAttachmentsTool:   bridge.WriteGroupSend,
+	forwardAttachmentsTool: bridge.WriteGroupSend,
 }
 
 // localWrite reports whether the launched configuration grants a stdio writer.
 // It is policy for that configuration, not proof of the calling app.
 func (options Options) localWrite(tool string) bool {
-	return options.Writes && options.WriteScopes.Grants(localWriteScopes[tool])
+	return options.Writes && options.WriteGroups.Grants(mailGroups[tool])
 }
 
 // Server is Croton's configured SDK server.

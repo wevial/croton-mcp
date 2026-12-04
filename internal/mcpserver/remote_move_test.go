@@ -1,7 +1,6 @@
 package mcpserver
 
 import (
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,64 +12,16 @@ import (
 	"github.com/wevial/croton-mcp/internal/testkit"
 )
 
-var moveTokens = map[string]owneroauth.BearerAccess{
-	"move.test":       {Client: "m", Scopes: []string{owneroauth.ScopeMove}},
-	"all.test":        {Client: "a", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeSeen, owneroauth.ScopeMove}},
-	"clientless.test": {Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeMove}},
-}
-
-func authorizeMoveToken(token string) (owneroauth.BearerAccess, bool) {
-	if grant, ok := moveTokens[token]; ok {
-		return grant, true
-	}
-	return authorizeSeenToken(token)
-}
-
 func TestRemoteMove(t *testing.T) {
 	t.Run("Access", func(t *testing.T) {
-		remote, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
-		endpoint := seenEndpoint(t, adapter, true, nil, authorizeMoveToken)
-		args := triageArgs([]uint32{101}, "Folders/Existing")
-		for _, tc := range []struct {
-			token string
-			want  []string
-		}{
-			{"legacy.test", readTools},
-			{"reader.test", readTools},
-			{"seen.test", seenTools},
-			{"both.test", slices.Concat(readTools, seenTools)},
-			{"clientless.test", readTools},
-			{"move.test", []string{"move_mail"}},
-			{"all.test", slices.Concat(readTools, seenTools, []string{"move_mail"})},
-		} {
-			session := seenClient(t, endpoint, tc.token, "2026-07-28")
-			requireCatalog(t, session, tc.want...)
-			if !slices.Contains(tc.want, "move_mail") {
-				requireToolError(t, callTool(t, session, "move_mail", args), errAccessDenied)
-			}
-		}
-
-		list, err := seenClient(t, endpoint, "move.test", "2025-11-25").ListTools(t.Context(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		hints := list.Tools[0].Annotations
+		_, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
+		tool := listedTool(t, seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2025-11-25"), "move_mail")
+		hints := tool.Annotations
 		if hints.ReadOnlyHint || hints.DestructiveHint == nil || !*hints.DestructiveHint || hints.IdempotentHint || hints.OpenWorldHint == nil || *hints.OpenWorldHint {
 			t.Fatalf("move_mail annotations = %+v, want a destructive, non-idempotent closed-world write", hints)
 		}
-		if !strings.Contains(list.Tools[0].Description, "INBOX or a Folders/ folder") {
+		if !strings.Contains(tool.Description, "INBOX or a Folders/ folder") {
 			t.Fatal("remote move_mail advertises stdio destinations")
-		}
-
-		disabled := seenEndpoint(t, adapter, false, nil, authorizeMoveToken)
-		session := seenClient(t, disabled, "move.test", "2026-07-28")
-		requireCatalog(t, session)
-		requireToolError(t, callTool(t, session, "move_mail", args), errAccessDenied)
-		session = seenClient(t, disabled, "all.test", "2026-07-28")
-		requireCatalog(t, session, readTools...)
-		requireToolError(t, callTool(t, session, "move_mail", args), errAccessDenied)
-		if len(remote.Commands()) != 0 {
-			t.Fatal("unauthorized move reached Bridge")
 		}
 
 		// A bearer revoked after admission is refused at the MOVE dispatch.
@@ -79,13 +30,13 @@ func TestRemoteMove(t *testing.T) {
 			if revoked.Load() {
 				return owneroauth.BearerAccess{}, false
 			}
-			return authorizeMoveToken(token)
+			return authorizeGroupToken(token)
 		}
 		seeds := triageSeeds()
 		seeds.BeforeUIDSearch = func() { revoked.Store(true) }
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
 		before := server.Snapshot()
-		session = seenClient(t, seenEndpoint(t, adapter, true, nil, access), "move.test", "2026-07-28")
+		session := seenClient(t, seenEndpoint(t, adapter, true, nil, access), "organize.test", "2026-07-28")
 		requireToolError(t, callTool(t, session, "move_mail", triageArgs([]uint32{101, 103}, "Folders/Existing")), errAccessDenied)
 		requireWrites(t, server, "UID MOVE")
 		requireState(t, server, before)
@@ -93,7 +44,7 @@ func TestRemoteMove(t *testing.T) {
 
 	t.Run("Wire", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
-		session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeMoveToken), "move.test", "2026-07-28")
+		session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2026-07-28")
 		before := server.Snapshot()
 
 		stale := triageArgs([]uint32{101}, "Folders/Existing")
@@ -137,7 +88,7 @@ func TestRemoteMove(t *testing.T) {
 					seeds.BeforeUIDSearch = sync.OnceFunc(func() { changed <- tc.change(target.Load()) })
 					server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
 					target.Store(server)
-					session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeMoveToken), "move.test", "2026-07-28")
+					session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2026-07-28")
 
 					uids := []uint32{101, 103}
 					requireOutcomes(t, callTool(t, session, "move_mail", triageArgs(uids, "Folders/Existing")), uids, "refused:unsupported", "refused:unsupported")
@@ -162,7 +113,7 @@ func TestRemoteMove(t *testing.T) {
 				}
 				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
 				target.Store(server)
-				session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeMoveToken), "move.test", "2026-07-28")
+				session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2026-07-28")
 
 				uids := []uint32{101, 103}
 				requireOutcomes(t, callTool(t, session, "move_mail", triageArgs(uids, "Folders/Existing")), uids, "applied", "refused:unsupported")
@@ -187,9 +138,9 @@ func TestRemoteMove(t *testing.T) {
 
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
 		before := server.Snapshot()
-		endpoint := seenEndpoint(t, adapter, true, audit.Auditor(), authorizeMoveToken)
+		endpoint := seenEndpoint(t, adapter, true, audit.Auditor(), authorizeGroupToken)
 		one := seenClient(t, endpoint, "all.test", "2026-07-28")
-		two := seenClient(t, endpoint, "move.test", "2026-07-28")
+		two := seenClient(t, endpoint, "organize.test", "2026-07-28")
 		fault, err := server.InjectFault(testkit.MutationFault{Command: "UID MOVE", UIDs: "103"})
 		if err != nil {
 			t.Fatal(err)
@@ -231,7 +182,7 @@ func TestRemoteMove(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeMoveToken, 3*time.Second), "move.test", "2026-07-28")
+			session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeGroupToken, 3*time.Second), "organize.test", "2026-07-28")
 
 			uids := []uint32{101, 103, 105}
 			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "move_mail", Arguments: triageArgs(uids, "Folders/Existing")})

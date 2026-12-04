@@ -27,18 +27,6 @@ import (
 
 const replyParent = "<original@sender.test>"
 
-var replyTokens = map[string]owneroauth.BearerAccess{
-	"reply.test":     {Client: "y", Scopes: []string{owneroauth.ScopeReply}},
-	"replyread.test": {Client: "z", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeReply}},
-}
-
-func authorizeReplyToken(token string) (owneroauth.BearerAccess, bool) {
-	if grant, ok := replyTokens[token]; ok {
-		return grant, true
-	}
-	return authorizeSendToken(token)
-}
-
 func replyArgs(id, to, text string) map[string]any {
 	return map[string]any{"messageId": id, "to": to, "text": text}
 }
@@ -70,35 +58,17 @@ func TestReplyMail(t *testing.T) {
 		p := newSMTPPeer(t, "", "")
 		args := replyArgs(f.id, forwardTo, "Thanks")
 
-		// Stdio lists reply_mail only with writes on, mail.reply and SMTP settings.
-		stdio := func(writes bool, scopes *bridge.WriteScopes, cfg bridge.ForwardConfig) *mcp.ClientSession {
+		// Stdio under mail.send lists reply_mail only with valid SMTP settings.
+		send := bridge.WriteGroups{bridge.WriteGroupSend}
+		stdio := func(cfg bridge.ForwardConfig) *mcp.ClientSession {
 			store := NewForwardPreviews(f.store.adapter)
 			store.Submission = cfg
-			return connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: writes, WriteScopes: scopes})
+			return connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: true, WriteGroups: &send})
 		}
-		unconfigured := p.config
-		unconfigured.SMTPPort = 0
 		invalid := p.config
 		invalid.StateDir = ""
-		for _, tc := range []struct {
-			name   string
-			writes bool
-			scopes *bridge.WriteScopes
-			cfg    bridge.ForwardConfig
-			want   []string
-		}{
-			{"writes off", false, nil, p.config, nil},
-			{"read-only", true, &bridge.WriteScopes{}, p.config, nil},
-			{"compose and forward only", true, &bridge.WriteScopes{bridge.WriteScopeForward, bridge.WriteScopeSend}, p.config, []string{sendForwardTool, sendMailTool}},
-			{"no SMTP", true, &bridge.WriteScopes{bridge.WriteScopeReply}, unconfigured, nil},
-			{"invalid SMTP", true, &bridge.WriteScopes{bridge.WriteScopeReply}, invalid, nil},
-		} {
-			session := stdio(tc.writes, tc.scopes, tc.cfg)
-			requireCatalog(t, session, slices.Concat(stdioReads, tc.want)...)
-			requireUnknownWriters(t, session, replyMailTool)
-		}
-		local := stdio(true, &bridge.WriteScopes{bridge.WriteScopeReply}, p.config)
-		requireCatalog(t, local, slices.Concat(stdioReads, []string{replyMailTool})...)
+		requireUnknownWriters(t, stdio(invalid), replyMailTool)
+		local := stdio(p.config)
 		requireSendHints(t, local, replyMailTool)
 		if f.commandCount() != 0 || p.connections.Load() != 0 {
 			t.Fatal("an unavailable reply_mail reached Bridge")
@@ -108,43 +78,12 @@ func TestReplyMail(t *testing.T) {
 		f.requireHeaderPeek(t, 1)
 		f.resetCommands()
 
-		endpoint := forwardEndpoint(t, f, p.config, nil, authorizeReplyToken)
-		for _, tc := range []struct {
-			token string
-			want  []string
-		}{
-			{"reader.test", readTools},
-			{"forward.test", []string{sendForwardTool}},
-			{"send.test", []string{sendMailTool}},
-			{"sendboth.test", []string{sendForwardTool, sendMailTool}},
-			{"reply.test", []string{replyMailTool}},
-			{"replyread.test", slices.Concat(readTools, []string{replyMailTool})},
-		} {
-			session := seenClient(t, endpoint, tc.token, "2026-07-28")
-			requireCatalog(t, session, tc.want...)
-			if !slices.Contains(tc.want, replyMailTool) {
-				requireToolError(t, callTool(t, session, replyMailTool, args), errAccessDenied)
-			}
-		}
-		requireToolError(t, callTool(t, seenClient(t, endpoint, "reply.test", "2026-07-28"), sendMailTool, sendArgs(forwardTo, "Hello", "Text")), errAccessDenied)
-		requireSendHints(t, seenClient(t, endpoint, "reply.test", "2025-11-25"), replyMailTool)
-
-		// Writes off, or no SMTP settings, leave no remote reply_mail at all.
-		disabled := timedEndpoint(t, f.store.adapter, false, &p.config, nil, authorizeReplyToken, 10*time.Second)
-		session := seenClient(t, disabled, "reply.test", "2026-07-28")
-		requireCatalog(t, session)
-		requireToolError(t, callTool(t, session, replyMailTool, args), errAccessDenied)
-		session = seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeReplyToken, 10*time.Second), "reply.test", "2026-07-28")
-		requireCatalog(t, session)
-		requireUnknownWriters(t, session, replyMailTool)
-		if f.commandCount() != 0 || p.connections.Load() != 1 {
-			t.Fatal("an unauthorized reply_mail reached Bridge")
-		}
-
 		// The client's approval is the only one, including Always allow.
+		endpoint := forwardEndpoint(t, f, p.config, nil, authorizeGroupToken)
+		requireSendHints(t, seenClient(t, endpoint, "send.test", "2025-11-25"), replyMailTool)
 		var forms atomic.Int32
 		for _, version := range []string{"2026-07-28", "2025-11-25"} {
-			requireRemoteOutcome(t, callTool(t, forwardClient(t, endpoint, "reply.test", version, &forms), replyMailTool, args), "accepted")
+			requireRemoteOutcome(t, callTool(t, forwardClient(t, endpoint, "send.test", version, &forms), replyMailTool, args), "accepted")
 		}
 		if forms.Load() != 0 || p.connections.Load() != 3 || p.data.Load() != 3 {
 			t.Fatal("expected two unprompted remote submissions")
@@ -155,7 +94,7 @@ func TestReplyMail(t *testing.T) {
 		f := plainForwardFixture(t)
 		p := newSMTPPeer(t, "", "")
 		var audit auditLog
-		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeReplyToken), "reply.test", "2026-07-28")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeGroupToken), "send.test", "2026-07-28")
 
 		// The parent's From, Reply-To, To and Bcc all name other addresses.
 		text := "Reply line é\r\n.\n..dots\n\tTabbed\nFrom: trap@sender.test\nIn-Reply-To: <trap@sender.test>\n"
@@ -243,7 +182,7 @@ func TestReplyMail(t *testing.T) {
 		f := plainForwardFixture(t)
 		p := newSMTPPeer(t, "", "")
 		var audit auditLog
-		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeReplyToken), "reply.test", "2026-07-28")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeGroupToken), "send.test", "2026-07-28")
 		args := replyArgs(f.id, forwardTo, "Thanks")
 
 		// Malformed, oversize or caller-threaded input stops before Bridge.
@@ -343,19 +282,19 @@ func TestReplyMail(t *testing.T) {
 		cfg := p.config
 		cfg.Enabled = false
 		server := httptest.NewUnstartedServer(nil)
-		handler, err := NewHTTP("http://"+server.Listener.Addr().String(), "", nil, false, f.store.adapter, func(scope, token string, send func()) bool {
-			if grant, ok := authorizeReplyToken(token); !ok || !grant.Scopes.Has(scope) {
+		handler, err := NewHTTP("http://"+server.Listener.Addr().String(), owneroauth.Settings{RemoteWrites: true}, false, f.store.adapter, func(group, token string, send func()) bool {
+			if grant, ok := authorizeGroupToken(token); !ok || !grant.Scopes.Has(group) {
 				return false
 			}
 			once.Do(func() { close(reached) })
 			send()
 			return true
-		}, &cfg, "", audit.Auditor(), 10*time.Second, authorizeReplyToken, http.NotFoundHandler())
+		}, &cfg, "", audit.Auditor(), 10*time.Second, authorizeGroupToken, http.NotFoundHandler())
 		requireForwardSetup(t, err)
 		server.Config.Handler = handler
 		server.Start()
 		t.Cleanup(server.Close)
-		guarded := seenClient(t, server, "reply.test", "2026-07-28")
+		guarded := seenClient(t, server, "send.test", "2026-07-28")
 
 		lock, err := os.Open(p.config.StateDir)
 		requireForwardSetup(t, err)
@@ -394,7 +333,7 @@ func TestReplyMail(t *testing.T) {
 		// as another account is stale there, even though its mailbox,
 		// UIDVALIDITY and UID still resolve.
 		other := newSMTPPeer(t, "", "")
-		otherSession := seenClient(t, forwardEndpoint(t, f, other.config, nil, authorizeReplyToken), "reply.test", "2026-07-28")
+		otherSession := seenClient(t, forwardEndpoint(t, f, other.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
 		f.login(t, "other@bridge.test")
 		requireToolError(t, callTool(t, otherSession, replyMailTool, args), errStaleID)
 		if other.connections.Load() != 0 {

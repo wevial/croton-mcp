@@ -277,7 +277,7 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	request := &authorization{
 		grant: grant{
 			Client: clientID, Redirect: raw, Challenge: challenge, Resource: q.Get("resource"),
-			Scopes: scopes, Refresh: client.grantTypes().Has("refresh_token"),
+			Scopes: scopes, Grouped: true, Refresh: client.grantTypes().Has("refresh_token"),
 		},
 		state:      q.Get("state"),
 		requestID:  secret(),
