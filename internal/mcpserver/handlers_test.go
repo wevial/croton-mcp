@@ -49,6 +49,7 @@ func TestListFoldersKind(t *testing.T) {
 		wireFolder("INBOX", "/", "system"),
 		wireFolder("Foldersmith", "/", "system"),
 		wireFolder("Folders", "/", "folder"),
+		wireFolder("Folders/Work", "/", "folder"),
 		wireFolder("Folders/Work/2026", "/", "folder"),
 		wireFolder("Labels/Work", "/", "label"),
 		wireFolder("Labels", "", "label"),
