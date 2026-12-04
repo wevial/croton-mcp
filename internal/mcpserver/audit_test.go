@@ -344,22 +344,29 @@ func TestAuditToolCallBehindFullPipe(t *testing.T) {
 	t.Cleanup(func() { _ = reader.Close() })
 	t.Cleanup(func() { _ = writer.Close() })
 
-	// A backlog of gate lines overfills the pipe. The deadline fails the
-	// line that finds it full and those after, so the writer goes idle.
+	// Pipe capacity varies by platform, so queue backlogs of gate lines until
+	// a tool-sized write would block. Each backlog's deadline fails the line
+	// that finds the pipe full and those after, so the writer goes idle.
 	auditor := NewAuditor(writer)
-	if err := writer.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	for range backlog {
-		auditor.Gate(bridge.GateTiming{Operation: "move", Outcome: bridge.GateAcquired})
-	}
-	auditor.Flush()
-	if err := writer.SetWriteDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
-		t.Fatal(err)
-	}
-	// The last page may still take a few bytes; top it up to full.
-	if _, err := writer.Write(bytes.Repeat([]byte("\n"), 4096)); !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("pipe was not nearly full: %v", err)
+	probe := []byte(`{"event":"tool_call","tool":"list_folders","outcome":"ok"}` + "\n")
+	for full := false; !full; {
+		if err := writer.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		for range backlog {
+			auditor.Gate(bridge.GateTiming{Operation: "move", Outcome: bridge.GateAcquired})
+		}
+		auditor.Flush()
+		if err := writer.SetWriteDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		_, err := writer.Write(probe)
+		switch {
+		case errors.Is(err, os.ErrDeadlineExceeded):
+			full = true
+		case err != nil:
+			t.Fatal(err)
+		}
 	}
 	if err := writer.SetWriteDeadline(time.Time{}); err != nil {
 		t.Fatal(err)
