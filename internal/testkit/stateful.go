@@ -41,8 +41,9 @@ type StatefulOptions struct {
 	BeforeUIDExpunge func() []string
 	// ManageMailboxes enables CREATE, RENAME and DELETE. CREATE of a listed
 	// name, RENAME of an unlisted name or to a listed one and DELETE of an
-	// unlisted name are answered NO. RENAME also renames every mailbox below
-	// the old name, and DELETE removes only the named mailbox.
+	// unlisted name are answered NO. As in Gluon, CREATE and RENAME also
+	// create each missing parent of the new name, RENAME renames every
+	// mailbox below the old name, and DELETE removes only the named mailbox.
 	ManageMailboxes bool
 	// RefuseEmptyUIDSearch answers a UID SEARCH with a UID key in an empty
 	// mailbox with NO, as Bridge v3.27.2 does.
@@ -524,17 +525,26 @@ func (server *Server) statefulManage(tag, name string, arguments []imapToken) []
 	store.mu.Lock()
 	defer store.mu.Unlock()
 
+	// createParents adds each missing parent of target, outermost first.
+	createParents := func(target string) {
+		for index := range len(target) {
+			if target[index:index+1] != statefulDelimiter || store.find(target[:index]) != nil {
+				continue
+			}
+			uidValidity := uint32(1)
+			for _, existing := range store.mailboxes {
+				uidValidity = max(uidValidity, existing.uidValidity+1)
+			}
+			store.mailboxes = append(store.mailboxes, &statefulMailbox{name: target[:index], uidValidity: uidValidity, uidNext: 1})
+		}
+	}
 	mailbox := store.find(arguments[0].value)
 	switch name {
 	case "CREATE":
 		if mailbox != nil {
 			return []string{tagged(tag, "NO [ALREADYEXISTS] mailbox exists")}
 		}
-		uidValidity := uint32(1)
-		for _, existing := range store.mailboxes {
-			uidValidity = max(uidValidity, existing.uidValidity+1)
-		}
-		store.mailboxes = append(store.mailboxes, &statefulMailbox{name: arguments[0].value, uidValidity: uidValidity, uidNext: 1})
+		createParents(arguments[0].value + statefulDelimiter)
 		return []string{tagged(tag, "OK CREATE completed")}
 	case "RENAME":
 		if mailbox == nil {
@@ -544,6 +554,7 @@ func (server *Server) statefulManage(tag, name string, arguments []imapToken) []
 			return []string{tagged(tag, "NO [ALREADYEXISTS] mailbox exists")}
 		}
 		old := mailbox.name
+		createParents(arguments[1].value)
 		for _, existing := range store.mailboxes {
 			if existing.name == old {
 				existing.name = arguments[1].value

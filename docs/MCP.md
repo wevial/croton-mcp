@@ -1732,23 +1732,30 @@ change no folder colour or notification setting.
 | `delete_mailbox` | `name` | one `DELETE <name>` |
 
 Each argument is a full, exact mailbox name of at most 512 bytes:
-`Folders/` followed by a folder name, which may be nested below an existing
-folder as `Folders/Parent/Child`, or `Labels/` followed by a flat label name.
+`Folders/` followed by a folder name, which may be nested as
+`Folders/Parent/Child`, or `Labels/` followed by a flat label name. Bridge
+creates a missing parent folder of a new name with the one `CREATE` or
+`RENAME`. `*` and `%` are ordinary characters: names are compared exactly
+with the listing and never used as a `LIST` pattern.
 The calls fail with `invalid_argument` before any `CREATE`, `RENAME` or
 `DELETE` for:
 
 - a missing, empty or unknown argument, including a differently cased name
   such as `Name`, a name over 512 bytes, one that is not UTF-8 or contains a
-  control character, `*` or `%`, or one with an empty part such as
-  `Folders/A//B`;
+  control character, or one with an empty part such as `Folders/A//B`;
 - INBOX, Sent, Drafts, Trash, Spam, Archive, All Mail, Starred and every
   other name outside `Folders/` and `Labels/`, and the `Folders` and
   `Labels` roots themselves;
 - a nested label such as `Labels/A/B`;
 - a `rename_mailbox` whose `newName` is under the other root, or that would
   put a folder below itself;
-- a new name that some listed mailbox already has, in any case, or a nested
-  folder whose parent is not an existing folder;
+- a new name that some listed mailbox other than `rename_mailbox`'s own
+  `name` already has, in any case, so a change of case only is allowed;
+- a new name whose last part, in any case, is the last part of a mailbox
+  under the other root, as Proton keeps folder and label names in one
+  namespace: `Folders/Travel` while `Labels/Travel` exists, for example;
+- a new name below a listed mailbox that is not a role-free, selectable
+  `Folders/` folder;
 - an existing `name` that carries `\Sent`, `\Drafts`, `\Junk`, `\Archive`,
   `\Trash` or `\Important`, is not selectable, or is listed twice;
 - a `delete_mailbox` of a folder that holds messages or has a folder below
@@ -1762,10 +1769,16 @@ one fresh `LIST "" "*"` and, for a folder `delete_mailbox`, one read-only
 `rename_mailbox` keeps a folder's messages and the folders below it, which
 Bridge renames with it, and keeps a label on its messages. `delete_mailbox`
 deletes a label whatever it holds: Proton removes the label from its
-messages, which stay in their folders and keep their other labels. A folder
-is deleted only when empty, so no message loses its folder. Another client
-can still file mail into a folder between the `STATUS` and the `DELETE`, and
-Croton cannot prevent that.
+messages, which stay in their folders and keep their other labels.
+
+A folder is deleted only when the `STATUS` shows it empty, but that shows
+only what this Bridge login sees. In Bridge's split-address mode a folder is
+shared by every address while each login sees only its own address's
+messages, and Bridge applies changes made elsewhere only once it next polls
+Proton's events, so a folder can still hold messages the `STATUS` does not
+count. Another client can also file mail into it between the `STATUS` and
+the `DELETE`. Deleting such a folder takes it off those messages, which stay
+in All Mail; Croton cannot see or prevent that.
 
 The write goes through the same one-command dispatch guard and confirming
 `NOOP` as `remove_label`'s STORE, under the shared write slot. A remote bearer

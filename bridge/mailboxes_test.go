@@ -81,8 +81,8 @@ func TestMailboxManagement(t *testing.T) {
 			func() (bridge.TriageResult, error) { return adapter.CreateMailbox(ctx, "Folders/New") })
 		requireApplied("create nested folder", `CREATE "Folders/New/Inner"`, []string{"Folders/New/Inner"}, nil,
 			func() (bridge.TriageResult, error) { return adapter.CreateMailbox(ctx, "Folders/New/Inner") })
-		requireApplied("create label", `CREATE "Labels/New"`, []string{"Labels/New"}, nil,
-			func() (bridge.TriageResult, error) { return adapter.CreateMailbox(ctx, "Labels/New") })
+		requireApplied("create label", `CREATE "Labels/Tag"`, []string{"Labels/Tag"}, nil,
+			func() (bridge.TriageResult, error) { return adapter.CreateMailbox(ctx, "Labels/Tag") })
 		requireApplied("rename folder", `RENAME "Folders/New" "Folders/Renamed"`, []string{"Folders/Renamed", "Folders/Renamed/Inner"}, []string{"Folders/New", "Folders/New/Inner"},
 			func() (bridge.TriageResult, error) {
 				return adapter.RenameMailbox(ctx, "Folders/New", "Folders/Renamed")
@@ -91,14 +91,30 @@ func TestMailboxManagement(t *testing.T) {
 			func() (bridge.TriageResult, error) {
 				return adapter.RenameMailbox(ctx, "Folders/Renamed/Inner", "Folders/Parent/Inner")
 			})
-		requireApplied("rename label", `RENAME "Labels/New" "Labels/Renamed"`, []string{"Labels/Renamed"}, []string{"Labels/New"},
-			func() (bridge.TriageResult, error) { return adapter.RenameMailbox(ctx, "Labels/New", "Labels/Renamed") })
+		requireApplied("rename label", `RENAME "Labels/Tag" "Labels/Tagged"`, []string{"Labels/Tagged"}, []string{"Labels/Tag"},
+			func() (bridge.TriageResult, error) { return adapter.RenameMailbox(ctx, "Labels/Tag", "Labels/Tagged") })
 		requireApplied("delete nested folder", `DELETE "Folders/Parent/Inner"`, nil, []string{"Folders/Parent/Inner"},
 			func() (bridge.TriageResult, error) { return adapter.DeleteMailbox(ctx, "Folders/Parent/Inner") })
 		requireApplied("delete folder", `DELETE "Folders/Renamed"`, nil, []string{"Folders/Renamed"},
 			func() (bridge.TriageResult, error) { return adapter.DeleteMailbox(ctx, "Folders/Renamed") })
-		requireApplied("delete label", `DELETE "Labels/Renamed"`, nil, []string{"Labels/Renamed"},
-			func() (bridge.TriageResult, error) { return adapter.DeleteMailbox(ctx, "Labels/Renamed") })
+		requireApplied("delete label", `DELETE "Labels/Tagged"`, nil, []string{"Labels/Tagged"},
+			func() (bridge.TriageResult, error) { return adapter.DeleteMailbox(ctx, "Labels/Tagged") })
+
+		// Bridge creates a missing parent folder with the one write, a
+		// percent sign is no wildcard, and a change of case only is no
+		// conflict with the mailbox itself.
+		requireApplied("create below a missing parent", `CREATE "Folders/Absent/Inner"`, []string{"Folders/Absent", "Folders/Absent/Inner"}, nil,
+			func() (bridge.TriageResult, error) { return adapter.CreateMailbox(ctx, "Folders/Absent/Inner") })
+		requireApplied("rename below a missing parent", `RENAME "Folders/Absent/Inner" "Folders/Gone/Inner"`, []string{"Folders/Gone", "Folders/Gone/Inner"}, []string{"Folders/Absent/Inner"},
+			func() (bridge.TriageResult, error) {
+				return adapter.RenameMailbox(ctx, "Folders/Absent/Inner", "Folders/Gone/Inner")
+			})
+		requireApplied("create label with a percent sign", `CREATE "Labels/100% Done"`, []string{"Labels/100% Done"}, nil,
+			func() (bridge.TriageResult, error) { return adapter.CreateMailbox(ctx, "Labels/100% Done") })
+		requireApplied("rename label case only", `RENAME "Labels/100% Done" "Labels/100% done"`, []string{"Labels/100% done"}, []string{"Labels/100% Done"},
+			func() (bridge.TriageResult, error) {
+				return adapter.RenameMailbox(ctx, "Labels/100% Done", "Labels/100% done")
+			})
 	})
 
 	// A sent write is reported, never replayed: a whole NO is refused, a

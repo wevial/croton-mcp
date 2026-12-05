@@ -38,7 +38,7 @@ func mailboxToolDefinitions() []triageTool {
 		{
 			toolDefinition: toolDefinition{
 				name:        createMailboxTool,
-				description: "Create one folder or label with one IMAP CREATE. name is the full new name: Folders/ followed by the folder name, which may be nested below an existing folder as Folders/Parent/Child, or Labels/ followed by a flat label name. A name any listed mailbox already has, in any case, is refused." + approved,
+				description: "Create one folder or label with one IMAP CREATE. name is the full new name: Folders/ followed by the folder name, which may be nested as Folders/Parent/Child, with a missing parent folder created alongside it, or Labels/ followed by a flat label name. A name any listed mailbox already has, or whose last part names a mailbox under the other root, in any case, is refused." + approved,
 				schema:      objectSchema(map[string]json.RawMessage{"name": nameSchema}, []string{"name"}),
 				run:         runMailboxName(MailboxManager.CreateMailbox),
 			},
@@ -66,7 +66,7 @@ func mailboxToolDefinitions() []triageTool {
 		{
 			toolDefinition: toolDefinition{
 				name:        deleteMailboxTool,
-				description: "Delete one existing folder or label, an exact Folders/ or Labels/ name from list_folders, with one IMAP DELETE. A folder is deleted only when it holds no messages and has no folder below it. A label is deleted whatever it holds; its messages stay in their folders and only lose the label. Never deletes mail." + approved,
+				description: "Delete one existing folder or label, an exact Folders/ or Labels/ name from list_folders, with one IMAP DELETE. A folder is deleted only when it shows no messages and has no folder below it; in Bridge's split-address mode, or before Bridge syncs a change made elsewhere, it can still hold messages this login does not see, which then stay in All Mail without the folder. A label is deleted whatever it holds; its messages stay in their folders and only lose the label. Never deletes mail." + approved,
 				schema:      objectSchema(map[string]json.RawMessage{"name": nameSchema}, []string{"name"}),
 				run:         runMailboxName(MailboxManager.DeleteMailbox),
 			},
