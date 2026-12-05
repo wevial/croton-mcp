@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"io"
+	"maps"
 	"mime"
 	"mime/quotedprintable"
 	"net"
@@ -331,12 +332,7 @@ func TestUnsubscribe(t *testing.T) {
 		"error:" + errNoOneClick: 2, "error:" + errUnsupported: 14, "error:" + errRefusedAddress: 21, "error:" + errStaleID: 1,
 		"error:" + errInvalidArgument: 4, "error:" + errAccessDenied: 4,
 	}
-	if len(counts) != len(want) {
+	if !maps.Equal(counts, want) {
 		t.Fatalf("audit outcomes = %v, want %v", counts, want)
-	}
-	for key, n := range want {
-		if counts[key] != n {
-			t.Fatalf("audit outcomes = %v, want %v", counts, want)
-		}
 	}
 }
