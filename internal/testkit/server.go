@@ -1170,6 +1170,9 @@ func (server *Server) writeFixtureFetch(writer *bufio.Writer, tag, raw string) b
 	if len(fields) < 4 {
 		return server.writeLines(writer, tagged(tag, "BAD missing UID set"))
 	}
+	if strings.Contains(strings.ToUpper(raw), "BODYSTRUCTURE") {
+		return server.writeMessageStructures(writer, tag, fields[3])
+	}
 
 	header := strings.Contains(strings.ToUpper(raw), "HEADER")
 	flagsRequested := header && fetchRequestsFlags(fields[4:])
