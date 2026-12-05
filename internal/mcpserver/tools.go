@@ -65,13 +65,16 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			name:        "search_mail",
-			description: "Search one mailbox with bounded structured criteria and return message metadata, including a bounded sender, the sender-supplied header Date with its source, and read state; unknown values are marked unknown. Each result's hasAttachments says whether list_attachments would list any attachment for it, and is omitted when the message structure cannot be read; a structure read that fails also ends the page just below that message, and on a slow Bridge a page ends early to stay within the command timeout. hasAttachments true keeps only messages with an attachment and false only those without, and a message whose structure cannot be read matches neither, so a page can hold fewer than limit results and still carry nextCursor. Results are in descending UID order, not chronological order. When matches remain, pass nextCursor back as cursor with the same mailbox and filters for the next older page.",
+			description: "Search one mailbox with bounded structured criteria and return message metadata, including a bounded sender, the sender-supplied header Date with its source, and read state; unknown values are marked unknown. Filters combine by AND: since, before, sender, subject, text (in the message body), to, cc (recipient headers), unreadOnly and hasAttachments. Each result's hasAttachments says whether list_attachments would list any attachment for it, and is omitted when the message structure cannot be read; a structure read that fails also ends the page just below that message, and on a slow Bridge a page ends early to stay within the command timeout. hasAttachments true keeps only messages with an attachment and false only those without, and a message whose structure cannot be read matches neither, so a page can hold fewer than limit results and still carry nextCursor. Results are in descending UID order, not chronological order. When matches remain, pass nextCursor back as cursor with the same mailbox and filters for the next older page.",
 			schema: objectSchema(map[string]json.RawMessage{
 				"mailbox":        stringSchema(maxMailboxArgumentBytes),
 				"since":          stringSchema(maxTimestampArgumentBytes),
 				"before":         stringSchema(maxTimestampArgumentBytes),
 				"sender":         stringSchema(maxSearchTermBytes),
 				"subject":        stringSchema(maxSearchTermBytes),
+				"text":           searchTermSchema(),
+				"to":             searchTermSchema(),
+				"cc":             searchTermSchema(),
 				"unreadOnly":     booleanSchema(),
 				"hasAttachments": booleanSchema(),
 				"limit":          integerSchema(1, maxSearchLimit),
@@ -318,6 +321,13 @@ func objectSchema(properties map[string]json.RawMessage, required []string) json
 func stringSchema(maxLength int) json.RawMessage {
 	maximum := itoa(maxLength)
 	return json.RawMessage([]byte(`{"type":"string","maxLength":` + maximum + `,"x-maxBytes":` + maximum + `}`))
+}
+
+// searchTermSchema is a search filter that, when given, is 1 to
+// maxSearchTermBytes bytes.
+func searchTermSchema() json.RawMessage {
+	maximum := itoa(maxSearchTermBytes)
+	return json.RawMessage([]byte(`{"type":"string","minLength":1,"maxLength":` + maximum + `,"x-maxBytes":` + maximum + `}`))
 }
 
 func integerSchema(minimum, maximum int) json.RawMessage {

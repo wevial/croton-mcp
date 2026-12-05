@@ -180,15 +180,18 @@ type searchMailResult struct {
 
 func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input struct {
-		Mailbox        string `json:"mailbox"`
-		Since          string `json:"since"`
-		Before         string `json:"before"`
-		Sender         string `json:"sender"`
-		Subject        string `json:"subject"`
-		UnreadOnly     bool   `json:"unreadOnly"`
-		HasAttachments *bool  `json:"hasAttachments"`
-		Limit          *int   `json:"limit"`
-		Cursor         string `json:"cursor"`
+		Mailbox        string  `json:"mailbox"`
+		Since          string  `json:"since"`
+		Before         string  `json:"before"`
+		Sender         string  `json:"sender"`
+		Subject        string  `json:"subject"`
+		Text           *string `json:"text"`
+		To             *string `json:"to"`
+		Cc             *string `json:"cc"`
+		UnreadOnly     bool    `json:"unreadOnly"`
+		HasAttachments *bool   `json:"hasAttachments"`
+		Limit          *int    `json:"limit"`
+		Cursor         string  `json:"cursor"`
 	}
 	if !decodeArguments(arguments, &input) {
 		return nil, errInvalidArgument
@@ -197,6 +200,12 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 		return nil, errInvalidArgument
 	}
 	if len(input.Sender) > maxSearchTermBytes || len(input.Subject) > maxSearchTermBytes || len(input.Cursor) > maxMessageIDArgumentBytes {
+		return nil, errInvalidArgument
+	}
+	text, textOK := searchTerm(input.Text)
+	to, toOK := searchTerm(input.To)
+	cc, ccOK := searchTerm(input.Cc)
+	if !textOK || !toOK || !ccOK {
 		return nil, errInvalidArgument
 	}
 	since, ok := parseTimestamp(input.Since)
@@ -218,6 +227,9 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 		Before:         before,
 		Sender:         input.Sender,
 		Subject:        input.Subject,
+		Text:           text,
+		To:             to,
+		Cc:             cc,
 		Unread:         input.UnreadOnly,
 		HasAttachments: input.HasAttachments,
 		Attachments:    true,
@@ -238,6 +250,14 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 	}
 
 	return result, ""
+}
+
+// searchTerm accepts an absent term or one of 1 to maxSearchTermBytes bytes.
+func searchTerm(term *string) (string, bool) {
+	if term == nil {
+		return "", true
+	}
+	return *term, *term != "" && len(*term) <= maxSearchTermBytes
 }
 
 func validMailboxArgument(mailbox string) bool {
