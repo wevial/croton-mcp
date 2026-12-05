@@ -323,7 +323,8 @@ One owner setting, `writes.enabled` in the private configuration, controls
 mail writes over both stdio and HTTP. Omitted or true, stdio also lists
 `mark_read`, `mark_unread`, `star_mail`, `unstar_mail`, `move_mail`,
 `archive_mail`, `trash_mail`, `restore_from_trash`, `mark_spam`,
-`unmark_spam`, `apply_label` and `remove_label` (see
+`unmark_spam`, `apply_label`, `remove_label`, `create_mailbox`,
+`rename_mailbox` and `delete_mailbox` (see
 [MCP.md](MCP.md#triage-writes)), plus `send_forward` when forwarding is
 configured, `send_mail`, `send_mail_with_attachments`, `reply_mail`,
 `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail`, `send_draft` and `unsubscribe` when `forward.smtpPort` and `forward.stateDir` are valid (see [MCP.md](MCP.md#send_mail) and [MCP.md](MCP.md#unsubscribe)),
@@ -336,7 +337,8 @@ HTTP clients pair for mail groups rather than tools. One paired with
 `mail.read` lists the six reads. One paired with `mail.organize` lists
 `mark_read`, `mark_unread`, `star_mail`, `unstar_mail`, `move_mail`,
 `restore_from_trash`, `mark_spam`, `unmark_spam`, `apply_label`,
-`remove_label`, `create_draft`, `edit_draft` and `discard_draft`, and
+`remove_label`, `create_mailbox`, `rename_mailbox`, `delete_mailbox`,
+`create_draft`, `edit_draft` and `discard_draft`, and
 `save_attachment` when `attachments.exportDir` is set. One paired with
 `mail.send` lists `send_forward`, `send_mail`, `send_mail_with_attachments`,
 `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`,
@@ -378,7 +380,7 @@ To narrow stdio writes, add a `groups` list to the same section:
 
 | Group | Stdio tools |
 | --- | --- |
-| `mail.organize` | `mark_read`, `mark_unread`, `star_mail`, `unstar_mail`, `move_mail`, `archive_mail`, `trash_mail`, `restore_from_trash`, `mark_spam`, `unmark_spam`, `apply_label`, `remove_label`, `create_draft`, `edit_draft`, `discard_draft`, `save_attachment` |
+| `mail.organize` | `mark_read`, `mark_unread`, `star_mail`, `unstar_mail`, `move_mail`, `archive_mail`, `trash_mail`, `restore_from_trash`, `mark_spam`, `unmark_spam`, `apply_label`, `remove_label`, `create_mailbox`, `rename_mailbox`, `delete_mailbox`, `create_draft`, `edit_draft`, `discard_draft`, `save_attachment` |
 | `mail.send` | `send_forward`, `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail`, `send_draft`, `unsubscribe` |
 
 Omitting `groups` allows every eligible local writer; an empty list allows

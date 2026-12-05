@@ -18,10 +18,10 @@
 //     it, BODYSTRUCTURE is rendered from each message's own MIME headers.
 //   - Stateful serves mutable mailboxes seeded from StatefulOptions. It
 //     supports SELECT, EXAMINE, LIST, STATUS, UID SEARCH, UID FETCH with
-//     BODY.PEEK or BODYSTRUCTURE, UID STORE of \Seen only, and UID MOVE when
-//     Move is set. Every other mutation is refused without changing state.
-//     Snapshot and the mailbox controls let tests witness and alter that state
-//     directly.
+//     BODY.PEEK or BODYSTRUCTURE, UID STORE of \Seen only, UID MOVE when
+//     Move is set, and CREATE, RENAME and DELETE when ManageMailboxes is set.
+//     Every other mutation is refused without changing state. Snapshot and
+//     the mailbox controls let tests witness and alter that state directly.
 //
 // InjectFault arms a one-shot fault on a stateful UID STORE or UID MOVE that
 // applies the mutation and drops the connection before any response, so tests

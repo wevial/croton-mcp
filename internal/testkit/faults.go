@@ -10,7 +10,7 @@ import "fmt"
 // a NOOP whole, then resets the connection.
 type MutationFault struct {
 	// Command is "UID STORE", "UID MOVE", "UID COPY", "UID EXPUNGE",
-	// "NOOP", "UID SEARCH" or "LIST". A NOOP has no target: it is dropped
+	// "CREATE", "RENAME", "DELETE", "NOOP", "UID SEARCH" or "LIST". A NOOP has no target: it is dropped
 	// or held without a reply, refused with Refuse, answered whole with
 	// Reset, or with Truncate answered by part of an untagged line, cut
 	// before its line feed. A UID SEARCH or
@@ -18,8 +18,8 @@ type MutationFault struct {
 	// cut before its line feed, and a LIST may then be held.
 	Command string
 	// UIDs is the exact UID set operand as sent, for example "2" or "1:3",
-	// and empty for NOOP, UID SEARCH and LIST, which match the next such
-	// command.
+	// and empty for CREATE, RENAME, DELETE, NOOP, UID SEARCH and LIST, which
+	// match the next such command.
 	UIDs string
 	// Hold keeps the connection open and silent until the client closes it,
 	// instead of dropping it after the target applies or its reply is cut.
@@ -57,7 +57,7 @@ func (server *Server) InjectFault(fault MutationFault) (*FaultHandle, error) {
 	}
 
 	switch fault.Command {
-	case "UID STORE", "UID MOVE", "UID COPY", "UID EXPUNGE":
+	case "UID STORE", "UID MOVE", "UID COPY", "UID EXPUNGE", "CREATE", "RENAME", "DELETE":
 		if fault.Reset {
 			return nil, fmt.Errorf("testkit: only a NOOP fault may reset")
 		}
@@ -74,7 +74,7 @@ func (server *Server) InjectFault(fault MutationFault) (*FaultHandle, error) {
 			return nil, fmt.Errorf("testkit: a LIST fault may only truncate, then hold")
 		}
 	default:
-		return nil, fmt.Errorf("testkit: fault command %q must be UID STORE, UID MOVE, UID COPY, UID EXPUNGE, NOOP, UID SEARCH or LIST", fault.Command)
+		return nil, fmt.Errorf("testkit: fault command %q must be UID STORE, UID MOVE, UID COPY, UID EXPUNGE, CREATE, RENAME, DELETE, NOOP, UID SEARCH or LIST", fault.Command)
 	}
 
 	handle := &FaultHandle{selector: fault, finished: make(chan struct{})}
@@ -120,8 +120,11 @@ func (server *Server) runFault(session *statefulSession, command Command, tag st
 	if err != nil {
 		return nil
 	}
-	if command.Name == "LIST" {
+	switch command.Name {
+	case "LIST":
 		return server.statefulList(tag, arguments)
+	case "CREATE", "RENAME", "DELETE":
+		return server.statefulManage(tag, command.Name, arguments)
 	}
 	return server.statefulUID(session, tag, arguments)
 }

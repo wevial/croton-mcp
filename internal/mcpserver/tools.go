@@ -140,11 +140,11 @@ func registerTools(server *mcp.Server, options Options) {
 	// Stdio lists only the writers the owner's groups grant. HTTP registers the
 	// Seen and Flagged writers, the folder-only move_mail, the explicitly
 	// enabled archive_mail and trash_mail, restore_from_trash, mark_spam,
-	// unmark_spam, apply_label and remove_label and checks each bearer's grant
-	// at dispatch.
+	// unmark_spam, apply_label, remove_label, create_mailbox, rename_mailbox
+	// and delete_mailbox and checks each bearer's grant at dispatch.
 	var definitions []triageTool
 	if options.Triage != nil {
-		for _, definition := range slices.Concat(seenToolDefinitions(), starToolDefinitions(), moveToolDefinitions(), spamToolDefinitions(), []triageTool{applyLabelToolDefinition(), removeLabelToolDefinition()}) {
+		for _, definition := range slices.Concat(seenToolDefinitions(), starToolDefinitions(), moveToolDefinitions(), spamToolDefinitions(), []triageTool{applyLabelToolDefinition(), removeLabelToolDefinition()}, mailboxToolDefinitions()) {
 			if options.localWrite(definition.name) {
 				definitions = append(definitions, definition)
 			}
@@ -176,6 +176,9 @@ func registerTools(server *mcp.Server, options Options) {
 		}
 		if options.labelRemover != nil {
 			definitions = append(definitions, removeLabelToolDefinition())
+		}
+		if options.mailboxes != nil {
+			definitions = append(definitions, mailboxToolDefinitions()...)
 		}
 	}
 
