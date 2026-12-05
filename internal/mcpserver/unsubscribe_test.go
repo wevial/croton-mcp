@@ -97,6 +97,7 @@ func TestUnsubscribe(t *testing.T) {
 	f := plainForwardFixture(t)
 	p := newSMTPPeer(t, "", "")
 	list := newListServer(t)
+	port := itoa(list.Listener.Addr().(*net.TCPAddr).Port)
 	args := map[string]any{"messageId": f.id}
 	var audit auditLog
 	auditor := audit.Auditor()
@@ -185,7 +186,6 @@ func TestUnsubscribe(t *testing.T) {
 	})
 
 	t.Run("Refused", func(t *testing.T) {
-		port := list.Listener.Addr().(*net.TCPAddr).Port
 		for _, tc := range []struct {
 			header, want string
 		}{
@@ -214,7 +214,7 @@ func TestUnsubscribe(t *testing.T) {
 		// connecting, including this loopback server.
 		production := stdio(send, nil)
 		for _, host := range []string{
-			"127.0.0.1:" + itoa(port), "localhost:" + itoa(port), "[::1]", "[::ffff:127.0.0.1]:" + itoa(port), "0.0.0.0",
+			"127.0.0.1:" + port, "localhost:" + port, "[::1]", "[::ffff:127.0.0.1]:" + port, "0.0.0.0",
 			"10.1.2.3", "172.16.0.1", "192.168.1.1", "[fc00::1]",
 			"169.254.169.254", "[fe80::1]",
 			"100.100.100.100", "100.64.0.1", "[fd7a:115c:a1e0::1]",
@@ -268,12 +268,12 @@ func TestUnsubscribe(t *testing.T) {
 		guarded.Config.Handler = handler
 		guarded.Start()
 		t.Cleanup(guarded.Close)
-		f.setHeader(listHeader("List-Unsubscribe: <https://127.0.0.1:"+itoa(list.Listener.Addr().(*net.TCPAddr).Port)+"/one-click>\r\n", oneClickPost))
+		f.setHeader(listHeader("List-Unsubscribe: <https://127.0.0.1:"+port+"/one-click>\r\n", oneClickPost))
 		requireToolError(t, callTool(t, seenClient(t, guarded, "send.test", "2026-07-28"), unsubscribeTool, args), errAccessDenied)
 
 		remote := seenClient(t, endpoint, "send.test", "2026-07-28")
 		requireSendHints(t, remote, unsubscribeTool)
-		f.setHeader(listHeader("List-Unsubscribe: <https://127.0.0.1:"+itoa(list.Listener.Addr().(*net.TCPAddr).Port)+"/one-click>\r\n", oneClickPost))
+		f.setHeader(listHeader("List-Unsubscribe: <https://127.0.0.1:"+port+"/one-click>\r\n", oneClickPost))
 		requireToolError(t, callTool(t, remote, unsubscribeTool, args), errRefusedAddress)
 		f.setHeader(listHeader("List-Unsubscribe: <mailto:leave@list.test>\r\n"))
 		requireUnsubscribed(t, callTool(t, remote, unsubscribeTool, args), `{"method":"mailto","outcome":"accepted"}`)
