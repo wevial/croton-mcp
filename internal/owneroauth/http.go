@@ -43,17 +43,18 @@ type credentials struct {
 }
 
 // readCredentials takes a client secret from HTTP Basic or the form, never
-// both, and sets the form's client_id from Basic.
+// both, and sets the form's client_id from Basic. An empty form field counts
+// as omitted, as shared form encoders emit unused fields.
 func readCredentials(r *http.Request, form url.Values) (credentials, error) {
 	if r.Header.Get("Authorization") == "" {
-		if form.Has("client_secret") {
+		if form.Get("client_secret") != "" {
 			return credentials{"client_secret_post", form.Get("client_secret")}, nil
 		}
 		return credentials{}, nil
 	}
 
 	user, password, ok := r.BasicAuth()
-	if !ok || form.Has("client_secret") {
+	if !ok || form.Get("client_secret") != "" {
 		return credentials{}, errInvalid
 	}
 	// RFC 6749 form-encodes both parts before Basic encoding.
@@ -62,7 +63,7 @@ func readCredentials(r *http.Request, form url.Values) (credentials, error) {
 		return credentials{}, errInvalid
 	}
 	secret, err := url.QueryUnescape(password)
-	if err != nil || (form.Has("client_id") && form.Get("client_id") != id) {
+	if err != nil || (form.Get("client_id") != "" && form.Get("client_id") != id) {
 		return credentials{}, errInvalid
 	}
 	if id == "" {
@@ -380,6 +381,11 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 		case "refresh_token":
 			pair, err = a.refresh(r.Context(), form, presented)
 		default:
+			return errInvalid
+		}
+		if errors.Is(err, errDenied) && presented == (credentials{method: "client_secret_basic"}) {
+			// An empty Basic password authenticates no confidential client,
+			// so this is a public client probing Basic, refused as before.
 			return errInvalid
 		}
 		if err != nil {

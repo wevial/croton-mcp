@@ -80,12 +80,24 @@ func postClientToken(a *Authority, form url.Values, method, client, secret strin
 		form.Set("client_secret", secret)
 	case "client_secret_basic":
 		form.Del("client_id")
-		return PostToken(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			r.SetBasicAuth(url.QueryEscape(client), url.QueryEscape(secret))
-			a.ServeHTTP(w, r)
-		}), form)
+		return PostToken(withBasic(a, client, secret), form)
 	}
 	return PostToken(a, form)
+}
+
+// withBasic adds RFC 6749 HTTP Basic client credentials to each request.
+func withBasic(a *Authority, client, secret string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.SetBasicAuth(url.QueryEscape(client), url.QueryEscape(secret))
+		a.ServeHTTP(w, r)
+	})
+}
+
+func requireInvalidRequest(t *testing.T, w *httptest.ResponseRecorder) {
+	t.Helper()
+	if w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"invalid_request"}` {
+		t.Fatalf("expected invalid_request (HTTP %d)", w.Code)
+	}
 }
 
 func requireClientDenial(t *testing.T, w *httptest.ResponseRecorder) {
@@ -227,6 +239,25 @@ func TestConfidentialClientFlow(t *testing.T) {
 		})
 	}
 
+	t.Run("basic with empty form fields", func(t *testing.T) {
+		a := openTest(t, privateDir(t), Defaults())
+		c, code, req := pairHTTPClient(t, a, map[string]any{"token_endpoint_auth_method": "client_secret_basic"})
+		basic := withBasic(a, c.ID, c.Secret)
+		form := codeForm(code, req)
+		// A populated field still conflicts with Basic.
+		for key, value := range map[string]string{"client_secret": c.Secret, "client_id": "other.test"} {
+			conflict := maps.Clone(form)
+			conflict.Set(key, value)
+			requireInvalidRequest(t, PostToken(basic, conflict))
+		}
+		form.Set("client_id", "")
+		form.Set("client_secret", "")
+		pair := IssuedPair(t, PostToken(basic, form))
+		refresh := refreshForm("", pair.Refresh)
+		refresh.Set("client_secret", "")
+		IssuedPair(t, PostToken(basic, refresh))
+	})
+
 	t.Run("none", func(t *testing.T) {
 		a := openTest(t, privateDir(t), Defaults())
 		c, code, req := pairHTTPClient(t, a, map[string]any{"token_endpoint_auth_method": "none"})
@@ -237,6 +268,16 @@ func TestConfidentialClientFlow(t *testing.T) {
 		requireGrantDenial(t, postClientToken(a, codeForm(code, req), "unnamed", c.ID, ""))
 		pair := IssuedPair(t, PostToken(a, codeForm(code, req)))
 		requireGrantDenial(t, postClientToken(a, refreshForm(c.ID, pair.Refresh), "unnamed", c.ID, ""))
-		IssuedPair(t, PostToken(a, refreshForm(c.ID, pair.Refresh)))
+		pair = IssuedPair(t, PostToken(a, refreshForm(c.ID, pair.Refresh)))
+
+		// A Basic probe with an empty password is refused as before, live
+		// grant or not.
+		probe := withBasic(a, c.ID, "")
+		requireInvalidRequest(t, PostToken(probe, codeForm(code, req)))
+		requireInvalidRequest(t, PostToken(probe, refreshForm(c.ID, pair.Refresh)))
+		if err := unpair(a.db, c.ID); err != nil {
+			t.Fatal(err)
+		}
+		requireInvalidRequest(t, PostToken(probe, refreshForm(c.ID, pair.Refresh)))
 	})
 }
