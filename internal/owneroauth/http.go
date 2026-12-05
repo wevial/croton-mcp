@@ -36,8 +36,6 @@ var (
 	errClient  = errors.New("client authentication failed")
 )
 
-var authMethods = []string{"none", "client_secret_post", "client_secret_basic"}
-
 // credentials are what a token request presented to authenticate its client.
 // The zero value presents none.
 type credentials struct {
@@ -260,7 +258,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 			ScopesSupported:                   a.settings.Scopes(),
 			ResponseTypesSupported:            []string{"code"},
 			GrantTypesSupported:               a.supportedGrantTypes(),
-			TokenEndpointAuthMethodsSupported: authMethods,
+			TokenEndpointAuthMethodsSupported: []string{"none", "client_secret_post", "client_secret_basic"},
 			CodeChallengeMethodsSupported:     []string{"S256"},
 			RFC9207AuthorizationServerIssuerIdentificationMetadata: &oauth2.RFC9207AuthorizationServerIssuerIdentificationMetadata{
 				AuthorizationResponseISSParameterSupported: true,
