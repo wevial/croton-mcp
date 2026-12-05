@@ -70,6 +70,14 @@ func (s *listServer) dial(ctx context.Context, _, _ string) (net.Conn, error) {
 	return dialer.DialContext(ctx, "tcp", s.Listener.Addr().String())
 }
 
+// partialConn writes half of each write, then fails.
+type partialConn struct{ net.Conn }
+
+func (c partialConn) Write(b []byte) (int, error) {
+	n, _ := c.Conn.Write(b[:len(b)/2])
+	return n, net.ErrClosed
+}
+
 func (s *listServer) take() []listRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -167,10 +175,18 @@ func TestUnsubscribe(t *testing.T) {
 		}
 		list.reply = nil
 
-		// A bearer revoked while the connection is set up is refused before
-		// the request is written.
+		// A request cut off partway is unknown too, not unavailable.
 		encoded, err := json.Marshal(args)
 		requireForwardSetup(t, err)
+		partial := func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := list.dial(ctx, network, address)
+			return partialConn{conn}, err
+		}
+		requireUnsubscribed(t, unsubscribe(t.Context(), f.store.adapter, p.config, partial, encoded, auditor), `{"method":"one_click","outcome":"unknown"}`)
+		list.take()
+
+		// A bearer revoked while the connection is set up is refused before
+		// the request is written.
 		revoked := bridge.WithWriteDispatch(t.Context(), func(func()) bool { return false })
 		requireToolError(t, unsubscribe(revoked, f.store.adapter, p.config, list.dial, encoded, auditor), errAccessDenied)
 		if len(list.take()) != 0 {
@@ -311,7 +327,7 @@ func TestUnsubscribe(t *testing.T) {
 		counts[line["outcome"].(string)+":"+code]++
 	}
 	want := map[string]int{
-		"posted:": 5, "unknown:": 1, "accepted:": 4,
+		"posted:": 5, "unknown:": 2, "accepted:": 4,
 		"error:" + errNoOneClick: 2, "error:" + errUnsupported: 14, "error:" + errRefusedAddress: 21, "error:" + errStaleID: 1,
 		"error:" + errInvalidArgument: 4, "error:" + errAccessDenied: 4,
 	}

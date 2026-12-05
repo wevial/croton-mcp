@@ -1055,9 +1055,9 @@ The result names the method. A one-click call returns
 `{"method":"one_click","outcome":"posted","status":<HTTP status>}`. Any
 status counts as `posted`, a redirect included, because the list received
 the request; Croton does not interpret it. A connection or TLS failure
-before the request was written returns `unavailable`. Once the request is
-written, a missing or late response returns `outcome` `unknown` without a
-status, and Croton never resends. A `mailto:` call returns
+before any byte of the request was written returns `unavailable`. Once any
+of it is written, a failed write or a missing or late response returns
+`outcome` `unknown` without a status, and Croton never resends. A `mailto:` call returns
 `{"method":"mailto","outcome":...}` with `accepted`, `not_submitted` or
 `unknown`, as for `send_mail`.
 
@@ -1861,7 +1861,7 @@ outcome only; the original's outcome is not logged.
 method, such as malformed arguments, a stale ID, `unsupported` or
 `no_one_click`, and for a one-click call that writes no request, such as
 `refused_address`, `access_denied` or `unavailable`. A one-click call that
-writes its request logs `posted` or `unknown`. Once a `mailto:` target is
+writes any of its request logs `posted` or `unknown`. Once a `mailto:` target is
 chosen, the call logs exactly as a send does from that point, with
 `error` for a command refused before the MIME is fixed and `refused` with
 its code for a failure Croton detects before the final dot, such as

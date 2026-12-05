@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/tls"
@@ -265,8 +266,8 @@ func skipComments(value string) (string, bool) {
 // remote bearer's guard, so a revocation during DNS, TCP or TLS setup stops
 // the POST, and reads back only the status. It follows no redirect, keeps no
 // cookie and sends no credential. It returns the response status, or 0 when
-// the request was written but no response arrived, so the list may have
-// acted on it. A failure before the request was written returns a code.
+// any of the request was written but no response arrived, so the list may
+// have acted on it. A failure before any byte was written returns a code.
 func postOneClick(ctx context.Context, dial oneClickDialer, target *url.URL) (int, string) {
 	ctx, cancel := context.WithTimeout(ctx, oneClickTimeout)
 	defer cancel()
@@ -287,11 +288,19 @@ func postOneClick(ctx context.Context, dial oneClickDialer, target *url.URL) (in
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Close = true
-	if !bridge.DispatchWrite(ctx, func() { err = request.Write(conn) }) {
+	var encoded bytes.Buffer
+	if err := request.Write(&encoded); err != nil {
+		return 0, errUnsupported
+	}
+	var written int
+	if !bridge.DispatchWrite(ctx, func() { written, err = conn.Write(encoded.Bytes()) }) {
 		return 0, errAccessDenied
 	}
-	if err != nil {
+	switch {
+	case err != nil && written == 0:
 		return 0, errUnavailable
+	case err != nil:
+		return 0, ""
 	}
 
 	response, err := http.ReadResponse(bufio.NewReader(io.LimitReader(conn, maxOneClickResponseBytes)), request)
