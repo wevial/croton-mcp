@@ -25,10 +25,6 @@ type httpContextKey struct{}
 // reaches the client.
 const responseGrace = 2 * time.Second
 
-// errRateLimited is the audit code for an MCP request past a client's
-// per-minute public limit.
-const errRateLimited = "rate_limited"
-
 type httpDispatch struct {
 	parent context.Context
 	token  string
@@ -173,9 +169,6 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 
 		w.Header().Set("Cache-Control", "no-store")
 		if public && !limits.allow(client) {
-			if mcpRequest && client != "" {
-				audit.Admission(errRateLimited)
-			}
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
@@ -184,7 +177,6 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 			return
 		}
 		if !valid || (public && client == "") {
-			audit.Admission(errAccessDenied)
 			w.Header().Set("WWW-Authenticate", challenge)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -195,7 +187,6 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 			case limits.inFlight <- struct{}{}:
 				defer func() { <-limits.inFlight }()
 			default:
-				audit.Admission(errBusy)
 				w.WriteHeader(http.StatusTooManyRequests)
 				return
 			}
@@ -210,12 +201,10 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, stdioframe.MaxFrameBytes))
 			var limit *http.MaxBytesError
 			if errors.As(err, &limit) {
-				audit.Admission(errBoundsExceeded)
 				w.WriteHeader(http.StatusRequestEntityTooLarge)
 				return
 			}
 			if err != nil || (r.Method == http.MethodPost && !strictjson.ValidateObject(body, stdioframe.MaxFrameBytes)) {
-				audit.Admission(errInvalidArgument)
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
