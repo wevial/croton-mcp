@@ -4,10 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
+	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"github.com/wevial/croton-mcp/internal/testkit"
 )
 
 // fakeMail is a deterministic Mail implementation for protocol-level tests;
@@ -196,3 +202,107 @@ func TestToolCatalogIsExactlySixReadOnlyTools(t *testing.T) {
 		t.Error("prompts/list unexpectedly succeeded")
 	}
 }
+
+// TestReadmeToolList requires the README to name every tool the full stdio
+// catalog registers exactly once, under the heading of its mail group, and no
+// other tool or retired setting.
+func TestReadmeToolList(t *testing.T) {
+	_, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
+	forward := NewForwardPreviews(adapter)
+	forward.Submission = newSMTPPeer(t, "", "").config
+	session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Forward: forward, Writes: true, ExportDir: t.TempDir()})
+	listed, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{}
+	for _, tool := range listed.Tools {
+		group, ok := mailGroups[tool.Name]
+		if !ok {
+			group = owneroauth.ScopeRead
+		}
+		want[tool.Name] = group
+	}
+	for name := range mailGroups {
+		if _, ok := want[name]; !ok {
+			t.Fatalf("full catalog does not register %s", name)
+		}
+	}
+
+	raw, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only rendered text counts, headings included, and a tool name counts
+	// whether or not it is code.
+	visible := readmeVisible(string(raw))
+	got := map[string]string{}
+	group := ""
+	for _, line := range visible {
+		if heading, ok := strings.CutPrefix(line, "#"); ok {
+			group = ""
+			if name := strings.Trim(strings.TrimLeft(heading, "#"), " `\n"); strings.HasPrefix(line, "### ") && slices.Contains([]string{owneroauth.ScopeRead, owneroauth.ScopeOrganize, owneroauth.ScopeSend}, name) {
+				group = name
+			}
+		}
+		for _, match := range readmeToolName.FindAllStringSubmatch(line, -1) {
+			name := match[1]
+			if _, ok := got[name]; ok {
+				t.Errorf("README names %s more than once", name)
+			}
+			got[name] = group
+		}
+	}
+	for name, group := range want {
+		if got[name] != group {
+			t.Errorf("README lists %s under %q, want %q", name, got[name], group)
+		}
+	}
+	for name := range got {
+		if _, ok := want[name]; !ok {
+			t.Errorf("README names %s, which the catalog does not register", name)
+		}
+	}
+
+	// A claim may wrap across lines or blocks, carry emphasis or code markup,
+	// or sit in link text; a retired key may also sit in a link destination.
+	prose := func(text string) string {
+		return strings.ToLower(strings.Join(strings.Fields(readmeMarkup.Replace(text)), " "))
+	}
+	rendered, linked := prose(strings.Join(visible, " ")), prose(string(raw))
+	for _, retired := range []string{"mutations", "remoteWrites", "no tagged release", "never sends mail", "labels are not supported"} {
+		if retired = strings.ToLower(retired); strings.Contains(rendered, retired) || strings.Contains(linked, retired) {
+			t.Errorf("README still says %q", retired)
+		}
+	}
+}
+
+// readmeVisible returns the README's lines as rendered: without HTML
+// comments (even an unclosed one), link destinations, link reference
+// definitions, backslash escapes or the blockquote markers that open a line.
+func readmeVisible(raw string) []string {
+	text := readmeComment.ReplaceAllString(raw, "")
+	text = readmeReference.ReplaceAllString(text, "")
+	text = readmeLinkTarget.ReplaceAllString(text, "]")
+	text = readmeEscape.ReplaceAllString(text, "$1")
+	var lines []string
+	for line := range strings.Lines(text) {
+		lines = append(lines, readmeQuote.ReplaceAllString(line, ""))
+	}
+	return lines
+}
+
+// readmeToolName matches a word shaped like a tool name, readmeComment an
+// HTML comment, readmeReference a link reference definition,
+// readmeLinkTarget the destination of an inline link, readmeEscape a
+// backslash escape, readmeQuote the blockquote markers that open a line and
+// readmeMarkup the inline markup characters.
+var (
+	readmeToolName   = regexp.MustCompile(`(?:^|[^a-z0-9])([a-z]+(?:_[a-z]+)+)`)
+	readmeComment    = regexp.MustCompile(`(?s)<!--.*?(?:-->|$)`)
+	readmeReference  = regexp.MustCompile(`(?m)^ {0,3}\[[^\]]+\]:.*$`)
+	readmeLinkTarget = regexp.MustCompile(`\]\([^)]*\)`)
+	readmeEscape     = regexp.MustCompile(`\\([[:punct:]])`)
+	readmeQuote      = regexp.MustCompile(`^(?:[ \t]*>)+[ \t]?`)
+	readmeMarkup     = strings.NewReplacer("*", "", "_", "", "`", "", "~", "", "\\", "", "[", "", "]", "")
+)
