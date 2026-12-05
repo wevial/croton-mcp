@@ -193,6 +193,10 @@ func readRegistration(w http.ResponseWriter, r *http.Request) (registration, err
 			return registration{}, errInvalid
 		}
 	}
+	// Only an explicit empty method leaves Auth empty; a public client names "none".
+	if c.Auth == "" {
+		return registration{}, errInvalid
+	}
 
 	return c, nil
 }

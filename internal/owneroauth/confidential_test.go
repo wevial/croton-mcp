@@ -169,13 +169,18 @@ func TestConfidentialClientRegistration(t *testing.T) {
 	if c := registerHTTP(t, a, map[string]any{"token_endpoint_auth_method": "none"}); c.Method != "none" || c.Secret != "" || c.Expires != nil {
 		t.Fatal("public client received a secret")
 	}
+	empty := httptest.NewRequest(http.MethodPost, issuer+"/register", strings.NewReader(`{"redirect_uris":["`+nativeRedirect+`"],"token_endpoint_auth_method":""}`))
+	empty.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	a.ServeHTTP(w, empty)
+	requireInvalidRequest(t, w)
 	for _, method := range []string{"private_key_jwt", "client_secret_jwt"} {
 		if _, err := a.register(registration{Auth: method, Redirects: []string{nativeRedirect}}); err != errInvalid {
 			t.Fatalf("accepted %s", method)
 		}
 	}
 
-	w := httptest.NewRecorder()
+	w = httptest.NewRecorder()
 	a.ServeHTTP(w, httptest.NewRequest(http.MethodGet, issuer+"/.well-known/oauth-authorization-server", nil))
 	var metadata struct {
 		Methods []string `json:"token_endpoint_auth_methods_supported"`

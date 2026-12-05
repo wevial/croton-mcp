@@ -76,7 +76,8 @@ IP. The Bridge connection uses the TLS pin or anchor in the Croton configuration
 Registration accepts `token_endpoint_auth_method` `none`, `client_secret_post`
 or `client_secret_basic`, the three methods the authorization server metadata
 lists in `token_endpoint_auth_methods_supported`. An omitted method means
-`client_secret_basic`, so a public client must send `none`. A confidential
+`client_secret_basic`, so a public client must send `none`; an empty method
+returns `400 invalid_request`. A confidential
 client receives a random `client_secret` with `client_secret_expires_at: 0`;
 Croton keeps only its SHA-256 hash and cannot show it again. At the token
 endpoint, for the code exchange and every refresh, a `client_secret_post`
