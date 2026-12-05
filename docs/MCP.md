@@ -409,7 +409,9 @@ of overhead.
 - `readState` is `read`, `unread`, or `unknown` when no `FLAGS` was seen.
 - `hasAttachments` is `true` when `list_attachments` would list at least one
   attachment for the message and `false` when it would list none. It is
-  omitted when no extended `BODYSTRUCTURE` came back or it cannot be read.
+  omitted when no extended `BODYSTRUCTURE` came back, when it cannot be read,
+  or when its encoding would not fit the 128 KiB response `list_attachments`
+  reads it within, less 4 KiB for the rest of that response.
 
 `hasAttachments: true` keeps only results with `hasAttachments: true`, and
 `false` only those with `hasAttachments: false`; a result whose structure

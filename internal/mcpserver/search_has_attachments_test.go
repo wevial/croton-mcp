@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
@@ -77,7 +78,12 @@ func TestSearchHasAttachments(t *testing.T) {
 	session := connectTestClient(t, Options{Mail: adapter})
 
 	var all wireAttachmentSearch
-	callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX", "limit": 50}, &all)
+	var keys struct {
+		Results []map[string]json.RawMessage `json:"results"`
+	}
+	unfiltered := callTool(t, session, "search_mail", map[string]any{"mailbox": "INBOX", "limit": 50})
+	decodeResult(t, unfiltered, &all)
+	decodeResult(t, unfiltered, &keys)
 	requireWire(t, server, 0, false)
 	if len(all.Results) != 40 || all.Truncated {
 		t.Fatalf("unfiltered search = %d results, truncated %v", len(all.Results), all.Truncated)
@@ -87,11 +93,11 @@ func TestSearchHasAttachments(t *testing.T) {
 	// is omitted where list_attachments fails.
 	var with, without []uint32
 	unreadable := 0
-	for _, item := range all.Results {
+	for index, item := range all.Results {
 		listed := callTool(t, session, "list_attachments", map[string]any{"messageId": item.ID})
 		if listed.IsError {
-			if item.HasAttachments != nil {
-				t.Fatalf("UID %d hasAttachments = %v, want omitted for a structure list_attachments cannot read", item.UID, *item.HasAttachments)
+			if value, present := keys.Results[index]["hasAttachments"]; present {
+				t.Fatalf("UID %d hasAttachments = %s, want the key omitted for a structure list_attachments cannot read", item.UID, value)
 			}
 			unreadable++
 			continue

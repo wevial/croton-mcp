@@ -130,7 +130,7 @@ type MessageMetadata struct {
 	DateSource        DateSource
 	ReadState         ReadState
 	MetadataTruncated bool
-	HasAttachments    *bool
+	HasAttachments    *bool `json:",omitempty"`
 
 	uid uint32
 	// structure is the extended BODYSTRUCTURE from a metadata FETCH that
