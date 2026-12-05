@@ -205,7 +205,8 @@ func TestToolCatalogIsExactlySixReadOnlyTools(t *testing.T) {
 
 // TestReadmeToolList requires the README to name every tool the full stdio
 // catalog registers exactly once, under the heading of its mail group, and no
-// other tool or retired setting.
+// other tool or retired setting. A word with an underscore counts as a tool
+// name; a plain word counts only when it is a registered tool.
 func TestReadmeToolList(t *testing.T) {
 	_, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
 	forward := NewForwardPreviews(adapter)
@@ -247,6 +248,9 @@ func TestReadmeToolList(t *testing.T) {
 		}
 		for _, match := range readmeToolName.FindAllStringSubmatch(line, -1) {
 			name := match[1]
+			if _, ok := want[name]; !ok && !strings.Contains(name, "_") {
+				continue
+			}
 			if _, ok := got[name]; ok {
 				t.Errorf("README names %s more than once", name)
 			}
@@ -292,13 +296,13 @@ func readmeVisible(raw string) []string {
 	return lines
 }
 
-// readmeToolName matches a word shaped like a tool name, readmeComment an
+// readmeToolName matches a word that may be a tool name, readmeComment an
 // HTML comment, readmeReference a link reference definition,
 // readmeLinkTarget the destination of an inline link, readmeEscape a
 // backslash escape, readmeQuote the blockquote markers that open a line and
 // readmeMarkup the inline markup characters.
 var (
-	readmeToolName   = regexp.MustCompile(`(?:^|[^a-z0-9])([a-z]+(?:_[a-z]+)+)`)
+	readmeToolName   = regexp.MustCompile(`(?:^|[^a-z0-9])([a-z]+(?:_[a-z]+)*)`)
 	readmeComment    = regexp.MustCompile(`(?s)<!--.*?(?:-->|$)`)
 	readmeReference  = regexp.MustCompile(`(?m)^ {0,3}\[[^\]]+\]:.*$`)
 	readmeLinkTarget = regexp.MustCompile(`\]\([^)]*\)`)
