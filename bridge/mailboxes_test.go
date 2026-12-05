@@ -39,9 +39,10 @@ func TestMailboxManagement(t *testing.T) {
 		}
 		return slices.Sorted(slices.Values(listed))
 	}
-	// call runs one adapter call and returns its result, the CREATE, RENAME and
-	// DELETE lines it sent, untagged, and its error, failing on any other write.
-	call := func(label string, run func() (bridge.TriageResult, error)) (bridge.TriageResult, []string, error) {
+	// call runs one adapter call and returns its result and error, failing
+	// unless the CREATE, RENAME and DELETE lines it sent, untagged, are want
+	// and it sent no other write.
+	call := func(label string, run func() (bridge.TriageResult, error), want ...string) (bridge.TriageResult, error) {
 		t.Helper()
 		mark := len(server.Commands())
 		result, err := run()
@@ -56,19 +57,19 @@ func TestMailboxManagement(t *testing.T) {
 				t.Fatalf("%s sent %s", label, command.Verb)
 			}
 		}
-		return result, writes, err
+		if !slices.Equal(writes, want) {
+			t.Fatalf("%s sent %q, want %q", label, writes, want)
+		}
+		return result, err
 	}
 	// requireApplied requires one applied call that sent exactly write and
 	// changed the listed names from removed to added.
 	requireApplied := func(label, write string, added, removed []string, run func() (bridge.TriageResult, error)) {
 		t.Helper()
 		before := names()
-		result, writes, err := call(label, run)
+		result, err := call(label, run, write)
 		if err != nil || result.Outcome != bridge.OutcomeApplied {
 			t.Fatalf("%s = %+v, %v", label, result, err)
-		}
-		if !slices.Equal(writes, []string{write}) {
-			t.Fatalf("%s sent %q, want %q", label, writes, write)
 		}
 		want := slices.DeleteFunc(slices.Concat(before, added), func(name string) bool { return slices.Contains(removed, name) })
 		if got := names(); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
@@ -126,12 +127,9 @@ func TestMailboxManagement(t *testing.T) {
 			if _, err := server.InjectFault(fault); err != nil {
 				t.Fatal(err)
 			}
-			result, writes, err := call(label, run)
+			result, err := call(label, run, write)
 			if err != nil || result != (bridge.TriageResult{Outcome: outcome, Code: code}) {
 				t.Fatalf("%s = %+v, %v, want %s:%s", label, result, err, outcome, code)
-			}
-			if !slices.Equal(writes, []string{write}) {
-				t.Fatalf("%s sent %q, want %q", label, writes, write)
 			}
 		}
 		requireSent("refused create", testkit.MutationFault{Command: "CREATE", Refuse: true}, bridge.OutcomeRefused, bridge.CodeIMAPCommand, `CREATE "Folders/Refused"`,
@@ -145,8 +143,8 @@ func TestMailboxManagement(t *testing.T) {
 		}
 
 		deny := bridge.WithWriteDispatch(ctx, func(func()) bool { return false })
-		if _, writes, err := call("denied create", func() (bridge.TriageResult, error) { return adapter.CreateMailbox(deny, "Folders/Denied") }); bridge.CodeOf(err) != bridge.CodeAccessDenied || writes != nil {
-			t.Fatalf("denied create = %v and sent %q", err, writes)
+		if _, err := call("denied create", func() (bridge.TriageResult, error) { return adapter.CreateMailbox(deny, "Folders/Denied") }); bridge.CodeOf(err) != bridge.CodeAccessDenied {
+			t.Fatalf("denied create = %v", err)
 		}
 	})
 
@@ -156,8 +154,8 @@ func TestMailboxManagement(t *testing.T) {
 	t.Run("Delete", func(t *testing.T) {
 		before := server.Snapshot()
 		for _, name := range []string{"Folders/Full", "Folders/Parent"} {
-			if _, writes, err := call("delete "+name, func() (bridge.TriageResult, error) { return adapter.DeleteMailbox(ctx, name) }); bridge.CodeOf(err) != bridge.CodeInvalidRequest || writes != nil {
-				t.Fatalf("delete %s = %v and sent %q", name, err, writes)
+			if _, err := call("delete "+name, func() (bridge.TriageResult, error) { return adapter.DeleteMailbox(ctx, name) }); bridge.CodeOf(err) != bridge.CodeInvalidRequest {
+				t.Fatalf("delete %s = %v", name, err)
 			}
 		}
 		if after := server.Snapshot(); len(after) != len(before) {
