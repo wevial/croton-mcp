@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
+	"github.com/wevial/croton-mcp/internal/owneroauth"
 )
 
 // listServer is a loopback one-click endpoint that records every request.
@@ -79,6 +81,18 @@ type partialConn struct{ net.Conn }
 func (c partialConn) Write(b []byte) (int, error) {
 	n, _ := c.Conn.Write(b[:len(b)/2])
 	return n, net.ErrClosed
+}
+
+// stallReader signals its first read, then holds it until released.
+type stallReader struct {
+	reading, release chan struct{}
+	once             sync.Once
+}
+
+func (r *stallReader) Read([]byte) (int, error) {
+	r.once.Do(func() { close(r.reading) })
+	<-r.release
+	return 0, io.EOF
 }
 
 func (s *listServer) take() []listRequest {
@@ -416,6 +430,74 @@ func TestUnsubscribe(t *testing.T) {
 		unsubscribed(t, waitFor(t, done, "held unsubscribe"), `{"method":"mailto","outcome":"accepted"}`)
 		if held.data.Load() != 1 {
 			t.Fatal("expected exactly one held message")
+		}
+	})
+
+	t.Run("PublicAdmission", func(t *testing.T) {
+		// The public limits refuse a paired client's request before reading
+		// it, with one admission line that names no tool.
+		const origin = "https://croton.test"
+		public := func() http.Handler {
+			cfg := p.config
+			cfg.Enabled = false
+			handler, err := NewHTTP(origin, owneroauth.Settings{RemoteWrites: true, ExplicitWrites: true, RemoteForward: true}, true, f.store.adapter, func(_, _ string, send func()) bool {
+				send()
+				return true
+			}, &cfg, "", auditor, 10*time.Second, authorizeGroupToken, http.NotFoundHandler())
+			requireForwardSetup(t, err)
+			return handler
+		}
+		call, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": unsubscribeTool, "arguments": args}})
+		requireForwardSetup(t, err)
+		serve := func(handler http.Handler, body io.Reader) int {
+			r := httptest.NewRequest(http.MethodPost, origin+"/mcp", body)
+			r.Header.Set("Authorization", "Bearer send.test")
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			return w.Code
+		}
+		admitted := func(t *testing.T, code string) {
+			t.Helper()
+			lines := auditLines(t, &audit)
+			audit.Reset()
+			if len(lines) != 1 || lines[0]["event"] != "http_admission" || lines[0]["outcome"] != "error" || lines[0]["code"] != code || lines[0]["tool"] != nil {
+				t.Fatalf("audit lines = %v, want one http_admission %s", lines, code)
+			}
+			requireAllowlistedKeys(t, lines[0])
+		}
+		smtp := p.connections.Load()
+
+		// An empty frame is admitted, then refused before any tool runs.
+		limited := public()
+		for range 120 {
+			if code := serve(limited, strings.NewReader("")); code != http.StatusBadRequest {
+				t.Fatalf("admitted empty frame = %d", code)
+			}
+		}
+		if code := serve(limited, bytes.NewReader(call)); code != http.StatusTooManyRequests {
+			t.Fatalf("call past the per-minute limit = %d", code)
+		}
+		admitted(t, errRateLimited)
+
+		// Two requests still reading their bodies fill the in-flight limit.
+		crowded := public()
+		release := make(chan struct{})
+		var held sync.WaitGroup
+		for range 2 {
+			reading := make(chan struct{})
+			held.Go(func() { serve(crowded, &stallReader{reading: reading, release: release}) })
+			<-reading
+		}
+		code := serve(crowded, bytes.NewReader(call))
+		close(release)
+		held.Wait()
+		if code != http.StatusTooManyRequests {
+			t.Fatalf("call past the in-flight limit = %d", code)
+		}
+		admitted(t, errBusy)
+		if list.connections.Load() != 0 || p.connections.Load() != smtp {
+			t.Fatal("a refused public request reached the list server or SMTP")
 		}
 	})
 }

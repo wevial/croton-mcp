@@ -25,6 +25,10 @@ type httpContextKey struct{}
 // reaches the client.
 const responseGrace = 2 * time.Second
 
+// errRateLimited is the audit code for an MCP request past a client's
+// per-minute public limit.
+const errRateLimited = "rate_limited"
+
 type httpDispatch struct {
 	parent context.Context
 	token  string
@@ -169,6 +173,9 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 
 		w.Header().Set("Cache-Control", "no-store")
 		if public && !limits.allow(client) {
+			if mcpRequest && client != "" {
+				audit.Admission(errRateLimited)
+			}
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
@@ -187,6 +194,7 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 			case limits.inFlight <- struct{}{}:
 				defer func() { <-limits.inFlight }()
 			default:
+				audit.Admission(errBusy)
 				w.WriteHeader(http.StatusTooManyRequests)
 				return
 			}

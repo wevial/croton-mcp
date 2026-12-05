@@ -1843,7 +1843,13 @@ preview, and any failure there, including `invalid_argument`,
 code. The tool response still carries the code.
 
 An HTTP write call refused at admission logs `error` with its code,
-`access_denied` or `busy`. A stdio call to a tool that write policy leaves
+`access_denied` or `busy`. With a public URL, an MCP request from a client
+with a valid bearer that the public limits refuse with HTTP 429 writes one
+line with only `event` (`http_admission`), `outcome` (`error`) and `code`:
+`rate_limited` past the client's per-minute limit, or `busy` while two MCP
+requests are in flight. Croton refuses it before reading the request, so the
+line names no tool; a refused call to any tool, `unsubscribe` included,
+writes this line and no `tool_call` line. A stdio call to a tool that write policy leaves
 unregistered gets an unknown tool error from the SDK before Croton's handler
 runs, so it writes no audit line.
 
@@ -1895,12 +1901,15 @@ it, and `hold_us` the time from acquiring it to releasing it. `outcome` is
 queued; a `canceled` line has no `hold_us`. The line is queued after the
 gate is released and written in order by a background writer, so a stalled
 stderr never lengthens a hold or delays a call, its cancellation or its
-timeout. `tool_call` lines join the same queue, even when it is empty, so a
-stalled stderr never delays a tool response. Up to 1024 lines of either kind
-can wait for stderr. Past that, Croton counts each further line instead of queuing it, and
-writes the counts in order once stderr has room as one line with only
-`event` (`audit_dropped`), `tool_call`, `acquired` and `canceled`: the number
-of lost `tool_call` lines and of lost `bridge_gate` lines with each outcome. At
+timeout. `tool_call` and `http_admission` lines join the same queue, even
+when it is empty, so a stalled stderr never delays a tool response or a
+refusal. Up to 1024 lines of any kind can wait for stderr. Past that,
+Croton counts each further line instead of queuing it, and writes the
+counts in order once stderr has room as one line with only `event`
+(`audit_dropped`), `tool_call`, `acquired` and `canceled`, plus
+`http_admission` when any were lost: the number of lost `tool_call` lines,
+of lost `bridge_gate` lines with each outcome and of lost `http_admission`
+lines. At
 shutdown over stdio, Croton lets the Bridge logout run to its command
 timeout, then waits up to one second for queued lines, including the `close`
 line, to reach stderr. Over HTTP it waits up to one second to close the
@@ -1931,7 +1940,9 @@ Across public OAuth and MCP routes, requests without a verified client share
 120 per rolling minute across token rotations. Public MCP access requires a
 bearer bound to a client. Forwarded headers and registration IDs grant no
 identity or quota. At most two MCP requests can be in flight, including work
-waiting for Bridge. Excess requests receive HTTP 429.
+waiting for Bridge. Excess requests receive HTTP 429; with audit on, each
+refused MCP request from a client with a valid bearer writes one
+`http_admission` line (see [Audit](#audit)).
 
 Croton writes no HTTP access log. Configure proxy logging to exclude
 credentials, cookies, query strings and request and response bodies.

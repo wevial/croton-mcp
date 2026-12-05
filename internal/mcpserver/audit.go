@@ -80,13 +80,34 @@ type gateEvent struct {
 	HoldUs    *int64 `json:"hold_us,omitempty"`
 }
 
-// droppedEvent counts, by tool call or gate outcome, the lines refused while
-// the backlog was full.
+// admissionEvent is one MCP request from a client with a valid bearer that
+// the public limits refused before reading it, so it names no tool.
+type admissionEvent struct {
+	Event   string `json:"event"`
+	Outcome string `json:"outcome"`
+	Code    string `json:"code"`
+}
+
+// Admission queues one public-limit refusal with its static code, as
+// ToolCall does.
+func (auditor *Auditor) Admission(code string) {
+	if auditor == nil {
+		return
+	}
+
+	auditor.queueMu.Lock()
+	defer auditor.queueMu.Unlock()
+	auditor.queue(admissionEvent{Event: "http_admission", Outcome: "error", Code: code}, &auditor.dropped.Admission)
+}
+
+// droppedEvent counts, by tool call, admission or gate outcome, the lines
+// refused while the backlog was full.
 type droppedEvent struct {
-	Event    string `json:"event"`
-	ToolCall int64  `json:"tool_call"`
-	Acquired int64  `json:"acquired"`
-	Canceled int64  `json:"canceled"`
+	Event     string `json:"event"`
+	ToolCall  int64  `json:"tool_call"`
+	Admission int64  `json:"http_admission,omitempty"`
+	Acquired  int64  `json:"acquired"`
+	Canceled  int64  `json:"canceled"`
 }
 
 // Gate queues one adapter operation's gate timing for a background writer and
