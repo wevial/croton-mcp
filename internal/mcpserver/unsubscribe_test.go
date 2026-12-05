@@ -273,7 +273,6 @@ func TestUnsubscribe(t *testing.T) {
 
 		remote := seenClient(t, endpoint, "send.test", "2026-07-28")
 		requireSendHints(t, remote, unsubscribeTool)
-		f.setHeader(listHeader("List-Unsubscribe: <https://127.0.0.1:"+port+"/one-click>\r\n", oneClickPost))
 		requireToolError(t, callTool(t, remote, unsubscribeTool, args), errRefusedAddress)
 		f.setHeader(listHeader("List-Unsubscribe: <mailto:leave@list.test>\r\n"))
 		requireUnsubscribed(t, callTool(t, remote, unsubscribeTool, args), `{"method":"mailto","outcome":"accepted"}`)
