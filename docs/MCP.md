@@ -1019,15 +1019,17 @@ left with no scope gets HTTP `401` before MCP dispatch, as for `send_mail`.
 Malformed arguments, including any other field or a case variant such as
 `messageID`, return `invalid_argument` before any Bridge connection.
 
-Croton confirms the UIDVALIDITY and UID with `EXAMINE`, then reads only the
-root header with one bounded `BODY.PEEK[HEADER]`, under the `reply_mail`
+Croton confirms the UIDVALIDITY with `EXAMINE` and the UID with one
+`UID SEARCH`, then reads only the root header with one bounded
+`BODY.PEEK[HEADER]`, under the `reply_mail`
 `stale_id` and header bound rules. It reads no body and changes no flags.
 Every header line must start or continue a field. The header may hold at
 most one `List-Unsubscribe` field and at most one `List-Unsubscribe-Post`
 field. `List-Unsubscribe` must be a comma-separated list of URIs, each in
 angle brackets (RFC 2369); whitespace inside the brackets is ignored, and
 comments, which may nest, may stand before or after any URI. Anything else,
-such as bare text or an unterminated comment, is refused. Croton then
+such as bare text, an empty `<>` entry or an unterminated comment, is
+refused. Croton then
 chooses exactly one method:
 
 1. **One-click.** When `List-Unsubscribe-Post` is exactly
@@ -1046,11 +1048,12 @@ chooses exactly one method:
    `imap.commandTimeoutMs`. That limit covers the host lookup, the TCP and
    TLS setup, the request and reading the reply. It is set as the socket's
    own read and write deadline, and when it ends Croton closes the socket
-   without waiting to send a TLS close alert. It reads back only status lines and at most
-   16 KiB of response header in all, reading past any interim `1xx`
-   response to the final status and never parsing a redirect's `Location`.
-   It never reads the body or checks its framing, so a `Transfer-Encoding`
-   Go cannot decode still reports the status. It
+   without waiting to send a TLS close alert. It reads back at most 16 KiB
+   of response in all: status lines, and the header of any interim `1xx`
+   response it reads past. The final status counts once its whole status
+   line has arrived; Croton reads nothing after it, so it never parses a
+   redirect's `Location`, and a long header, or a `Transfer-Encoding` Go
+   cannot decode, still reports the status. It
    resolves the host once and refuses it
    with `refused_address`, before connecting, if any address is loopback,
    private (including IPv6 unique local), link-local, a tailnet address
@@ -1099,7 +1102,8 @@ The result names the method. A one-click call returns
 status counts as `posted`, a redirect included, because the list received
 the request; Croton does not interpret it. A connection or TLS failure
 before any byte of the request was written returns `unavailable`. Once any
-of it is written, a failed write or a missing or late response returns
+of it is written, a failed write, or a final status line that is missing,
+cut off, malformed or late, returns
 `outcome` `unknown` without a status, and Croton never resends. A `mailto:` call returns
 `{"method":"mailto","outcome":...}` with `accepted`, `not_submitted` or
 `unknown`, as for `send_mail`.

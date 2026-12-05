@@ -12,9 +12,9 @@ type ListUnsubscribe struct {
 	ConnectionClosed <-chan struct{}
 }
 
-// ReadListUnsubscribe confirms the selected UIDVALIDITY and UID with EXAMINE,
-// then reads only the root header with one bounded BODY.PEEK[HEADER], as
-// ReadReplyParent does. The selection must come from the account still
+// ReadListUnsubscribe confirms the selected UIDVALIDITY with EXAMINE and the
+// UID with one UID SEARCH, then reads only the root header with one bounded
+// BODY.PEEK[HEADER], as ReadReplyParent does. The selection must come from the account still
 // authenticated, and the header must be complete and within the header count
 // limit. It reads no body and changes no flags.
 func (adapter *Adapter) ReadListUnsubscribe(ctx context.Context, identifier string) (ListUnsubscribe, error) {

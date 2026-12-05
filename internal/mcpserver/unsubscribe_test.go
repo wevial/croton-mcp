@@ -231,6 +231,26 @@ func TestUnsubscribe(t *testing.T) {
 			t.Fatal("expected exactly one POST")
 		}
 
+		// A complete final status line counts even when the header after it
+		// runs past the read cap, but a status line cut off does not.
+		for raw, want := range map[string]string{
+			"HTTP/1.1 204 No Content\r\nX-Padding: " + strings.Repeat("p", maxOneClickResponseBytes) + "\r\n\r\n": `{"method":"one_click","outcome":"posted","status":204}`,
+			"HTTP/1.1 204": `{"method":"one_click","outcome":"unknown"}`,
+		} {
+			list.reply = func(w http.ResponseWriter, _ *http.Request) {
+				conn, buffered, err := w.(http.Hijacker).Hijack()
+				if err == nil {
+					_, _ = buffered.WriteString(raw)
+					_ = buffered.Flush()
+					_ = conn.Close()
+				}
+			}
+			unsubscribed(t, callTool(t, session, unsubscribeTool, args), want)
+			if len(list.take()) != 1 {
+				t.Fatal("expected exactly one POST")
+			}
+		}
+
 		// A request written without a response is unknown and never resent.
 		list.reply = func(w http.ResponseWriter, _ *http.Request) {
 			conn, _, err := w.(http.Hijacker).Hijack()
@@ -445,6 +465,8 @@ func TestUnsubscribe(t *testing.T) {
 			{listHeader("List-Unsubscribe: https://unsubscribe.list.test/one-click\r\n", oneClickPost), errUnsupported},
 			{listHeader("List-Unsubscribe: <mailto:leave@list.test> (unterminated\r\n"), errUnsupported},
 			{listHeader("List-Unsubscribe: <mailto:leave@list.test> leave\r\n"), errUnsupported},
+			{listHeader("List-Unsubscribe: <>, <https://unsubscribe.list.test/one-click>\r\n", oneClickPost), errUnsupported},
+			{listHeader("List-Unsubscribe: < >, <mailto:leave@list.test>\r\n"), errUnsupported},
 			// A mailto: command that is too long or could add a header is refused.
 			{listHeader("List-Unsubscribe: <mailto:leave@list.test?subject=" + strings.Repeat("s", maxSendSubjectBytes+1) + ">\r\n"), errUnsupported},
 			{listHeader("List-Unsubscribe: <mailto:leave@list.test?subject=leave%0D%0ABcc:%20trap@sender.test>\r\n"), errUnsupported},

@@ -36,7 +36,8 @@ const (
 
 	oneClickTimeout = 10 * time.Second
 	oneClickBody    = "List-Unsubscribe=One-Click"
-	// maxOneClickResponseBytes bounds the status line and header read back.
+	// maxOneClickResponseBytes bounds the status lines and interim headers
+	// read back.
 	maxOneClickResponseBytes = 16 << 10
 	// maxUnsubscribeBodyBytes bounds a mailto: body command.
 	maxUnsubscribeBodyBytes = 1024
@@ -274,7 +275,8 @@ func mailtoMessage(target *url.URL) (forwardPreview, string) {
 
 // listTargets splits one unfolded List-Unsubscribe value into its
 // angle-bracketed, comma-separated URIs (RFC 2369), dropping whitespace
-// inside the brackets and comments around them. Anything else is refused.
+// inside the brackets and comments around them. Anything else, an empty
+// pair of brackets included, is refused.
 func listTargets(value string) ([]string, bool) {
 	var targets []string
 	rest, ok := skipComments(value)
@@ -286,7 +288,11 @@ func listTargets(value string) ([]string, bool) {
 		if end < 0 {
 			return nil, false
 		}
-		targets = append(targets, strings.NewReplacer(" ", "", "\t", "").Replace(rest[1:end]))
+		target := strings.NewReplacer(" ", "", "\t", "").Replace(rest[1:end])
+		if target == "" {
+			return nil, false
+		}
+		targets = append(targets, target)
 		if rest, ok = skipComments(rest[end+1:]); ok && rest == "" {
 			return targets, true
 		}
@@ -323,10 +329,10 @@ func skipComments(value string) (string, bool) {
 // postOneClick sends exactly one RFC 8058 POST to target within
 // oneClickTimeout. It connects first, then writes the request through the
 // remote bearer's guard, so a revocation during DNS, TCP or TLS setup stops
-// the POST, and reads back only the final status. It follows no redirect, keeps no
-// cookie and sends no credential. It returns the response status, or 0 when
-// any of the request was written but no response arrived, so the list may
-// have acted on it. A failure before any byte was written returns a code.
+// the POST, and reads back only the final status line. It follows no
+// redirect, keeps no cookie and sends no credential. It returns the response
+// status, or 0 when any of the request was written but no complete final
+// status line arrived, so the list may have acted on it. A failure before any byte was written returns a code.
 func postOneClick(ctx context.Context, dial oneClickDialer, target *url.URL) (int, string) {
 	ctx, cancel := context.WithTimeout(ctx, oneClickTimeout)
 	defer cancel()
@@ -371,26 +377,29 @@ func postOneClick(ctx context.Context, dial oneClickDialer, target *url.URL) (in
 		return 0, ""
 	}
 
-	// Only the status line and header are read, so the body and its framing,
-	// such as a Transfer-Encoding Go does not decode, are never checked.
-	reader := textproto.NewReader(bufio.NewReader(io.LimitReader(conn, maxOneClickResponseBytes)))
+	// Only status lines and interim headers are read, so the final header,
+	// the body and its framing, such as a Transfer-Encoding Go does not
+	// decode, are never checked. A final status counts once its line ends.
+	buffered := bufio.NewReader(io.LimitReader(conn, maxOneClickResponseBytes))
+	reader := textproto.NewReader(buffered)
 	for {
-		line, err := reader.ReadLine()
+		line, err := buffered.ReadString('\n')
 		if err != nil {
 			return 0, ""
 		}
+		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
 		proto, status, _ := strings.Cut(line, " ")
 		code, _, _ := strings.Cut(strings.TrimLeft(status, " "), " ")
 		number, err := strconv.Atoi(code)
 		if _, _, ok := http.ParseHTTPVersion(proto); !ok || len(code) != 3 || err != nil || number < 100 {
 			return 0, ""
 		}
-		if _, err := reader.ReadMIMEHeader(); err != nil {
-			return 0, ""
-		}
 		// Interim responses (RFC 9110 section 15.2) precede the final one.
 		if number >= 200 || number == http.StatusSwitchingProtocols {
 			return number, ""
+		}
+		if _, err := reader.ReadMIMEHeader(); err != nil {
+			return 0, ""
 		}
 	}
 }
