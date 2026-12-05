@@ -23,7 +23,6 @@ func (adapter *Adapter) ReadListUnsubscribe(ctx context.Context, identifier stri
 		return ListUnsubscribe{}, err
 	}
 
-	limit := adapter.config.Bounds.MaxHeaderBytes
 	var offer ListUnsubscribe
 	err = adapter.execute(ctx, "read_list_unsubscribe", func(ctx context.Context, session bridgeSession) error {
 		if id.Account != adapter.account {
@@ -33,7 +32,7 @@ func (adapter *Adapter) ReadListUnsubscribe(ctx context.Context, identifier stri
 			return err
 		}
 
-		raw, err := session.fetchMIMEHeader(ctx, id.UID, nil, limit)
+		raw, err := session.fetchMIMEHeader(ctx, id.UID, nil, adapter.config.Bounds.MaxHeaderBytes)
 		if err != nil {
 			return err
 		}

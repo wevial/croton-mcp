@@ -292,7 +292,8 @@ func TestUnsubscribe(t *testing.T) {
 			t.Fatalf("unexpected audit line %v", line)
 		}
 		requireAllowlistedKeys(t, line)
-		counts[line["outcome"].(string)+":"+stringValue(line["code"])]++
+		code, _ := line["code"].(string)
+		counts[line["outcome"].(string)+":"+code]++
 	}
 	want := map[string]int{
 		"posted:": 3, "unknown:": 1, "accepted:": 3,
@@ -307,9 +308,4 @@ func TestUnsubscribe(t *testing.T) {
 			t.Fatalf("audit outcomes = %v, want %v", counts, want)
 		}
 	}
-}
-
-func stringValue(value any) string {
-	text, _ := value.(string)
-	return text
 }
