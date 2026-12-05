@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/mail"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -103,12 +105,12 @@ func TestUnsubscribe(t *testing.T) {
 	var audit auditLog
 	auditor := audit.Auditor()
 	send := bridge.WriteGroups{bridge.WriteGroupSend}
-	stdio := func(groups bridge.WriteGroups, dial oneClickDialer) *mcp.ClientSession {
+	stdio := func(groups bridge.WriteGroups, dial oneClickDialer, submission bridge.ForwardConfig) *mcp.ClientSession {
 		store := NewForwardPreviews(f.store.adapter)
-		store.Submission = p.config
+		store.Submission = submission
 		return connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: true, WriteGroups: &groups, Audit: auditor, oneClickDial: dial})
 	}
-	session := stdio(send, list.dial)
+	session := stdio(send, list.dial, p.config)
 	// audited requires the call just made to have written exactly one
 	// tool_call line with this outcome and code, then clears the log.
 	audited := func(t *testing.T, outcome, code string) {
@@ -218,6 +220,32 @@ func TestUnsubscribe(t *testing.T) {
 		unsubscribed(t, unsubscribe(t.Context(), f.store.adapter, p.config, partial, encoded, auditor), `{"method":"one_click","outcome":"unknown"}`)
 		list.take()
 
+		// A peer that takes the POST and then stops reading cannot hold the
+		// call past its deadline: net.Pipe blocks every write until read, so
+		// a TLS close alert would wait five more seconds.
+		client, server := net.Pipe()
+		defer client.Close()
+		defer server.Close()
+		go func() {
+			config := list.TLS.Clone()
+			config.SessionTicketsDisabled = true
+			if request, err := http.ReadRequest(bufio.NewReader(tls.Server(server, config))); err == nil {
+				_, _ = io.ReadAll(request.Body)
+			}
+		}()
+		stalled := func(ctx context.Context, _, _ string) (net.Conn, error) {
+			roots := x509.NewCertPool()
+			roots.AddCert(list.Certificate())
+			conn := tls.Client(client, &tls.Config{RootCAs: roots, ServerName: "example.com"})
+			return conn, conn.HandshakeContext(ctx)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		started := time.Now()
+		if status, code := postOneClick(ctx, stalled, &url.URL{Scheme: "https", Host: "unsubscribe.list.test", Path: "/one-click"}); status != 0 || code != "" || time.Since(started) > 2*time.Second {
+			t.Fatalf("stalled one-click = %d %q after %v, want unknown at its deadline", status, code, time.Since(started))
+		}
+
 		// A bearer revoked while the connection is set up is refused before
 		// the request is written.
 		revoked := bridge.WithWriteDispatch(t.Context(), func(func()) bool { return false })
@@ -258,6 +286,26 @@ func TestUnsubscribe(t *testing.T) {
 		p.connections.Store(0)
 	})
 
+	t.Run("WithoutSMTP", func(t *testing.T) {
+		defer list.connections.Store(0)
+		// mail.send lists unsubscribe without SMTP settings: one-click still
+		// posts, and only a mailto: target is refused.
+		unconfigured := stdio(send, list.dial, bridge.ForwardConfig{})
+		requireSendHints(t, unconfigured, unsubscribeTool)
+		f.setHeader(listHeader("List-Unsubscribe: <https://unsubscribe.list.test/one-click>\r\n", oneClickPost))
+		unsubscribed(t, callTool(t, unconfigured, unsubscribeTool, args), `{"method":"one_click","outcome":"posted","status":200}`)
+		if requests := list.take(); len(requests) != 1 || requests[0].body != oneClickBody {
+			t.Fatalf("one-click requests = %+v, want exactly one", requests)
+		}
+		f.setHeader(listHeader("List-Unsubscribe: <https://unsubscribe.list.test/page>\r\n"))
+		refused(t, callTool(t, unconfigured, unsubscribeTool, args), errNoOneClick)
+		f.setHeader(listHeader("List-Unsubscribe: <mailto:leave@list.test>\r\n"))
+		refused(t, callTool(t, unconfigured, unsubscribeTool, args), errUnavailable)
+		if list.connections.Load() != 1 || len(list.take()) != 0 || p.connections.Load() != 0 {
+			t.Fatal("expected one one-click connection and no SMTP")
+		}
+	})
+
 	t.Run("Refused", func(t *testing.T) {
 		for _, tc := range []struct {
 			header, want string
@@ -291,7 +339,7 @@ func TestUnsubscribe(t *testing.T) {
 
 		// The production dialer refuses every host that is not public before
 		// connecting, including this loopback server.
-		production := stdio(send, nil)
+		production := stdio(send, nil, p.config)
 		for _, host := range []string{
 			"127.0.0.1:" + port, "localhost:" + port, "[::1]", "[::ffff:127.0.0.1]:" + port, "0.0.0.0",
 			"10.1.2.3", "172.16.0.1", "192.168.1.1", "[fc00::1]",
@@ -324,7 +372,7 @@ func TestUnsubscribe(t *testing.T) {
 	t.Run("Access", func(t *testing.T) {
 		// Stdio lists the destructive open-world unsubscribe only under mail.send.
 		requireSendHints(t, session, unsubscribeTool)
-		requireUnknownWriters(t, stdio(bridge.WriteGroups{bridge.WriteGroupOrganize}, list.dial), unsubscribeTool)
+		requireUnknownWriters(t, stdio(bridge.WriteGroups{bridge.WriteGroupOrganize}, list.dial, p.config), unsubscribeTool)
 
 		// HTTP lists and dispatches it only for a mail.send grant; a refused
 		// address shows the handler ran without contacting the host.

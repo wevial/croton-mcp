@@ -96,7 +96,7 @@ JSON: unknown, null, duplicate and case-folded-alias fields fail.
 | `audit.enabled` | false | tool-call and Bridge gate timing audit lines on stderr |
 | `writes.enabled` | true | mail writes over stdio and HTTP; see [Mail writes](#7-mail-writes) |
 | `forward.enabled` | false | with writes on, expose `send_forward` in local stdio |
-| `forward.smtpPort` | none | Bridge SMTP port on `imap.host`; required for stdio forwarding, and with writes on, naming it with a valid `stateDir` offers `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail`, `send_draft` and `unsubscribe` over stdio, and naming it offers `mail.send` over HTTP |
+| `forward.smtpPort` | none | Bridge SMTP port on `imap.host`; required for stdio forwarding, and with writes on, naming it with a valid `stateDir` offers `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail` and `send_draft`, and `unsubscribe`'s `mailto:` method, over stdio, and naming it offers `mail.send` over HTTP |
 | `forward.smtpTLSMode` | `starttls` | verified STARTTLS or `implicit` TLS |
 | `forward.smtpSPKISHA256` | IMAP trust settings | optional lowercase hexadecimal SHA-256 pin for the SMTP public key |
 | `forward.stateDir` | none | absolute path to the owner's private forward policy and quota directory; required to send forwards over either transport |
@@ -326,7 +326,8 @@ mail writes over both stdio and HTTP. Omitted or true, stdio also lists
 `unmark_spam`, `apply_label` and `remove_label` (see
 [MCP.md](MCP.md#triage-writes)), plus `send_forward` when forwarding is
 configured, `send_mail`, `send_mail_with_attachments`, `reply_mail`,
-`reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail`, `send_draft` and `unsubscribe` when `forward.smtpPort` and `forward.stateDir` are valid (see [MCP.md](MCP.md#send_mail) and [MCP.md](MCP.md#unsubscribe)),
+`reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail` and `send_draft` when `forward.smtpPort` and `forward.stateDir` are valid (see [MCP.md](MCP.md#send_mail)),
+`unsubscribe`, whose `mailto:` method needs the same SMTP settings but whose one-click method does not (see [MCP.md](MCP.md#unsubscribe)),
 `create_draft`, `edit_draft` and `discard_draft`, which need no SMTP settings (see
 [MCP.md](MCP.md#create_draft), [MCP.md](MCP.md#edit_draft) and [MCP.md](MCP.md#discard_draft)), and `save_attachment` when
 `attachments.exportDir` is set (see

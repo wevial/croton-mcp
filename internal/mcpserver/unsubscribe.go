@@ -107,6 +107,9 @@ func unsubscribe(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardCo
 		return refuse(code)
 	}
 	if target.Scheme == "mailto" {
+		if !cfg.SMTPConfigured() {
+			return refuse(errUnavailable)
+		}
 		message, code := mailtoMessage(target)
 		message.From = offer.Login
 		return submitOnce(ctx, unsubscribeTool, mail, cfg, message, offer.ConnectionClosed, code, nil, audit)
@@ -279,8 +282,17 @@ func postOneClick(ctx context.Context, dial oneClickDialer, target *url.URL) (in
 	case err != nil:
 		return 0, errUnavailable
 	}
-	defer conn.Close()
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	// The deadline bounds socket I/O itself, and closing the socket rather
+	// than the TLS session skips the close alert, which a peer that stops
+	// reading could hold for five more seconds.
+	deadline, _ := ctx.Deadline()
+	_ = conn.SetDeadline(deadline)
+	socket := conn
+	if session, ok := conn.(*tls.Conn); ok {
+		socket = session.NetConn()
+	}
+	defer socket.Close()
+	stop := context.AfterFunc(ctx, func() { _ = socket.Close() })
 	defer stop()
 
 	request, err := http.NewRequest(http.MethodPost, target.String(), strings.NewReader(oneClickBody))

@@ -184,9 +184,15 @@ func New(options Options) *Server {
 			if options.localWrite(sendDraftTool) {
 				registerSendDraft(sdkServer, options, options.Forward.adapter, cfg)
 			}
-			if options.localWrite(unsubscribeTool) {
-				registerUnsubscribe(sdkServer, options, options.Forward.adapter, cfg)
+		}
+		// One-click needs no SMTP; without valid SMTP settings unsubscribe
+		// refuses a mailto: target.
+		if options.localWrite(unsubscribeTool) {
+			cfg := options.Forward.Submission
+			if !cfg.SMTPConfigured() || options.Forward.adapter.ValidateSubmission(cfg) != nil {
+				cfg = bridge.ForwardConfig{}
 			}
+			registerUnsubscribe(sdkServer, options, options.Forward.adapter, cfg)
 		}
 	}
 	if options.smtp != nil {

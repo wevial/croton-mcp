@@ -976,11 +976,14 @@ it again; remove it yourself once you have checked Sent.
 
 `unsubscribe` leaves the mailing list of one selected message in a single
 call over stdio or HTTP, by the method the message itself advertises. It
-needs writes on, `mail.send` granted by the stdio `writes.groups` list or
-the HTTP grant, and the Bridge SMTP settings that [`send_mail`](#send_mail)
-needs, even when the message offers only one-click. It is listed, omitted
-and refused by name under the same rules as `send_mail`; `mail.organize`
-does not grant it.
+needs writes on and `mail.send` granted by the stdio `writes.groups` list
+or the HTTP grant; `mail.organize` does not grant it. Over stdio it is
+listed whenever `mail.send` is granted, with or without SMTP settings;
+without the valid `forward.smtpPort` and `forward.stateDir` that
+[`send_mail`](#send_mail) needs, one-click still works and a chosen
+`mailto:` target returns `unavailable` before any SMTP connection. Over
+HTTP it is listed, omitted and refused by name under the same rules as
+`send_mail`, since `mail.send` is offered there only with SMTP settings.
 
 | Argument | Rule |
 | --- | --- |
@@ -1011,8 +1014,9 @@ chooses exactly one method:
    and gives up after 10 seconds, or sooner when the call's own deadline
    ends first: over HTTP, the header read and the `POST` together get
    `imap.commandTimeoutMs`. That limit covers the host lookup, the TCP and
-   TLS setup, the request and reading the reply, and Croton closes the
-   connection when it ends. It reads back only status lines and at most
+   TLS setup, the request and reading the reply. It is set as the socket's
+   own read and write deadline, and when it ends Croton closes the socket
+   without waiting to send a TLS close alert. It reads back only status lines and at most
    16 KiB of response header in all, reading past any interim `1xx`
    response to the final status and never parsing a redirect's `Location`. It
    resolves the host once and refuses it
