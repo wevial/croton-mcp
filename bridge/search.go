@@ -80,17 +80,28 @@ type messageIDPayload struct {
 // Cc match those headers. Cursor is an opaque NextCursor from
 // an earlier page with the same Mailbox and filters; it carries the exclusive
 // upper UID of the next page.
+//
+// Attachments reads each result's structure with the same UID FETCH and
+// response budget GetMessageAttachmentStructure uses, so each result reports
+// HasAttachments. A non-nil HasAttachments implies it and keeps only results
+// whose HasAttachments is known and equal to it; IMAP SEARCH has no such key,
+// so the filter runs after those FETCHes. A structure FETCH that fails
+// leaves HasAttachments nil and ends the page just below that result. Those
+// FETCHes share the command timeout with the walk, so once one has run the
+// page also ends, with a cursor, before the timeout would cut it.
 type SearchQuery struct {
-	Mailbox string
-	Since   time.Time
-	Before  time.Time
-	Sender  string
-	Subject string
-	Text    string
-	To      string
-	Cc      string
-	Unread  bool
-	Cursor  string
+	Mailbox        string
+	Since          time.Time
+	Before         time.Time
+	Sender         string
+	Subject        string
+	Text           string
+	To             string
+	Cc             string
+	Unread         bool
+	HasAttachments *bool
+	Attachments    bool
+	Cursor         string
 	// messageID narrows a session search to a Message-ID header that
 	// contains it. Only EditDraft sets it.
 	messageID string
@@ -111,7 +122,9 @@ const searchCursorDomain = "search-cursor\x00"
 // is empty when the header is missing or invalid; it asserts no account or
 // address ownership. Date is RFC3339 UTC parsed only from the header Date and
 // is empty unless DateSource is DateSourceHeader. MetadataTruncated reports
-// that From was cut to its byte bound.
+// that From was cut to its byte bound. HasAttachments is set only by a search
+// with Attachments, under the rule GetMessageAttachmentStructure lists by; it
+// stays nil when the structure cannot be read.
 type MessageMetadata struct {
 	ID                string
 	Mailbox           string
@@ -124,6 +137,7 @@ type MessageMetadata struct {
 	DateSource        DateSource
 	ReadState         ReadState
 	MetadataTruncated bool
+	HasAttachments    *bool `json:",omitempty"`
 
 	uid uint32
 	// labelSyncKeepsFlags is set when the response's FLAGS are ones Bridge's
@@ -164,6 +178,7 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 	}
 
 	budget := adapter.config.Bounds.MaxSearchResults
+	structure := query.Attachments || query.HasAttachments != nil
 
 	filters, err := searchFilterHash(query)
 	if err != nil {
@@ -197,7 +212,18 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 		if query.Cursor != "" && cursor.UID < remaining {
 			remaining = cursor.UID
 		}
-		for windows := 0; remaining > 1 && windows < maxSearchWindows && len(attemptResults) < budget; windows++ {
+		// Once one structure was read, the page may end early and still
+		// advance, so the walk stops while twice its slowest step of that
+		// kind is left before the deadline.
+		deadline, bounded := operationContext.Deadline()
+		timeLeft := func(cost time.Duration) bool { return !bounded || time.Until(deadline) > 2*cost }
+		var slowestWindow, slowestStructure time.Duration
+		ended, decided := false, false
+		for windows := 0; !ended && remaining > 1 && windows < maxSearchWindows && len(attemptResults) < budget; windows++ {
+			if decided && !timeLeft(slowestWindow) {
+				break
+			}
+			began := time.Now()
 			start := uint32(1)
 			if remaining > searchWindowWidth {
 				start = remaining - searchWindowWidth
@@ -225,8 +251,39 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 				return err
 			}
 			sort.Slice(metadata, func(i, j int) bool { return metadata[i].uid > metadata[j].uid })
+			slowestWindow = max(slowestWindow, time.Since(began))
+
+			for index := 0; structure && index < len(metadata); index++ {
+				if decided && !timeLeft(slowestStructure) {
+					start = window.End + 1
+					if index > 0 {
+						start = metadata[index-1].uid
+					}
+					metadata, ended = metadata[:index], true
+					break
+				}
+				began := time.Now()
+				parsed, err := session.fetchUIDStructure(operationContext, metadata[index].uid)
+				slowestStructure, decided = max(slowestStructure, time.Since(began)), true
+				if code := CodeOf(err); code == CodeBoundsExceeded || code == CodeIMAPProtocol || code == CodeIMAPCommand {
+					// GetMessageAttachmentStructure fails on this structure
+					// too. The failed FETCH leaves the session unusable, so
+					// this result stays unknown and the page resumes just
+					// below it.
+					adapter.invalidate(session)
+					metadata, start, ended = metadata[:index+1], metadata[index].uid, true
+					break
+				}
+				if err != nil {
+					return err
+				}
+				metadata[index].HasAttachments = hasAttachments(parsed, adapter.config.Bounds)
+			}
 
 			for _, item := range metadata {
+				if query.HasAttachments != nil && (item.HasAttachments == nil || *item.HasAttachments != *query.HasAttachments) {
+					continue
+				}
 				payload := messageIDPayload{Mailbox: query.Mailbox, UIDValidity: snapshot.UIDValidity, UID: item.uid}
 				identifier, err := adapter.encodeMessageID(payload)
 				if err != nil {
@@ -298,7 +355,7 @@ func selectHighestUIDs(uids []uint32, window uidWindow, budget int) ([]uint32, e
 // searchFilterHash binds a cursor to every filter except Mailbox, which the
 // sealed payload carries.
 func searchFilterHash(query SearchQuery) ([]byte, error) {
-	encoded, err := json.Marshal([]any{query.Since, query.Before, query.Sender, query.Subject, query.Text, query.To, query.Cc, query.Unread})
+	encoded, err := json.Marshal([]any{query.Since, query.Before, query.Sender, query.Subject, query.Text, query.To, query.Cc, query.Unread, query.HasAttachments})
 	if err != nil {
 		return nil, errorCode(CodeInvalidRequest)
 	}

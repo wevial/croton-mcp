@@ -351,7 +351,7 @@ set `\Seen`.
 | Tool | Arguments |
 | --- | --- |
 | `list_folders` | none |
-| `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `limit` (1–250, default 50), `cursor` |
+| `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `hasAttachments`, `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10) |
 | `list_attachments` | `messageId` (required) |
@@ -397,15 +397,32 @@ A folder and a label can share a leaf name; `kind` tells them apart.
 
 `{"results": [...], "truncated", "nextCursor"}`. Each result carries `id`, `mailbox`,
 `uidvalidity`, `uid`, `subject`, `size`, `from`, `date`, `dateSource`,
-`readState` and, when `from` or `subject` was cut, `metadataTruncated`. One
-metadata FETCH of `BODY.PEEK[HEADER]` and `FLAGS` supplies them; no body is
-read.
+`readState`, `hasAttachments` and, when `from` or `subject` was cut,
+`metadataTruncated`. One metadata FETCH per window of `BODY.PEEK[HEADER]`,
+`FLAGS` and `RFC822.SIZE` supplies all but `hasAttachments`; then each
+result's `UID BODYSTRUCTURE` is read as `list_attachments` reads it, one FETCH
+within a 128 KiB response budget. No body is read. Every FETCH of one call
+shares its command timeout, so once one structure was read, the page ends,
+`truncated` with a `nextCursor`, while twice the slowest structure FETCH (or,
+before a new window, the slowest window) is still left.
 
 - `from` is the decoded `From` header, at most 512 bytes; omitted when
   missing, repeated or invalid. It is sender-controlled and proves nothing.
 - `date` is the header `Date` in RFC 3339 UTC, with `dateSource: "header"`;
   otherwise it is omitted and `dateSource` is `unknown`. It is not arrival time.
 - `readState` is `read`, `unread`, or `unknown` when no `FLAGS` was seen.
+- `hasAttachments` is `true` when `list_attachments` would list at least one
+  attachment for the message and `false` when it would list none. It is
+  omitted when the structure cannot be projected, or when its FETCH fails as
+  over budget, malformed or refused. Such a failure ends the IMAP session, so
+  the page ends at that message, which is kept only without the filter, and
+  `nextCursor` resumes just below it.
+
+`hasAttachments: true` keeps only results with `hasAttachments: true`, and
+`false` only those with `hasAttachments: false`; a result whose structure
+cannot be read matches neither. IMAP SEARCH has no attachment key, so the
+filter runs after the structure FETCHes of each window: a page can hold fewer
+than `limit` results, or none, and still be `truncated` with a `nextCursor`.
 
 Every filter given narrows the search; they combine by AND. `sender`,
 `subject`, `to` and `cc` match the `From`, `Subject`, `To` and `Cc` headers,
@@ -421,10 +438,10 @@ UID range was not examined.
 
 `nextCursor` is present exactly when `truncated` is. Pass it back as `cursor`
 with the same `mailbox`, `since`, `before`, `sender`, `subject`, `text`,
-`to`, `cc` and `unreadOnly` to get the next older page; `limit` may change
-between pages. Each match appears on exactly one page. The cursor is opaque
-and HMAC-bound to the mailbox, UIDVALIDITY, the filters and the page's
-exclusive upper UID.
+`to`, `cc`, `unreadOnly` and `hasAttachments` to get the next older page;
+`limit` may change between pages. Each match appears on exactly one page. The
+cursor is opaque and HMAC-bound to the mailbox, UIDVALIDITY, the filters and
+the page's exclusive upper UID.
 A cursor reused with another mailbox or other filters, or a forged one, fails
 with `invalid_argument` before any IMAP command; a UIDVALIDITY change fails
 with `stale_id`. When output shrinking drops results, `nextCursor` resumes
@@ -1467,7 +1484,8 @@ one with a malformed encoded word or no positive tuple fails with
 
 Composes one `STATUS` and one bounded search since `sinceHours` ago, with no
 body fetch. Returns `mailbox`, `candidates` (same shape and order as
-`search_mail` results), `totalMessages`, `unseenCount` and `truncated`. The
+`search_mail` results, without `hasAttachments`), `totalMessages`,
+`unseenCount` and `truncated`. The
 two counters are mailbox STATUS values, not the number of matches examined.
 
 ## Triage writes

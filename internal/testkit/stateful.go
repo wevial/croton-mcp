@@ -907,7 +907,8 @@ var bodyPeekItem = regexp.MustCompile(`^BODY\.PEEK\[(|HEADER|TEXT)\](?:<([0-9]+)
 
 // statefulFetch supports UID, FLAGS, RFC822.SIZE, INTERNALDATE and
 // BODY.PEEK of the whole message, HEADER or TEXT with an optional partial.
-// Non-peek body items are refused because they would implicitly set \Seen.
+// BODYSTRUCTURE is rendered from the message's own MIME headers. Non-peek
+// body items are refused because they would implicitly set \Seen.
 func statefulFetch(mailbox *statefulMailbox, tag string, arguments []imapToken) []string {
 	if len(arguments) != 2 {
 		return []string{tagged(tag, "BAD UID FETCH requires a UID set and items")}
@@ -925,7 +926,7 @@ func statefulFetch(mailbox *statefulMailbox, tag string, arguments []imapToken) 
 
 	for _, item := range items {
 		upper := strings.ToUpper(item.value)
-		if item.isList || item.quoted || upper != "UID" && upper != "FLAGS" && upper != "RFC822.SIZE" && upper != "INTERNALDATE" && !bodyPeekItem.MatchString(upper) {
+		if item.isList || item.quoted || upper != "UID" && upper != "FLAGS" && upper != "RFC822.SIZE" && upper != "INTERNALDATE" && upper != "BODYSTRUCTURE" && !bodyPeekItem.MatchString(upper) {
 			return []string{tagged(tag, "BAD unsupported FETCH item")}
 		}
 
@@ -946,6 +947,8 @@ func statefulFetch(mailbox *statefulMailbox, tag string, arguments []imapToken) 
 		for _, item := range items {
 			switch upper := strings.ToUpper(item.value); upper {
 			case "UID":
+			case "BODYSTRUCTURE":
+				parts = append(parts, "BODYSTRUCTURE "+messageBodyStructure(message.body))
 			case "FLAGS":
 				parts = append(parts, fmt.Sprintf("FLAGS (%s)", strings.Join(message.flags, " ")))
 			case "RFC822.SIZE":

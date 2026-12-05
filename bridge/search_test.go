@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"runtime"
 	"strings"
@@ -54,4 +55,19 @@ func signedMessageID(t *testing.T, key [sha256.Size]byte, decodedBytes int) stri
 	_, _ = mac.Write(payload)
 
 	return base64.RawURLEncoding.EncodeToString(append(payload, mac.Sum(nil)...))
+}
+
+// TestSearchHasAttachments checks that a search without Attachments pays no
+// output bytes for the field.
+func TestSearchHasAttachments(t *testing.T) {
+	found := true
+	for _, test := range []struct {
+		metadata MessageMetadata
+		want     bool
+	}{{MessageMetadata{}, false}, {MessageMetadata{HasAttachments: &found}, true}} {
+		encoded, err := json.Marshal(test.metadata)
+		if err != nil || strings.Contains(string(encoded), `"HasAttachments"`) != test.want {
+			t.Fatalf("metadata = %s, %v; want HasAttachments present %v", encoded, err, test.want)
+		}
+	}
 }
