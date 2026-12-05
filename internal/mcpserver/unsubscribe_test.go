@@ -25,6 +25,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"github.com/wevial/croton-mcp/internal/stdioframe"
 )
 
 // listServer is a loopback one-click endpoint that records every request.
@@ -433,9 +434,9 @@ func TestUnsubscribe(t *testing.T) {
 		}
 	})
 
-	t.Run("PublicAdmission", func(t *testing.T) {
-		// The public limits refuse a paired client's request before reading
-		// it, with one admission line that names no tool.
+	t.Run("Admission", func(t *testing.T) {
+		// HTTP admission refuses a call before any method handler with one
+		// http_admission line that names no tool.
 		const origin = "https://croton.test"
 		public := func() http.Handler {
 			cfg := p.config
@@ -449,33 +450,40 @@ func TestUnsubscribe(t *testing.T) {
 		}
 		call, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": unsubscribeTool, "arguments": args}})
 		requireForwardSetup(t, err)
-		serve := func(handler http.Handler, body io.Reader) int {
+		serve := func(handler http.Handler, token string, body io.Reader) int {
 			r := httptest.NewRequest(http.MethodPost, origin+"/mcp", body)
-			r.Header.Set("Authorization", "Bearer send.test")
+			r.Header.Set("Authorization", "Bearer "+token)
 			r.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, r)
 			return w.Code
 		}
-		admitted := func(t *testing.T, code string) {
+		// admitted requires one http_admission line per code, in order.
+		admitted := func(t *testing.T, codes ...string) {
 			t.Helper()
 			lines := auditLines(t, &audit)
 			audit.Reset()
-			if len(lines) != 1 || lines[0]["event"] != "http_admission" || lines[0]["outcome"] != "error" || lines[0]["code"] != code || lines[0]["tool"] != nil {
-				t.Fatalf("audit lines = %v, want one http_admission %s", lines, code)
+			if len(lines) != len(codes) {
+				t.Fatalf("audit lines = %v, want http_admission %v", lines, codes)
 			}
-			requireAllowlistedKeys(t, lines[0])
+			for i, line := range lines {
+				if line["event"] != "http_admission" || line["outcome"] != "error" || line["code"] != codes[i] || line["tool"] != nil {
+					t.Fatalf("audit line = %v, want http_admission %s", line, codes[i])
+				}
+				requireAllowlistedKeys(t, line)
+			}
 		}
 		smtp := p.connections.Load()
 
-		// An empty frame is admitted, then refused before any tool runs.
+		// An empty frame passes the limits, then is refused as malformed.
 		limited := public()
 		for range 120 {
-			if code := serve(limited, strings.NewReader("")); code != http.StatusBadRequest {
+			if code := serve(limited, "send.test", strings.NewReader("")); code != http.StatusBadRequest {
 				t.Fatalf("admitted empty frame = %d", code)
 			}
 		}
-		if code := serve(limited, bytes.NewReader(call)); code != http.StatusTooManyRequests {
+		admitted(t, slices.Repeat([]string{errInvalidArgument}, 120)...)
+		if code := serve(limited, "send.test", bytes.NewReader(call)); code != http.StatusTooManyRequests {
 			t.Fatalf("call past the per-minute limit = %d", code)
 		}
 		admitted(t, errRateLimited)
@@ -486,16 +494,38 @@ func TestUnsubscribe(t *testing.T) {
 		var held sync.WaitGroup
 		for range 2 {
 			reading := make(chan struct{})
-			held.Go(func() { serve(crowded, &stallReader{reading: reading, release: release}) })
+			held.Go(func() { serve(crowded, "send.test", &stallReader{reading: reading, release: release}) })
 			<-reading
 		}
-		code := serve(crowded, bytes.NewReader(call))
+		code := serve(crowded, "send.test", bytes.NewReader(call))
 		close(release)
 		held.Wait()
 		if code != http.StatusTooManyRequests {
 			t.Fatalf("call past the in-flight limit = %d", code)
 		}
-		admitted(t, errBusy)
+		// The released requests then end as malformed empty frames.
+		admitted(t, errBusy, errInvalidArgument, errInvalidArgument)
+
+		// A bearer that is expired or unknown (the two look alike) or bound to
+		// no client, an oversized frame and a malformed frame are refused
+		// before any method handler too.
+		refusing := public()
+		for _, tc := range []struct {
+			token  string
+			body   []byte
+			status int
+			code   string
+		}{
+			{"unpaired.test", call, http.StatusUnauthorized, errAccessDenied},
+			{"clientless.test", call, http.StatusUnauthorized, errAccessDenied},
+			{"send.test", append(bytes.Repeat([]byte(" "), stdioframe.MaxFrameBytes), call...), http.StatusRequestEntityTooLarge, errBoundsExceeded},
+			{"send.test", append([]byte(`{"id":2,`), call[1:]...), http.StatusBadRequest, errInvalidArgument},
+		} {
+			if code := serve(refusing, tc.token, bytes.NewReader(tc.body)); code != tc.status {
+				t.Fatalf("refused call = %d, want %d", code, tc.status)
+			}
+			admitted(t, tc.code)
+		}
 		if list.connections.Load() != 0 || p.connections.Load() != smtp {
 			t.Fatal("a refused public request reached the list server or SMTP")
 		}

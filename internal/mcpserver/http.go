@@ -184,6 +184,7 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 			return
 		}
 		if !valid || (public && client == "") {
+			audit.Admission(errAccessDenied)
 			w.Header().Set("WWW-Authenticate", challenge)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -209,10 +210,12 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, stdioframe.MaxFrameBytes))
 			var limit *http.MaxBytesError
 			if errors.As(err, &limit) {
+				audit.Admission(errBoundsExceeded)
 				w.WriteHeader(http.StatusRequestEntityTooLarge)
 				return
 			}
 			if err != nil || (r.Method == http.MethodPost && !strictjson.ValidateObject(body, stdioframe.MaxFrameBytes)) {
+				audit.Admission(errInvalidArgument)
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}

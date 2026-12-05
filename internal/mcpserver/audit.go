@@ -80,16 +80,16 @@ type gateEvent struct {
 	HoldUs    *int64 `json:"hold_us,omitempty"`
 }
 
-// admissionEvent is one MCP request from a client with a valid bearer that
-// the public limits refused before reading it, so it names no tool.
+// admissionEvent is one MCP request that HTTP admission refused after Host
+// and Origin validation and before any method handler, so it names no tool.
 type admissionEvent struct {
 	Event   string `json:"event"`
 	Outcome string `json:"outcome"`
 	Code    string `json:"code"`
 }
 
-// Admission queues one public-limit refusal with its static code, as
-// ToolCall does.
+// Admission queues one admission refusal with its static code, as ToolCall
+// does.
 func (auditor *Auditor) Admission(code string) {
 	if auditor == nil {
 		return

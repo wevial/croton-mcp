@@ -1843,13 +1843,22 @@ preview, and any failure there, including `invalid_argument`,
 code. The tool response still carries the code.
 
 An HTTP write call refused at admission logs `error` with its code,
-`access_denied` or `busy`. With a public URL, an MCP request from a client
-with a valid bearer that the public limits refuse with HTTP 429 writes one
-line with only `event` (`http_admission`), `outcome` (`error`) and `code`:
-`rate_limited` past the client's per-minute limit, or `busy` while two MCP
-requests are in flight. Croton refuses it before reading the request, so the
-line names no tool; a refused call to any tool, `unsubscribe` included,
-writes this line and no `tool_call` line. A stdio call to a tool that write policy leaves
+`access_denied` or `busy`. An MCP request that HTTP admission refuses after
+Host and Origin validation, before any method handler, writes one line with
+only `event` (`http_admission`), `outcome` (`error`) and `code`:
+`access_denied` with HTTP 401 for a missing, invalid or expired bearer (or,
+with a public URL, one bound to no client), `bounds_exceeded` with HTTP 413
+for a frame over the size limit, `invalid_argument` with HTTP 400 for a
+malformed frame, and, with a public URL and a bearer bound to a client,
+`rate_limited` with HTTP 429 past the client's per-minute limit or `busy`
+with HTTP 429 while two MCP requests are in flight. Croton has not decoded
+the request then, so the line names no tool; a refused call to any tool,
+`unsubscribe` included, writes this line and no `tool_call` line. A request
+refused by Host or Origin validation (HTTP 403), which runs before any
+credential lookup, and a public request without a client past the shared
+per-minute limit (HTTP 429) write no line, so with a public URL a peer
+without a valid bearer can write at most the 30 lines a minute that the
+shared limit admits. A stdio call to a tool that write policy leaves
 unregistered gets an unknown tool error from the SDK before Croton's handler
 runs, so it writes no audit line.
 
@@ -1940,8 +1949,8 @@ Across public OAuth and MCP routes, requests without a verified client share
 120 per rolling minute across token rotations. Public MCP access requires a
 bearer bound to a client. Forwarded headers and registration IDs grant no
 identity or quota. At most two MCP requests can be in flight, including work
-waiting for Bridge. Excess requests receive HTTP 429; with audit on, each
-refused MCP request from a client with a valid bearer writes one
+waiting for Bridge. Excess requests receive HTTP 429; with audit on, an
+MCP request from a client with a valid bearer refused this way writes one
 `http_admission` line (see [Audit](#audit)).
 
 Croton writes no HTTP access log. Configure proxy logging to exclude
