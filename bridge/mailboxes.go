@@ -192,10 +192,11 @@ func validateManagedName(name string) error {
 }
 
 // requireNewName applies CreateMailbox's listing checks to name, ignoring the
-// listed mailbox source when name only changes its case. Bridge creates each
-// parent folder of name that is unlisted, or listed only as the placeholder
-// Gluon shows for a missing parent, with the write, so each must pass the same
-// checks; any other listed parent must be a role-free ordinary folder.
+// listed mailbox source when name only changes its case, and every
+// placeholder Gluon lists for a missing parent, as CREATE and RENAME see only
+// real mailboxes. Bridge creates each parent folder of name that is unlisted,
+// or listed only as such a placeholder, with the write, so each must pass the
+// same checks; any other listed parent must be a role-free ordinary folder.
 func requireNewName(listing []listedMailbox, name, source string) error {
 	for target := name; target+"/" != foldersPrefix && target+"/" != labelsPrefix; target = target[:strings.LastIndex(target, "/")] {
 		if target != name {
@@ -208,7 +209,7 @@ func requireNewName(listing []listedMailbox, name, source string) error {
 			}
 		}
 		for _, mailbox := range listing {
-			if mailbox.Name == source && target == name && name != source && strings.EqualFold(name, source) || mailbox.Name == target && target != name {
+			if mailbox.Name == source && target == name && name != source && strings.EqualFold(name, source) || placeholder(listing, mailbox.Name) {
 				continue
 			}
 			if sameName(mailbox.Name, target) {

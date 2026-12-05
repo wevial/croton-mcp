@@ -44,6 +44,8 @@ type StatefulOptions struct {
 	// unlisted name are answered NO. As in Gluon, CREATE and RENAME also
 	// create each missing parent of the new name, RENAME renames every
 	// mailbox below the old name, and DELETE removes only the named mailbox.
+	// A nonselectable mailbox stands for the missing parent Gluon lists but
+	// CREATE and RENAME do not see: either replaces it with the new mailbox.
 	ManageMailboxes bool
 	// RefuseEmptyUIDSearch answers a UID SEARCH with a UID key in an empty
 	// mailbox with NO, as Bridge v3.27.2 does.
@@ -541,6 +543,12 @@ func (server *Server) statefulManage(tag, name string, arguments []imapToken) []
 	mailbox := store.find(arguments[0].value)
 	if name != "CREATE" && mailbox == nil {
 		return []string{tagged(tag, "NO [NONEXISTENT] no such mailbox")}
+	}
+	if target := store.find(arguments[want-1].value); name != "DELETE" && target != nil && !target.selectable() {
+		store.mailboxes = slices.DeleteFunc(store.mailboxes, func(existing *statefulMailbox) bool { return existing == target })
+		if name == "CREATE" {
+			mailbox = nil
+		}
 	}
 	if name == "CREATE" && mailbox != nil || name == "RENAME" && store.find(arguments[1].value) != nil {
 		return []string{tagged(tag, "NO [ALREADYEXISTS] mailbox exists")}

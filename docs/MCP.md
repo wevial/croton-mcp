@@ -1753,15 +1753,17 @@ The calls fail with `invalid_argument` before any `CREATE`, `RENAME` or
   put a folder below itself;
 - a new name, or a missing parent folder Bridge would create with it, that
   Proton would see as a listed mailbox's name, including a `newName` that
-  Proton sees as `name`; a change of case only of `name` is allowed. Proton ignores case
-  and the spaces around each part, a folder conflicts with the folders
+  Proton sees as `name`; a change of case only of `name` is allowed.
+  Proton ignores case and the spaces around each part, a folder conflicts with the folders
   beside it, and labels and top-level folders share one set of names: while
   `Labels/Travel` exists, `Labels/ travel`, `Folders/Travel` and, without a
   `Folders/Travel` folder, `Folders/Travel/Receipts` are refused, but
   `Folders/Trips/Travel` is not;
 - a new name below a listed mailbox that is neither a role-free, selectable
-  `Folders/` folder nor the nonselectable placeholder Bridge lists for a
-  missing parent folder while a folder below it is still listed;
+  `Folders/` folder nor a placeholder: the role-free, nonselectable
+  `Folders/` entry Bridge lists for a missing parent folder while a folder
+  below it is still listed. A placeholder is no mailbox, so it never
+  conflicts with a new name, and a new name may be the placeholder's own;
 - an existing `name` that carries `\Sent`, `\Drafts`, `\Junk`, `\Archive`,
   `\Trash` or `\Important`, is not selectable, or is listed twice;
 - a `delete_mailbox` of a folder that holds messages or has a folder below

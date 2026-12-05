@@ -12,15 +12,19 @@ import (
 
 func TestMailboxManagement(t *testing.T) {
 	message := []testkit.MessageSeed{{UID: 1, Body: "Subject: synthetic\r\n\r\nsynthetic\r\n"}}
+	// Folders/Full holds only read mail, so it has messages but none unseen.
+	read := []testkit.MessageSeed{{UID: 1, Flags: []string{`\Seen`}, Body: message[0].Body}}
 	server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{ManageMailboxes: true, Mailboxes: []testkit.MailboxSeed{
 		{Name: "INBOX", Messages: message},
 		{Name: "Folders", Attributes: []string{`\Noselect`}},
-		{Name: "Folders/Full", Messages: message},
+		{Name: "Folders/Full", Messages: read},
 		{Name: "Folders/Parent"},
 		{Name: "Folders/Parent/Child"},
 		// Gluon lists a deleted parent this way while its child is listed.
 		{Name: "Folders/Trips", Attributes: []string{`\Noselect`}},
 		{Name: "Folders/Trips/Old"},
+		{Name: "Folders/Moved", Attributes: []string{`\Noselect`}},
+		{Name: "Folders/Moved/Old"},
 		{Name: "Labels", Attributes: []string{`\Noselect`}},
 		{Name: "Labels/Full", Messages: message},
 	}}})
@@ -44,8 +48,8 @@ func TestMailboxManagement(t *testing.T) {
 	}
 	// call runs one adapter call and returns its result and error, failing
 	// unless the CREATE, RENAME and DELETE lines it sent, untagged, each
-	// followed by "NOOP" when a confirming NOOP came next, are want and it
-	// sent no other write.
+	// followed by "NOOP" for each NOOP that came next, are want and it sent
+	// no other write.
 	call := func(label string, run func() (bridge.TriageResult, error), want ...string) (bridge.TriageResult, error) {
 		t.Helper()
 		mark := len(server.Commands())
@@ -56,6 +60,7 @@ func TestMailboxManagement(t *testing.T) {
 			command := testkit.ParseTranscriptCommand(recorded)
 			if command.Verb == "NOOP" && wrote {
 				writes = append(writes, "NOOP")
+				continue
 			}
 			wrote = false
 			switch command.Verb {
@@ -127,9 +132,23 @@ func TestMailboxManagement(t *testing.T) {
 			func() (bridge.TriageResult, error) {
 				return adapter.RenameMailbox(ctx, "Folders/Trips/New", "Folders/Trips/Newer")
 			})
+		requireApplied("delete below a placeholder parent", `DELETE "Folders/Trips/Old"`, nil, []string{"Folders/Trips/Old"},
+			func() (bridge.TriageResult, error) { return adapter.DeleteMailbox(ctx, "Folders/Trips/Old") })
 		// Labels share names with top-level folders only.
 		requireApplied("create nested folder named as a label", `CREATE "Folders/Parent/full"`, []string{"Folders/Parent/full"}, nil,
 			func() (bridge.TriageResult, error) { return adapter.CreateMailbox(ctx, "Folders/Parent/full") })
+		// A placeholder is no mailbox to CREATE or RENAME, which replace it.
+		requireApplied("create a placeholder", `CREATE "Folders/Trips"`, nil, nil,
+			func() (bridge.TriageResult, error) { return adapter.CreateMailbox(ctx, "Folders/Trips") })
+		requireApplied("rename to a placeholder", `RENAME "Folders/Parent/full" "Folders/Moved"`, nil, []string{"Folders/Parent/full"},
+			func() (bridge.TriageResult, error) {
+				return adapter.RenameMailbox(ctx, "Folders/Parent/full", "Folders/Moved")
+			})
+		for _, name := range []string{"Folders/Trips", "Folders/Moved"} {
+			if state, ok := server.MailboxSnapshot(name); !ok || len(state.Attributes) != 0 {
+				t.Fatalf("%s = %+v, want a selectable folder", name, state)
+			}
+		}
 		requireApplied("create label with a percent sign", `CREATE "Labels/100% Done"`, []string{"Labels/100% Done"}, nil,
 			func() (bridge.TriageResult, error) { return adapter.CreateMailbox(ctx, "Labels/100% Done") })
 		requireApplied("rename label case only", `RENAME "Labels/100% Done" "Labels/100% done"`, []string{"Labels/100% done"}, []string{"Labels/100% Done"},
