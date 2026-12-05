@@ -234,8 +234,9 @@ func TestReadmeToolList(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Only rendered text counts: an HTML comment, even an unclosed one,
-	// hides what it encloses.
-	readme := readmeComment.ReplaceAllString(string(raw), "")
+	// hides what it encloses, and an escape renders its character. A tool
+	// name counts whether or not it is code.
+	readme := readmeEscape.ReplaceAllString(readmeComment.ReplaceAllString(string(raw), ""), "$1")
 	got := map[string]string{}
 	group := ""
 	for line := range strings.Lines(readme) {
@@ -265,18 +266,26 @@ func TestReadmeToolList(t *testing.T) {
 		}
 	}
 
-	// A claim may wrap across lines.
-	prose := strings.ToLower(strings.Join(strings.Fields(string(raw)), " "))
+	// A claim may wrap across lines, carry emphasis or code markup, or sit in
+	// link text; a retired key may also sit in a link target.
+	prose := func(text string) string {
+		return strings.ToLower(strings.Join(strings.Fields(readmeMarkup.Replace(text)), " "))
+	}
+	rendered, linked := prose(readmeLinkTarget.ReplaceAllString(string(raw), "")), prose(string(raw))
 	for _, retired := range []string{"mutations", "remoteWrites", "no tagged release", "never sends mail", "labels are not supported"} {
-		if strings.Contains(prose, strings.ToLower(retired)) {
+		if retired = strings.ToLower(retired); strings.Contains(rendered, retired) || strings.Contains(linked, retired) {
 			t.Errorf("README still says %q", retired)
 		}
 	}
 }
 
-// readmeToolName matches a code span shaped like a tool name, and
-// readmeComment an HTML comment.
+// readmeToolName matches a word shaped like a tool name, readmeComment an
+// HTML comment, readmeEscape a backslash escape, readmeLinkTarget the target
+// of an inline link and readmeMarkup the inline markup characters.
 var (
-	readmeToolName = regexp.MustCompile("`([a-z]+(?:_[a-z]+)+)`")
-	readmeComment  = regexp.MustCompile(`(?s)<!--.*?(?:-->|$)`)
+	readmeToolName   = regexp.MustCompile(`(?:^|[^a-z0-9])([a-z]+(?:_[a-z]+)+)`)
+	readmeComment    = regexp.MustCompile(`(?s)<!--.*?(?:-->|$)`)
+	readmeEscape     = regexp.MustCompile(`\\([[:punct:]])`)
+	readmeLinkTarget = regexp.MustCompile(`\]\([^)]*\)`)
+	readmeMarkup     = strings.NewReplacer("*", "", "_", "", "`", "", "~", "", "\\", "", "[", "")
 )

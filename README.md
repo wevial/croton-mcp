@@ -2,10 +2,10 @@
 
 Croton is a [Model Context Protocol](https://modelcontextprotocol.io/) server
 for Proton Mail on Linux and macOS. It reaches your mailbox only through Proton
-Mail Bridge over loopback TLS and offers an assistant a set of named, bounded
-tools instead of your account, either to a local client over stdio or to a
-remote connector such as claude.ai over OAuth. It reads, organizes and sends
-mail; you choose which writes each client gets and can turn writes off.
+Mail Bridge over loopback TLS and offers an assistant named, bounded tools
+instead of your account, over stdio to a local client or over OAuth to a remote
+connector such as claude.ai. It reads, organizes and sends mail; you choose
+which writes each client gets and can turn writes off.
 
 Croton is an unofficial community project. It is not affiliated with or
 endorsed by Proton AG and does not use Proton branding. The repository bundles
@@ -38,11 +38,11 @@ gets the groups you approve when pairing. See [docs/MCP.md](docs/MCP.md).
 - `reply_mail`, `reply_mail_with_attachments`, `reply_all_mail`
 - `send_forward`, `forward_with_attachments`
 
-Sending needs Bridge's SMTP port and an initialized forward state directory
-in the configuration, and a prepared inline forward over stdio also needs
-`forward.enabled`.
-A remote client gets Archive and Trash only with an explicit
-`"writes": {"enabled": true}`. Nothing is ever permanently deleted.
+Sending needs Bridge's SMTP port and an initialized forward state directory;
+a prepared inline forward over stdio also needs `forward.enabled`. A remote
+client gets Archive and Trash only with an explicit
+`"writes": {"enabled": true}`. Croton never empties Trash or deletes from it,
+but your account's Trash retention, set in Proton, still applies.
 
 ## Install
 
@@ -58,9 +58,9 @@ gh release download "$RELEASE_TAG" --repo wevial/croton-mcp --pattern "$ASSET" -
   umask 077 && mkdir -p ~/bin && install -m 0700 "$ASSET" ~/bin/croton-mcp
 ```
 
-The binary is installed only if the download and checksum check succeed; on a
-mismatch, stop. To build a release tag from source with Go
-1.27.4 instead, see [docs/INSTALL.md](docs/INSTALL.md#1-get-the-binary).
+The binary is installed only if the download and checksum check succeed. To
+build a release tag from source with Go 1.27.4 instead, see
+[docs/INSTALL.md](docs/INSTALL.md#1-get-the-binary).
 
 ## Connect a local client (stdio)
 
@@ -83,9 +83,8 @@ rules, `writes.groups`, sending and saving attachments.
 
 ## Connect a remote connector (claude.ai)
 
-Prepare a separate configuration and helper as in steps 1 to 3 above, pointed
-at a Bridge containing only synthetic mail and with
-`"writes": {"enabled": false}`, then:
+Prepare a separate configuration and helper as in steps 1 to 3, pointed at a
+Bridge with only synthetic mail and `"writes": {"enabled": false}`, then:
 
 1. Publish Croton on a dedicated HTTPS origin. For Tailscale Funnel, first
    meet the node, HTTPS, Funnel and operator
@@ -97,11 +96,13 @@ at a Bridge containing only synthetic mail and with
 2. In a second terminal, run `~/bin/croton-mcp pair --state-dir
    "$HOME/.local/state/croton-synthetic"`, open its single-use link in the
    browser you use for claude.ai and select **Pair this browser**.
-3. In Claude's Connectors settings, add a custom connector with the HTTPS
-   origin plus `/mcp`. Choose **Sign in now** and **Register automatically**.
+3. In Claude's Connectors settings in the paired browser, add a custom
+   connector with the HTTPS origin plus `/mcp`. Choose **Sign in now** and
+   **Register automatically** while the pairing window is open (three minutes
+   from `pair` by default).
 4. When the browser shows a comparison code, run `~/bin/croton-mcp approve
    --state-dir "$HOME/.local/state/croton-synthetic"`, check the client,
-   redirect URI, resource and groups, enter the code, then select **Continue
+   redirect URI, resource and groups, enter the code and select **Continue
    after approval**.
 5. Enable the connector in a chat and ask it to list your folders.
 
@@ -126,9 +127,9 @@ write, or set `"writes": {"enabled": false}`. After an uncertain send, check
 Sent yourself; Croton never resends.
 
 Tool results are metadata first and capped, attachment bytes are never
-returned, message IDs are opaque and bound to UIDVALIDITY, and credentials
-never appear in tool output or audit lines. Bridge connections are
-loopback-only, with TLS pinned to an explicit anchor or SPKI hash.
+returned, message IDs are opaque and bound to UIDVALIDITY, credentials never
+appear in tool output or audit lines, and Bridge connections are loopback-only
+with TLS pinned to an explicit anchor or SPKI hash.
 
 Croton trusts the operating system, your user account, your Proton account and
 Bridge. See [SECURITY.md](SECURITY.md) for reporting, the attackers in scope
