@@ -229,13 +229,16 @@ func TestReadmeToolList(t *testing.T) {
 		}
 	}
 
-	readme, err := os.ReadFile("../../README.md")
+	raw, err := os.ReadFile("../../README.md")
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Only rendered text counts: an HTML comment, even an unclosed one,
+	// hides what it encloses.
+	readme := readmeComment.ReplaceAllString(string(raw), "")
 	got := map[string]string{}
 	group := ""
-	for line := range strings.Lines(string(readme)) {
+	for line := range strings.Lines(readme) {
 		if strings.HasPrefix(line, "#") {
 			group = ""
 			if heading, ok := strings.CutPrefix(line, "### "); ok && slices.Contains([]string{owneroauth.ScopeRead, owneroauth.ScopeOrganize, owneroauth.ScopeSend}, strings.Trim(heading, "`\n")) {
@@ -262,12 +265,18 @@ func TestReadmeToolList(t *testing.T) {
 		}
 	}
 
+	// A claim may wrap across lines.
+	prose := strings.ToLower(strings.Join(strings.Fields(string(raw)), " "))
 	for _, retired := range []string{"mutations", "remoteWrites", "no tagged release", "never sends mail", "labels are not supported"} {
-		if strings.Contains(strings.ToLower(string(readme)), strings.ToLower(retired)) {
+		if strings.Contains(prose, strings.ToLower(retired)) {
 			t.Errorf("README still says %q", retired)
 		}
 	}
 }
 
-// readmeToolName matches a code span shaped like a tool name.
-var readmeToolName = regexp.MustCompile("`([a-z]+(?:_[a-z]+)+)`")
+// readmeToolName matches a code span shaped like a tool name, and
+// readmeComment an HTML comment.
+var (
+	readmeToolName = regexp.MustCompile("`([a-z]+(?:_[a-z]+)+)`")
+	readmeComment  = regexp.MustCompile(`(?s)<!--.*?(?:-->|$)`)
+)

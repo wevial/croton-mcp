@@ -39,24 +39,27 @@ gets the groups you approve when pairing. See [docs/MCP.md](docs/MCP.md).
 - `send_forward`, `forward_with_attachments`
 
 Sending needs Bridge's SMTP port and an initialized forward state directory
-in the configuration, and forwarding over stdio also needs `forward.enabled`.
+in the configuration, and a prepared inline forward over stdio also needs
+`forward.enabled`.
 A remote client gets Archive and Trash only with an explicit
 `"writes": {"enabled": true}`. Nothing is ever permanently deleted.
 
 ## Install
 
 Download a release binary and its `SHA256SUMS` with the GitHub CLI. Set
-`ASSET` to your OS (`linux` or `darwin`) and CPU (`amd64` or `arm64`):
+`ASSET` to your OS (`linux` or `darwin`) and CPU (`amd64` or `arm64`). On
+macOS, replace `sha256sum -c -` with `shasum -a 256 -c -`:
 
 ```sh
 RELEASE_TAG=vX.Y.Z
 ASSET="croton-mcp-$RELEASE_TAG-linux-amd64"
-gh release download "$RELEASE_TAG" --repo wevial/croton-mcp --pattern "$ASSET" --pattern SHA256SUMS
-grep " $ASSET\$" SHA256SUMS | sha256sum -c -   # macOS: shasum -a 256 -c -
-umask 077 && mkdir -p ~/bin && install -m 0700 "$ASSET" ~/bin/croton-mcp
+gh release download "$RELEASE_TAG" --repo wevial/croton-mcp --pattern "$ASSET" --pattern SHA256SUMS &&
+  grep " $ASSET\$" SHA256SUMS | sha256sum -c - &&
+  umask 077 && mkdir -p ~/bin && install -m 0700 "$ASSET" ~/bin/croton-mcp
 ```
 
-On a checksum mismatch, stop. To build a release tag from source with Go
+The binary is installed only if the download and checksum check succeed; on a
+mismatch, stop. To build a release tag from source with Go
 1.27.4 instead, see [docs/INSTALL.md](docs/INSTALL.md#1-get-the-binary).
 
 ## Connect a local client (stdio)
@@ -67,7 +70,9 @@ On a checksum mismatch, stop. To build a release tag from source with Go
    Bridge-generated IMAP username and password as one JSON object.
 3. Create `~/.config/croton/mail.json` with mode `0600`, naming the loopback
    endpoint, the pinned certificate (`tls.trustAnchorFile` or
-   `tls.spkiSha256`) and the helper's absolute path as `credentialCommand`.
+   `tls.spkiSha256`) and the helper as an argv array, as in this
+   [example](docs/INSTALL.md#4-write-the-configuration):
+   `"credentialCommand": ["/home/you/bin/croton-credentials"]`.
 4. Register a stdio server with command `/home/you/bin/croton-mcp` and
    arguments `["--config", "/home/you/.config/croton/mail.json"]`.
 5. Ask your client to list your folders. The first call runs the helper and
@@ -82,8 +87,10 @@ Prepare a separate configuration and helper as in steps 1 to 3 above, pointed
 at a Bridge containing only synthetic mail and with
 `"writes": {"enabled": false}`, then:
 
-1. Publish Croton on a dedicated HTTPS origin, for example with Tailscale
-   Funnel: `~/bin/croton-mcp serve --public=tailscale --authorizer owner
+1. Publish Croton on a dedicated HTTPS origin. For Tailscale Funnel, first
+   meet the node, HTTPS, Funnel and operator
+   [prerequisites](docs/INSTALL.md#remote-connector-on-claudeai-read-only),
+   then run `~/bin/croton-mcp serve --public=tailscale --authorizer owner
    --config "$HOME/.config/croton/synthetic.json" --state-dir
    "$HOME/.local/state/croton-synthetic"`. Type `yes` only if you approve
    publishing every path on that host's port 443, and leave it running.
@@ -99,9 +106,8 @@ at a Bridge containing only synthetic mail and with
 5. Enable the connector in a chat and ask it to list your folders.
 
 [docs/INSTALL.md](docs/INSTALL.md#remote-connector-on-claudeai-read-only)
-covers owner-managed proxies, base paths, tailnet approval, lifetimes,
-unpairing and taking the route down. Migrating from older configurations is in
-[step 7](docs/INSTALL.md#7-mail-writes).
+covers proxies, base paths, tailnet approval, lifetimes and unpairing, and
+[step 7](docs/INSTALL.md#7-mail-writes) migrating older configurations.
 
 ## Security summary
 
