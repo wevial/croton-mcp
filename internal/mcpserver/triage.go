@@ -52,7 +52,8 @@ type Spammer interface {
 	UnmarkSpam(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) ([]bridge.TriageResult, error)
 }
 
-// Triage is the opt-in Seen, Flagged, native-move and label surface for stdio.
+// Triage is the opt-in Seen, Flagged, native-move, label and mailbox
+// management surface for stdio.
 type Triage interface {
 	SeenWriter
 	Starrer
@@ -62,6 +63,7 @@ type Triage interface {
 	Spammer
 	Labeler
 	LabelRemover
+	MailboxManager
 	Move(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32, destination string) ([]bridge.TriageResult, error)
 }
 

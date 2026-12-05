@@ -14,8 +14,9 @@ import (
 
 // StatefulOptions opts a Server into a mutable synthetic mailbox model. It is
 // test infrastructure only: UID STORE of \Seen or \Flagged alone, UID MOVE,
-// UID COPY and, with UIDPlus, UID STORE of \Deleted alone and UID EXPUNGE
-// change fixture state, while every other mutation is recorded and refused.
+// UID COPY, with UIDPlus, UID STORE of \Deleted alone and UID EXPUNGE and,
+// with ManageMailboxes, CREATE, RENAME and DELETE change fixture state, while
+// every other mutation is recorded and refused.
 type StatefulOptions struct {
 	// Mailboxes seeds the namespace in LIST order. INBOX is not implicit.
 	Mailboxes []MailboxSeed
@@ -38,6 +39,11 @@ type StatefulOptions struct {
 	// EXPUNGE. The untagged lines it returns, such as another session's
 	// EXPUNGE, lead the reply.
 	BeforeUIDExpunge func() []string
+	// ManageMailboxes enables CREATE, RENAME and DELETE. CREATE of a listed
+	// name, RENAME of an unlisted name or to a listed one and DELETE of an
+	// unlisted name are answered NO. RENAME also renames every mailbox below
+	// the old name, and DELETE removes only the named mailbox.
+	ManageMailboxes bool
 	// RefuseEmptyUIDSearch answers a UID SEARCH with a UID key in an empty
 	// mailbox with NO, as Bridge v3.27.2 does.
 	RefuseEmptyUIDSearch bool
@@ -100,6 +106,7 @@ type mailboxStore struct {
 	mu        sync.Mutex
 	move      bool
 	uidPlus   bool
+	manage    bool
 	mailboxes []*statefulMailbox
 }
 
@@ -125,7 +132,7 @@ type statefulSession struct {
 }
 
 func newMailboxStore(options StatefulOptions) (*mailboxStore, error) {
-	store := &mailboxStore{move: options.Move, uidPlus: options.UIDPlus}
+	store := &mailboxStore{move: options.Move, uidPlus: options.UIDPlus, manage: options.ManageMailboxes}
 
 	for index, seed := range options.Mailboxes {
 		if err := validateMailboxName(seed.Name); err != nil {
@@ -488,13 +495,70 @@ func (server *Server) serveStateful(session *statefulSession, writer *bufio.Writ
 		lines = server.statefulStatus(tag, arguments)
 	case "UID":
 		lines = server.statefulUID(session, tag, arguments)
-	case "COPY", "MOVE", "STORE", "EXPUNGE", "DELETE", "APPEND", "CREATE", "RENAME", "SUBSCRIBE", "UNSUBSCRIBE", "CLOSE":
+	case "CREATE", "RENAME", "DELETE":
+		lines = server.statefulManage(tag, name, arguments)
+	case "COPY", "MOVE", "STORE", "EXPUNGE", "APPEND", "SUBSCRIBE", "UNSUBSCRIBE", "CLOSE":
 		lines = []string{refused(tag, name)}
 	default:
 		lines = []string{tagged(tag, "BAD unsupported command")}
 	}
 
 	return true, server.writeLines(writer, lines...)
+}
+
+// statefulManage answers CREATE, RENAME and DELETE, refusing each unless
+// ManageMailboxes is set.
+func (server *Server) statefulManage(tag, name string, arguments []imapToken) []string {
+	if !server.stateful.manage {
+		return []string{refused(tag, name)}
+	}
+	want := 1
+	if name == "RENAME" {
+		want = 2
+	}
+	if len(arguments) != want || slices.ContainsFunc(arguments, func(argument imapToken) bool { return argument.isList || validateMailboxName(argument.value) != nil }) {
+		return []string{tagged(tag, "BAD "+name+" requires valid mailbox names")}
+	}
+
+	store := server.stateful
+	store.mu.Lock()
+	defer store.mu.Unlock()
+
+	mailbox := store.find(arguments[0].value)
+	switch name {
+	case "CREATE":
+		if mailbox != nil {
+			return []string{tagged(tag, "NO [ALREADYEXISTS] mailbox exists")}
+		}
+		uidValidity := uint32(1)
+		for _, existing := range store.mailboxes {
+			uidValidity = max(uidValidity, existing.uidValidity+1)
+		}
+		store.mailboxes = append(store.mailboxes, &statefulMailbox{name: arguments[0].value, uidValidity: uidValidity, uidNext: 1})
+		return []string{tagged(tag, "OK CREATE completed")}
+	case "RENAME":
+		if mailbox == nil {
+			return []string{tagged(tag, "NO [NONEXISTENT] no such mailbox")}
+		}
+		if store.find(arguments[1].value) != nil {
+			return []string{tagged(tag, "NO [ALREADYEXISTS] mailbox exists")}
+		}
+		old := mailbox.name
+		for _, existing := range store.mailboxes {
+			if existing.name == old {
+				existing.name = arguments[1].value
+			} else if below, ok := strings.CutPrefix(existing.name, old+statefulDelimiter); ok {
+				existing.name = arguments[1].value + statefulDelimiter + below
+			}
+		}
+		return []string{tagged(tag, "OK RENAME completed")}
+	default:
+		if mailbox == nil {
+			return []string{tagged(tag, "NO [NONEXISTENT] no such mailbox")}
+		}
+		store.mailboxes = slices.DeleteFunc(store.mailboxes, func(existing *statefulMailbox) bool { return existing == mailbox })
+		return []string{tagged(tag, "OK DELETE completed")}
+	}
 }
 
 // refuseLiteral reports whether raw ends in a literal and whether the

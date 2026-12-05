@@ -55,8 +55,9 @@ var errNotSent = errors.New("IMAP write not sent")
 // single-UID native MOVE, reached only from the opt-in triage path, EditDraft
 // and DiscardDraft, a single-UID COPY, reached only from ApplyLabel, a
 // single-UID STORE of only \Deleted followed by a UID EXPUNGE of that UID,
-// reached only from RemoveLabel, and one \Draft APPEND, reached only from
-// AppendDraft and EditDraft.
+// reached only from RemoveLabel, one \Draft APPEND, reached only from
+// AppendDraft and EditDraft, and one CREATE, RENAME or DELETE, reached only
+// from CreateMailbox, RenameMailbox and DeleteMailbox.
 type bridgeSession interface {
 	Authenticate(context.Context, Credentials) error
 	List(context.Context, int) ([]Folder, error)
@@ -82,6 +83,9 @@ type bridgeSession interface {
 	ExpungeUID(context.Context, uint32) error
 	Settle(context.Context) error
 	AppendDraft(context.Context, string, string) (bool, error)
+	CreateMailbox(context.Context, string) error
+	RenameMailbox(context.Context, string, string) error
+	DeleteMailbox(context.Context, string) error
 	Logout(context.Context) error
 	Abort() error
 }
@@ -452,7 +456,8 @@ func (session *imapSession) CopyUID(ctx context.Context, uid uint32, destination
 	})
 }
 
-// writeConfirmed sends one armed line through the write dispatch and returns
+// writeConfirmed sends one armed line, followed by mailbox names when mailbox
+// is set, through the write dispatch and returns
 // its tagged result, an OK as nil or a NO or BAD as CodeIMAPCommand, only
 // once Settle shows that tagged line was whole: go-imap reports a command's
 // status before it reads the line's end, and the NOOP's own status never
@@ -465,10 +470,10 @@ func (session *imapSession) CopyUID(ctx context.Context, uid uint32, destination
 // A line that never reached the connection whole, because the dispatch or the
 // guard refused it or the connection had already ended, fails as errNotSent
 // wrapping the reason. Otherwise the failure is returned.
-func (session *imapSession) writeConfirmed(ctx context.Context, line string, issue func() func() error) error {
+func (session *imapSession) writeConfirmed(ctx context.Context, line string, mailbox bool, issue func() func() error) error {
 	var status error
 	answered := false
-	err := session.dispatchArmed(ctx, line, false, func() func() error {
+	err := session.dispatchArmed(ctx, line, mailbox, func() func() error {
 		wait := issue()
 		return func() error {
 			status = wait()
@@ -547,7 +552,7 @@ func (session *imapSession) StoreDeleted(ctx context.Context, uid uint32) error 
 
 	store := &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagDeleted}}
 	line := "UID STORE " + strconv.FormatUint(uint64(uid), 10) + ` +FLAGS.SILENT (\Deleted)`
-	return session.writeConfirmed(ctx, line, func() func() error {
+	return session.writeConfirmed(ctx, line, false, func() func() error {
 		return session.client.Store(imap.UIDSetNum(imap.UID(uid)), store, nil).Close
 	})
 }
@@ -564,8 +569,32 @@ func (session *imapSession) ExpungeUID(ctx context.Context, uid uint32) error {
 	}
 
 	line := "UID EXPUNGE " + strconv.FormatUint(uint64(uid), 10)
-	return session.writeConfirmed(ctx, line, func() func() error {
+	return session.writeConfirmed(ctx, line, false, func() func() error {
 		return session.client.UIDExpunge(imap.UIDSetNum(imap.UID(uid))).Close
+	})
+}
+
+// CreateMailbox sends exactly one "CREATE <name>" through the guard. Its
+// tagged reply counts only once whole.
+func (session *imapSession) CreateMailbox(ctx context.Context, name string) error {
+	return session.writeConfirmed(ctx, "CREATE", true, func() func() error {
+		return session.client.Create(name, nil).Wait
+	})
+}
+
+// RenameMailbox sends exactly one "RENAME <name> <newName>" through the guard.
+// Its tagged reply counts only once whole.
+func (session *imapSession) RenameMailbox(ctx context.Context, name, newName string) error {
+	return session.writeConfirmed(ctx, "RENAME", true, func() func() error {
+		return session.client.Rename(name, newName, nil).Wait
+	})
+}
+
+// DeleteMailbox sends exactly one "DELETE <name>" through the guard. Its
+// tagged reply counts only once whole.
+func (session *imapSession) DeleteMailbox(ctx context.Context, name string) error {
+	return session.writeConfirmed(ctx, "DELETE", true, func() func() error {
+		return session.client.Delete(name).Wait
 	})
 }
 
@@ -2148,9 +2177,10 @@ var errDispatchRefused = errors.New("IMAP write outside the armed command")
 
 // dispatchGuardConn enforces a one-command write allowlist. While armed it
 // forwards exactly one write, which must be one complete line: the tag and
-// the armed command, followed by a mailbox for UID MOVE or UID COPY, or
-// nothing more for the exact UID STORE and UID EXPUNGE lines RemoveLabel
-// sends, the NOOP Settle sends and the LIST ListMailboxes sends. Any other
+// the armed command, followed by a mailbox for UID MOVE or UID COPY and by
+// mailbox names for CREATE, RENAME and DELETE, or nothing more for the exact
+// UID STORE and UID EXPUNGE lines RemoveLabel sends, the NOOP Settle sends
+// and the LIST ListMailboxes sends. Any other
 // write, including a COPY/STORE/EXPUNGE fallback of a MOVE, a plain EXPUNGE,
 // a capability refresh, a second command or a split or literal-bearing line,
 // is refused without forwarding a byte and closes the connection. Disarmed,
@@ -2219,8 +2249,8 @@ func (connection *dispatchGuardConn) Write(buffer []byte) (int, error) {
 }
 
 // armedLine accepts only "<tag> " + command + "\r\n", or with mailbox set
-// "<tag> " + command + " <mailbox>\r\n", with no other line break and no
-// literal, whose body would need a second write.
+// "<tag> " + command + " <mailboxes>\r\n", one mailbox or RENAME's two, with
+// no other line break and no literal, whose body would need a second write.
 func armedLine(buffer []byte, command string, mailbox bool) bool {
 	line := string(buffer)
 	body, complete := strings.CutSuffix(line, "\r\n")
