@@ -167,11 +167,9 @@ func unsubscribeTarget(offer bridge.ListUnsubscribe) (*url.URL, string) {
 		if web.Scheme != "https" || web.User != nil || web.Hostname() == "" {
 			return nil, errUnsupported
 		}
-		// An internationalized name is looked up and verified in its ASCII
-		// form (RFC 5891).
-		if host, port := web.Hostname(), web.Port(); strings.ContainsFunc(host, func(r rune) bool { return r >= utf8.RuneSelf }) {
-			ascii, err := idna.Lookup.ToASCII(host)
-			if err != nil || ascii == "" {
+		if host, port := web.Hostname(), web.Port(); !isASCII(host) {
+			ascii, ok := asciiDomain(host)
+			if !ok {
 				return nil, errUnsupported
 			}
 			web.Host = ascii
@@ -194,6 +192,13 @@ func unsubscribeTarget(offer bridge.ListUnsubscribe) (*url.URL, string) {
 				address, err = url.PathUnescape(to[0])
 			}
 		}
+		if local, domain, found := strings.Cut(address, "@"); found && !isASCII(domain) && err == nil {
+			ascii, ok := asciiDomain(domain)
+			if !ok {
+				return nil, errUnsupported
+			}
+			address = local + "@" + ascii
+		}
 		if err != nil || !bridge.ValidForwardMailbox(address) {
 			return nil, errUnsupported
 		}
@@ -202,6 +207,18 @@ func unsubscribeTarget(offer bridge.ListUnsubscribe) (*url.URL, string) {
 		return nil, errNoOneClick
 	}
 	return nil, errUnsupported
+}
+
+func isASCII(text string) bool {
+	return !strings.ContainsFunc(text, func(r rune) bool { return r >= utf8.RuneSelf })
+}
+
+// asciiDomain converts an internationalized domain name to the ASCII form
+// that is looked up, verified and addressed (RFC 5891). It fails on a name
+// that does not convert or converts to nothing.
+func asciiDomain(name string) (string, bool) {
+	ascii, err := idna.Lookup.ToASCII(name)
+	return ascii, err == nil && ascii != ""
 }
 
 // mailtoMessage addresses one plain message to the mailto: target's one

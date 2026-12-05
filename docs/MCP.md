@@ -1056,7 +1056,9 @@ chooses exactly one method:
 2. **mailto:.** Otherwise the first `mailto:` URI is used. After percent
    decoding it must name exactly one bare mailbox, as for `send_mail`,
    before its query or, when nothing stands there, in its only `to` field
-   (RFC 6068). Croton sends one plain-text message to that address only. Its
+   (RFC 6068). An internationalized domain is converted to its ASCII form
+   (IDNA, RFC 5891) first; the local part must be ASCII. Croton sends one
+   plain-text message to that address only. Its
    subject and text are the URI's first `subject` and `body` fields, the
    list's own command as list managers such as Sympa expect, or
    `unsubscribe` when a field is absent or empty. Every other field, such as

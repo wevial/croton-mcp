@@ -304,6 +304,14 @@ func TestUnsubscribe(t *testing.T) {
 			t.Fatal("expected exactly one SMTP message per call and no POST")
 		}
 		p.connections.Store(0)
+
+		// An internationalized domain is addressed in its ASCII form.
+		f.setHeader(listHeader("List-Unsubscribe: <mailto:leave@b%C3%BCcher.list.test>\r\n"))
+		unsubscribed(t, callTool(t, session, unsubscribeTool, args), `{"method":"mailto","outcome":"accepted"}`)
+		if got := <-p.deliveries; got.to != "RCPT TO:<leave@xn--bcher-kva.list.test>\r\n" || !strings.Contains(got.message, "To: leave@xn--bcher-kva.list.test\r\n") || p.connections.Load() != 1 {
+			t.Fatalf("internationalized mailto: sent to %q", got.to)
+		}
+		p.connections.Store(0)
 	})
 
 	t.Run("Unavailable", func(t *testing.T) {
@@ -370,8 +378,12 @@ func TestUnsubscribe(t *testing.T) {
 		requireToolError(t, callTool(t, silent, unsubscribeTool, args), "no_one_click")
 		requireToolError(t, callTool(t, sender, unsubscribeTool, args), "no_one_click")
 		requireToolError(t, callTool(t, organizer, unsubscribeTool, args), errAccessDenied)
-		if written, err := os.ReadFile(diagnostics.Name()); err != nil || len(written) != 0 {
-			t.Fatalf("unsubscribe with audit off wrote %q (%v)", written, err)
+		// An auditor queues its lines for a background writer, so watch the
+		// capture for a grace period after the last call.
+		for deadline := time.Now().Add(250 * time.Millisecond); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+			if written, err := os.ReadFile(diagnostics.Name()); err != nil || len(written) != 0 {
+				t.Fatalf("unsubscribe with audit off wrote %q (%v)", written, err)
+			}
 		}
 		if lines := auditLines(t, &audit); len(lines) != 0 {
 			t.Fatalf("unsubscribe with audit off wrote %v", lines)
