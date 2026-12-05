@@ -146,6 +146,8 @@ func TestMailboxManagement(t *testing.T) {
 		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
 		before := server.Snapshot()
 		long := "Folders/" + strings.Repeat("a", maxMailboxArgumentBytes-len("Folders/")+1)
+		// 513 bytes, but only 261 characters.
+		wide := "Folders/" + strings.Repeat("é", (maxMailboxArgumentBytes-len("Folders/"))/2) + "a"
 		create := func(name string) map[string]any { return map[string]any{"name": name} }
 		rename := func(name, newName string) map[string]any { return map[string]any{"name": name, "newName": newName} }
 		for _, tc := range []struct {
@@ -160,11 +162,14 @@ func TestMailboxManagement(t *testing.T) {
 			{"create labels root", createMailboxTool, create("Labels/"), false},
 			{"create nested label", createMailboxTool, create("Labels/Travel/Europe"), false},
 			{"create empty part", createMailboxTool, create("Folders/Work//Inner"), false},
+			{"create blank part", createMailboxTool, create("Folders/Work/ "), false},
 			{"create over 512 bytes", createMailboxTool, create(long), false},
+			{"create over 512 bytes in fewer characters", createMailboxTool, create(wide), false},
 			{"create cased argument", createMailboxTool, map[string]any{"Name": "Folders/New"}, false},
 			{"create existing", createMailboxTool, create("Folders/Work"), true},
 			{"create existing in another case", createMailboxTool, create("Labels/travel"), true},
-			{"create folder named as a label", createMailboxTool, create("Folders/Europe/travel"), true},
+			{"create existing with spaces", createMailboxTool, create("Labels/ travel "), true},
+			{"create below a missing folder named as a label", createMailboxTool, create("Folders/Travel/Receipts"), true},
 			{"create label named as a folder", createMailboxTool, create("Labels/Work"), true},
 			{"create below a role folder", createMailboxTool, create("Folders/Outbox/Inner"), true},
 			{"rename system", renameMailboxTool, rename("Sent", "Folders/Sent"), false},
@@ -175,8 +180,10 @@ func TestMailboxManagement(t *testing.T) {
 			{"rename to nested label", renameMailboxTool, rename("Labels/Travel", "Labels/Travel/Europe"), false},
 			{"rename folder below itself", renameMailboxTool, rename("Folders/Work", "Folders/Work/Inner"), false},
 			{"rename to over 512 bytes", renameMailboxTool, rename("Folders/Work", long), false},
+			{"rename to over 512 bytes in fewer characters", renameMailboxTool, rename("Folders/Work", wide), false},
 			{"rename to existing", renameMailboxTool, rename("Labels/Travel", "Labels/Spam"), true},
 			{"rename to itself", renameMailboxTool, rename("Folders/Work", "Folders/Work"), true},
+			{"rename to itself with spaces", renameMailboxTool, rename("Folders/Work", "Folders/ work "), true},
 			{"rename folder to a label's name", renameMailboxTool, rename("Folders/Work", "Folders/Travel"), true},
 			{"rename role folder", renameMailboxTool, rename("Folders/Outbox", "Folders/Sent"), true},
 			{"delete INBOX", deleteMailboxTool, create("INBOX"), false},

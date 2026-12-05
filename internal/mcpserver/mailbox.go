@@ -41,7 +41,7 @@ func mailboxToolDefinitions() []triageTool {
 		{
 			toolDefinition: toolDefinition{
 				name:        createMailboxTool,
-				description: "Create one folder or label with one IMAP CREATE. name is the full new name: Folders/ followed by the folder name, which may be nested as Folders/Parent/Child, with a missing parent folder created alongside it, or Labels/ followed by a flat label name. A name any listed mailbox already has, or whose last part names a mailbox under the other root, in any case, is refused." + approved,
+				description: "Create one folder or label with one IMAP CREATE. name is the full new name: Folders/ followed by the folder name, which may be nested as Folders/Parent/Child, with a missing parent folder created alongside it, or Labels/ followed by a flat label name. A name Proton would see as an existing one's is refused: Proton ignores case and surrounding spaces, and labels and top-level folders share one set of names." + approved,
 				schema:      objectSchema(map[string]json.RawMessage{"name": nameSchema}, []string{"name"}),
 				run:         runMailboxName(MailboxManager.CreateMailbox),
 			},

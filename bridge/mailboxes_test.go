@@ -18,6 +18,9 @@ func TestMailboxManagement(t *testing.T) {
 		{Name: "Folders/Full", Messages: message},
 		{Name: "Folders/Parent"},
 		{Name: "Folders/Parent/Child"},
+		// Gluon lists a deleted parent this way while its child is listed.
+		{Name: "Folders/Trips", Attributes: []string{`\Noselect`}},
+		{Name: "Folders/Trips/Old"},
 		{Name: "Labels", Attributes: []string{`\Noselect`}},
 		{Name: "Labels/Full", Messages: message},
 	}}})
@@ -118,6 +121,15 @@ func TestMailboxManagement(t *testing.T) {
 			func() (bridge.TriageResult, error) {
 				return adapter.RenameMailbox(ctx, "Folders/Absent/Inner", "Folders/Gone/Inner")
 			})
+		requireApplied("create below a placeholder parent", `CREATE "Folders/Trips/New"`, []string{"Folders/Trips/New"}, nil,
+			func() (bridge.TriageResult, error) { return adapter.CreateMailbox(ctx, "Folders/Trips/New") })
+		requireApplied("rename below a placeholder parent", `RENAME "Folders/Trips/New" "Folders/Trips/Newer"`, []string{"Folders/Trips/Newer"}, []string{"Folders/Trips/New"},
+			func() (bridge.TriageResult, error) {
+				return adapter.RenameMailbox(ctx, "Folders/Trips/New", "Folders/Trips/Newer")
+			})
+		// Labels share names with top-level folders only.
+		requireApplied("create nested folder named as a label", `CREATE "Folders/Parent/full"`, []string{"Folders/Parent/full"}, nil,
+			func() (bridge.TriageResult, error) { return adapter.CreateMailbox(ctx, "Folders/Parent/full") })
 		requireApplied("create label with a percent sign", `CREATE "Labels/100% Done"`, []string{"Labels/100% Done"}, nil,
 			func() (bridge.TriageResult, error) { return adapter.CreateMailbox(ctx, "Labels/100% Done") })
 		requireApplied("rename label case only", `RENAME "Labels/100% Done" "Labels/100% done"`, []string{"Labels/100% done"}, []string{"Labels/100% Done"},

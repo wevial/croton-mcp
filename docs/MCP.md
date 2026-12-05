@@ -1742,20 +1742,26 @@ The calls fail with `invalid_argument` before any `CREATE`, `RENAME` or
 
 - a missing, empty or unknown argument, including a differently cased name
   such as `Name`, a name over 512 bytes, one that is not UTF-8, including an
-  unpaired surrogate escape such as `\ud800`, or contains a control character, or one with an empty part such as `Folders/A//B`;
+  unpaired surrogate escape such as `\ud800`, or contains a control
+  character, or one with an empty or blank part such as `Folders/A//B` or
+  `Folders/A/ `;
 - INBOX, Sent, Drafts, Trash, Spam, Archive, All Mail, Starred and every
   other name outside `Folders/` and `Labels/`, and the `Folders` and
   `Labels` roots themselves;
 - a nested label such as `Labels/A/B`;
 - a `rename_mailbox` whose `newName` is under the other root, or that would
   put a folder below itself;
-- a new name that some listed mailbox already has, in any case, including
-  a `newName` equal to `name`; a change of case only of `name` is allowed;
-- a new name whose last part, in any case, is the last part of a mailbox
-  under the other root, as Proton keeps folder and label names in one
-  namespace: `Folders/Travel` while `Labels/Travel` exists, for example;
-- a new name below a listed mailbox that is not a role-free, selectable
-  `Folders/` folder;
+- a new name, or a missing parent folder Bridge would create with it, that
+  Proton would see as a listed mailbox's name, including a `newName` that
+  Proton sees as `name`; a change of case only of `name` is allowed. Proton ignores case
+  and the spaces around each part, a folder conflicts with the folders
+  beside it, and labels and top-level folders share one set of names: while
+  `Labels/Travel` exists, `Labels/ travel`, `Folders/Travel` and, without a
+  `Folders/Travel` folder, `Folders/Travel/Receipts` are refused, but
+  `Folders/Trips/Travel` is not;
+- a new name below a listed mailbox that is neither a role-free, selectable
+  `Folders/` folder nor the nonselectable placeholder Bridge lists for a
+  missing parent folder while a folder below it is still listed;
 - an existing `name` that carries `\Sent`, `\Drafts`, `\Junk`, `\Archive`,
   `\Trash` or `\Important`, is not selectable, or is listed twice;
 - a `delete_mailbox` of a folder that holds messages or has a folder below

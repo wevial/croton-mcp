@@ -12,11 +12,11 @@ import (
 // CreateMailbox creates one folder or label with one CREATE. name is a full
 // Folders/ or Labels/ name: a folder may be nested, and Bridge creates any
 // missing parent folder with it, and a label is flat. A name outside the two
-// roots, either root itself, a nested label, a name some listed mailbox
-// already has in any case, a last part some mailbox under the other root
-// ends in, as Proton names folders and labels in one namespace, and a name
-// below a listed mailbox that is not a role-free ordinary folder fail as
-// CodeInvalidRequest, the checks needing a fresh LIST, with nothing written.
+// roots, either root itself, a nested label, a blank part, a name or created
+// parent Proton would see as a listed one's, as sameName decides, and a name
+// below a listed mailbox that is neither a role-free ordinary folder nor a
+// missing parent's placeholder fail as CodeInvalidRequest, the checks needing
+// a fresh LIST, with nothing written.
 // A sent CREATE is reported as RenameMailbox describes and never replayed.
 func (adapter *Adapter) CreateMailbox(ctx context.Context, name string) (TriageResult, error) {
 	if err := validateManagedName(name); err != nil {
@@ -32,10 +32,11 @@ func (adapter *Adapter) CreateMailbox(ctx context.Context, name string) (TriageR
 
 // RenameMailbox renames one existing folder or label with one RENAME. newName
 // must be under the same root as name, and passes the checks CreateMailbox
-// applies, except that a change of case only of name is no conflict; newName
-// equal to name is, and a folder is never moved below itself. name must be listed, or the
-// call fails as CodeMailboxNotFound, and must be a role-free ordinary folder
-// or user label, or it fails as CodeInvalidRequest, with nothing written.
+// applies, except that a change of case only of name is no conflict; any
+// other newName Proton sees as name is, and a folder is never moved below
+// itself. name must be listed, or the call fails as CodeMailboxNotFound, and
+// must be a role-free ordinary folder or user label, or it fails as
+// CodeInvalidRequest, with nothing written.
 //
 // Once the write is sent, a whole OK is applied, a whole NO or BAD is refused
 // and anything else is unknown, and the write is never replayed. A write that
@@ -168,7 +169,7 @@ func (adapter *Adapter) checkMailboxes(ctx context.Context, check func(context.C
 }
 
 // validateManagedName accepts a bounded, printable name below Folders/ or
-// Labels/ whose "/"-separated parts are all non-empty, with one part for a
+// Labels/ whose "/"-separated parts are all non-blank, with one part for a
 // label. As for a label, '*' and '%' are allowed: names are matched exactly
 // against the listing, never used as a LIST pattern.
 func validateManagedName(name string) error {
@@ -183,7 +184,7 @@ func validateManagedName(name string) error {
 		}
 	}
 	for part := range strings.SplitSeq(path, "/") {
-		if part == "" {
+		if strings.TrimSpace(part) == "" {
 			return errorCode(CodeInvalidRequest)
 		}
 	}
@@ -191,31 +192,80 @@ func validateManagedName(name string) error {
 }
 
 // requireNewName applies CreateMailbox's listing checks to name, ignoring the
-// listed mailbox source when name only changes its case.
+// listed mailbox source when name only changes its case. Bridge creates each
+// parent folder of name that is unlisted, or listed only as the placeholder
+// Gluon shows for a missing parent, with the write, so each must pass the same
+// checks; any other listed parent must be a role-free ordinary folder.
 func requireNewName(listing []listedMailbox, name, source string) error {
-	other := foldersPrefix
-	if strings.HasPrefix(name, foldersPrefix) {
-		other = labelsPrefix
-	}
-	for _, mailbox := range listing {
-		if mailbox.Name == source && name != source {
-			continue
+	for target := name; target+"/" != foldersPrefix && target+"/" != labelsPrefix; target = target[:strings.LastIndex(target, "/")] {
+		if target != name {
+			err := requireManaged(listing, target)
+			if err == nil {
+				return nil
+			}
+			if CodeOf(err) != CodeMailboxNotFound && !placeholder(listing, target) {
+				return errorCode(CodeInvalidRequest)
+			}
 		}
-		rest, crossRoot := strings.CutPrefix(mailbox.Name, other)
-		if strings.EqualFold(mailbox.Name, name) || crossRoot && strings.EqualFold(lastPart(rest), lastPart(name)) {
-			return errorCode(CodeInvalidRequest)
-		}
-	}
-	for parent := name[:strings.LastIndex(name, "/")]; parent+"/" != foldersPrefix && parent+"/" != labelsPrefix; parent = parent[:strings.LastIndex(parent, "/")] {
-		if CodeOf(requireManaged(listing, parent)) == CodeInvalidRequest {
-			return errorCode(CodeInvalidRequest)
+		for _, mailbox := range listing {
+			if mailbox.Name == source && target == name && name != source && strings.EqualFold(name, source) || mailbox.Name == target && target != name {
+				continue
+			}
+			if sameName(mailbox.Name, target) {
+				return errorCode(CodeInvalidRequest)
+			}
 		}
 	}
 	return nil
 }
 
-func lastPart(name string) string {
-	return name[strings.LastIndex(name, "/")+1:]
+// sameName reports whether Proton sees listed and name as one name. It
+// ignores case and the spaces around each part, and a folder conflicts only
+// with the folders beside it, except that labels and top-level folders share
+// one set of names.
+func sameName(listed, name string) bool {
+	listedRoot, listedPath, ok := cutRoot(listed)
+	nameRoot, namePath, _ := cutRoot(name)
+	if !ok || protonKey(listedPath) != protonKey(namePath) {
+		return false
+	}
+	return listedRoot == nameRoot || !strings.Contains(namePath, "/")
+}
+
+func cutRoot(name string) (string, string, bool) {
+	for _, root := range []string{foldersPrefix, labelsPrefix} {
+		if path, ok := strings.CutPrefix(name, root); ok && path != "" {
+			return root, path, true
+		}
+	}
+	return "", "", false
+}
+
+// protonKey is path as Proton compares it: each part trimmed and lowercased.
+func protonKey(path string) string {
+	parts := strings.Split(path, "/")
+	for index, part := range parts {
+		parts[index] = strings.ToLower(strings.TrimSpace(part))
+	}
+	return strings.Join(parts, "/")
+}
+
+// placeholder reports whether name is listed once, as the nonselectable,
+// role-free Folders/ entry Gluon shows for the missing parent of a listed
+// folder.
+func placeholder(listing []listedMailbox, name string) bool {
+	var match *listedMailbox
+	for index := range listing {
+		if listing[index].Name != name {
+			continue
+		}
+		if match != nil {
+			return false
+		}
+		match = &listing[index]
+	}
+	return match != nil && strings.HasPrefix(name, foldersPrefix) && hasAttribute(match.Attributes, []string{`\Noselect`}) &&
+		!hasAttribute(match.Attributes, slices.Concat(rootSystemAttributes, []string{importantAttribute, `\All`, `\Flagged`}))
 }
 
 // requireManaged accepts only the one listed, selectable entry named exactly
