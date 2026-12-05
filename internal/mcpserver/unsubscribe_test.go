@@ -358,6 +358,8 @@ func TestUnsubscribe(t *testing.T) {
 			{listHeader("List-Unsubscribe: <http://unsubscribe.list.test/one-click>\r\n", oneClickPost), errUnsupported},
 			{listHeader("List-Unsubscribe: <http://unsubscribe.list.test/one-click>, <mailto:leave@list.test>\r\n", oneClickPost), errUnsupported},
 			{listHeader("List-Unsubscribe: <https://user:secret@unsubscribe.list.test/one-click>\r\n", oneClickPost), errUnsupported},
+			// An internationalized host that maps to nothing has no host.
+			{listHeader("List-Unsubscribe: <https://%C2%AD/one-click>\r\n", oneClickPost), errUnsupported},
 			// Absent, repeated or malformed offers, and unusable mailto: addresses.
 			{forwardHeader, errUnsupported},
 			{listHeader("List-Unsubscribe: <mailto:leave@list.test>\r\n", "List-Unsubscribe: <mailto:other@list.test>\r\n"), errUnsupported},

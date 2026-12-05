@@ -171,7 +171,7 @@ func unsubscribeTarget(offer bridge.ListUnsubscribe) (*url.URL, string) {
 		// form (RFC 5891).
 		if host, port := web.Hostname(), web.Port(); strings.ContainsFunc(host, func(r rune) bool { return r >= utf8.RuneSelf }) {
 			ascii, err := idna.Lookup.ToASCII(host)
-			if err != nil {
+			if err != nil || ascii == "" {
 				return nil, errUnsupported
 			}
 			web.Host = ascii
