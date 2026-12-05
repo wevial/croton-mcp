@@ -181,8 +181,8 @@ func ValidForwardRecipients(recipients []string) bool {
 // SMTPConfigured reports whether the owner named a Bridge SMTP port. A remote
 // send_forward, and send_mail, send_mail_with_attachments, reply_mail,
 // reply_mail_with_attachments, forward_with_attachments, reply_all_mail,
-// send_draft and unsubscribe's mailto: method on either transport, need it;
-// stdio send_forward also needs Enabled.
+// send_draft and unsubscribe on HTTP, and unsubscribe's mailto: method on
+// stdio, need it; stdio send_forward also needs Enabled.
 func (cfg ForwardConfig) SMTPConfigured() bool {
 	return cfg.SMTPPort != 0
 }

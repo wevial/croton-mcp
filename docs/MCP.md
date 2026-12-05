@@ -1867,8 +1867,10 @@ outcome only; the original's outcome is not logged.
 method, such as malformed arguments, a stale ID, `unsupported` or
 `no_one_click`, and for a one-click call that writes no request, such as
 `refused_address`, `access_denied` or `unavailable`. A one-click call that
-writes any of its request logs `posted` or `unknown`. Once a `mailto:` target is
-chosen, the call logs exactly as a send does from that point, with
+writes any of its request logs `posted` or `unknown`. A `mailto:` target
+chosen without stdio SMTP settings logs `error` with `unavailable`.
+Otherwise, once a `mailto:` target is chosen, the call logs exactly as a
+send does from that point, with
 `error` for a command refused before the MIME is fixed and `refused` with
 its code for a failure Croton detects before the final dot, such as
 `quota_reached`. The HTTP status, the target and the command are never

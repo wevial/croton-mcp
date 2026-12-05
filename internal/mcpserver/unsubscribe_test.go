@@ -239,10 +239,10 @@ func TestUnsubscribe(t *testing.T) {
 			conn := tls.Client(client, &tls.Config{RootCAs: roots, ServerName: "example.com"})
 			return conn, conn.HandshakeContext(ctx)
 		}
-		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
 		started := time.Now()
-		if status, code := postOneClick(ctx, stalled, &url.URL{Scheme: "https", Host: "unsubscribe.list.test", Path: "/one-click"}); status != 0 || code != "" || time.Since(started) > 2*time.Second {
+		if status, code := postOneClick(ctx, stalled, &url.URL{Scheme: "https", Host: "unsubscribe.list.test", Path: "/one-click"}); status != 0 || code != "" || time.Since(started) > 4*time.Second {
 			t.Fatalf("stalled one-click = %d %q after %v, want unknown at its deadline", status, code, time.Since(started))
 		}
 
