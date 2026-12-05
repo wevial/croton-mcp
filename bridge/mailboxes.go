@@ -24,7 +24,7 @@ func (adapter *Adapter) CreateMailbox(ctx context.Context, name string) (TriageR
 	}
 
 	return adapter.manageMailbox(ctx, "create_mailbox", func(_ context.Context, _ bridgeSession, listing []listedMailbox) error {
-		return requireNewName(listing, name, "")
+		return requireNewName(listing, placeholders(listing), name, "")
 	}, func(ctx context.Context, session bridgeSession) error {
 		return session.CreateMailbox(ctx, name)
 	})
@@ -57,7 +57,8 @@ func (adapter *Adapter) RenameMailbox(ctx context.Context, name, newName string)
 		if err := requireManaged(listing, name); err != nil {
 			return err
 		}
-		if err := requireNewName(listing, newName, name); err != nil {
+		placeholders := placeholders(listing)
+		if err := requireNewName(listing, placeholders, newName, name); err != nil {
 			return err
 		}
 		// Bridge moves each folder below name with it, so none may land on a
@@ -68,7 +69,7 @@ func (adapter *Adapter) RenameMailbox(ctx context.Context, name, newName string)
 				continue
 			}
 			for _, mailbox := range listing {
-				if mailbox.Name != name && !strings.HasPrefix(mailbox.Name, name+"/") && !placeholder(listing, mailbox.Name) && sameName(mailbox.Name, newName+"/"+rest) {
+				if mailbox.Name != name && !strings.HasPrefix(mailbox.Name, name+"/") && !placeholders[mailbox.Name] && sameName(mailbox.Name, newName+"/"+rest) {
 					return errorCode(CodeInvalidRequest)
 				}
 			}
@@ -214,19 +215,20 @@ func validateManagedName(name string) error {
 // real mailboxes. Bridge creates each parent folder of name that is unlisted,
 // or listed only as such a placeholder, with the write, so each must pass the
 // same checks; any other listed parent must be a role-free ordinary folder.
-func requireNewName(listing []listedMailbox, name, source string) error {
+// placeholders is placeholders(listing).
+func requireNewName(listing []listedMailbox, placeholders map[string]bool, name, source string) error {
 	for target := name; target+"/" != foldersPrefix && target+"/" != labelsPrefix; target = target[:strings.LastIndex(target, "/")] {
 		if target != name {
 			err := requireManaged(listing, target)
 			if err == nil {
 				return nil
 			}
-			if CodeOf(err) != CodeMailboxNotFound && !placeholder(listing, target) {
+			if CodeOf(err) != CodeMailboxNotFound && !placeholders[target] {
 				return errorCode(CodeInvalidRequest)
 			}
 		}
 		for _, mailbox := range listing {
-			if mailbox.Name == source && target == name && name != source && strings.EqualFold(name, source) || placeholder(listing, mailbox.Name) {
+			if mailbox.Name == source && target == name && name != source && strings.EqualFold(name, source) || placeholders[mailbox.Name] {
 				continue
 			}
 			if sameName(mailbox.Name, target) {
@@ -268,23 +270,28 @@ func protonKey(path string) string {
 	return strings.Join(parts, "/")
 }
 
-// placeholder reports whether name is listed once, as the nonselectable,
-// role-free Folders/ entry Gluon shows for the missing parent of a listed
-// folder.
-func placeholder(listing []listedMailbox, name string) bool {
-	var match *listedMailbox
-	for index := range listing {
-		if listing[index].Name != name {
-			continue
+// placeholders returns each name listed once as the nonselectable, role-free
+// Folders/ entry Gluon shows for the missing parent of a listed folder. It
+// reads the listing a bounded number of times, so callers checking many
+// names compute it once.
+func placeholders(listing []listedMailbox) map[string]bool {
+	counts := make(map[string]int, len(listing))
+	parents := make(map[string]bool, len(listing))
+	for _, mailbox := range listing {
+		counts[mailbox.Name]++
+		for index := strings.LastIndex(mailbox.Name, "/"); index > 0; index = strings.LastIndex(mailbox.Name[:index], "/") {
+			parents[mailbox.Name[:index]] = true
 		}
-		if match != nil {
-			return false
-		}
-		match = &listing[index]
 	}
-	return match != nil && strings.HasPrefix(name, foldersPrefix) && hasAttribute(match.Attributes, []string{`\Noselect`}) &&
-		!hasAttribute(match.Attributes, slices.Concat(rootSystemAttributes, []string{importantAttribute, `\All`, `\Flagged`})) &&
-		slices.ContainsFunc(listing, func(mailbox listedMailbox) bool { return strings.HasPrefix(mailbox.Name, name+"/") })
+	roles := slices.Concat(rootSystemAttributes, []string{importantAttribute, `\All`, `\Flagged`})
+	names := make(map[string]bool)
+	for _, mailbox := range listing {
+		if counts[mailbox.Name] == 1 && parents[mailbox.Name] && strings.HasPrefix(mailbox.Name, foldersPrefix) &&
+			hasAttribute(mailbox.Attributes, []string{`\Noselect`}) && !hasAttribute(mailbox.Attributes, roles) {
+			names[mailbox.Name] = true
+		}
+	}
+	return names
 }
 
 // requireManaged accepts only the one listed, selectable entry named exactly
