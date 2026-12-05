@@ -76,7 +76,8 @@ type messageIDPayload struct {
 }
 
 // SearchQuery accepts structured, bounded search criteria. It deliberately
-// does not expose raw IMAP query syntax. Cursor is an opaque NextCursor from
+// does not expose raw IMAP query syntax. Text matches the message body; To and
+// Cc match those headers. Cursor is an opaque NextCursor from
 // an earlier page with the same Mailbox and filters; it carries the exclusive
 // upper UID of the next page.
 type SearchQuery struct {
@@ -85,6 +86,9 @@ type SearchQuery struct {
 	Before  time.Time
 	Sender  string
 	Subject string
+	Text    string
+	To      string
+	Cc      string
 	Unread  bool
 	Cursor  string
 	// messageID narrows a session search to a Message-ID header that
@@ -155,7 +159,7 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 	if query.Mailbox == "" {
 		return SearchPage{}, errorCode(CodeMailboxNotFound)
 	}
-	if len(query.Mailbox) > maxMailboxNameBytes || len(query.Sender) > maxSearchTermBytes || len(query.Subject) > maxSearchTermBytes || adapter.config.Bounds.MaxOutputBytes < 2 {
+	if len(query.Mailbox) > maxMailboxNameBytes || max(len(query.Sender), len(query.Subject), len(query.Text), len(query.To), len(query.Cc)) > maxSearchTermBytes || adapter.config.Bounds.MaxOutputBytes < 2 {
 		return SearchPage{}, errorCode(CodeBoundsExceeded)
 	}
 
@@ -294,7 +298,7 @@ func selectHighestUIDs(uids []uint32, window uidWindow, budget int) ([]uint32, e
 // searchFilterHash binds a cursor to every filter except Mailbox, which the
 // sealed payload carries.
 func searchFilterHash(query SearchQuery) ([]byte, error) {
-	encoded, err := json.Marshal([]any{query.Since, query.Before, query.Sender, query.Subject, query.Unread})
+	encoded, err := json.Marshal([]any{query.Since, query.Before, query.Sender, query.Subject, query.Text, query.To, query.Cc, query.Unread})
 	if err != nil {
 		return nil, errorCode(CodeInvalidRequest)
 	}

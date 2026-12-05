@@ -55,6 +55,9 @@ func TestSearchMailRejectsOversizedInputsBeforeOpeningSession(t *testing.T) {
 		{name: "mailbox", query: SearchQuery{Mailbox: strings.Repeat("m", maxMailboxNameBytes+1)}},
 		{name: "sender", query: SearchQuery{Mailbox: "INBOX", Sender: strings.Repeat("s", maxSearchTermBytes+1)}},
 		{name: "subject", query: SearchQuery{Mailbox: "INBOX", Subject: strings.Repeat("s", maxSearchTermBytes+1)}},
+		{name: "text", query: SearchQuery{Mailbox: "INBOX", Text: strings.Repeat("s", maxSearchTermBytes+1)}},
+		{name: "to", query: SearchQuery{Mailbox: "INBOX", To: strings.Repeat("s", maxSearchTermBytes+1)}},
+		{name: "cc", query: SearchQuery{Mailbox: "INBOX", Cc: strings.Repeat("s", maxSearchTermBytes+1)}},
 	}
 
 	for _, test := range tests {
