@@ -1033,7 +1033,7 @@ chooses exactly one method:
 1. **One-click.** When `List-Unsubscribe-Post` is exactly
    `List-Unsubscribe=One-Click` (RFC 8058), the first `http:` or `https:`
    URI is the target, wherever a `mailto:` URI stands, and any `mailto:`
-   URI is ignored. It must be `https:`
+   URI is ignored, even one that does not parse. It must be `https:`
    with a host and no user name or password; its fragment is dropped. An
    internationalized host name is converted to its ASCII form (IDNA,
    RFC 5891) for the lookup, the certificate check and the `Host` header,
@@ -1048,7 +1048,9 @@ chooses exactly one method:
    own read and write deadline, and when it ends Croton closes the socket
    without waiting to send a TLS close alert. It reads back only status lines and at most
    16 KiB of response header in all, reading past any interim `1xx`
-   response to the final status and never parsing a redirect's `Location`. It
+   response to the final status and never parsing a redirect's `Location`.
+   It never reads the body or checks its framing, so a `Transfer-Encoding`
+   Go cannot decode still reports the status. It
    resolves the host once and refuses it
    with `refused_address`, before connecting, if any address is loopback,
    private (including IPv6 unique local), link-local, a tailnet address
@@ -1062,8 +1064,9 @@ chooses exactly one method:
    and the request is written through its guard, so a client unpaired
    during setup sends nothing and gets `access_denied`. The guard is
    released before Croton waits for the reply.
-2. **mailto:.** Otherwise the first `mailto:` URI is used. After percent
-   decoding it must name exactly one bare mailbox, as for `send_mail`,
+2. **mailto:.** Otherwise the first `mailto:` URI is used. It must parse
+   and have no authority or path, such as `mailto://host`, and after
+   percent decoding it must name exactly one bare mailbox, as for `send_mail`,
    before its query or, when nothing stands there, in its only `to` field
    (RFC 6068). An internationalized domain is converted to its ASCII form
    (IDNA, RFC 5891) first; the local part must be ASCII. Croton sends one
@@ -1084,7 +1087,8 @@ chooses exactly one method:
    follows such a link: it may need a browser and can confirm tracking.
 
 A message with no `List-Unsubscribe` field, a repeated field, a malformed
-list or any URI in it that does not parse, a one-click target that is not
+list or any URI in it that does not parse, other than a `mailto:` URI
+that is not chosen, a one-click target that is not
 `https:` or carries a user name or password, a chosen `mailto:` URI that is
 not one bare mailbox or whose command breaks the rules above, or only other
 schemes returns `unsupported`. Each refusal happens before any request or

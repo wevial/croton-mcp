@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/textproto"
 	"net/url"
 	"strconv"
 	"strings"
@@ -135,7 +136,8 @@ func unsubscribe(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardCo
 // most one List-Unsubscribe and one List-Unsubscribe-Post field. With a
 // List-Unsubscribe-Post of exactly List-Unsubscribe=One-Click, the first web
 // target is the one-click target and must be HTTPS. Otherwise the first
-// mailto: target, which must name one bare mailbox before its query or, with
+// mailto: target, which must parse with no authority or path and name one
+// bare mailbox before its query or, with
 // nothing there, in its only to field, is used. Web targets alone are never
 // followed. The returned mailto: URL holds the bare mailbox in Opaque and
 // keeps the URI's query.
@@ -150,16 +152,26 @@ func unsubscribeTarget(offer bridge.ListUnsubscribe) (*url.URL, string) {
 	oneClick := len(offer.Post) == 1 && strings.Trim(offer.Post[0], " \t") == oneClickBody
 
 	var web, mailto *url.URL
+	var mailtoSeen bool
 	for _, raw := range targets {
+		// The first mailto: URI is refused only if it is chosen: one that
+		// does not parse, or has an authority or path, which RFC 6068
+		// forbids, cannot stop one-click.
+		if scheme, rest, _ := strings.Cut(raw, ":"); strings.EqualFold(scheme, "mailto") {
+			if !mailtoSeen {
+				mailtoSeen = true
+				if target, err := url.Parse(raw); err == nil && !strings.HasPrefix(rest, "/") {
+					mailto = target
+				}
+			}
+			continue
+		}
 		target, err := url.Parse(raw)
 		if err != nil {
 			return nil, errUnsupported
 		}
-		switch {
-		case (target.Scheme == "https" || target.Scheme == "http") && web == nil:
+		if (target.Scheme == "https" || target.Scheme == "http") && web == nil {
 			web = target
-		case target.Scheme == "mailto" && mailto == nil:
-			mailto = target
 		}
 	}
 	switch {
@@ -178,6 +190,8 @@ func unsubscribeTarget(offer bridge.ListUnsubscribe) (*url.URL, string) {
 			}
 		}
 		return web, ""
+	case mailtoSeen && mailto == nil:
+		return nil, errUnsupported
 	case mailto != nil:
 		address, err := url.PathUnescape(mailto.Opaque)
 		if address == "" && err == nil {
@@ -357,15 +371,26 @@ func postOneClick(ctx context.Context, dial oneClickDialer, target *url.URL) (in
 		return 0, ""
 	}
 
-	reader := bufio.NewReader(io.LimitReader(conn, maxOneClickResponseBytes))
+	// Only the status line and header are read, so the body and its framing,
+	// such as a Transfer-Encoding Go does not decode, are never checked.
+	reader := textproto.NewReader(bufio.NewReader(io.LimitReader(conn, maxOneClickResponseBytes)))
 	for {
-		response, err := http.ReadResponse(reader, request)
+		line, err := reader.ReadLine()
 		if err != nil {
 			return 0, ""
 		}
+		proto, status, _ := strings.Cut(line, " ")
+		code, _, _ := strings.Cut(status, " ")
+		number, err := strconv.Atoi(code)
+		if _, _, ok := http.ParseHTTPVersion(proto); !ok || len(code) != 3 || err != nil || number < 100 {
+			return 0, ""
+		}
+		if _, err := reader.ReadMIMEHeader(); err != nil {
+			return 0, ""
+		}
 		// Interim responses (RFC 9110 section 15.2) precede the final one.
-		if response.StatusCode < 100 || response.StatusCode >= 200 || response.StatusCode == http.StatusSwitchingProtocols {
-			return response.StatusCode, ""
+		if number >= 200 || number == http.StatusSwitchingProtocols {
+			return number, ""
 		}
 	}
 }

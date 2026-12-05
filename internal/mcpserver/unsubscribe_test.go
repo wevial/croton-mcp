@@ -164,6 +164,8 @@ func TestUnsubscribe(t *testing.T) {
 			listHeader(oneClickPost, "List-unsubscribe:  <mailto:leave@list.test>,\r\n\t< "+target+" >\r\n"),
 			// An unusable mailto: does not block one-click.
 			listHeader(oneClickPost, "List-Unsubscribe: <mailto:not an address>, <"+target+">\r\n"),
+			listHeader(oneClickPost, "List-Unsubscribe: <mailto:leave@list.test#%zz>, <"+target+">\r\n"),
+			listHeader(oneClickPost, "List-Unsubscribe: <mailto://other.list.test?to=leave@list.test>, <"+target+">\r\n"),
 			// Comments may surround the URIs (RFC 2369).
 			listHeader(oneClickPost, "List-Unsubscribe: (Use this to leave) <"+target+"> (one (nested\\) click))\r\n"),
 		} {
@@ -175,7 +177,7 @@ func TestUnsubscribe(t *testing.T) {
 				t.Fatalf("one-click requests = %+v, want exactly %+v", requests, want)
 			}
 		}
-		if list.connections.Load() != 4 || p.connections.Load() != 0 {
+		if list.connections.Load() != 6 || p.connections.Load() != 0 {
 			t.Fatal("expected one connection per call and no SMTP")
 		}
 
@@ -196,6 +198,21 @@ func TestUnsubscribe(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		}
 		unsubscribed(t, callTool(t, session, unsubscribeTool, args), `{"method":"one_click","outcome":"posted","status":204}`)
+		if len(list.take()) != 1 {
+			t.Fatal("expected exactly one POST")
+		}
+
+		// The body's framing is never checked, so a transfer coding Go does
+		// not decode keeps the final status.
+		list.reply = func(w http.ResponseWriter, _ *http.Request) {
+			conn, buffered, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_, _ = buffered.WriteString("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n")
+				_ = buffered.Flush()
+				_ = conn.Close()
+			}
+		}
+		unsubscribed(t, callTool(t, session, unsubscribeTool, args), `{"method":"one_click","outcome":"posted","status":200}`)
 		if len(list.take()) != 1 {
 			t.Fatal("expected exactly one POST")
 		}
@@ -422,6 +439,12 @@ func TestUnsubscribe(t *testing.T) {
 			{listHeader("List-Unsubscribe: <mailto:?to=leave@list.test&to=trap@sender.test>\r\n"), errUnsupported},
 			{listHeader("List-Unsubscribe: <mailto:?to=leave@list.test,trap@sender.test>\r\n"), errUnsupported},
 			{listHeader("List-Unsubscribe: <mailto:?subject=unsubscribe>\r\n"), errUnsupported},
+			// A chosen mailto: that does not parse, or has an authority or
+			// path, is refused even when a later one is usable.
+			{listHeader("List-Unsubscribe: <mailto:leave@list.test#%zz>, <mailto:other@list.test>\r\n"), errUnsupported},
+			{listHeader("List-Unsubscribe: <https://unsubscribe.list.test/page>, <mailto:leave@list.test#%zz>\r\n"), errUnsupported},
+			{listHeader("List-Unsubscribe: <mailto://other.list.test?to=leave@list.test>\r\n"), errUnsupported},
+			{listHeader("List-Unsubscribe: <mailto:/other?to=leave@list.test>\r\n"), errUnsupported},
 			{listHeader("List-Unsubscribe: <ftp://list.test/leave>\r\n"), errUnsupported},
 		} {
 			f.setHeader(tc.header)
