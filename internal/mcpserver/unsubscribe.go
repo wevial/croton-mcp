@@ -108,9 +108,6 @@ func unsubscribe(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardCo
 		return refuse(code)
 	}
 	if target.Scheme == "mailto" {
-		if !cfg.SMTPConfigured() {
-			return refuse(errUnavailable)
-		}
 		message, code := mailtoMessage(target)
 		message.From = offer.Login
 		return submitOnce(ctx, unsubscribeTool, mail, cfg, message, offer.ConnectionClosed, code, nil, audit)

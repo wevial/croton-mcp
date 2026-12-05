@@ -443,8 +443,7 @@ func TestGroupedMailPolicy(t *testing.T) {
 
 	// The owner's writes.groups lists the stdio writers: omitted allows every
 	// eligible one and empty none. Export joins organize only with a
-	// directory, and the sends other than unsubscribe only with valid SMTP
-	// settings.
+	// directory, and the sends only with valid SMTP settings.
 	t.Run("Stdio", func(t *testing.T) {
 		organize, sends := bridge.WriteGroups{bridge.WriteGroupOrganize}, bridge.WriteGroups{bridge.WriteGroupSend}
 		withExport := append(slices.Clone(organizeTools), saveAttachmentTool)
@@ -460,8 +459,8 @@ func TestGroupedMailPolicy(t *testing.T) {
 			{"organize", true, &organize, true, true, withExport},
 			{"organize without export", true, &organize, true, false, organizeTools},
 			{"send", true, &sends, true, true, sendTools},
-			{"send without SMTP", true, &sends, false, true, []string{unsubscribeTool}},
-			{"both without SMTP", true, &bridge.WriteGroups{bridge.WriteGroupSend, bridge.WriteGroupOrganize}, false, true, append(slices.Clone(withExport), unsubscribeTool)},
+			{"send without SMTP", true, &sends, false, true, nil},
+			{"both without SMTP", true, &bridge.WriteGroups{bridge.WriteGroupSend, bridge.WriteGroupOrganize}, false, true, withExport},
 			{"off", false, nil, true, true, nil},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

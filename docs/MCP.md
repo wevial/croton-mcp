@@ -994,13 +994,14 @@ it again; remove it yourself once you have checked Sent.
 `unsubscribe` leaves the mailing list of one selected message in a single
 call over stdio or HTTP, by the method the message itself advertises. It
 needs writes on and `mail.send` granted by the stdio `writes.groups` list
-or the HTTP grant; `mail.organize` does not grant it. Over stdio it is
-listed whenever `mail.send` is granted, with or without SMTP settings;
-without the valid `forward.smtpPort` and `forward.stateDir` that
-[`send_mail`](#send_mail) needs, one-click still works and a chosen
-`mailto:` target returns `unavailable` before any SMTP connection. Over
-HTTP it is listed, omitted and refused by name under the same rules as
-`send_mail`, since `mail.send` is offered there only with SMTP settings.
+or the HTTP grant; `mail.organize` does not grant it. On both transports
+it is listed, omitted and refused by name under the same rules as
+[`send_mail`](#send_mail): over stdio it also needs valid
+`forward.smtpPort` and `forward.stateDir`, even for one-click, and over
+HTTP `mail.send` is offered only with SMTP settings. Where those rules
+omit it, the catalog omits `unsubscribe` and a call by name is refused
+before Bridge and sends nothing: stdio returns an unknown tool error and
+HTTP returns `access_denied`.
 
 | Argument | Rule |
 | --- | --- |
@@ -1886,9 +1887,7 @@ outcome only; the original's outcome is not logged.
 method, such as malformed arguments, a stale ID, `unsupported` or
 `no_one_click`, and for a one-click call that writes no request, such as
 `refused_address`, `access_denied` or `unavailable`. A one-click call that
-writes any of its request logs `posted` or `unknown`. A `mailto:` target
-chosen without stdio SMTP settings logs `error` with `unavailable`.
-Otherwise, once a `mailto:` target is chosen, the call logs exactly as a
+writes any of its request logs `posted` or `unknown`. Once a `mailto:` target is chosen, the call logs exactly as a
 send does from that point, with
 `error` for a command refused before the MIME is fixed and `refused` with
 its code for a failure Croton detects before the final dot, such as

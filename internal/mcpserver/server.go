@@ -161,13 +161,8 @@ func New(options Options) *Server {
 		}
 		// Unlike stdio send_forward, the composed sends never stop startup
 		// over their SMTP settings: preview-only configurations need not
-		// complete them. One-click needs no SMTP; without valid SMTP settings
-		// unsubscribe refuses a mailto: target.
-		cfg := options.Forward.Submission
-		if !cfg.SMTPConfigured() || options.Forward.adapter.ValidateSubmission(cfg) != nil {
-			cfg = bridge.ForwardConfig{}
-		}
-		if cfg.SMTPConfigured() {
+		// complete them.
+		if cfg := options.Forward.Submission; cfg.SMTPConfigured() && options.Forward.adapter.ValidateSubmission(cfg) == nil {
 			if options.localWrite(sendMailTool) {
 				registerSendMail(sdkServer, options, options.Forward.adapter, cfg)
 			}
@@ -189,9 +184,9 @@ func New(options Options) *Server {
 			if options.localWrite(sendDraftTool) {
 				registerSendDraft(sdkServer, options, options.Forward.adapter, cfg)
 			}
-		}
-		if options.localWrite(unsubscribeTool) {
-			registerUnsubscribe(sdkServer, options, options.Forward.adapter, cfg)
+			if options.localWrite(unsubscribeTool) {
+				registerUnsubscribe(sdkServer, options, options.Forward.adapter, cfg)
+			}
 		}
 	}
 	if options.smtp != nil {

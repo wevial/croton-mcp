@@ -289,25 +289,33 @@ func TestUnsubscribe(t *testing.T) {
 		p.connections.Store(0)
 	})
 
-	t.Run("WithoutSMTP", func(t *testing.T) {
-		defer list.connections.Store(0)
-		// mail.send lists unsubscribe without SMTP settings: one-click still
-		// posts, and only a mailto: target is refused.
-		unconfigured := stdio(send, list.dial, bridge.ForwardConfig{})
-		requireSendHints(t, unconfigured, unsubscribeTool)
-		f.setHeader(listHeader("List-Unsubscribe: <https://unsubscribe.list.test/one-click>\r\n", oneClickPost))
-		unsubscribed(t, callTool(t, unconfigured, unsubscribeTool, args), `{"method":"one_click","outcome":"posted","status":200}`)
-		if requests := list.take(); len(requests) != 1 || requests[0].body != oneClickBody {
-			t.Fatalf("one-click requests = %+v, want exactly one", requests)
+	t.Run("Unavailable", func(t *testing.T) {
+		// Without writes or valid SMTP settings unsubscribe is refused by name
+		// like the other sends, whichever method the message offers.
+		f.setHeader(listHeader("List-Unsubscribe: <https://unsubscribe.list.test/one-click>, <mailto:leave@list.test>\r\n", oneClickPost))
+		requireUnknownWriters(t, stdio(send, list.dial, bridge.ForwardConfig{}), sendMailTool, unsubscribeTool)
+		off := connectTestClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), WriteGroups: &send, Audit: auditor, oneClickDial: list.dial})
+		requireUnknownWriters(t, off, sendMailTool, unsubscribeTool)
+		for _, endpoint := range []*httptest.Server{
+			timedEndpoint(t, f.store.adapter, true, nil, auditor, authorizeGroupToken, 10*time.Second),
+			timedEndpoint(t, f.store.adapter, false, nil, auditor, authorizeGroupToken, 10*time.Second),
+		} {
+			remote := seenClient(t, endpoint, "send.test", "2026-07-28")
+			if tools, err := remote.ListTools(t.Context(), nil); err != nil || slices.ContainsFunc(tools.Tools, func(tool *mcp.Tool) bool { return tool.Name == unsubscribeTool }) {
+				t.Fatal("unsubscribe listed without send")
+			}
+			refused(t, callTool(t, remote, unsubscribeTool, args), errAccessDenied)
 		}
-		f.setHeader(listHeader("List-Unsubscribe: <mailto:leave@list.test>\r\n"))
-		refused(t, callTool(t, unconfigured, unsubscribeTool, args), errUnavailable)
-		// A plain web link is still never followed.
+		requireNothingSent(t, "an unavailable unsubscribe")
+
+		// With audit off, a dispatched call writes no line.
+		silent := connectTestClient(t, Options{Mail: f.store.adapter, Forward: &ForwardPreviews{adapter: f.store.adapter, Submission: p.config}, Writes: true, WriteGroups: &send, oneClickDial: list.dial})
 		f.setHeader(listHeader("List-Unsubscribe: <https://unsubscribe.list.test/page>\r\n"))
-		refused(t, callTool(t, unconfigured, unsubscribeTool, args), "no_one_click")
-		if list.connections.Load() != 1 || len(list.take()) != 0 || p.connections.Load() != 0 {
-			t.Fatal("expected one one-click connection and no SMTP")
+		requireToolError(t, callTool(t, silent, unsubscribeTool, args), errNoOneClick)
+		if lines := auditLines(t, &audit); len(lines) != 0 {
+			t.Fatalf("unsubscribe with audit off wrote %v", lines)
 		}
+		requireNothingSent(t, "a plain web link")
 	})
 
 	t.Run("Refused", func(t *testing.T) {
