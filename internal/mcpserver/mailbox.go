@@ -3,6 +3,9 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/wevial/croton-mcp/bridge"
 )
@@ -53,7 +56,7 @@ func mailboxToolDefinitions() []triageTool {
 						Name    string `json:"name"`
 						NewName string `json:"newName"`
 					}
-					if !decodeArguments(arguments, &input) || !exactFields(arguments, "name", "newName") || !validMailboxArgument(input.Name) || !validMailboxArgument(input.NewName) {
+					if !decodeArguments(arguments, &input) || !exactFields(arguments, "name", "newName") || !validMailboxArgument(input.Name) || !validMailboxArgument(input.NewName) || repaired(arguments, input.Name, input.NewName) {
 						return nil, errInvalidArgument
 					}
 					return runMailboxWrite(deps, func(manager MailboxManager) (bridge.TriageResult, error) {
@@ -81,13 +84,25 @@ func runMailboxName(write func(MailboxManager, context.Context, string) (bridge.
 		var input struct {
 			Name string `json:"name"`
 		}
-		if !decodeArguments(arguments, &input) || !exactFields(arguments, "name") || !validMailboxArgument(input.Name) {
+		if !decodeArguments(arguments, &input) || !exactFields(arguments, "name") || !validMailboxArgument(input.Name) || repaired(arguments, input.Name) {
 			return nil, errInvalidArgument
 		}
 		return runMailboxWrite(deps, func(manager MailboxManager) (bridge.TriageResult, error) {
 			return write(manager, ctx, input.Name)
 		})
 	}
+}
+
+// repaired reports whether encoding/json repaired malformed UTF-8 or an
+// unpaired surrogate escape into one of names, which could then match a
+// listed name holding U+FFFD.
+func repaired(arguments json.RawMessage, names ...string) bool {
+	for _, name := range names {
+		if strings.ContainsRune(name, utf8.RuneError) && !jsontext.Value(arguments).IsValid() {
+			return true
+		}
+	}
+	return false
 }
 
 func runMailboxWrite(deps Options, write func(MailboxManager) (bridge.TriageResult, error)) (any, string) {

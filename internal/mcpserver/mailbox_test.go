@@ -1,6 +1,8 @@
 package mcpserver
 
 import (
+	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -174,6 +176,7 @@ func TestMailboxManagement(t *testing.T) {
 			{"rename folder below itself", renameMailboxTool, rename("Folders/Work", "Folders/Work/Inner"), false},
 			{"rename to over 512 bytes", renameMailboxTool, rename("Folders/Work", long), false},
 			{"rename to existing", renameMailboxTool, rename("Labels/Travel", "Labels/Spam"), true},
+			{"rename to itself", renameMailboxTool, rename("Folders/Work", "Folders/Work"), true},
 			{"rename folder to a label's name", renameMailboxTool, rename("Folders/Work", "Folders/Travel"), true},
 			{"rename role folder", renameMailboxTool, rename("Folders/Outbox", "Folders/Sent"), true},
 			{"delete INBOX", deleteMailboxTool, create("INBOX"), false},
@@ -193,6 +196,29 @@ func TestMailboxManagement(t *testing.T) {
 				t.Fatalf("%s sent %q", tc.label, verbs)
 			}
 		}
+		// encoding/json would repair these into a name holding U+FFFD, which
+		// a listed name could hold.
+		for _, definition := range mailboxToolDefinitions() {
+			for _, malformed := range []string{`\ud800`, "\xff"} {
+				arguments := fmt.Sprintf(`{"name":"Labels/Budget %s"}`, malformed)
+				if definition.name == renameMailboxTool {
+					arguments = fmt.Sprintf(`{"name":"Labels/Budget %s","newName":"Labels/Other"}`, malformed)
+				}
+				mark := len(server.Commands())
+				if _, code := definition.run(t.Context(), Options{mailboxes: adapter}, json.RawMessage(arguments)); code != errInvalidArgument {
+					t.Fatalf("%s with %q = %q", definition.name, malformed, code)
+				}
+				if _, verbs := mailboxWrites(server, mark); verbs != nil {
+					t.Fatalf("%s with %q sent %q", definition.name, malformed, verbs)
+				}
+			}
+		}
 		requireState(t, server, before)
+		// A U+FFFD the client sent is a name character like any other.
+		mark := len(server.Commands())
+		requireToolError(t, callTool(t, session, deleteMailboxTool, create("Labels/Budget \uFFFD")), errNotFound)
+		if _, verbs := mailboxWrites(server, mark); !slices.Contains(verbs, "LIST") {
+			t.Fatalf("a U+FFFD name sent %q", verbs)
+		}
 	})
 }

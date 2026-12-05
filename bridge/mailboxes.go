@@ -32,8 +32,8 @@ func (adapter *Adapter) CreateMailbox(ctx context.Context, name string) (TriageR
 
 // RenameMailbox renames one existing folder or label with one RENAME. newName
 // must be under the same root as name, and passes the checks CreateMailbox
-// applies, except that name itself, as in a change of case only, is no
-// conflict; a folder is never moved below itself. name must be listed, or the
+// applies, except that a change of case only of name is no conflict; newName
+// equal to name is, and a folder is never moved below itself. name must be listed, or the
 // call fails as CodeMailboxNotFound, and must be a role-free ordinary folder
 // or user label, or it fails as CodeInvalidRequest, with nothing written.
 //
@@ -101,8 +101,8 @@ func (adapter *Adapter) DeleteMailbox(ctx context.Context, name string) (TriageR
 }
 
 // manageMailbox runs check against one fresh LIST, then sends write once
-// under its own command deadline. Only the read-only checks are retried, once,
-// when Bridge was unreachable.
+// under its own command deadline. Neither is retried, so no refusal follows a
+// second LIST.
 func (adapter *Adapter) manageMailbox(ctx context.Context, operation string, check func(context.Context, bridgeSession, []listedMailbox) error, write func(context.Context, bridgeSession) error) (TriageResult, error) {
 	release, err := adapter.acquire(ctx, operation)
 	if err != nil {
@@ -110,19 +110,12 @@ func (adapter *Adapter) manageMailbox(ctx context.Context, operation string, che
 	}
 	defer release()
 
-	var session bridgeSession
-	for attempt := 0; ; attempt++ {
-		session, err = adapter.checkMailboxes(ctx, check)
-		if err == nil {
-			break
-		}
-		retry := attempt == 0 && adapter.canReplay(ctx, err)
-		if session != nil && (retry || adapter.invalidatesSession(err)) {
+	session, err := adapter.checkMailboxes(ctx, check)
+	if err != nil {
+		if session != nil && adapter.invalidatesSession(err) {
 			adapter.invalidate(session)
 		}
-		if !retry {
-			return TriageResult{}, err
-		}
+		return TriageResult{}, err
 	}
 
 	operationContext, cancel := adapter.operationContext(ctx)
@@ -193,14 +186,14 @@ func validateManagedName(name string) error {
 }
 
 // requireNewName applies CreateMailbox's listing checks to name, ignoring the
-// listed mailbox source.
+// listed mailbox source when name only changes its case.
 func requireNewName(listing []listedMailbox, name, source string) error {
 	other := foldersPrefix
 	if strings.HasPrefix(name, foldersPrefix) {
 		other = labelsPrefix
 	}
 	for _, mailbox := range listing {
-		if mailbox.Name == source {
+		if mailbox.Name == source && name != source {
 			continue
 		}
 		rest, crossRoot := strings.CutPrefix(mailbox.Name, other)

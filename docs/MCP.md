@@ -1741,16 +1741,16 @@ The calls fail with `invalid_argument` before any `CREATE`, `RENAME` or
 `DELETE` for:
 
 - a missing, empty or unknown argument, including a differently cased name
-  such as `Name`, a name over 512 bytes, one that is not UTF-8 or contains a
-  control character, or one with an empty part such as `Folders/A//B`;
+  such as `Name`, a name over 512 bytes, one that is not UTF-8, including an
+  unpaired surrogate escape such as `\ud800`, or contains a control character, or one with an empty part such as `Folders/A//B`;
 - INBOX, Sent, Drafts, Trash, Spam, Archive, All Mail, Starred and every
   other name outside `Folders/` and `Labels/`, and the `Folders` and
   `Labels` roots themselves;
 - a nested label such as `Labels/A/B`;
 - a `rename_mailbox` whose `newName` is under the other root, or that would
   put a folder below itself;
-- a new name that some listed mailbox other than `rename_mailbox`'s own
-  `name` already has, in any case, so a change of case only is allowed;
+- a new name that some listed mailbox already has, in any case, including
+  a `newName` equal to `name`; a change of case only of `name` is allowed;
 - a new name whose last part, in any case, is the last part of a mailbox
   under the other root, as Proton keeps folder and label names in one
   namespace: `Folders/Travel` while `Labels/Travel` exists, for example;

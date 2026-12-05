@@ -40,18 +40,26 @@ func TestMailboxManagement(t *testing.T) {
 		return slices.Sorted(slices.Values(listed))
 	}
 	// call runs one adapter call and returns its result and error, failing
-	// unless the CREATE, RENAME and DELETE lines it sent, untagged, are want
-	// and it sent no other write.
+	// unless the CREATE, RENAME and DELETE lines it sent, untagged, each
+	// followed by "NOOP" when a confirming NOOP came next, are want and it
+	// sent no other write.
 	call := func(label string, run func() (bridge.TriageResult, error), want ...string) (bridge.TriageResult, error) {
 		t.Helper()
 		mark := len(server.Commands())
 		result, err := run()
 		var writes []string
+		wrote := false
 		for _, recorded := range server.Commands()[mark:] {
-			switch command := testkit.ParseTranscriptCommand(recorded); command.Verb {
+			command := testkit.ParseTranscriptCommand(recorded)
+			if command.Verb == "NOOP" && wrote {
+				writes = append(writes, "NOOP")
+			}
+			wrote = false
+			switch command.Verb {
 			case "CREATE", "RENAME", "DELETE":
 				_, sent, _ := strings.Cut(command.Raw, " ")
 				writes = append(writes, sent)
+				wrote = true
 			case "CAPABILITY", "LOGIN", "LIST", "STATUS", "NOOP":
 			default:
 				t.Fatalf("%s sent %s", label, command.Verb)
@@ -67,7 +75,7 @@ func TestMailboxManagement(t *testing.T) {
 	requireApplied := func(label, write string, added, removed []string, run func() (bridge.TriageResult, error)) {
 		t.Helper()
 		before := names()
-		result, err := call(label, run, write)
+		result, err := call(label, run, write, "NOOP")
 		if err != nil || result.Outcome != bridge.OutcomeApplied {
 			t.Fatalf("%s = %+v, %v", label, result, err)
 		}
@@ -122,22 +130,26 @@ func TestMailboxManagement(t *testing.T) {
 	// connection lost before the reply is unknown, and one lost after a whole
 	// OK is applied. A denied dispatch sends nothing.
 	t.Run("Sent", func(t *testing.T) {
-		requireSent := func(label string, fault testkit.MutationFault, outcome, code, write string, run func() (bridge.TriageResult, error)) {
+		requireSent := func(label string, fault testkit.MutationFault, outcome, code string, run func() (bridge.TriageResult, error), sent ...string) {
 			t.Helper()
+			// Log in first, so the fault cannot match the login's NOOP.
+			if _, err := adapter.ListFolders(ctx); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := server.InjectFault(fault); err != nil {
 				t.Fatal(err)
 			}
-			result, err := call(label, run, write)
+			result, err := call(label, run, sent...)
 			if err != nil || result != (bridge.TriageResult{Outcome: outcome, Code: code}) {
 				t.Fatalf("%s = %+v, %v, want %s:%s", label, result, err, outcome, code)
 			}
 		}
-		requireSent("refused create", testkit.MutationFault{Command: "CREATE", Refuse: true}, bridge.OutcomeRefused, bridge.CodeIMAPCommand, `CREATE "Folders/Refused"`,
-			func() (bridge.TriageResult, error) { return adapter.CreateMailbox(ctx, "Folders/Refused") })
-		requireSent("lost create", testkit.MutationFault{Command: "CREATE"}, bridge.OutcomeUnknown, bridge.CodeBridgeUnreachable, `CREATE "Folders/Lost"`,
-			func() (bridge.TriageResult, error) { return adapter.CreateMailbox(ctx, "Folders/Lost") })
-		requireSent("lost after OK", testkit.MutationFault{Command: "NOOP"}, bridge.OutcomeApplied, "", `DELETE "Folders/Lost"`,
-			func() (bridge.TriageResult, error) { return adapter.DeleteMailbox(ctx, "Folders/Lost") })
+		requireSent("refused create", testkit.MutationFault{Command: "CREATE", Refuse: true}, bridge.OutcomeRefused, bridge.CodeIMAPCommand,
+			func() (bridge.TriageResult, error) { return adapter.CreateMailbox(ctx, "Folders/Refused") }, `CREATE "Folders/Refused"`, "NOOP")
+		requireSent("lost create", testkit.MutationFault{Command: "CREATE"}, bridge.OutcomeUnknown, bridge.CodeBridgeUnreachable,
+			func() (bridge.TriageResult, error) { return adapter.CreateMailbox(ctx, "Folders/Lost") }, `CREATE "Folders/Lost"`)
+		requireSent("lost after OK", testkit.MutationFault{Command: "NOOP"}, bridge.OutcomeApplied, "",
+			func() (bridge.TriageResult, error) { return adapter.DeleteMailbox(ctx, "Folders/Lost") }, `DELETE "Folders/Lost"`, "NOOP")
 		if slices.Contains(names(), "Folders/Refused") || slices.Contains(names(), "Folders/Lost") {
 			t.Fatal("namespace does not match the reported outcomes")
 		}
@@ -145,6 +157,25 @@ func TestMailboxManagement(t *testing.T) {
 		deny := bridge.WithWriteDispatch(ctx, func(func()) bool { return false })
 		if _, err := call("denied create", func() (bridge.TriageResult, error) { return adapter.CreateMailbox(deny, "Folders/Denied") }); bridge.CodeOf(err) != bridge.CodeAccessDenied {
 			t.Fatalf("denied create = %v", err)
+		}
+
+		// A LIST cut short is never repeated, so no refusal follows a
+		// second LIST.
+		if _, err := server.InjectFault(testkit.MutationFault{Command: "LIST", Truncate: true}); err != nil {
+			t.Fatal(err)
+		}
+		mark := len(server.Commands())
+		if _, err := call("cut listing", func() (bridge.TriageResult, error) { return adapter.CreateMailbox(ctx, "Folders/Parent") }); bridge.CodeOf(err) != bridge.CodeBridgeUnreachable {
+			t.Fatalf("cut listing = %v", err)
+		}
+		lists := 0
+		for _, recorded := range server.Commands()[mark:] {
+			if testkit.ParseTranscriptCommand(recorded).Verb == "LIST" {
+				lists++
+			}
+		}
+		if lists != 1 {
+			t.Fatalf("cut listing sent %d LISTs", lists)
 		}
 	})
 
