@@ -1,19 +1,22 @@
 package mcpserver
 
 import (
+	"bufio"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
-	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
@@ -30,6 +33,10 @@ const (
 
 	oneClickTimeout = 10 * time.Second
 	oneClickBody    = "List-Unsubscribe=One-Click"
+	// maxOneClickResponseBytes bounds the status line and header read back.
+	maxOneClickResponseBytes = 16 << 10
+	// maxUnsubscribeBodyBytes bounds a mailto: body command.
+	maxUnsubscribeBodyBytes = 1024
 )
 
 var errNonPublicAddress = errors.New("one-click host is not public")
@@ -99,15 +106,11 @@ func unsubscribe(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardCo
 		return refuse(code)
 	}
 	if target.Scheme == "mailto" {
-		message := forwardPreview{From: offer.Login, To: target.Opaque, Subject: "unsubscribe", Body: "unsubscribe"}
-		return submitOnce(ctx, unsubscribeTool, mail, cfg, message, offer.ConnectionClosed, "", nil, audit)
+		message, code := mailtoMessage(target)
+		message.From = offer.Login
+		return submitOnce(ctx, unsubscribeTool, mail, cfg, message, offer.ConnectionClosed, code, nil, audit)
 	}
 
-	// A remote bearer is rechecked just before the POST, which runs outside
-	// its guard so a slow list server never holds the owner's authority.
-	if !bridge.DispatchWrite(ctx, func() {}) {
-		return refuse(errAccessDenied)
-	}
 	status, code := postOneClick(ctx, dial, target)
 	if code != "" {
 		return refuse(code)
@@ -129,9 +132,9 @@ func unsubscribe(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardCo
 // most one List-Unsubscribe and one List-Unsubscribe-Post field. With a
 // List-Unsubscribe-Post of exactly List-Unsubscribe=One-Click, the first web
 // target is the one-click target and must be HTTPS. Otherwise the first
-// mailto: target, which must name one bare mailbox, is used; its subject,
-// body and other fields are ignored. Web targets alone are never followed.
-// The returned mailto: URL holds the bare mailbox in Opaque.
+// mailto: target, which must name one bare mailbox, is used. Web targets
+// alone are never followed. The returned mailto: URL holds the bare mailbox
+// in Opaque and keeps the URI's query.
 func unsubscribeTarget(offer bridge.ListUnsubscribe) (*url.URL, string) {
 	if len(offer.Targets) != 1 || len(offer.Post) > 1 {
 		return nil, errUnsupported
@@ -166,20 +169,56 @@ func unsubscribeTarget(offer bridge.ListUnsubscribe) (*url.URL, string) {
 		if err != nil || !bridge.ValidForwardMailbox(address) {
 			return nil, errUnsupported
 		}
-		return &url.URL{Scheme: "mailto", Opaque: address}, ""
+		return &url.URL{Scheme: "mailto", Opaque: address, RawQuery: mailto.RawQuery}, ""
 	case web != nil:
 		return nil, errNoOneClick
 	}
 	return nil, errUnsupported
 }
 
+// mailtoMessage addresses one plain message to the mailto: target's one
+// mailbox. Its subject and body come from the URI's subject and body fields
+// (RFC 6068), as list managers such as Sympa expect, or are "unsubscribe"
+// when absent or empty; every other field, such as cc, is ignored. The
+// subject must fit maxSendSubjectBytes and the body maxUnsubscribeBodyBytes,
+// both valid UTF-8 without control characters other than a tab, or a CRLF
+// or LF line end in the body.
+func mailtoMessage(target *url.URL) (forwardPreview, string) {
+	fields := map[string]string{}
+	for field := range strings.SplitSeq(target.RawQuery, "&") {
+		name, value, _ := strings.Cut(field, "=")
+		name, err := url.PathUnescape(name)
+		if err != nil {
+			return forwardPreview{}, errUnsupported
+		}
+		name = strings.ToLower(name)
+		if _, seen := fields[name]; seen || name != "subject" && name != "body" {
+			continue
+		}
+		if fields[name], err = url.PathUnescape(value); err != nil {
+			return forwardPreview{}, errUnsupported
+		}
+	}
+	subject := cmp.Or(fields["subject"], "unsubscribe")
+	body := strings.ReplaceAll(cmp.Or(fields["body"], "unsubscribe"), "\r\n", "\n")
+	invalid := func(text string, newline bool) bool {
+		return !utf8.ValidString(text) || strings.ContainsFunc(text, func(r rune) bool {
+			return unicode.IsControl(r) && r != '\t' && (r != '\n' || !newline)
+		})
+	}
+	if len(subject) > maxSendSubjectBytes || len(body) > maxUnsubscribeBodyBytes || invalid(subject, false) || invalid(body, true) {
+		return forwardPreview{}, errUnsupported
+	}
+	return forwardPreview{To: target.Opaque, Subject: subject, Body: strings.ReplaceAll(body, "\n", "\r\n")}, ""
+}
+
 // listTargets splits one unfolded List-Unsubscribe value into its
 // angle-bracketed, comma-separated URIs (RFC 2369), dropping whitespace
-// inside the brackets. Anything else, such as a comment, is refused.
+// inside the brackets and comments around them. Anything else is refused.
 func listTargets(value string) ([]string, bool) {
 	var targets []string
-	rest := strings.TrimLeft(value, " \t")
-	for {
+	rest, ok := skipComments(value)
+	for ok {
 		if !strings.HasPrefix(rest, "<") {
 			return nil, false
 		}
@@ -188,54 +227,77 @@ func listTargets(value string) ([]string, bool) {
 			return nil, false
 		}
 		targets = append(targets, strings.NewReplacer(" ", "", "\t", "").Replace(rest[1:end]))
-		rest = strings.TrimLeft(rest[end+1:], " \t")
-		if rest == "" {
+		if rest, ok = skipComments(rest[end+1:]); ok && rest == "" {
 			return targets, true
 		}
 		var comma bool
 		if rest, comma = strings.CutPrefix(rest, ","); !comma {
 			return nil, false
 		}
-		rest = strings.TrimLeft(rest, " \t")
+		rest, ok = skipComments(rest)
 	}
+	return nil, false
 }
 
-// postOneClick sends exactly one RFC 8058 POST to target. It follows no
-// redirect, keeps no cookie, sends no credential and gives up after
-// oneClickTimeout. It returns the response status, or 0 when the request
-// was written but no response arrived, so the list may have acted on it.
-// A failure before the request was written returns a code.
-func postOneClick(ctx context.Context, dial oneClickDialer, target *url.URL) (int, string) {
-	client := &http.Client{
-		Transport: &http.Transport{
-			DialTLSContext:         dial,
-			DisableKeepAlives:      true,
-			DisableCompression:     true,
-			MaxResponseHeaderBytes: 16 << 10,
-		},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		Timeout:       oneClickTimeout,
+// skipComments drops leading whitespace and comments, which may nest and
+// escape a character with a backslash (RFC 5322 section 3.2.2). It fails on
+// an unterminated comment.
+func skipComments(value string) (string, bool) {
+	depth := 0
+	for i := 0; i < len(value); i++ {
+		switch c := value[i]; {
+		case depth > 0 && c == '\\':
+			i++
+		case c == '(':
+			depth++
+		case depth > 0 && c == ')':
+			depth--
+		case depth > 0, c == ' ', c == '\t':
+		default:
+			return value[i:], true
+		}
 	}
-	var written atomic.Bool
-	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
-		written.Store(info.Err == nil)
-	}})
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), strings.NewReader(oneClickBody))
+	return "", depth == 0
+}
+
+// postOneClick sends exactly one RFC 8058 POST to target within
+// oneClickTimeout. It connects first, then writes the request through the
+// remote bearer's guard, so a revocation during DNS, TCP or TLS setup stops
+// the POST, and reads back only the status. It follows no redirect, keeps no
+// cookie and sends no credential. It returns the response status, or 0 when
+// the request was written but no response arrived, so the list may have
+// acted on it. A failure before the request was written returns a code.
+func postOneClick(ctx context.Context, dial oneClickDialer, target *url.URL) (int, string) {
+	ctx, cancel := context.WithTimeout(ctx, oneClickTimeout)
+	defer cancel()
+	conn, err := dial(ctx, "tcp", net.JoinHostPort(target.Hostname(), cmp.Or(target.Port(), "443")))
+	switch {
+	case errors.Is(err, errNonPublicAddress):
+		return 0, errRefusedAddress
+	case err != nil:
+		return 0, errUnavailable
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+
+	request, err := http.NewRequest(http.MethodPost, target.String(), strings.NewReader(oneClickBody))
 	if err != nil {
 		return 0, errUnsupported
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	response, err := client.Do(request)
-	switch {
-	case errors.Is(err, errNonPublicAddress):
-		return 0, errRefusedAddress
-	case err != nil && written.Load():
-		return 0, ""
-	case err != nil:
+	request.Close = true
+	if !bridge.DispatchWrite(ctx, func() { err = request.Write(conn) }) {
+		return 0, errAccessDenied
+	}
+	if err != nil {
 		return 0, errUnavailable
 	}
-	_ = response.Body.Close()
+
+	response, err := http.ReadResponse(bufio.NewReader(io.LimitReader(conn, maxOneClickResponseBytes)), request)
+	if err != nil {
+		return 0, ""
+	}
 	return response.StatusCode, ""
 }
 

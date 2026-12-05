@@ -989,8 +989,9 @@ Every header line must start or continue a field. The header may hold at
 most one `List-Unsubscribe` field and at most one `List-Unsubscribe-Post`
 field. `List-Unsubscribe` must be a comma-separated list of URIs, each in
 angle brackets (RFC 2369); whitespace inside the brackets is ignored, and
-anything else, such as a comment, is refused. Croton then chooses exactly
-one method:
+comments, which may nest, may stand before or after any URI. Anything else,
+such as bare text or an unterminated comment, is refused. Croton then
+chooses exactly one method:
 
 1. **One-click.** When `List-Unsubscribe-Post` is exactly
    `List-Unsubscribe=One-Click` (RFC 8058), the first `http:` or `https:`
@@ -1002,7 +1003,11 @@ one method:
    redirect, sends and keeps no cookie, sends no credential, uses no proxy
    and gives up after 10 seconds, or sooner when the call's own deadline
    ends first: over HTTP, the header read and the `POST` together get
-   `imap.commandTimeoutMs`. It resolves the host once and refuses it
+   `imap.commandTimeoutMs`. That limit covers the host lookup, the TCP and
+   TLS setup, the request and reading the reply, and Croton closes the
+   connection when it ends. It reads back only the status line and at most
+   16 KiB of response header, never parsing a redirect's `Location`. It
+   resolves the host once and refuses it
    with `refused_address`, before connecting, if any address is loopback,
    private (including IPv6 unique local), link-local, a tailnet address
    (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`), multicast, unspecified or
@@ -1011,12 +1016,21 @@ one method:
    (`2002::/16`) and IPv4-compatible addresses are judged by the IPv4
    address they carry. It connects only to the addresses it
    checked and verifies the host's certificate against the system roots.
-   Over HTTP, the bearer is rechecked just before the `POST`.
+   Over HTTP, the bearer is rechecked once the TLS connection is set up,
+   and the request is written through its guard, so a client unpaired
+   during setup sends nothing and gets `access_denied`. The guard is
+   released before Croton waits for the reply.
 2. **mailto:.** Otherwise the first `mailto:` URI is used. After percent
    decoding it must name exactly one bare mailbox, as for `send_mail`. Croton
-   sends one plain-text message with the subject and text `unsubscribe` to
-   that address only, ignoring any subject, body, `cc` or other field the
-   URI names. From, the envelope, the MIME, the shared quota, outcomes and
+   sends one plain-text message to that address only. Its subject and text
+   are the URI's first `subject` and `body` fields (RFC 6068), the list's
+   own command as list managers such as Sympa expect, or `unsubscribe` when
+   a field is absent or empty. Every other field, such as `to` or `cc`, is
+   ignored. After percent decoding the subject must be at most 512 bytes
+   and the text at most 1 024 bytes, both valid UTF-8 with no control
+   character other than a tab, or a CRLF or LF line end in the text;
+   otherwise the call returns `unsupported`. These come from mail, so call
+   the tool only for a message the user chose. From, the envelope, the MIME, the shared quota, outcomes and
    the no-resend rule are those of [`reply_mail`](#reply_mail): the login
    and session are the ones that read the header.
 3. **No one-click.** A message whose only targets are web links, without a
@@ -1026,7 +1040,8 @@ one method:
 A message with no `List-Unsubscribe` field, a repeated field, a malformed
 list or any URI in it that does not parse, a one-click target that is not
 `https:` or carries a user name or password, a chosen `mailto:` URI that is
-not one bare mailbox, or only other schemes returns `unsupported`. Each refusal happens before any request or
+not one bare mailbox or whose command breaks the rules above, or only other
+schemes returns `unsupported`. Each refusal happens before any request or
 SMTP connection and spends no quota slot.
 
 The result names the method. A one-click call returns
@@ -1835,10 +1850,16 @@ otherwise before its final byte logs `not_saved`.
 `edit_draft` logs as `create_draft` does. Its line logs the replacement's
 outcome only; the original's outcome is not logged.
 
-`unsubscribe` logs `error` with its code for every refusal before a one-click
-POST or the mailto: message, `posted` or `unknown` for a one-click POST,
-and, for the mailto: message, the lines of a send. The HTTP status and the
-target are never logged.
+`unsubscribe` logs `error` with its code for a refusal before it chooses a
+method, such as malformed arguments, a stale ID, `unsupported` or
+`no_one_click`, and for a one-click call that writes no request, such as
+`refused_address`, `access_denied` or `unavailable`. A one-click call that
+writes its request logs `posted` or `unknown`. Once a `mailto:` target is
+chosen, the call logs exactly as a send does from that point, with
+`error` for a command refused before the MIME is fixed and `refused` with
+its code for a failure Croton detects before the final dot, such as
+`quota_reached`. The HTTP status, the target and the command are never
+logged.
 
 `discard_draft` logs `error` with its code for malformed arguments,
 `refused` with its code when the call ends with no `MOVE` sent, and

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"io"
 	"mime"
 	"mime/quotedprintable"
@@ -16,11 +17,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
-	"github.com/wevial/croton-mcp/internal/owneroauth"
 )
 
 // listServer is a loopback one-click endpoint that records every request.
@@ -130,6 +129,8 @@ func TestUnsubscribe(t *testing.T) {
 			listHeader(oneClickPost, "List-unsubscribe:  <mailto:leave@list.test>,\r\n\t< "+target+" >\r\n"),
 			// An unusable mailto: does not block one-click.
 			listHeader(oneClickPost, "List-Unsubscribe: <mailto:not an address>, <"+target+">\r\n"),
+			// Comments may surround the URIs (RFC 2369).
+			listHeader(oneClickPost, "List-Unsubscribe: (Use this to leave) <"+target+"> (one (nested\\) click))\r\n"),
 		} {
 			f.setHeader(header)
 			requireUnsubscribed(t, callTool(t, session, unsubscribeTool, args), `{"method":"one_click","outcome":"posted","status":307}`)
@@ -139,8 +140,18 @@ func TestUnsubscribe(t *testing.T) {
 				t.Fatalf("one-click requests = %+v, want exactly %+v", requests, want)
 			}
 		}
-		if list.connections.Load() != 3 || p.connections.Load() != 0 {
+		if list.connections.Load() != 4 || p.connections.Load() != 0 {
 			t.Fatal("expected one connection per call and no SMTP")
+		}
+
+		// A redirect is never parsed, so a malformed Location keeps its status.
+		list.reply = func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", "https://%zz/followed")
+			w.WriteHeader(http.StatusTemporaryRedirect)
+		}
+		requireUnsubscribed(t, callTool(t, session, unsubscribeTool, args), `{"method":"one_click","outcome":"posted","status":307}`)
+		if len(list.take()) != 1 {
+			t.Fatal("expected exactly one POST")
 		}
 
 		// A request written without a response is unknown and never resent.
@@ -155,15 +166,28 @@ func TestUnsubscribe(t *testing.T) {
 			t.Fatal("an unanswered one-click POST was resent")
 		}
 		list.reply = nil
+
+		// A bearer revoked while the connection is set up is refused before
+		// the request is written.
+		encoded, err := json.Marshal(args)
+		requireForwardSetup(t, err)
+		revoked := bridge.WithWriteDispatch(t.Context(), func(func()) bool { return false })
+		requireToolError(t, unsubscribe(revoked, f.store.adapter, p.config, list.dial, encoded, auditor), errAccessDenied)
+		if len(list.take()) != 0 {
+			t.Fatal("a revoked bearer's POST was written")
+		}
 	})
 
 	t.Run("Mailto", func(t *testing.T) {
-		for _, header := range []string{
-			listHeader("List-Unsubscribe: <mailto:leave%2Blist@list.test?subject=trap&body=trap&cc=trap@sender.test>\r\n"),
+		for _, tc := range []struct{ header, subject, body string }{
+			// The list's own subject and body commands are kept, every other field dropped.
+			{listHeader("List-Unsubscribe: <mailto:leave%2Blist@list.test?subject=SIG%20example&Body=unsubscribe%20example%0D%0Abye&cc=trap@sender.test&subject=trap>\r\n"),
+				"SIG example", "unsubscribe example\r\nbye"},
 			// Without one-click, a web link is passed over for the mailto:.
-			listHeader("List-Unsubscribe: <https://unsubscribe.list.test/page>, <mailto:leave+list@list.test>\r\n"),
+			{listHeader("List-Unsubscribe: <https://unsubscribe.list.test/page>, <mailto:leave+list@list.test>\r\n"), "unsubscribe", "unsubscribe"},
+			{listHeader("List-Unsubscribe: (Leave the list) <mailto:leave+list@list.test?subject=> (thanks)\r\n"), "unsubscribe", "unsubscribe"},
 		} {
-			f.setHeader(header)
+			f.setHeader(tc.header)
 			requireUnsubscribed(t, callTool(t, session, unsubscribeTool, args), `{"method":"mailto","outcome":"accepted"}`)
 			got := <-p.deliveries
 			if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != "RCPT TO:<leave+list@list.test>\r\n" {
@@ -174,12 +198,12 @@ func TestUnsubscribe(t *testing.T) {
 			subject, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject"))
 			requireForwardSetup(t, err)
 			body, _ := io.ReadAll(quotedprintable.NewReader(msg.Body))
-			if subject != "unsubscribe" || msg.Header.Get("To") != "leave+list@list.test" || msg.Header.Get("Cc") != "" ||
-				strings.Contains(got.message, "trap") || string(body) != "unsubscribe" {
-				t.Fatalf("the unsubscribe message took more than its address from mail: %q", got.message)
+			if subject != tc.subject || msg.Header.Get("To") != "leave+list@list.test" || msg.Header.Get("Cc") != "" ||
+				strings.Contains(got.message, "trap") || string(body) != tc.body {
+				t.Fatalf("the unsubscribe message differs from its mailto: command: %q", got.message)
 			}
 		}
-		if p.connections.Load() != 2 || p.data.Load() != 2 || list.connections.Load() != 0 {
+		if p.connections.Load() != 3 || p.data.Load() != 3 || list.connections.Load() != 0 {
 			t.Fatal("expected exactly one SMTP message per call and no POST")
 		}
 		p.connections.Store(0)
@@ -200,7 +224,12 @@ func TestUnsubscribe(t *testing.T) {
 			{forwardHeader, errUnsupported},
 			{listHeader("List-Unsubscribe: <mailto:leave@list.test>\r\n", "List-Unsubscribe: <mailto:other@list.test>\r\n"), errUnsupported},
 			{listHeader("List-Unsubscribe: https://unsubscribe.list.test/one-click\r\n", oneClickPost), errUnsupported},
-			{listHeader("List-Unsubscribe: <mailto:leave@list.test> (comment)\r\n"), errUnsupported},
+			{listHeader("List-Unsubscribe: <mailto:leave@list.test> (unterminated\r\n"), errUnsupported},
+			{listHeader("List-Unsubscribe: <mailto:leave@list.test> leave\r\n"), errUnsupported},
+			// A mailto: command that is too long or could add a header is refused.
+			{listHeader("List-Unsubscribe: <mailto:leave@list.test?subject=" + strings.Repeat("s", maxSendSubjectBytes+1) + ">\r\n"), errUnsupported},
+			{listHeader("List-Unsubscribe: <mailto:leave@list.test?subject=leave%0D%0ABcc:%20trap@sender.test>\r\n"), errUnsupported},
+			{listHeader("List-Unsubscribe: <mailto:leave@list.test?body=" + strings.Repeat("b", maxUnsubscribeBodyBytes+1) + ">\r\n"), errUnsupported},
 			{listHeader("List-Unsubscribe: <mailto:leave@list.test,trap@sender.test>\r\n"), errUnsupported},
 			{listHeader("List-Unsubscribe: <mailto:List%20Owner%20%3Cleave@list.test%3E>\r\n"), errUnsupported},
 			{listHeader("List-Unsubscribe: <ftp://list.test/leave>\r\n"), errUnsupported},
@@ -257,22 +286,9 @@ func TestUnsubscribe(t *testing.T) {
 			}
 			requireToolError(t, callTool(t, remote, unsubscribeTool, args), errAccessDenied)
 		}
-		// A bearer the guard no longer admits is refused before the POST,
-		// before the host is even resolved.
-		guarded := httptest.NewUnstartedServer(nil)
-		smtp := p.config
-		smtp.Enabled = false
-		handler, err := NewHTTP("http://"+guarded.Listener.Addr().String(), owneroauth.Settings{RemoteWrites: true, ExplicitWrites: true, RemoteForward: true}, false,
-			f.store.adapter, func(string, string, func()) bool { return false }, &smtp, "", auditor, 10*time.Second, authorizeGroupToken, http.NotFoundHandler())
-		requireForwardSetup(t, err)
-		guarded.Config.Handler = handler
-		guarded.Start()
-		t.Cleanup(guarded.Close)
-		f.setHeader(listHeader("List-Unsubscribe: <https://127.0.0.1:"+port+"/one-click>\r\n", oneClickPost))
-		requireToolError(t, callTool(t, seenClient(t, guarded, "send.test", "2026-07-28"), unsubscribeTool, args), errAccessDenied)
-
 		remote := seenClient(t, endpoint, "send.test", "2026-07-28")
 		requireSendHints(t, remote, unsubscribeTool)
+		f.setHeader(listHeader("List-Unsubscribe: <https://127.0.0.1:"+port+"/one-click>\r\n", oneClickPost))
 		requireToolError(t, callTool(t, remote, unsubscribeTool, args), errRefusedAddress)
 		f.setHeader(listHeader("List-Unsubscribe: <mailto:leave@list.test>\r\n"))
 		requireUnsubscribed(t, callTool(t, remote, unsubscribeTool, args), `{"method":"mailto","outcome":"accepted"}`)
@@ -295,8 +311,8 @@ func TestUnsubscribe(t *testing.T) {
 		counts[line["outcome"].(string)+":"+code]++
 	}
 	want := map[string]int{
-		"posted:": 3, "unknown:": 1, "accepted:": 3,
-		"error:" + errNoOneClick: 2, "error:" + errUnsupported: 10, "error:" + errRefusedAddress: 21, "error:" + errStaleID: 1,
+		"posted:": 5, "unknown:": 1, "accepted:": 4,
+		"error:" + errNoOneClick: 2, "error:" + errUnsupported: 14, "error:" + errRefusedAddress: 21, "error:" + errStaleID: 1,
 		"error:" + errInvalidArgument: 4, "error:" + errAccessDenied: 4,
 	}
 	if len(counts) != len(want) {
