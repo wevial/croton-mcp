@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // StatefulOptions opts a Server into a mutable synthetic mailbox model. It is
@@ -69,6 +70,9 @@ type MessageSeed struct {
 	Flags []string
 	// Body is the complete synthetic RFC 5322 message.
 	Body string
+	// InternalDate is the arrival time that INTERNALDATE, SINCE and BEFORE
+	// observe. Zero means 2026-01-01T00:00:00Z.
+	InternalDate time.Time
 }
 
 // MailboxState is a detached snapshot of one stateful mailbox.
@@ -115,9 +119,10 @@ type statefulMailbox struct {
 }
 
 type statefulMessage struct {
-	uid   uint32
-	flags []string
-	body  string
+	uid          uint32
+	flags        []string
+	body         string
+	internalDate time.Time
 }
 
 // statefulSession is connection-local; only mailbox contents are shared.
@@ -166,7 +171,11 @@ func newMailboxStore(options StatefulOptions) (*mailboxStore, error) {
 				return nil, fmt.Errorf("testkit: mailbox %q UID %d flags: %w", seed.Name, uid, err)
 			}
 
-			mailbox.messages = append(mailbox.messages, &statefulMessage{uid: uid, flags: flags, body: messageSeed.Body})
+			internalDate := messageSeed.InternalDate
+			if internalDate.IsZero() {
+				internalDate = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+			}
+			mailbox.messages = append(mailbox.messages, &statefulMessage{uid: uid, flags: flags, body: messageSeed.Body, internalDate: internalDate})
 			previous = uid
 		}
 		mailbox.uidNext = previous + 1
@@ -789,9 +798,9 @@ func uidInRanges(uid uint32, ranges []uidRange) bool {
 	return false
 }
 
-// statefulSearch supports ALL, SEEN, UNSEEN, LARGER, SMALLER, FROM, SUBJECT,
-// TO, CC, BODY and UID sets combined by AND. LARGER and SMALLER compare
-// RFC822.SIZE. FROM, SUBJECT, TO and CC match a case-insensitive substring of
+// statefulSearch supports ALL, SEEN, UNSEEN, LARGER, SMALLER, SINCE, BEFORE,
+// FROM, SUBJECT, TO, CC, BODY and UID sets combined by AND. LARGER and SMALLER
+// compare RFC822.SIZE. SINCE and BEFORE compare the date of INTERNALDATE. FROM, SUBJECT, TO and CC match a case-insensitive substring of
 // any raw value of that field, and BODY of the text after the header.
 func statefulSearch(mailbox *statefulMailbox, tag string, arguments []imapToken) []string {
 	if len(arguments) == 0 {
@@ -822,6 +831,21 @@ func statefulSearch(mailbox *statefulMailbox, tag string, arguments []imapToken)
 					return uint64(len(message.body)) > size
 				}
 				return uint64(len(message.body)) < size
+			})
+		case "SINCE", "BEFORE":
+			if index+1 >= len(arguments) || arguments[index+1].isList {
+				return []string{tagged(tag, "BAD date search key requires a date")}
+			}
+			date, err := time.Parse("2-Jan-2006", arguments[index+1].value)
+			if err != nil {
+				return []string{tagged(tag, "BAD malformed date")}
+			}
+			since := strings.EqualFold(argument.value, "SINCE")
+			index++
+			criteria = append(criteria, func(message *statefulMessage) bool {
+				year, month, day := message.internalDate.Date()
+				before := time.Date(year, month, day, 0, 0, 0, 0, time.UTC).Before(date)
+				return before != since
 			})
 		case "FROM", "SUBJECT", "TO", "CC", "BODY":
 			if index+1 >= len(arguments) || arguments[index+1].isList {
@@ -927,7 +951,7 @@ func statefulFetch(mailbox *statefulMailbox, tag string, arguments []imapToken) 
 			case "RFC822.SIZE":
 				parts = append(parts, fmt.Sprintf("RFC822.SIZE %d", len(message.body)))
 			case "INTERNALDATE":
-				parts = append(parts, `INTERNALDATE "01-Jan-2026 00:00:00 +0000"`)
+				parts = append(parts, `INTERNALDATE "`+message.internalDate.Format("02-Jan-2006 15:04:05 -0700")+`"`)
 			default:
 				parts = append(parts, bodyPeekResponse(message.body, bodyPeekItem.FindStringSubmatch(upper)))
 			}
@@ -1121,7 +1145,7 @@ func (server *Server) statefulMove(session *statefulSession, source *statefulMai
 		// Descending sequence numbers stay valid as each EXPUNGE is applied.
 		expunged = append([]string{fmt.Sprintf("* %d EXPUNGE", index+1)}, expunged...)
 
-		destination.messages = append(destination.messages, &statefulMessage{uid: destination.uidNext, flags: message.flags, body: message.body})
+		destination.messages = append(destination.messages, &statefulMessage{uid: destination.uidNext, flags: message.flags, body: message.body, internalDate: message.internalDate})
 		destination.uidNext++
 	}
 	source.messages = kept
@@ -1183,7 +1207,7 @@ func (server *Server) statefulCopy(session *statefulSession, source *statefulMai
 		message.flags = protonFlags(message.flags)
 		sourceUIDs = append(sourceUIDs, strconv.FormatUint(uint64(message.uid), 10))
 		destinationUIDs = append(destinationUIDs, strconv.FormatUint(uint64(destination.uidNext), 10))
-		destination.messages = append(destination.messages, &statefulMessage{uid: destination.uidNext, flags: slices.Clone(message.flags), body: message.body})
+		destination.messages = append(destination.messages, &statefulMessage{uid: destination.uidNext, flags: slices.Clone(message.flags), body: message.body, internalDate: message.internalDate})
 		destination.uidNext++
 	}
 

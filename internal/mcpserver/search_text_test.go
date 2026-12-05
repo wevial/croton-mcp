@@ -18,10 +18,11 @@ func TestSearchTextAndRecipients(t *testing.T) {
 	server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{inbox}}})
 	session := connectTestClient(t, Options{Mail: adapter})
 
-	// Empty, over-long and non-string terms fail before any IMAP command.
+	// Empty, over-long and non-string terms fail before any IMAP command; the
+	// bound is in bytes, so 513 two-byte runes are over it.
 	before := len(server.Commands())
 	for _, field := range []string{"text", "to", "cc"} {
-		for _, value := range []any{"", strings.Repeat("s", maxSearchTermBytes+1), 7, true, []string{"budget"}, map[string]any{}} {
+		for _, value := range []any{"", strings.Repeat("s", maxSearchTermBytes+1), strings.Repeat("é", maxSearchTermBytes/2+1), 7, true, []string{"budget"}, map[string]any{}} {
 			requireToolError(t, callTool(t, session, "search_mail", map[string]any{"mailbox": "INBOX", field: value}), errInvalidArgument)
 		}
 	}
