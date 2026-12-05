@@ -339,33 +339,46 @@ func TestUnsubscribe(t *testing.T) {
 		}
 		requireNothingSent(t, "an unavailable unsubscribe")
 
-		// With audit off, as the CLI runs it with no auditor, a dispatched
-		// call and an identified client's HTTP refusal write nothing to
-		// stderr or the standard logger.
-		silent := connectTestClient(t, Options{Mail: f.store.adapter, Forward: &ForwardPreviews{adapter: f.store.adapter, Submission: p.config}, Writes: true, WriteGroups: &send, oneClickDial: list.dial})
-		quiet := timedEndpoint(t, f.store.adapter, true, &smtpOn, nil, authorizeGroupToken, 10*time.Second)
-		sender, organizer := seenClient(t, quiet, "send.test", "2026-07-28"), seenClient(t, quiet, "organize.test", "2026-07-28")
+		// With audit off, as the CLI runs it with no auditor, nothing reaches
+		// stderr or the standard logger from building either transport, from
+		// a successful or refused dispatched call, or from an identified
+		// client's HTTP refusal.
+		defer list.connections.Store(0)
+		defer p.connections.Store(0)
 		diagnostics, err := os.CreateTemp(t.TempDir(), "stderr")
 		requireForwardSetup(t, err)
 		stderr, logged := os.Stderr, log.Writer()
 		os.Stderr = diagnostics
 		log.SetOutput(diagnostics)
+		defer func() {
+			os.Stderr = stderr
+			log.SetOutput(logged)
+			_ = diagnostics.Close()
+		}()
+		silent := connectTestClient(t, Options{Mail: f.store.adapter, Forward: &ForwardPreviews{adapter: f.store.adapter, Submission: p.config}, Writes: true, WriteGroups: &send, oneClickDial: list.dial})
+		quiet := timedEndpoint(t, f.store.adapter, true, &smtpOn, nil, authorizeGroupToken, 10*time.Second)
+		sender, organizer := seenClient(t, quiet, "send.test", "2026-07-28"), seenClient(t, quiet, "organize.test", "2026-07-28")
+		f.setHeader(listHeader("List-Unsubscribe: <https://unsubscribe.list.test/one-click>\r\n", oneClickPost))
+		if text := resultText(t, callTool(t, silent, unsubscribeTool, args)); text != `{"method":"one_click","outcome":"posted","status":200}` {
+			t.Fatalf("stdio one-click with audit off = %s", text)
+		}
+		f.setHeader(listHeader("List-Unsubscribe: <mailto:leave@list.test>\r\n"))
+		if text := resultText(t, callTool(t, sender, unsubscribeTool, args)); text != `{"method":"mailto","outcome":"accepted"}` {
+			t.Fatalf("HTTP mailto with audit off = %s", text)
+		}
 		f.setHeader(listHeader("List-Unsubscribe: <https://unsubscribe.list.test/page>\r\n"))
-		stdioResult := callTool(t, silent, unsubscribeTool, args)
-		remoteResult := callTool(t, sender, unsubscribeTool, args)
-		deniedResult := callTool(t, organizer, unsubscribeTool, args)
-		os.Stderr = stderr
-		log.SetOutput(logged)
-		requireToolError(t, stdioResult, "no_one_click")
-		requireToolError(t, remoteResult, "no_one_click")
-		requireToolError(t, deniedResult, errAccessDenied)
+		requireToolError(t, callTool(t, silent, unsubscribeTool, args), "no_one_click")
+		requireToolError(t, callTool(t, sender, unsubscribeTool, args), "no_one_click")
+		requireToolError(t, callTool(t, organizer, unsubscribeTool, args), errAccessDenied)
 		if written, err := os.ReadFile(diagnostics.Name()); err != nil || len(written) != 0 {
 			t.Fatalf("unsubscribe with audit off wrote %q (%v)", written, err)
 		}
 		if lines := auditLines(t, &audit); len(lines) != 0 {
 			t.Fatalf("unsubscribe with audit off wrote %v", lines)
 		}
-		requireNothingSent(t, "a plain web link")
+		if requests, got := list.take(), <-p.deliveries; len(requests) != 1 || got.to != "RCPT TO:<leave@list.test>\r\n" || len(p.deliveries) != 0 {
+			t.Fatalf("audit-off calls made %d POSTs and sent to %q, want one of each", len(requests), got.to)
+		}
 	})
 
 	t.Run("Refused", func(t *testing.T) {
