@@ -217,6 +217,20 @@ func TestUnsubscribe(t *testing.T) {
 			t.Fatal("expected exactly one POST")
 		}
 
+		// Extra spaces after the version are tolerated, as Go's parser does.
+		list.reply = func(w http.ResponseWriter, _ *http.Request) {
+			conn, buffered, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_, _ = buffered.WriteString("HTTP/1.1  204 No Content\r\n\r\n")
+				_ = buffered.Flush()
+				_ = conn.Close()
+			}
+		}
+		unsubscribed(t, callTool(t, session, unsubscribeTool, args), `{"method":"one_click","outcome":"posted","status":204}`)
+		if len(list.take()) != 1 {
+			t.Fatal("expected exactly one POST")
+		}
+
 		// A request written without a response is unknown and never resent.
 		list.reply = func(w http.ResponseWriter, _ *http.Request) {
 			conn, _, err := w.(http.Hijacker).Hijack()
@@ -298,6 +312,8 @@ func TestUnsubscribe(t *testing.T) {
 			// Without one-click, a web link is passed over for the mailto:.
 			{listHeader("List-Unsubscribe: <https://unsubscribe.list.test/page>, <mailto:leave+list@list.test>\r\n"), "unsubscribe", "unsubscribe"},
 			{listHeader("List-Unsubscribe: (Leave the list) <mailto:leave+list@list.test?subject=> (thanks)\r\n"), "unsubscribe", "unsubscribe"},
+			// A bare mailto token without its colon is not a mailto: target.
+			{listHeader("List-Unsubscribe: <mailto>, <mailto:leave+list@list.test>\r\n"), "unsubscribe", "unsubscribe"},
 			// With nothing before the query, the only to field names the mailbox.
 			{listHeader("List-Unsubscribe: <mailto:?To=leave%2Blist@list.test&subject=unsubscribe>\r\n"), "unsubscribe", "unsubscribe"},
 		} {
@@ -317,7 +333,7 @@ func TestUnsubscribe(t *testing.T) {
 				t.Fatalf("the unsubscribe message differs from its mailto: command: %q", got.message)
 			}
 		}
-		if p.connections.Load() != 4 || p.data.Load() != 4 || list.connections.Load() != 0 {
+		if p.connections.Load() != 5 || p.data.Load() != 5 || list.connections.Load() != 0 {
 			t.Fatal("expected exactly one SMTP message per call and no POST")
 		}
 		p.connections.Store(0)

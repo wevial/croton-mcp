@@ -157,7 +157,7 @@ func unsubscribeTarget(offer bridge.ListUnsubscribe) (*url.URL, string) {
 		// The first mailto: URI is refused only if it is chosen: one that
 		// does not parse, or has an authority or path, which RFC 6068
 		// forbids, cannot stop one-click.
-		if scheme, rest, _ := strings.Cut(raw, ":"); strings.EqualFold(scheme, "mailto") {
+		if scheme, rest, colon := strings.Cut(raw, ":"); colon && strings.EqualFold(scheme, "mailto") {
 			if !mailtoSeen {
 				mailtoSeen = true
 				if target, err := url.Parse(raw); err == nil && !strings.HasPrefix(rest, "/") {
@@ -380,7 +380,7 @@ func postOneClick(ctx context.Context, dial oneClickDialer, target *url.URL) (in
 			return 0, ""
 		}
 		proto, status, _ := strings.Cut(line, " ")
-		code, _, _ := strings.Cut(status, " ")
+		code, _, _ := strings.Cut(strings.TrimLeft(status, " "), " ")
 		number, err := strconv.Atoi(code)
 		if _, _, ok := http.ParseHTTPVersion(proto); !ok || len(code) != 3 || err != nil || number < 100 {
 			return 0, ""
