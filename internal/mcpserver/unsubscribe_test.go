@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"io"
+	"log"
 	"mime"
 	"mime/quotedprintable"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"net/http/httptest"
 	"net/mail"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -337,10 +339,29 @@ func TestUnsubscribe(t *testing.T) {
 		}
 		requireNothingSent(t, "an unavailable unsubscribe")
 
-		// With audit off, a dispatched call writes no line.
+		// With audit off, as the CLI runs it with no auditor, a dispatched
+		// call and an identified client's HTTP refusal write nothing to
+		// stderr or the standard logger.
 		silent := connectTestClient(t, Options{Mail: f.store.adapter, Forward: &ForwardPreviews{adapter: f.store.adapter, Submission: p.config}, Writes: true, WriteGroups: &send, oneClickDial: list.dial})
+		quiet := timedEndpoint(t, f.store.adapter, true, &smtpOn, nil, authorizeGroupToken, 10*time.Second)
+		sender, organizer := seenClient(t, quiet, "send.test", "2026-07-28"), seenClient(t, quiet, "organize.test", "2026-07-28")
+		diagnostics, err := os.CreateTemp(t.TempDir(), "stderr")
+		requireForwardSetup(t, err)
+		stderr, logged := os.Stderr, log.Writer()
+		os.Stderr = diagnostics
+		log.SetOutput(diagnostics)
 		f.setHeader(listHeader("List-Unsubscribe: <https://unsubscribe.list.test/page>\r\n"))
-		requireToolError(t, callTool(t, silent, unsubscribeTool, args), "no_one_click")
+		stdioResult := callTool(t, silent, unsubscribeTool, args)
+		remoteResult := callTool(t, sender, unsubscribeTool, args)
+		deniedResult := callTool(t, organizer, unsubscribeTool, args)
+		os.Stderr = stderr
+		log.SetOutput(logged)
+		requireToolError(t, stdioResult, "no_one_click")
+		requireToolError(t, remoteResult, "no_one_click")
+		requireToolError(t, deniedResult, errAccessDenied)
+		if written, err := os.ReadFile(diagnostics.Name()); err != nil || len(written) != 0 {
+			t.Fatalf("unsubscribe with audit off wrote %q (%v)", written, err)
+		}
 		if lines := auditLines(t, &audit); len(lines) != 0 {
 			t.Fatalf("unsubscribe with audit off wrote %v", lines)
 		}
