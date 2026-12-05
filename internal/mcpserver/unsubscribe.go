@@ -311,7 +311,7 @@ func postOneClick(ctx context.Context, dial oneClickDialer, target *url.URL) (in
 			return 0, ""
 		}
 		// Interim responses (RFC 9110 section 15.2) precede the final one.
-		if response.StatusCode >= 200 || response.StatusCode == http.StatusSwitchingProtocols {
+		if response.StatusCode < 100 || response.StatusCode >= 200 || response.StatusCode == http.StatusSwitchingProtocols {
 			return response.StatusCode, ""
 		}
 	}
