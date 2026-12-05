@@ -159,10 +159,9 @@ func unsubscribeTarget(offer bridge.ListUnsubscribe) (*url.URL, string) {
 	}
 	switch {
 	case web != nil && oneClick:
-		if web.Scheme != "https" || web.Opaque != "" || web.User != nil || web.Hostname() == "" {
+		if web.Scheme != "https" || web.User != nil || web.Hostname() == "" {
 			return nil, errUnsupported
 		}
-		web.Fragment, web.RawFragment = "", ""
 		return web, ""
 	case mailto != nil:
 		address, err := url.PathUnescape(mailto.Opaque)
