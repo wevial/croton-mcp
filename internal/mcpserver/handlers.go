@@ -85,6 +85,7 @@ type messageResult struct {
 	DateSource        bridge.DateSource `json:"dateSource"`
 	ReadState         bridge.ReadState  `json:"readState"`
 	MetadataTruncated bool              `json:"metadataTruncated,omitempty"`
+	HasAttachments    *bool             `json:"hasAttachments,omitempty"`
 }
 
 // maxSenderResultBytes mirrors the bridge's per-entry sender bound.
@@ -105,6 +106,7 @@ func newMessageResult(item bridge.MessageMetadata) messageResult {
 		From:              sender,
 		ReadState:         item.ReadState,
 		MetadataTruncated: sender != "" && (item.MetadataTruncated || capped),
+		HasAttachments:    item.HasAttachments,
 	}
 
 	if item.DateSource == bridge.DateSourceHeader && validHeaderDate(item.Date) {
@@ -178,14 +180,15 @@ type searchMailResult struct {
 
 func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input struct {
-		Mailbox    string `json:"mailbox"`
-		Since      string `json:"since"`
-		Before     string `json:"before"`
-		Sender     string `json:"sender"`
-		Subject    string `json:"subject"`
-		UnreadOnly bool   `json:"unreadOnly"`
-		Limit      *int   `json:"limit"`
-		Cursor     string `json:"cursor"`
+		Mailbox        string `json:"mailbox"`
+		Since          string `json:"since"`
+		Before         string `json:"before"`
+		Sender         string `json:"sender"`
+		Subject        string `json:"subject"`
+		UnreadOnly     bool   `json:"unreadOnly"`
+		HasAttachments *bool  `json:"hasAttachments"`
+		Limit          *int   `json:"limit"`
+		Cursor         string `json:"cursor"`
 	}
 	if !decodeArguments(arguments, &input) {
 		return nil, errInvalidArgument
@@ -210,13 +213,15 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 	}
 
 	page, err := deps.Mail.SearchMailPage(ctx, bridge.SearchQuery{
-		Mailbox: input.Mailbox,
-		Since:   since,
-		Before:  before,
-		Sender:  input.Sender,
-		Subject: input.Subject,
-		Unread:  input.UnreadOnly,
-		Cursor:  input.Cursor,
+		Mailbox:        input.Mailbox,
+		Since:          since,
+		Before:         before,
+		Sender:         input.Sender,
+		Subject:        input.Subject,
+		Unread:         input.UnreadOnly,
+		HasAttachments: input.HasAttachments,
+		Attachments:    true,
+		Cursor:         input.Cursor,
 	})
 	if err != nil {
 		return nil, mapAdapterError(err)

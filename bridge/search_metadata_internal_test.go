@@ -45,10 +45,11 @@ func serializedMetadata(t *testing.T, metadata MessageMetadata) sourcedMetadata 
 }
 
 // scriptedFetch is the canned untagged FETCH response for scriptedUID. Flags
-// is the raw item text including its leading space.
+// and structure are raw item text including a leading space.
 type scriptedFetch struct {
-	flags  string
-	header string
+	flags     string
+	structure string
+	header    string
 }
 
 const scriptedUID = 101
@@ -73,8 +74,8 @@ func serveMetadataScript(connection net.Conn, fetch scriptedFetch) {
 		var response string
 		switch {
 		case strings.HasPrefix(strings.ToUpper(command), "UID FETCH "):
-			response = fmt.Sprintf("* 1 FETCH (UID %d%s RFC822.SIZE %d BODY[HEADER] {%d}\r\n%s)\r\n",
-				scriptedUID, fetch.flags, len(fetch.header)+16, len(fetch.header), fetch.header) + tag + " OK FETCH completed\r\n"
+			response = fmt.Sprintf("* 1 FETCH (UID %d%s%s RFC822.SIZE %d BODY[HEADER] {%d}\r\n%s)\r\n",
+				scriptedUID, fetch.flags, fetch.structure, len(fetch.header)+16, len(fetch.header), fetch.header) + tag + " OK FETCH completed\r\n"
 		case strings.EqualFold(command, "LOGOUT"):
 			response = "* BYE closing\r\n" + tag + " OK LOGOUT completed\r\n"
 		default:
@@ -135,7 +136,7 @@ func fetchScriptedMetadata(t *testing.T, fetch scriptedFetch) ([]MessageMetadata
 
 	session := startScriptedMetadataSession(t, fetch)
 
-	return session.UIDFetchMetadata(context.Background(), "INBOX", []uint32{scriptedUID}, defaultMaxHeaderBytes)
+	return session.UIDFetchMetadata(context.Background(), "INBOX", []uint32{scriptedUID}, defaultMaxHeaderBytes, false)
 }
 
 func fetchOneSerialized(t *testing.T, name string, fetch scriptedFetch) sourcedMetadata {
@@ -307,4 +308,45 @@ func TestSearchMetadataAdapter(t *testing.T) {
 			t.Fatalf("oversized header literal = %d results, %v, want %q", len(results), err, CodeBoundsExceeded)
 		}
 	})
+}
+
+// TestSearchHasAttachments checks the metadata FETCH's structure item: an
+// extended BODYSTRUCTURE decides HasAttachments under the list_attachments
+// rule, a missing or non-extended one leaves it unknown, and a repeated one
+// refuses the response.
+func TestSearchHasAttachments(t *testing.T) {
+	t.Parallel()
+
+	bounds, err := mergeBounds(BoundsPatch{})
+	if err != nil {
+		t.Fatalf("mergeBounds: %v", err)
+	}
+	const plain = `("text" "plain" ("charset" "utf-8") NIL NIL "7bit" 20 1 NIL NIL NIL NIL)`
+	const attached = `(("text" "plain" ("charset" "utf-8") NIL NIL "7bit" 20 1 NIL NIL NIL NIL)("application" "pdf" NIL NIL NIL "base64" 40 NIL ("attachment" ("filename" "report.pdf")) NIL NIL) "mixed" ("boundary" "b") NIL NIL NIL)`
+	yes, no := true, false
+	for _, test := range []struct {
+		name      string
+		structure string
+		want      *bool
+	}{
+		{"attached", " BODYSTRUCTURE " + attached, &yes},
+		{"plain", " BODYSTRUCTURE " + plain, &no},
+		{"missing", "", nil},
+		{"non-extended", ` BODY ("text" "plain" ("charset" "utf-8") NIL NIL "7bit" 20 1)`, nil},
+	} {
+		session := startScriptedMetadataSession(t, scriptedFetch{flags: " FLAGS ()", structure: test.structure, header: metadataHeader("Subject: structure")})
+		results, err := session.UIDFetchMetadata(context.Background(), "INBOX", []uint32{scriptedUID}, defaultMaxHeaderBytes, true)
+		if err != nil || len(results) != 1 {
+			t.Fatalf("%s: UIDFetchMetadata = %d results, %v", test.name, len(results), err)
+		}
+		got := hasAttachments(results[0].structure, bounds)
+		if (got == nil) != (test.want == nil) || got != nil && *got != *test.want {
+			t.Fatalf("%s: hasAttachments = %v, want %v", test.name, got, test.want)
+		}
+	}
+
+	session := startScriptedMetadataSession(t, scriptedFetch{flags: " FLAGS ()", structure: " BODYSTRUCTURE " + plain + " BODYSTRUCTURE " + plain, header: metadataHeader("Subject: structure")})
+	if _, err := session.UIDFetchMetadata(context.Background(), "INBOX", []uint32{scriptedUID}, defaultMaxHeaderBytes, true); CodeOf(err) != CodeIMAPProtocol {
+		t.Fatalf("repeated BODYSTRUCTURE error = %v, want %q", err, CodeIMAPProtocol)
+	}
 }

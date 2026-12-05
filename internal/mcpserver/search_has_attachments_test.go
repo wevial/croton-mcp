@@ -1,0 +1,189 @@
+package mcpserver
+
+import (
+	"fmt"
+	"slices"
+	"testing"
+
+	"github.com/wevial/croton-mcp/bridge"
+	"github.com/wevial/croton-mcp/internal/testkit"
+)
+
+type wireAttachmentItem struct {
+	ID             string `json:"id"`
+	UID            uint32 `json:"uid"`
+	HasAttachments *bool  `json:"hasAttachments"`
+}
+
+type wireAttachmentSearch struct {
+	Results    []wireAttachmentItem `json:"results"`
+	Truncated  bool                 `json:"truncated"`
+	NextCursor string               `json:"nextCursor"`
+}
+
+// attachmentMixFixture serves 40 messages at UIDs 101-140. The older 20 cycle
+// through plain, inline-image, attached, named inline-image and unreadable
+// structures; the newer 20 cycle through plain, inline-image and unreadable
+// only, so a filtered walk can examine its whole budget without a match.
+func attachmentMixFixture() testkit.Options {
+	plain := func() *testkit.BodyPart {
+		return &testkit.BodyPart{Kind: testkit.BodyPartText, Type: "text", Subtype: "plain", Params: []testkit.BodyParam{{Name: "charset", Value: "utf-8"}}, Size: 20, Lines: 1}
+	}
+	html := func() *testkit.BodyPart {
+		return &testkit.BodyPart{Kind: testkit.BodyPartText, Type: "text", Subtype: "html", Params: []testkit.BodyParam{{Name: "charset", Value: "utf-8"}}, Size: 40, Lines: 1}
+	}
+	image := func(disposition *testkit.BodyDisposition) *testkit.BodyPart {
+		return &testkit.BodyPart{Kind: testkit.BodyPartBasic, Type: "image", Subtype: "png", Encoding: "base64", Size: 64, Disposition: disposition}
+	}
+	inline := func() *testkit.BodyPart {
+		return &testkit.BodyPart{Kind: testkit.BodyPartMultipart, Subtype: "related", Params: []testkit.BodyParam{{Name: "boundary", Value: "inline"}},
+			Children: []*testkit.BodyPart{html(), image(&testkit.BodyDisposition{Value: "inline"})}}
+	}
+	namedInline := func() *testkit.BodyPart {
+		return &testkit.BodyPart{Kind: testkit.BodyPartMultipart, Subtype: "related", Params: []testkit.BodyParam{{Name: "boundary", Value: "named"}},
+			Children: []*testkit.BodyPart{html(), image(&testkit.BodyDisposition{Value: "inline", Params: []testkit.BodyParam{{Name: "filename", Value: "chart.png"}}})}}
+	}
+	attached := func() *testkit.BodyPart {
+		return &testkit.BodyPart{Kind: testkit.BodyPartMultipart, Subtype: "mixed", Params: []testkit.BodyParam{{Name: "boundary", Value: "attached"}},
+			Children: []*testkit.BodyPart{plain(), {
+				Kind: testkit.BodyPartBasic, Type: "application", Subtype: "pdf", Encoding: "base64", Size: 40,
+				Disposition: &testkit.BodyDisposition{Value: "attachment", Params: []testkit.BodyParam{{Name: "filename", Value: "report.pdf"}}},
+			}}}
+	}
+	// A parameter name that is not an RFC 2045 token cannot be projected.
+	unreadable := func() *testkit.BodyPart {
+		return &testkit.BodyPart{Kind: testkit.BodyPartText, Type: "text", Subtype: "plain", Params: []testkit.BodyParam{{Name: "bad name", Value: "x"}}, Size: 20, Lines: 1}
+	}
+
+	older := []func() *testkit.BodyPart{plain, inline, attached, namedInline, unreadable}
+	newer := []func() *testkit.BodyPart{plain, inline, unreadable}
+	var options testkit.Options
+	for index := range 40 {
+		structure := older[index%len(older)]
+		if index >= 20 {
+			structure = newer[index%len(newer)]
+		}
+		options.BodyStructures = append(options.BodyStructures, structure())
+		options.Messages = append(options.Messages, fmt.Sprintf("From: Fixture <fixture@croton.test>\r\nSubject: Synthetic attachment mix %d\r\nDate: Thu, 01 Jan 2026 00:00:00 +0000\r\n\r\nSynthetic mix body.\r\n", index))
+	}
+
+	return options
+}
+
+func TestSearchHasAttachments(t *testing.T) {
+	t.Parallel()
+
+	server, adapter := startIntegrationAdapter(t, attachmentMixFixture())
+	session := connectTestClient(t, Options{Mail: adapter})
+
+	var all wireAttachmentSearch
+	callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX", "limit": 50}, &all)
+	requireWire(t, server, 0, false)
+	if len(all.Results) != 40 || all.Truncated {
+		t.Fatalf("unfiltered search = %d results, truncated %v", len(all.Results), all.Truncated)
+	}
+
+	// Every result agrees with list_attachments, and an unreadable structure
+	// is omitted where list_attachments fails.
+	var with, without []uint32
+	unreadable := 0
+	for _, item := range all.Results {
+		listed := callTool(t, session, "list_attachments", map[string]any{"messageId": item.ID})
+		if listed.IsError {
+			if item.HasAttachments != nil {
+				t.Fatalf("UID %d hasAttachments = %v, want omitted for a structure list_attachments cannot read", item.UID, *item.HasAttachments)
+			}
+			unreadable++
+			continue
+		}
+		var attachments listAttachmentsResult
+		decodeResult(t, listed, &attachments)
+		want := len(attachments.Attachments) > 0
+		if item.HasAttachments == nil || *item.HasAttachments != want {
+			t.Fatalf("UID %d hasAttachments = %v, want %v", item.UID, item.HasAttachments, want)
+		}
+		if want {
+			with = append(with, item.UID)
+		} else {
+			without = append(without, item.UID)
+		}
+	}
+	// Below UID 121, 4 of each kind; from it, 7 plain, 6 inline-image and 7
+	// unreadable.
+	if len(with) != 8 || len(without) != 21 || unreadable != 11 {
+		t.Fatalf("mix = %d with, %d without, %d unreadable, want 8, 21, 11", len(with), len(without), unreadable)
+	}
+
+	for _, filter := range []struct {
+		value bool
+		want  []uint32
+	}{{true, with}, {false, without}} {
+		var page wireAttachmentSearch
+		callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX", "limit": 50, "hasAttachments": filter.value}, &page)
+		got := make([]uint32, 0, len(page.Results))
+		for _, item := range page.Results {
+			if item.HasAttachments == nil || *item.HasAttachments != filter.value {
+				t.Fatalf("hasAttachments %v returned UID %d with hasAttachments %v", filter.value, item.UID, item.HasAttachments)
+			}
+			got = append(got, item.UID)
+		}
+		if !slices.Equal(got, filter.want) || page.Truncated {
+			t.Fatalf("hasAttachments %v = UIDs %v (truncated %v), want %v", filter.value, got, page.Truncated, filter.want)
+		}
+	}
+
+	// With a two-result budget a filtered walk can end a page short of its
+	// limit, still truncated, and paging returns every match exactly once.
+	server, adapter = startIntegrationAdapter(t, attachmentMixFixture(), bridge.BoundsPatch{MaxSearchResults: bridge.Int(2)})
+	session = connectTestClient(t, Options{Mail: adapter})
+	cursors := map[bool]string{}
+	for _, filter := range []struct {
+		value bool
+		want  []uint32
+	}{{true, with}, {false, without}} {
+		var got []uint32
+		short := false
+		arguments := map[string]any{"mailbox": "INBOX", "limit": 2, "hasAttachments": filter.value}
+		for calls := 0; ; calls++ {
+			if calls == 40 {
+				t.Fatalf("hasAttachments %v paging did not finish", filter.value)
+			}
+			var page wireAttachmentSearch
+			callJSON(t, session, "search_mail", arguments, &page)
+			for _, item := range page.Results {
+				got = append(got, item.UID)
+			}
+			if page.Truncated != (page.NextCursor != "") {
+				t.Fatalf("hasAttachments %v page truncated %v, nextCursor %q", filter.value, page.Truncated, page.NextCursor)
+			}
+			if page.NextCursor == "" {
+				break
+			}
+			short = short || len(page.Results) < 2
+			if cursors[filter.value] == "" {
+				cursors[filter.value] = page.NextCursor
+			}
+			arguments = map[string]any{"mailbox": "INBOX", "limit": 2, "hasAttachments": filter.value, "cursor": page.NextCursor}
+		}
+		if !slices.Equal(got, filter.want) {
+			t.Fatalf("hasAttachments %v pages = UIDs %v, want %v", filter.value, got, filter.want)
+		}
+		if filter.value && !short {
+			t.Fatal("no hasAttachments true page ended short of its limit with a cursor")
+		}
+	}
+
+	before := len(server.Commands())
+	for _, arguments := range []map[string]any{
+		{"mailbox": "INBOX", "cursor": cursors[true], "hasAttachments": false},
+		{"mailbox": "INBOX", "cursor": cursors[true]},
+		{"mailbox": "INBOX", "cursor": cursors[false], "hasAttachments": true},
+		{"mailbox": "INBOX", "cursor": cursors[false]},
+	} {
+		requireToolError(t, callTool(t, session, "search_mail", arguments), errInvalidArgument)
+	}
+	if commands := server.Commands()[before:]; len(commands) != 0 {
+		t.Fatalf("rejected cursors reached the wire: %+v", commands)
+	}
+	requireWire(t, server, 0, false)
+}

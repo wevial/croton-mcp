@@ -79,14 +79,21 @@ type messageIDPayload struct {
 // does not expose raw IMAP query syntax. Cursor is an opaque NextCursor from
 // an earlier page with the same Mailbox and filters; it carries the exclusive
 // upper UID of the next page.
+//
+// Attachments adds the extended BODYSTRUCTURE to the metadata FETCH so each
+// result reports HasAttachments. A non-nil HasAttachments implies it and keeps
+// only results whose HasAttachments is known and equal to it; IMAP SEARCH has
+// no such key, so the filter runs after the FETCH.
 type SearchQuery struct {
-	Mailbox string
-	Since   time.Time
-	Before  time.Time
-	Sender  string
-	Subject string
-	Unread  bool
-	Cursor  string
+	Mailbox        string
+	Since          time.Time
+	Before         time.Time
+	Sender         string
+	Subject        string
+	Unread         bool
+	HasAttachments *bool
+	Attachments    bool
+	Cursor         string
 	// messageID narrows a session search to a Message-ID header that
 	// contains it. Only EditDraft sets it.
 	messageID string
@@ -107,7 +114,10 @@ const searchCursorDomain = "search-cursor\x00"
 // is empty when the header is missing or invalid; it asserts no account or
 // address ownership. Date is RFC3339 UTC parsed only from the header Date and
 // is empty unless DateSource is DateSourceHeader. MetadataTruncated reports
-// that From was cut to its byte bound.
+// that From was cut to its byte bound. HasAttachments is set only by a search
+// with Attachments, from the same FETCH's extended BODYSTRUCTURE under the
+// rule GetMessageAttachmentStructure lists by; it stays nil when that
+// structure is missing or cannot be read.
 type MessageMetadata struct {
 	ID                string
 	Mailbox           string
@@ -120,8 +130,12 @@ type MessageMetadata struct {
 	DateSource        DateSource
 	ReadState         ReadState
 	MetadataTruncated bool
+	HasAttachments    *bool
 
 	uid uint32
+	// structure is the extended BODYSTRUCTURE from a metadata FETCH that
+	// requested it, or nil.
+	structure bodyStructure
 	// labelSyncKeepsFlags is set when the response's FLAGS are ones Bridge's
 	// flag reset on a label sync leaves unchanged.
 	labelSyncKeepsFlags bool
@@ -160,6 +174,7 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 	}
 
 	budget := adapter.config.Bounds.MaxSearchResults
+	structure := query.Attachments || query.HasAttachments != nil
 
 	filters, err := searchFilterHash(query)
 	if err != nil {
@@ -213,7 +228,7 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 				start = selected[len(selected)-1]
 			}
 
-			metadata, err := session.UIDFetchMetadata(operationContext, query.Mailbox, selected, adapter.config.Bounds.MaxHeaderBytes)
+			metadata, err := session.UIDFetchMetadata(operationContext, query.Mailbox, selected, adapter.config.Bounds.MaxHeaderBytes, structure)
 			if err != nil {
 				return err
 			}
@@ -223,6 +238,13 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 			sort.Slice(metadata, func(i, j int) bool { return metadata[i].uid > metadata[j].uid })
 
 			for _, item := range metadata {
+				if structure {
+					item.HasAttachments = hasAttachments(item.structure, adapter.config.Bounds)
+					item.structure = nil
+				}
+				if query.HasAttachments != nil && (item.HasAttachments == nil || *item.HasAttachments != *query.HasAttachments) {
+					continue
+				}
 				payload := messageIDPayload{Mailbox: query.Mailbox, UIDValidity: snapshot.UIDValidity, UID: item.uid}
 				identifier, err := adapter.encodeMessageID(payload)
 				if err != nil {
@@ -294,7 +316,7 @@ func selectHighestUIDs(uids []uint32, window uidWindow, budget int) ([]uint32, e
 // searchFilterHash binds a cursor to every filter except Mailbox, which the
 // sealed payload carries.
 func searchFilterHash(query SearchQuery) ([]byte, error) {
-	encoded, err := json.Marshal([]any{query.Since, query.Before, query.Sender, query.Subject, query.Unread})
+	encoded, err := json.Marshal([]any{query.Since, query.Before, query.Sender, query.Subject, query.Unread, query.HasAttachments})
 	if err != nil {
 		return nil, errorCode(CodeInvalidRequest)
 	}

@@ -66,7 +66,7 @@ type bridgeSession interface {
 	SelectSource(context.Context, string) (mailboxSnapshot, error)
 	UIDSearchWindow(context.Context, SearchQuery, uidWindow, int) ([]uint32, error)
 	UIDSearchSize(context.Context, int64, int) ([]uint32, bool, error)
-	UIDFetchMetadata(context.Context, string, []uint32, int) ([]MessageMetadata, error)
+	UIDFetchMetadata(context.Context, string, []uint32, int, bool) ([]MessageMetadata, error)
 	UIDFetchHeaders(context.Context, uint32, int) (MessageHeaders, error)
 	UIDFetchBody(context.Context, uint32, []int, int) ([]byte, error)
 	fetchMIMEHeader(context.Context, uint32, []int, int) ([]byte, error)
@@ -726,7 +726,10 @@ func (session *imapSession) UIDSearchWindow(ctx context.Context, query SearchQue
 	return boundedSearchUIDs(data, window, limit)
 }
 
-func (session *imapSession) UIDFetchMetadata(ctx context.Context, _ string, uids []uint32, headerLimit int) ([]MessageMetadata, error) {
+// UIDFetchMetadata reads the header, FLAGS and size of uids in one FETCH,
+// adding the extended BODYSTRUCTURE when structure is set. A response may
+// omit FLAGS or BODYSTRUCTURE; a non-extended structure is left out.
+func (session *imapSession) UIDFetchMetadata(ctx context.Context, _ string, uids []uint32, headerLimit int, structure bool) ([]MessageMetadata, error) {
 	if len(uids) == 0 {
 		return nil, nil
 	}
@@ -743,8 +746,13 @@ func (session *imapSession) UIDFetchMetadata(ctx context.Context, _ string, uids
 	}
 	section := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, Peek: true}
 	options := &imap.FetchOptions{UID: true, Flags: true, RFC822Size: true, BodySection: []*imap.FetchItemBodySection{section}}
+	limit := fetchInputBudget(headerLimit, len(uids))
+	if structure {
+		options.BodyStructure = &imap.FetchItemBodyStructure{Extended: true}
+		limit += len(uids) * maxStructureResponseBytes
+	}
 	var results []MessageMetadata
-	err := session.fetch(ctx, set, options, fetchInputBudget(headerLimit, len(uids)), nil, func(command *imapclient.FetchCommand) error {
+	err := session.fetch(ctx, set, options, limit, nil, func(command *imapclient.FetchCommand) error {
 		results = nil
 
 		for message := command.Next(); message != nil; message = command.Next() {
@@ -753,6 +761,7 @@ func (session *imapSession) UIDFetchMetadata(ctx context.Context, _ string, uids
 			uidItems := 0
 			flagsItems := 0
 			sizeItems := 0
+			structureItems := 0
 			for data := message.Next(); data != nil; data = message.Next() {
 				switch value := data.(type) {
 				case imapclient.FetchItemDataUID:
@@ -771,6 +780,14 @@ func (session *imapSession) UIDFetchMetadata(ctx context.Context, _ string, uids
 				case imapclient.FetchItemDataRFC822Size:
 					sizeItems++
 					item.Size = value.Size
+				case imapclient.FetchItemDataBodyStructure:
+					if structureItems != 0 {
+						return errorCode(CodeIMAPProtocol)
+					}
+					structureItems++
+					if structure && value.IsExtended {
+						item.structure = value.BodyStructure
+					}
 				case imapclient.FetchItemDataBodySection:
 					if value.Literal == nil || value.Section == nil || !value.MatchCommand(section) || bodySections != 0 {
 						return errorCode(CodeIMAPProtocol)
@@ -787,7 +804,7 @@ func (session *imapSession) UIDFetchMetadata(ctx context.Context, _ string, uids
 					applyHeaderMetadata(&item, parsed.Header)
 				}
 			}
-			if uidItems == 1 && sizeItems == 0 && bodySections == 0 {
+			if uidItems == 1 && sizeItems == 0 && bodySections == 0 && structureItems == 0 {
 				return closeFetchWithError(command, errFlagsOnly)
 			}
 			if uidItems != 1 || bodySections != 1 {

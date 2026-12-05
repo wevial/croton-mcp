@@ -24,7 +24,7 @@ func (session *boundedSearchSession) Examine(context.Context, string) (mailboxSn
 func (session *boundedSearchSession) UIDSearchWindow(context.Context, SearchQuery, uidWindow, int) ([]uint32, error) {
 	return session.uids, nil
 }
-func (session *boundedSearchSession) UIDFetchMetadata(context.Context, string, []uint32, int) ([]MessageMetadata, error) {
+func (session *boundedSearchSession) UIDFetchMetadata(context.Context, string, []uint32, int, bool) ([]MessageMetadata, error) {
 	return session.metadata, nil
 }
 func (session *boundedSearchSession) Logout(context.Context) error { return nil }

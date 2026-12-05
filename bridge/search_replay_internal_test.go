@@ -31,7 +31,7 @@ func (session *replaySearchSession) UIDSearchWindow(context.Context, SearchQuery
 	return result, nil
 }
 
-func (session *replaySearchSession) UIDFetchMetadata(context.Context, string, []uint32, int) ([]MessageMetadata, error) {
+func (session *replaySearchSession) UIDFetchMetadata(context.Context, string, []uint32, int, bool) ([]MessageMetadata, error) {
 	result := session.metadataResults[session.metadataCalls]
 	session.metadataCalls++
 	return result.metadata, result.err

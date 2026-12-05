@@ -427,6 +427,16 @@ func (f *forwardFixture) append(conn net.Conn, reader *bufio.Reader, session int
 	return err == nil
 }
 
+// metadataFetch reports whether command reads UID 1's FLAGS, RFC822.SIZE
+// and header, with BODYSTRUCTURE for search_mail, in any item order.
+func metadataFetch(command string) bool {
+	items, prefix := strings.CutPrefix(command, "UID FETCH 1 (UID ")
+	items, suffix := strings.CutSuffix(items, " BODY.PEEK[HEADER])")
+	fields := strings.Fields(items)
+	slices.Sort(fields)
+	return prefix && suffix && (slices.Equal(fields, []string{"FLAGS", "RFC822.SIZE"}) || slices.Equal(fields, []string{"BODYSTRUCTURE", "FLAGS", "RFC822.SIZE"}))
+}
+
 func (f *forwardFixture) reply(command string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -465,8 +475,7 @@ func (f *forwardFixture) reply(command string) string {
 		return "* SEARCH 1\r\n"
 	case command == "UID FETCH 1 (UID BODYSTRUCTURE)":
 		return "* 1 FETCH (UID 1 BODYSTRUCTURE " + f.structure + ")\r\n"
-	case command == "UID FETCH 1 (UID FLAGS RFC822.SIZE BODY.PEEK[HEADER])",
-		command == "UID FETCH 1 (UID RFC822.SIZE FLAGS BODY.PEEK[HEADER])":
+	case metadataFetch(command):
 		flags := ""
 		if f.seen {
 			flags = `\Seen`

@@ -24,7 +24,7 @@ func (adapter *Adapter) GetMessageMetadata(ctx context.Context, identifier strin
 			return err
 		}
 
-		metadata, err := session.UIDFetchMetadata(operationContext, payload.Mailbox, []uint32{payload.UID}, adapter.config.Bounds.MaxHeaderBytes)
+		metadata, err := session.UIDFetchMetadata(operationContext, payload.Mailbox, []uint32{payload.UID}, adapter.config.Bounds.MaxHeaderBytes, false)
 		if err != nil {
 			return err
 		}

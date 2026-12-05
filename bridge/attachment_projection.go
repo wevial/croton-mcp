@@ -45,6 +45,22 @@ func projectAttachmentStructure(structure bodyStructure, bounds Bounds) ([]Attac
 	return projector.attachments, projector.truncation, nil
 }
 
+// hasAttachments reports whether projectAttachmentStructure would list any
+// attachment for structure, or nil when structure is missing or cannot be
+// projected.
+func hasAttachments(structure bodyStructure, bounds Bounds) *bool {
+	if structure == nil {
+		return nil
+	}
+	attachments, _, err := projectAttachmentStructure(structure, bounds)
+	if err != nil {
+		return nil
+	}
+	found := len(attachments) > 0
+
+	return &found
+}
+
 func projectAttachments(structure bodyStructure, bounds Bounds) (*attachmentProjector, error) {
 	projector := &attachmentProjector{
 		limits:      normalizedLimits(NormalizeLimits{MaxMIMEParts: bounds.MaxMimeParts, MaxAttachmentCount: bounds.MaxAttachmentCount}),
