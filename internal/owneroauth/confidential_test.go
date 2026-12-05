@@ -4,6 +4,7 @@ package owneroauth
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -14,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	bolt "go.etcd.io/bbolt"
 )
 
 type registeredClient struct {
@@ -66,10 +69,13 @@ func pairHTTPClient(t *testing.T, a *Authority, metadata map[string]any) (regist
 	return c, collectGrant(t, a, owner, req), req
 }
 
-// postClientToken sends form to the token endpoint, presenting secret by method.
+// postClientToken sends form to the token endpoint, presenting secret by
+// method. The method "unnamed" sends neither credentials nor client_id.
 func postClientToken(a *Authority, form url.Values, method, client, secret string) *httptest.ResponseRecorder {
 	form = maps.Clone(form)
 	switch method {
+	case "unnamed":
+		form.Del("client_id")
 	case "client_secret_post":
 		form.Set("client_secret", secret)
 	case "client_secret_basic":
@@ -89,6 +95,20 @@ func requireClientDenial(t *testing.T, w *httptest.ResponseRecorder) {
 	}
 }
 
+// requireNoSecret scans the store for the secret and its base64 encodings.
+func requireNoSecret(t *testing.T, dir, secret string) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, "oauth.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, form := range []string{secret, base64.StdEncoding.EncodeToString([]byte(secret)), base64.RawURLEncoding.EncodeToString([]byte(secret))} {
+		if bytes.Contains(raw, []byte(form)) {
+			t.Fatal("store holds a plaintext secret")
+		}
+	}
+}
+
 func TestConfidentialClientRegistration(t *testing.T) {
 	for _, tc := range []struct{ name, method, want string }{
 		{"post", "client_secret_post", "client_secret_post"},
@@ -102,17 +122,33 @@ func TestConfidentialClientRegistration(t *testing.T) {
 			if tc.method != "" {
 				metadata["token_endpoint_auth_method"] = tc.method
 			}
+			// The pending registration keeps only the secret's SHA-256.
+			startWindow(t, a)
+			pending := registerHTTP(t, a, maps.Clone(metadata))
+			if stored := a.window.clients[pending.ID]; stored.Auth != tc.want || !bytes.Equal(stored.Secret, digest(pending.Secret)) {
+				t.Fatal("registration state does not hold the secret's digest")
+			}
+
 			c, code, req := pairHTTPClient(t, a, metadata)
 			if c.Method != tc.want || len(c.Secret) < 43 || string(c.Expires) != "0" {
 				t.Fatalf("registered %q with secret length %d, expiry %s", c.Method, len(c.Secret), c.Expires)
 			}
-			IssuedPair(t, postClientToken(a, codeForm(code, req), c.Method, c.ID, c.Secret))
-
-			// The approved code and the refresh family both carry the client's hash.
-			raw, err := os.ReadFile(filepath.Join(dir, "oauth.db"))
-			if err != nil || !bytes.Contains(raw, []byte(c.ID)) || bytes.Contains(raw, []byte(c.Secret)) {
-				t.Fatal("store holds a plaintext secret")
+			var g grant
+			if err := a.db.View(func(tx *bolt.Tx) error {
+				return json.Unmarshal(tx.Bucket([]byte("codes")).Get(digest(code)), &g)
+			}); err != nil || g.Auth != tc.want || !bytes.Equal(g.Secret, digest(c.Secret)) {
+				t.Fatal("code grant does not hold the secret's digest")
 			}
+			requireNoSecret(t, dir, c.Secret)
+
+			IssuedPair(t, postClientToken(a, codeForm(code, req), c.Method, c.ID, c.Secret))
+			var family refreshFamily
+			if err := a.db.View(func(tx *bolt.Tx) error {
+				return json.Unmarshal(tx.Bucket([]byte("families")).Bucket(digest(c.ID)).Get([]byte("current")), &family)
+			}); err != nil || family.Auth != tc.want || !bytes.Equal(family.Secret, digest(c.Secret)) {
+				t.Fatal("refresh family does not hold the secret's digest")
+			}
+			requireNoSecret(t, dir, c.Secret)
 		})
 	}
 
@@ -164,6 +200,7 @@ func TestConfidentialClientFlow(t *testing.T) {
 				{method, "wrong-" + c.Secret},
 				{method, ""},
 				{"", ""},
+				{"unnamed", ""},
 				{other[method], c.Secret},
 			}
 			for _, bad := range bad {

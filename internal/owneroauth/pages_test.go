@@ -145,7 +145,7 @@ func TestOwnerPages(t *testing.T) {
 		if w.Code != http.StatusForbidden || w.Header().Get("Content-Type") != "application/json" || strings.TrimSpace(w.Body.String()) != `{"error":"access_denied"}` {
 			t.Error("register denial changed")
 		}
-		w = request(a, "POST", base+"/token", url.Values{"grant_type": {"authorization_code"}})
+		w = request(a, "POST", base+"/token", url.Values{"grant_type": {"authorization_code"}, "client_id": {"client.test"}})
 		if w.Code != http.StatusBadRequest || w.Header().Get("Content-Type") != "application/json" || strings.TrimSpace(w.Body.String()) != `{"error":"invalid_grant"}` {
 			t.Error("token denial changed")
 		}

@@ -82,9 +82,9 @@ Croton keeps only its SHA-256 hash and cannot show it again. At the token
 endpoint, for the code exchange and every refresh, a `client_secret_post`
 client sends `client_secret` in the form and a `client_secret_basic` client
 sends HTTP Basic credentials, its form-encoded `client_id` and secret, and may
-omit `client_id` from the form. A missing or wrong secret, or the other method,
-returns `401 invalid_client` and consumes neither the code nor the refresh
-token. Confidential clients follow every other rule here, PKCE S256 included.
+omit `client_id` from the form. A missing or wrong secret, the other method,
+or a request that names no client returns `401 invalid_client` and consumes
+neither the code nor the refresh token. Confidential clients follow every other rule here, PKCE S256 included.
 A `none` client sends no secret and no `Authorization` header.
 
 The protected resource metadata and the `401` challenge list every scope the

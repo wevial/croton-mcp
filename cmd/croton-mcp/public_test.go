@@ -255,7 +255,7 @@ func TestPublicServeRateLimits(t *testing.T) {
 			}
 		}
 
-		reg := httptest.NewRequest("POST", origin+"/register", strings.NewReader(`{"redirect_uris":["https://client.test/callback"],"token_endpoint_auth_method":"none"}`))
+		reg := httptest.NewRequest("POST", origin+"/register", strings.NewReader(`{"redirect_uris":["https://client.test/callback"]}`))
 		reg.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, reg)

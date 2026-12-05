@@ -43,9 +43,13 @@ type credentials struct {
 }
 
 // readCredentials takes a client secret from HTTP Basic or the form, never
-// both, and sets the form's client_id from Basic.
+// both, and sets the form's client_id from Basic. A request that names no
+// client cannot be authenticated.
 func readCredentials(r *http.Request, form url.Values) (credentials, error) {
 	if r.Header.Get("Authorization") == "" {
+		if form.Get("client_id") == "" {
+			return credentials{}, errClient
+		}
 		if form.Has("client_secret") {
 			return credentials{"client_secret_post", form.Get("client_secret")}, nil
 		}
@@ -64,6 +68,9 @@ func readCredentials(r *http.Request, form url.Values) (credentials, error) {
 	secret, err := url.QueryUnescape(password)
 	if err != nil || (form.Has("client_id") && form.Get("client_id") != id) {
 		return credentials{}, errInvalid
+	}
+	if id == "" {
+		return credentials{}, errClient
 	}
 	form.Set("client_id", id)
 	return credentials{"client_secret_basic", secret}, nil
