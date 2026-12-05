@@ -488,6 +488,14 @@ func TestUnsubscribe(t *testing.T) {
 			{listHeader("List-Unsubscribe: <mailto://other.list.test?to=leave@list.test>\r\n"), errUnsupported},
 			{listHeader("List-Unsubscribe: <mailto:/other?to=leave@list.test>\r\n"), errUnsupported},
 			{listHeader("List-Unsubscribe: <ftp://list.test/leave>\r\n"), errUnsupported},
+			// A query with a broken percent escape or a character RFC 3986
+			// does not allow is malformed, so it is never sent verbatim, and
+			// a later mailto: is not used instead.
+			{listHeader("List-Unsubscribe: <https://unsubscribe.list.test/one-click?token=%zz>\r\n", oneClickPost), errUnsupported},
+			{listHeader("List-Unsubscribe: <https://unsubscribe.list.test/one-click?token=ab%4>, <mailto:leave@list.test>\r\n", oneClickPost), errUnsupported},
+			{listHeader("List-Unsubscribe: <https://unsubscribe.list.test/one-click?token=\"abc\">\r\n", oneClickPost), errUnsupported},
+			{listHeader("List-Unsubscribe: <https://unsubscribe.list.test/page?token=%zz>, <mailto:leave@list.test>\r\n"), errUnsupported},
+			{listHeader("List-Unsubscribe: <mailto:leave@list.test?cc=%zz>\r\n"), errUnsupported},
 		} {
 			f.setHeader(tc.header)
 			refused(t, callTool(t, session, unsubscribeTool, args), tc.want)

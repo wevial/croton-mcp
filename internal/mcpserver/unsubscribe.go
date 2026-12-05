@@ -161,7 +161,7 @@ func unsubscribeTarget(offer bridge.ListUnsubscribe) (*url.URL, string) {
 		if scheme, rest, colon := strings.Cut(raw, ":"); colon && strings.EqualFold(scheme, "mailto") {
 			if !mailtoSeen {
 				mailtoSeen = true
-				if target, err := url.Parse(raw); err == nil && !strings.HasPrefix(rest, "/") {
+				if target, err := url.Parse(raw); err == nil && validQuery(target.RawQuery) && !strings.HasPrefix(rest, "/") {
 					mailto = target
 				}
 			}
@@ -170,7 +170,7 @@ func unsubscribeTarget(offer bridge.ListUnsubscribe) (*url.URL, string) {
 		// Every entry must be an absolute URI: a relative reference, such as
 		// a bare mailto token, is refused rather than skipped.
 		target, err := url.Parse(raw)
-		if err != nil || target.Scheme == "" {
+		if err != nil || target.Scheme == "" || !validQuery(target.RawQuery) {
 			return nil, errUnsupported
 		}
 		if (target.Scheme == "https" || target.Scheme == "http") && web == nil {
@@ -224,6 +224,29 @@ func unsubscribeTarget(offer bridge.ListUnsubscribe) (*url.URL, string) {
 		return nil, errNoOneClick
 	}
 	return nil, errUnsupported
+}
+
+// validQuery reports whether query holds only RFC 3986 query characters and
+// complete percent escapes. url.Parse keeps the raw query unchecked, and a
+// one-click request sends it verbatim.
+func validQuery(query string) bool {
+	for i := 0; i < len(query); i++ {
+		switch c := query[i]; {
+		case c == '%':
+			if i+2 >= len(query) || !isHex(query[i+1]) || !isHex(query[i+2]) {
+				return false
+			}
+			i += 2
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9', strings.IndexByte("-._~!$&'()*+,;=:@/?", c) >= 0:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func isHex(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
 }
 
 func isASCII(text string) bool {

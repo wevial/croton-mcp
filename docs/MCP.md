@@ -1028,10 +1028,12 @@ most one `List-Unsubscribe` field and at most one `List-Unsubscribe-Post`
 field. `List-Unsubscribe` must be a comma-separated list of URIs, each in
 angle brackets (RFC 2369); whitespace inside the brackets is ignored, and
 comments, which may nest, may stand before or after any URI. Each entry
-must be an absolute URI with a scheme. Anything else, such as bare text, an
-empty `<>` entry, a relative reference such as a bare `<mailto>`, or an
-unterminated comment, is refused, even when a later entry is usable. Croton then
-chooses exactly one method:
+must be an absolute URI with a scheme, and its query may hold only RFC 3986
+query characters and complete percent escapes. Anything else, such as bare
+text, an empty `<>` entry, a relative reference such as a bare `<mailto>`,
+a query such as `?token=%zz` or `?token="abc"`, or an unterminated comment,
+is refused, even when a later entry is usable; a `mailto:` URI is refused
+only when it is chosen, as below. Croton then chooses exactly one method:
 
 1. **One-click.** When `List-Unsubscribe-Post` is exactly
    `List-Unsubscribe=One-Click` (RFC 8058), the first `http:` or `https:`
@@ -1070,9 +1072,9 @@ chooses exactly one method:
    and the request is written through its guard, so a client unpaired
    during setup sends nothing and gets `access_denied`. The guard is
    released before Croton waits for the reply.
-2. **mailto:.** Otherwise the first `mailto:` URI is used. It must parse
-   and have no authority or path, such as `mailto://host`, and after
-   percent decoding it must name exactly one bare mailbox, as for `send_mail`,
+2. **mailto:.** Otherwise the first `mailto:` URI is used. It must parse,
+   with a valid query as above, and have no authority or path, such as
+   `mailto://host`, and after percent decoding it must name exactly one bare mailbox, as for `send_mail`,
    before its query or, when nothing stands there, in its only `to` field
    (RFC 6068). An internationalized domain is converted to its ASCII form
    (IDNA, RFC 5891) first; the local part must be ASCII. Croton sends one
@@ -1093,8 +1095,8 @@ chooses exactly one method:
    follows such a link: it may need a browser and can confirm tracking.
 
 A message with no `List-Unsubscribe` field, a repeated field, a malformed
-list or any URI in it that does not parse, other than a `mailto:` URI
-that is not chosen, a one-click target that is not
+list or any URI in it that is not absolute, does not parse or has a
+malformed query, other than a `mailto:` URI that is not chosen, a one-click target that is not
 `https:` or carries a user name or password, a chosen `mailto:` URI that is
 not one bare mailbox or whose command breaks the rules above, or only other
 schemes returns `unsupported`. Each refusal happens before any request or
