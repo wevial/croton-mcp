@@ -96,7 +96,7 @@ JSON: unknown, null, duplicate and case-folded-alias fields fail.
 | `audit.enabled` | false | tool-call and Bridge gate timing audit lines on stderr |
 | `writes.enabled` | true | mail writes over stdio and HTTP; see [Mail writes](#7-mail-writes) |
 | `forward.enabled` | false | with writes on, expose `send_forward` in local stdio |
-| `forward.smtpPort` | none | Bridge SMTP port on `imap.host`; required for stdio forwarding, and with writes on, naming it with a valid `stateDir` offers `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail` and `send_draft` over stdio, and naming it offers `mail.send` over HTTP |
+| `forward.smtpPort` | none | Bridge SMTP port on `imap.host`; required for stdio forwarding, and with writes on, naming it with a valid `stateDir` offers `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail`, `send_draft` and `unsubscribe` over stdio, and naming it offers `mail.send` over HTTP |
 | `forward.smtpTLSMode` | `starttls` | verified STARTTLS or `implicit` TLS |
 | `forward.smtpSPKISHA256` | IMAP trust settings | optional lowercase hexadecimal SHA-256 pin for the SMTP public key |
 | `forward.stateDir` | none | absolute path to the owner's private forward policy and quota directory; required to send forwards over either transport |
@@ -327,7 +327,7 @@ mail writes over both stdio and HTTP. Omitted or true, stdio also lists
 `rename_mailbox` and `delete_mailbox` (see
 [MCP.md](MCP.md#triage-writes)), plus `send_forward` when forwarding is
 configured, `send_mail`, `send_mail_with_attachments`, `reply_mail`,
-`reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail` and `send_draft` when `forward.smtpPort` and `forward.stateDir` are valid (see [MCP.md](MCP.md#send_mail)),
+`reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail`, `send_draft` and `unsubscribe` when `forward.smtpPort` and `forward.stateDir` are valid (see [MCP.md](MCP.md#send_mail) and [MCP.md](MCP.md#unsubscribe)),
 `create_draft`, `edit_draft` and `discard_draft`, which need no SMTP settings (see
 [MCP.md](MCP.md#create_draft), [MCP.md](MCP.md#edit_draft) and [MCP.md](MCP.md#discard_draft)), and `save_attachment` when
 `attachments.exportDir` is set (see
@@ -342,7 +342,7 @@ HTTP clients pair for mail groups rather than tools. One paired with
 `save_attachment` when `attachments.exportDir` is set. One paired with
 `mail.send` lists `send_forward`, `send_mail`, `send_mail_with_attachments`,
 `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`,
-`reply_all_mail` and `send_draft` when forward SMTP settings are configured
+`reply_all_mail`, `send_draft` and `unsubscribe` when forward SMTP settings are configured
 (see [MCP.md](MCP.md#terminal-paired-loopback-http)). Request every group the
 client needs when pairing: a tool that later joins an approved group, such as
 `save_attachment` after you name an export directory, needs no new pairing,
@@ -381,7 +381,7 @@ To narrow stdio writes, add a `groups` list to the same section:
 | Group | Stdio tools |
 | --- | --- |
 | `mail.organize` | `mark_read`, `mark_unread`, `star_mail`, `unstar_mail`, `move_mail`, `archive_mail`, `trash_mail`, `restore_from_trash`, `mark_spam`, `unmark_spam`, `apply_label`, `remove_label`, `create_mailbox`, `rename_mailbox`, `delete_mailbox`, `create_draft`, `edit_draft`, `discard_draft`, `save_attachment` |
-| `mail.send` | `send_forward`, `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail`, `send_draft` |
+| `mail.send` | `send_forward`, `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail`, `send_draft`, `unsubscribe` |
 
 Omitting `groups` allows every eligible local writer; an empty list allows
 none. A nonempty list allows only the writers of the groups it names; the

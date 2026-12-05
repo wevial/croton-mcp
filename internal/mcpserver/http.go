@@ -38,9 +38,9 @@ type httpDispatch struct {
 // over a Bridge adapter, with explicitly
 // enabled writes archive_mail and trash_mail, with forward SMTP settings,
 // send_forward, send_mail, send_mail_with_attachments, reply_mail,
-// reply_mail_with_attachments, forward_with_attachments, reply_all_mail and
-// send_draft and, with an export directory, save_attachment can be
-// registered over HTTP.
+// reply_mail_with_attachments, forward_with_attachments, reply_all_mail,
+// send_draft and unsubscribe and, with an export directory, save_attachment
+// can be registered over HTTP.
 func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail, dispatchWrite func(group, token string, send func()) bool, forward *bridge.ForwardConfig, exportDir string, audit *Auditor, timeout time.Duration, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" || authorize == nil || oauth == nil || timeout <= 0 {

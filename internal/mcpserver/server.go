@@ -49,10 +49,14 @@ type Options struct {
 	Forward *ForwardPreviews
 	// smtp registers the remote send_forward, send_mail,
 	// send_mail_with_attachments, reply_mail, reply_mail_with_attachments,
-	// forward_with_attachments, reply_all_mail and send_draft. Only NewHTTP
-	// sets it, and Mail then also reads and submits forwards, composed mail,
-	// selected attachments, replies and drafts.
+	// forward_with_attachments, reply_all_mail, send_draft and unsubscribe.
+	// Only NewHTTP sets it, and Mail then also reads and submits forwards,
+	// composed mail, selected attachments, replies, drafts and unsubscribe
+	// messages.
 	smtp *bridge.ForwardConfig
+	// oneClickDial opens unsubscribe's one-click connection. Only tests set
+	// it; nil refuses every host that is not public.
+	oneClickDial oneClickDialer
 	// drafts registers the remote create_draft, edit_draft and
 	// discard_draft. Only NewHTTP sets it.
 	drafts *bridge.Adapter
@@ -60,8 +64,8 @@ type Options struct {
 	// Writes is the owner's writes.enabled switch. Without it, neither Triage,
 	// create_draft, edit_draft, discard_draft nor a configured send_forward,
 	// send_mail, send_mail_with_attachments, reply_mail,
-	// reply_mail_with_attachments, forward_with_attachments, reply_all_mail or
-	// send_draft is listed or callable.
+	// reply_mail_with_attachments, forward_with_attachments, reply_all_mail,
+	// send_draft or unsubscribe is listed or callable.
 	Writes bool
 	// WriteGroups is the owner's writes.groups list, loaded at startup. It
 	// narrows the stdio writers that Writes allows; nil allows all of them.
@@ -106,6 +110,7 @@ var mailGroups = map[string]string{
 	sendAttachmentsTool:    bridge.WriteGroupSend,
 	replyAttachmentsTool:   bridge.WriteGroupSend,
 	forwardAttachmentsTool: bridge.WriteGroupSend,
+	unsubscribeTool:        bridge.WriteGroupSend,
 }
 
 // localWrite reports whether the launched configuration grants a stdio writer.
@@ -183,6 +188,9 @@ func New(options Options) *Server {
 			if options.localWrite(sendDraftTool) {
 				registerSendDraft(sdkServer, options, options.Forward.adapter, cfg)
 			}
+			if options.localWrite(unsubscribeTool) {
+				registerUnsubscribe(sdkServer, options, options.Forward.adapter, cfg)
+			}
 		}
 	}
 	if options.smtp != nil {
@@ -195,6 +203,7 @@ func New(options Options) *Server {
 		registerForwardAttachments(sdkServer, options, mail, *options.smtp)
 		registerReplyAllMail(sdkServer, options, mail, *options.smtp)
 		registerSendDraft(sdkServer, options, mail, *options.smtp)
+		registerUnsubscribe(sdkServer, options, mail, *options.smtp)
 	}
 	if options.drafts != nil {
 		registerCreateDraft(sdkServer, options, options.drafts)

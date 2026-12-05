@@ -332,10 +332,15 @@ func submitted(tool, outcome string, err error, omissions *bridge.ForwardOmissio
 	}
 
 	audit.ToolCall(tool, outcome, "", false)
+	method := ""
+	if tool == unsubscribeTool {
+		method = "mailto"
+	}
 	encoded, _ := json.Marshal(struct {
+		Method    string                   `json:"method,omitempty"`
 		Outcome   string                   `json:"outcome"`
 		Omissions *bridge.ForwardOmissions `json:"omissions,omitempty"`
-	}{outcome, omissions})
+	}{method, outcome, omissions})
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(encoded)}}}
 }
 

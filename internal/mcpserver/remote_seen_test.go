@@ -163,7 +163,7 @@ var (
 	starTools      = []string{"star_mail", "unstar_mail"}
 	triageTools    = slices.Concat([]string{"apply_label", "archive_mail", "mark_read", "mark_spam", "mark_unread", "move_mail", "remove_label", "restore_from_trash", "trash_mail", "unmark_spam", createMailboxTool, renameMailboxTool, deleteMailboxTool}, starTools)
 	organizeTools  = slices.Concat(triageTools, []string{createDraftTool, editDraftTool, discardDraftTool})
-	sendTools      = []string{sendForwardTool, sendMailTool, sendAttachmentsTool, replyMailTool, replyAttachmentsTool, forwardAttachmentsTool, replyAllMailTool, sendDraftTool}
+	sendTools      = []string{sendForwardTool, sendMailTool, sendAttachmentsTool, replyMailTool, replyAttachmentsTool, forwardAttachmentsTool, replyAllMailTool, sendDraftTool, unsubscribeTool}
 	mailWriteTools = slices.Concat(organizeTools, []string{saveAttachmentTool}, sendTools)
 	stdioReads     = append(slices.Clone(readTools), "prepare_forward")
 )
@@ -194,7 +194,7 @@ func writerArgs(name string) map[string]any {
 		return map[string]any{"messageId": "m", "label": "Labels/Work"}
 	case editDraftTool:
 		return map[string]any{"messageId": "m", "subject": "s", "text": "t"}
-	case discardDraftTool, removeLabelTool:
+	case discardDraftTool, removeLabelTool, unsubscribeTool:
 		return map[string]any{"messageId": "m"}
 	case createMailboxTool, deleteMailboxTool:
 		return map[string]any{"name": "Folders/New"}

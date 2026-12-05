@@ -106,8 +106,9 @@ before scope support allows the six read tools.
 [`reply_mail_with_attachments`](#reply_mail_with_attachments)),
 `forward_with_attachments` (see
 [`forward_with_attachments`](#forward_with_attachments)), `reply_all_mail`
-(see [`reply_all_mail`](#reply_all_mail)) and `send_draft` (see
-[`send_draft`](#send_draft)). A tool that joins a group the client already
+(see [`reply_all_mail`](#reply_all_mail)), `send_draft` (see
+[`send_draft`](#send_draft)) and `unsubscribe` (see
+[`unsubscribe`](#unsubscribe)). A tool that joins a group the client already
 holds needs no new pairing: naming an export directory, for example, lists
 `save_attachment` for an existing `mail.organize` grant. A group the client
 never requested needs a new pairing. `mail.read` is independent of the write
@@ -176,12 +177,12 @@ tools. Each takes exact `Folders/` or `Labels/` names and sends at most one
 The client owns tool approval, including **Always allow**. Each triage write
 call takes the exact mailbox, UIDVALIDITY and UIDs described under **Triage
 writes**. `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail`,
-`send_draft`, `create_draft`, `edit_draft`, `discard_draft`, `apply_label`,
-`remove_label`, `create_mailbox`, `rename_mailbox` and `delete_mailbox` take
-the arguments under
+`send_draft`, `unsubscribe`, `create_draft`, `edit_draft`, `discard_draft`,
+`apply_label`, `remove_label`, `create_mailbox`, `rename_mailbox` and
+`delete_mailbox` take the arguments under
 [Remote `send_forward`](#remote-send_forward), [`send_mail`](#send_mail),
 [`reply_mail`](#reply_mail), [`reply_all_mail`](#reply_all_mail),
-[`send_draft`](#send_draft), [`create_draft`](#create_draft),
+[`send_draft`](#send_draft), [`unsubscribe`](#unsubscribe), [`create_draft`](#create_draft),
 [`edit_draft`](#edit_draft), [`discard_draft`](#discard_draft),
 [`apply_label`](#apply_label), [`remove_label`](#remove_label) and
 [Mailbox management](#mailbox-management) instead. For a triage write, the
@@ -995,6 +996,130 @@ slot.
 Croton never changes, moves or deletes the draft, whatever the outcome. After
 `accepted` or `unknown` the draft stays in Drafts, so another call would send
 it again; remove it yourself once you have checked Sent.
+
+### `unsubscribe`
+
+`unsubscribe` leaves the mailing list of one selected message in a single
+call over stdio or HTTP, by the method the message itself advertises. It
+needs writes on and `mail.send` granted by the stdio `writes.groups` list
+or the HTTP grant; `mail.organize` does not grant it. On both transports
+it is listed, omitted and refused by name under the same rules as
+[`send_mail`](#send_mail): over stdio it also needs valid
+`forward.smtpPort` and `forward.stateDir`, even for one-click, and over
+HTTP `mail.send` is offered only with SMTP settings. Where those rules
+omit it, the catalog omits `unsubscribe` and a call by name is refused
+before Bridge and sends nothing: stdio returns an unknown tool error, and
+HTTP returns `access_denied` when the bearer keeps another scope. A bearer
+left with no scope gets HTTP `401` before MCP dispatch, as for `send_mail`.
+
+| Argument | Rule |
+| --- | --- |
+| `messageId` (required) | the opaque ID of a message from the list |
+
+Malformed arguments, including any other field or a case variant such as
+`messageID`, return `invalid_argument` before any Bridge connection.
+
+Croton confirms the UIDVALIDITY with `EXAMINE` and the UID with one
+`UID SEARCH`, then reads only the root header with one bounded
+`BODY.PEEK[HEADER]`, under the `reply_mail`
+`stale_id` and header bound rules. It reads no body and changes no flags.
+Every header line must start or continue a field. The header may hold at
+most one `List-Unsubscribe` field and at most one `List-Unsubscribe-Post`
+field. `List-Unsubscribe` must be a comma-separated list of URIs, each in
+angle brackets (RFC 2369); whitespace inside the brackets is ignored, and
+comments, which may nest, may stand before or after any URI. Each entry
+must be an absolute URI with a scheme, and its query, and an opaque part
+such as the `example:abc` of `urn:example:abc`, may hold only RFC 3986
+characters and complete percent escapes. Anything else, such as bare
+text, an empty `<>` entry, a relative reference such as a bare `<mailto>`,
+a query such as `?token=%zz` or `?token="abc"`, an opaque part such as
+`urn:example:%zz`, or an unterminated comment,
+is refused, even when a later entry is usable; a `mailto:` URI is refused
+only when it is chosen, as below. Croton then chooses exactly one method:
+
+1. **One-click.** When `List-Unsubscribe-Post` is exactly
+   `List-Unsubscribe=One-Click` (RFC 8058), the first `http:` or `https:`
+   URI is the target, wherever a `mailto:` URI stands, and any `mailto:`
+   URI is ignored, even one that does not parse. It must be `https:`
+   with a host and no user name or password; its fragment is dropped. An
+   internationalized host name is converted to its ASCII form (IDNA,
+   RFC 5891) for the lookup, the certificate check and the `Host` header,
+   and one that cannot be converted returns `unsupported`.
+   Croton sends exactly one `POST` with the body `List-Unsubscribe=One-Click`
+   and `Content-Type: application/x-www-form-urlencoded`. It follows no
+   redirect, sends and keeps no cookie, sends no credential, uses no proxy
+   and gives up after 10 seconds, or sooner when the call's own deadline
+   ends first: over HTTP, the header read and the `POST` together get
+   `imap.commandTimeoutMs`. That limit covers the host lookup, the TCP and
+   TLS setup, the request and reading the reply. It is set as the socket's
+   own read and write deadline, and when it ends Croton closes the socket
+   without waiting to send a TLS close alert. It reads at most 16 KiB of
+   the response in total, which holds the status lines and the header of
+   any interim `1xx` response it reads past. The final status counts once
+   its whole status line has arrived, and Croton stops parsing there. Its
+   buffered reader may already have fetched some of the final header or
+   body, but Croton never parses them, so it never follows a redirect's
+   `Location`, and a long header, or a `Transfer-Encoding` Go cannot
+   decode, still reports the status. It
+   resolves the host once and refuses it
+   with `refused_address`, before connecting, if any address is loopback,
+   private (including IPv6 unique local), link-local, a tailnet address
+   (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`), multicast, unspecified,
+   deprecated IPv6 site-local (`fec0::/10`) or reserved (`0.0.0.0/8`,
+   `198.18.0.0/15`, `240.0.0.0/4` or `64:ff9b:1::/48`). IPv4-mapped, well-known NAT64 (`64:ff9b::/96`), 6to4
+   (`2002::/16`) and IPv4-compatible addresses are judged by the IPv4
+   address they carry. It connects only to the addresses it
+   checked and verifies the host's certificate against the system roots.
+   Over HTTP, the bearer is rechecked once the TLS connection is set up,
+   and the request is written through its guard, so a client unpaired
+   during setup sends nothing and gets `access_denied`. The guard is
+   released before Croton waits for the reply.
+2. **mailto:.** Otherwise the first `mailto:` URI is used. It must parse,
+   with a valid query as above, and have no authority or path, such as
+   `mailto://host`, and after percent decoding it must name exactly one bare mailbox, as for `send_mail`,
+   before its query or, when nothing stands there, in its only `to` field
+   (RFC 6068). An internationalized domain is converted to its ASCII form
+   (IDNA, RFC 5891) first; the local part must be ASCII. Croton sends one
+   plain-text message to that address only. Its
+   subject and text are the URI's first `subject` and `body` fields, the
+   list's own command as list managers such as Sympa expect, or
+   `unsubscribe` when a field is absent or empty. Every other field, such as
+   `cc` or a `to` beside an address before the query, is ignored. After percent decoding the subject must be at most 512 bytes
+   and the text at most 1 024 bytes, counted before line ends are
+   normalized to CRLF, both valid UTF-8 with no control
+   character other than a tab, or a CRLF or LF line end in the text;
+   otherwise the call returns `unsupported`. These come from mail, so call
+   the tool only for a message the user chose. From, the envelope, the MIME, the shared quota, outcomes and
+   the no-resend rule are those of [`reply_mail`](#reply_mail): the login
+   and session are the ones that read the header.
+3. **No one-click.** A message whose only targets are web links, without a
+   valid `List-Unsubscribe-Post`, returns `no_one_click`. Croton never
+   follows such a link: it may need a browser and can confirm tracking.
+
+A message with no `List-Unsubscribe` field, a repeated field, a malformed
+list or any URI in it that is not absolute, does not parse or has a
+malformed query or opaque part, other than a `mailto:` URI that is not chosen, a one-click target that is not
+`https:` or carries a user name or password, a chosen `mailto:` URI that is
+not one bare mailbox or whose command breaks the rules above, or only other
+schemes returns `unsupported`. Each refusal happens before any request or
+SMTP connection and spends no quota slot.
+
+The result names the method. A one-click call returns
+`{"method":"one_click","outcome":"posted","status":<HTTP status>}`. Any
+status counts as `posted`, a redirect included, because the list received
+the request; Croton does not interpret it. A connection or TLS failure
+before any byte of the request was written returns `unavailable`. Once any
+of it is written, a failed write, or a final status line that is missing,
+cut off, malformed or late, returns
+`outcome` `unknown` without a status, and Croton never resends. A `mailto:` call returns
+`{"method":"mailto","outcome":...}` with `accepted`, `not_submitted` or
+`unknown`, as for `send_mail`.
+
+The tool is annotated as a destructive, non-idempotent, open-world write.
+Croton sends no form and keeps no handle, so the client's approval prompt is
+the only one, including **Always allow**. Over HTTP, the bearer checks and
+the shared write slot are those of [Remote `send_forward`](#remote-send_forward).
+It never blocks or filters the sender, and there is no bulk input.
 
 ### `create_draft`
 
@@ -1842,6 +1967,7 @@ from `invalid_argument`, `not_found`, `stale_id`, `bounds_exceeded`,
 admission also uses `access_denied` and `busy`, and `save_attachment` on
 either transport returns `busy` while another save holds the export
 directory and `cleanup_failed` when a failed save leaves its temporary file.
+`unsubscribe` also returns `no_one_click` and `refused_address`.
 Unknown
 errors and handler panics collapse to `internal`; no error text, credential,
 endpoint or mailbox data reaches the client.
@@ -1882,6 +2008,17 @@ otherwise before its final byte logs `not_saved`.
 
 `edit_draft` logs as `create_draft` does. Its line logs the replacement's
 outcome only; the original's outcome is not logged.
+
+`unsubscribe` logs `error` with its code for a refusal before it chooses a
+method, such as malformed arguments, a stale ID, `unsupported` or
+`no_one_click`, and for a one-click call that writes no request, such as
+`refused_address`, `access_denied` or `unavailable`. A one-click call that
+writes any of its request logs `posted` or `unknown`. Once a `mailto:` target is chosen, the call logs exactly as a
+send does from that point, with
+`error` for a command refused before the MIME is fixed and `refused` with
+its code for a failure Croton detects before the final dot, such as
+`quota_reached`. The HTTP status, the target and the command are never
+logged.
 
 `discard_draft` logs `error` with its code for malformed arguments,
 `refused` with its code when the call ends with no `MOVE` sent, and
