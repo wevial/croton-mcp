@@ -44,11 +44,12 @@ var errNonPublicAddress = errors.New("one-click host is not public")
 
 // reservedRanges are not public though Go counts them global unicast:
 // Tailscale's IPv4 CGNAT and IPv6 ULA ranges, "this network", benchmarking,
-// reserved IPv4 and local-use NAT64.
+// reserved IPv4, local-use NAT64 and deprecated IPv6 site-local.
 var reservedRanges = []netip.Prefix{
 	netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("fd7a:115c:a1e0::/48"),
 	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("198.18.0.0/15"),
 	netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("fec0::/10"),
 }
 
 // IPv6 forms that carry an IPv4 address: well-known NAT64, 6to4 and
@@ -136,9 +137,10 @@ func unsubscribe(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardCo
 // most one List-Unsubscribe and one List-Unsubscribe-Post field. With a
 // List-Unsubscribe-Post of exactly List-Unsubscribe=One-Click, the first web
 // target is the one-click target and must be HTTPS. Otherwise the first
-// mailto: target, which must name one bare mailbox, is used. Web targets
-// alone are never followed. The returned mailto: URL holds the bare mailbox
-// in Opaque and keeps the URI's query.
+// mailto: target, which must name one bare mailbox before its query or, with
+// nothing there, in its only to field, is used. Web targets alone are never
+// followed. The returned mailto: URL holds the bare mailbox in Opaque and
+// keeps the URI's query.
 func unsubscribeTarget(offer bridge.ListUnsubscribe) (*url.URL, string) {
 	if len(offer.Targets) != 1 || len(offer.Post) > 1 {
 		return nil, errUnsupported
@@ -170,6 +172,18 @@ func unsubscribeTarget(offer bridge.ListUnsubscribe) (*url.URL, string) {
 		return web, ""
 	case mailto != nil:
 		address, err := url.PathUnescape(mailto.Opaque)
+		if address == "" && err == nil {
+			var to []string
+			for field := range strings.SplitSeq(mailto.RawQuery, "&") {
+				name, value, _ := strings.Cut(field, "=")
+				if name, _ = url.PathUnescape(name); strings.EqualFold(name, "to") {
+					to = append(to, value)
+				}
+			}
+			if len(to) == 1 {
+				address, err = url.PathUnescape(to[0])
+			}
+		}
 		if err != nil || !bridge.ValidForwardMailbox(address) {
 			return nil, errUnsupported
 		}

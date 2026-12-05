@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -263,6 +264,8 @@ func TestUnsubscribe(t *testing.T) {
 			// Without one-click, a web link is passed over for the mailto:.
 			{listHeader("List-Unsubscribe: <https://unsubscribe.list.test/page>, <mailto:leave+list@list.test>\r\n"), "unsubscribe", "unsubscribe"},
 			{listHeader("List-Unsubscribe: (Leave the list) <mailto:leave+list@list.test?subject=> (thanks)\r\n"), "unsubscribe", "unsubscribe"},
+			// With nothing before the query, the only to field names the mailbox.
+			{listHeader("List-Unsubscribe: <mailto:?To=leave%2Blist@list.test&subject=unsubscribe>\r\n"), "unsubscribe", "unsubscribe"},
 		} {
 			f.setHeader(tc.header)
 			unsubscribed(t, callTool(t, session, unsubscribeTool, args), `{"method":"mailto","outcome":"accepted"}`)
@@ -280,7 +283,7 @@ func TestUnsubscribe(t *testing.T) {
 				t.Fatalf("the unsubscribe message differs from its mailto: command: %q", got.message)
 			}
 		}
-		if p.connections.Load() != 3 || p.data.Load() != 3 || list.connections.Load() != 0 {
+		if p.connections.Load() != 4 || p.data.Load() != 4 || list.connections.Load() != 0 {
 			t.Fatal("expected exactly one SMTP message per call and no POST")
 		}
 		p.connections.Store(0)
@@ -299,6 +302,9 @@ func TestUnsubscribe(t *testing.T) {
 		}
 		f.setHeader(listHeader("List-Unsubscribe: <mailto:leave@list.test>\r\n"))
 		refused(t, callTool(t, unconfigured, unsubscribeTool, args), errUnavailable)
+		// A plain web link is still never followed.
+		f.setHeader(listHeader("List-Unsubscribe: <https://unsubscribe.list.test/page>\r\n"))
+		refused(t, callTool(t, unconfigured, unsubscribeTool, args), "no_one_click")
 		if list.connections.Load() != 1 || len(list.take()) != 0 || p.connections.Load() != 0 {
 			t.Fatal("expected one one-click connection and no SMTP")
 		}
@@ -328,6 +334,9 @@ func TestUnsubscribe(t *testing.T) {
 			{listHeader("List-Unsubscribe: <mailto:leave@list.test?body=" + strings.Repeat(strings.Repeat("b", 63)+"%0D%0A", 16) + ">\r\n"), errUnsupported},
 			{listHeader("List-Unsubscribe: <mailto:leave@list.test,trap@sender.test>\r\n"), errUnsupported},
 			{listHeader("List-Unsubscribe: <mailto:List%20Owner%20%3Cleave@list.test%3E>\r\n"), errUnsupported},
+			{listHeader("List-Unsubscribe: <mailto:?to=leave@list.test&to=trap@sender.test>\r\n"), errUnsupported},
+			{listHeader("List-Unsubscribe: <mailto:?to=leave@list.test,trap@sender.test>\r\n"), errUnsupported},
+			{listHeader("List-Unsubscribe: <mailto:?subject=unsubscribe>\r\n"), errUnsupported},
 			{listHeader("List-Unsubscribe: <ftp://list.test/leave>\r\n"), errUnsupported},
 		} {
 			f.setHeader(tc.header)
@@ -340,7 +349,7 @@ func TestUnsubscribe(t *testing.T) {
 		production := stdio(send, nil, p.config)
 		for _, host := range []string{
 			"127.0.0.1:" + port, "localhost:" + port, "[::1]", "[::ffff:127.0.0.1]:" + port, "0.0.0.0",
-			"10.1.2.3", "172.16.0.1", "192.168.1.1", "[fc00::1]",
+			"10.1.2.3", "172.16.0.1", "192.168.1.1", "[fc00::1]", "[fec0::1]",
 			"169.254.169.254", "[fe80::1]",
 			"100.100.100.100", "100.64.0.1", "[fd7a:115c:a1e0::1]",
 			// IPv4 inside NAT64, 6to4 and IPv4-compatible forms, and reserved IPv4.
@@ -375,6 +384,28 @@ func TestUnsubscribe(t *testing.T) {
 		// HTTP lists and dispatches it only for a mail.send grant; a refused
 		// address shows the handler ran without contacting the host.
 		endpoint := forwardEndpoint(t, f, p.config, auditor, authorizeGroupToken)
+		// A request without a valid bearer keeps the transport's 401 challenge,
+		// identifies no client and writes no audit line.
+		call, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": unsubscribeTool, "arguments": args}})
+		requireForwardSetup(t, err)
+		for _, bearer := range []string{"", "Bearer unknown.test"} {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, endpoint.URL+"/mcp", bytes.NewReader(call))
+			requireForwardSetup(t, err)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			if bearer != "" {
+				req.Header.Set("Authorization", bearer)
+			}
+			resp, err := endpoint.Client().Do(req)
+			requireForwardSetup(t, err)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get("WWW-Authenticate") == "" {
+				t.Fatalf("unauthenticated unsubscribe = %d, want the 401 challenge", resp.StatusCode)
+			}
+		}
+		if lines := auditLines(t, &audit); len(lines) != 0 {
+			t.Fatalf("unauthenticated unsubscribe wrote audit lines %v", lines)
+		}
 		for _, token := range []string{"reader.test", "organize.test", "both.test"} {
 			remote := seenClient(t, endpoint, token, "2026-07-28")
 			if tools, err := remote.ListTools(t.Context(), nil); err != nil || slices.ContainsFunc(tools.Tools, func(tool *mcp.Tool) bool { return tool.Name == unsubscribeTool }) {

@@ -1039,9 +1039,9 @@ chooses exactly one method:
    resolves the host once and refuses it
    with `refused_address`, before connecting, if any address is loopback,
    private (including IPv6 unique local), link-local, a tailnet address
-   (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`), multicast, unspecified or
-   reserved (`0.0.0.0/8`, `198.18.0.0/15`, `240.0.0.0/4` or
-   `64:ff9b:1::/48`). IPv4-mapped, well-known NAT64 (`64:ff9b::/96`), 6to4
+   (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`), multicast, unspecified,
+   deprecated IPv6 site-local (`fec0::/10`) or reserved (`0.0.0.0/8`,
+   `198.18.0.0/15`, `240.0.0.0/4` or `64:ff9b:1::/48`). IPv4-mapped, well-known NAT64 (`64:ff9b::/96`), 6to4
    (`2002::/16`) and IPv4-compatible addresses are judged by the IPv4
    address they carry. It connects only to the addresses it
    checked and verifies the host's certificate against the system roots.
@@ -1050,12 +1050,13 @@ chooses exactly one method:
    during setup sends nothing and gets `access_denied`. The guard is
    released before Croton waits for the reply.
 2. **mailto:.** Otherwise the first `mailto:` URI is used. After percent
-   decoding it must name exactly one bare mailbox, as for `send_mail`. Croton
-   sends one plain-text message to that address only. Its subject and text
-   are the URI's first `subject` and `body` fields (RFC 6068), the list's
-   own command as list managers such as Sympa expect, or `unsubscribe` when
-   a field is absent or empty. Every other field, such as `to` or `cc`, is
-   ignored. After percent decoding the subject must be at most 512 bytes
+   decoding it must name exactly one bare mailbox, as for `send_mail`,
+   before its query or, when nothing stands there, in its only `to` field
+   (RFC 6068). Croton sends one plain-text message to that address only. Its
+   subject and text are the URI's first `subject` and `body` fields, the
+   list's own command as list managers such as Sympa expect, or
+   `unsubscribe` when a field is absent or empty. Every other field, such as
+   `cc` or a `to` beside an address before the query, is ignored. After percent decoding the subject must be at most 512 bytes
    and the text at most 1 024 bytes, counted before line ends are
    normalized to CRLF, both valid UTF-8 with no control
    character other than a tab, or a CRLF or LF line end in the text;
