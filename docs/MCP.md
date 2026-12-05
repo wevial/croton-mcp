@@ -1749,8 +1749,11 @@ The calls fail with `invalid_argument` before any `CREATE`, `RENAME` or
   other name outside `Folders/` and `Labels/`, and the `Folders` and
   `Labels` roots themselves;
 - a nested label such as `Labels/A/B`;
-- a `rename_mailbox` whose `newName` is under the other root, or that would
-  put a folder below itself;
+- a `rename_mailbox` whose `newName` is under the other root, that would
+  put a folder below itself, or that would move a folder below `name` onto
+  a name Proton would see as another listed folder's, such as
+  `Folders/Kept` to `Folders/Gone` while `Folders/Kept/Old` and
+  `Folders/Gone/Old` are listed;
 - a new name, or a missing parent folder Bridge would create with it, that
   Proton would see as a listed mailbox's name, including a `newName` that
   Proton sees as `name`; a change of case only of `name` is allowed.

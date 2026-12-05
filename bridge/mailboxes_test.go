@@ -20,11 +20,18 @@ func TestMailboxManagement(t *testing.T) {
 		{Name: "Folders/Full", Messages: read},
 		{Name: "Folders/Parent"},
 		{Name: "Folders/Parent/Child"},
-		// Gluon lists a deleted parent this way while its child is listed.
+		// Gluon lists a deleted parent this way while a folder below it is
+		// listed.
 		{Name: "Folders/Trips", Attributes: []string{`\Noselect`}},
 		{Name: "Folders/Trips/Old"},
 		{Name: "Folders/Moved", Attributes: []string{`\Noselect`}},
 		{Name: "Folders/Moved/Old"},
+		{Name: "Folders/Tours", Attributes: []string{`\Noselect`}},
+		{Name: "Folders/Tours/Old"},
+		{Name: "Folders/Away", Attributes: []string{`\Noselect`}},
+		{Name: "Folders/Away/Old"},
+		{Name: "Folders/Spare", Attributes: []string{`\Noselect`}},
+		{Name: "Folders/Spare/Old"},
 		{Name: "Labels", Attributes: []string{`\Noselect`}},
 		{Name: "Labels/Full", Messages: message},
 	}}})
@@ -126,25 +133,27 @@ func TestMailboxManagement(t *testing.T) {
 			func() (bridge.TriageResult, error) {
 				return adapter.RenameMailbox(ctx, "Folders/Absent/Inner", "Folders/Gone/Inner")
 			})
+		// Each placeholder below stands for a different missing parent, which
+		// a write below it or to its name makes a real folder, and a DELETE
+		// of its last folder below removes.
 		requireApplied("create below a placeholder parent", `CREATE "Folders/Trips/New"`, []string{"Folders/Trips/New"}, nil,
 			func() (bridge.TriageResult, error) { return adapter.CreateMailbox(ctx, "Folders/Trips/New") })
-		requireApplied("rename below a placeholder parent", `RENAME "Folders/Trips/New" "Folders/Trips/Newer"`, []string{"Folders/Trips/Newer"}, []string{"Folders/Trips/New"},
+		requireApplied("rename below a placeholder parent", `RENAME "Folders/Trips/New" "Folders/Tours/New"`, []string{"Folders/Tours/New"}, []string{"Folders/Trips/New"},
 			func() (bridge.TriageResult, error) {
-				return adapter.RenameMailbox(ctx, "Folders/Trips/New", "Folders/Trips/Newer")
+				return adapter.RenameMailbox(ctx, "Folders/Trips/New", "Folders/Tours/New")
 			})
-		requireApplied("delete below a placeholder parent", `DELETE "Folders/Trips/Old"`, nil, []string{"Folders/Trips/Old"},
-			func() (bridge.TriageResult, error) { return adapter.DeleteMailbox(ctx, "Folders/Trips/Old") })
+		requireApplied("delete below a placeholder parent", `DELETE "Folders/Away/Old"`, nil, []string{"Folders/Away", "Folders/Away/Old"},
+			func() (bridge.TriageResult, error) { return adapter.DeleteMailbox(ctx, "Folders/Away/Old") })
 		// Labels share names with top-level folders only.
 		requireApplied("create nested folder named as a label", `CREATE "Folders/Parent/full"`, []string{"Folders/Parent/full"}, nil,
 			func() (bridge.TriageResult, error) { return adapter.CreateMailbox(ctx, "Folders/Parent/full") })
-		// A placeholder is no mailbox to CREATE or RENAME, which replace it.
-		requireApplied("create a placeholder", `CREATE "Folders/Trips"`, nil, nil,
-			func() (bridge.TriageResult, error) { return adapter.CreateMailbox(ctx, "Folders/Trips") })
+		requireApplied("create a placeholder", `CREATE "Folders/Spare"`, nil, nil,
+			func() (bridge.TriageResult, error) { return adapter.CreateMailbox(ctx, "Folders/Spare") })
 		requireApplied("rename to a placeholder", `RENAME "Folders/Parent/full" "Folders/Moved"`, nil, []string{"Folders/Parent/full"},
 			func() (bridge.TriageResult, error) {
 				return adapter.RenameMailbox(ctx, "Folders/Parent/full", "Folders/Moved")
 			})
-		for _, name := range []string{"Folders/Trips", "Folders/Moved"} {
+		for _, name := range []string{"Folders/Trips", "Folders/Tours", "Folders/Spare", "Folders/Moved"} {
 			if state, ok := server.MailboxSnapshot(name); !ok || len(state.Attributes) != 0 {
 				t.Fatalf("%s = %+v, want a selectable folder", name, state)
 			}
@@ -213,6 +222,20 @@ func TestMailboxManagement(t *testing.T) {
 	// A folder holding messages, or with a folder below it, is never sent a
 	// DELETE. A label is deleted whatever it holds, and its messages keep
 	// their folders.
+	// A name of 513 bytes, even in fewer characters, is refused before any
+	// IMAP command, and one of 512 bytes is looked up.
+	t.Run("Bytes", func(t *testing.T) {
+		for _, name := range []string{"Folders/" + strings.Repeat("a", 505), "Folders/" + strings.Repeat("é", 252) + "a"} {
+			mark := len(server.Commands())
+			if _, err := adapter.DeleteMailbox(ctx, name); bridge.CodeOf(err) != bridge.CodeInvalidRequest || len(server.Commands()) != mark {
+				t.Fatalf("%d-byte name = %v after %d commands", len(name), err, len(server.Commands())-mark)
+			}
+		}
+		if _, err := adapter.DeleteMailbox(ctx, "Folders/"+strings.Repeat("a", 504)); bridge.CodeOf(err) != bridge.CodeMailboxNotFound {
+			t.Fatalf("512-byte name = %v", err)
+		}
+	})
+
 	t.Run("Delete", func(t *testing.T) {
 		before := server.Snapshot()
 		for _, name := range []string{"Folders/Full", "Folders/Parent"} {

@@ -34,9 +34,10 @@ func (adapter *Adapter) CreateMailbox(ctx context.Context, name string) (TriageR
 // must be under the same root as name, and passes the checks CreateMailbox
 // applies, except that a change of case only of name is no conflict; any
 // other newName Proton sees as name is, and a folder is never moved below
-// itself. name must be listed, or the call fails as CodeMailboxNotFound, and
-// must be a role-free ordinary folder or user label, or it fails as
-// CodeInvalidRequest, with nothing written.
+// itself or onto a listed name through a folder below it. name must be
+// listed, or the call fails as CodeMailboxNotFound, and must be a role-free
+// ordinary folder or user label, or it fails as CodeInvalidRequest, with
+// nothing written.
 //
 // Once the write is sent, a whole OK is applied, a whole NO or BAD is refused
 // and anything else is unknown, and the write is never replayed. A write that
@@ -56,7 +57,23 @@ func (adapter *Adapter) RenameMailbox(ctx context.Context, name, newName string)
 		if err := requireManaged(listing, name); err != nil {
 			return err
 		}
-		return requireNewName(listing, newName, name)
+		if err := requireNewName(listing, newName, name); err != nil {
+			return err
+		}
+		// Bridge moves each folder below name with it, so none may land on a
+		// name Proton would see as a listed mailbox's outside name.
+		for _, child := range listing {
+			rest, below := strings.CutPrefix(child.Name, name+"/")
+			if !below {
+				continue
+			}
+			for _, mailbox := range listing {
+				if mailbox.Name != name && !strings.HasPrefix(mailbox.Name, name+"/") && !placeholder(listing, mailbox.Name) && sameName(mailbox.Name, newName+"/"+rest) {
+					return errorCode(CodeInvalidRequest)
+				}
+			}
+		}
+		return nil
 	}, func(ctx context.Context, session bridgeSession) error {
 		return session.RenameMailbox(ctx, name, newName)
 	})

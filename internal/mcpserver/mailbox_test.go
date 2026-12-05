@@ -18,8 +18,9 @@ var mailboxTools = []string{createMailboxTool, deleteMailboxTool, renameMailboxT
 // mailboxSeeds is a Proton-style namespace with system mailboxes, the two
 // nonselectable roots, a folder and a label, a Folders/ entry and a Labels/
 // entry that each carry a system role, a placeholder for a missing parent,
-// and nonselectable Folders/ entries that are no placeholder: one carries a
-// role, the other has no folder below it.
+// a folder holding a folder named as the one below that placeholder, and
+// nonselectable Folders/ entries that are no placeholder: one carries a role,
+// the other has no folder below it.
 func mailboxSeeds() *testkit.StatefulOptions {
 	return &testkit.StatefulOptions{ManageMailboxes: true, Mailboxes: []testkit.MailboxSeed{
 		{Name: "INBOX"},
@@ -29,6 +30,8 @@ func mailboxSeeds() *testkit.StatefulOptions {
 		{Name: "Folders/Outbox", Attributes: []string{`\Sent`}},
 		{Name: "Folders/Gone", Attributes: []string{`\Noselect`}},
 		{Name: "Folders/Gone/Old"},
+		{Name: "Folders/Kept"},
+		{Name: "Folders/Kept/Old"},
 		{Name: "Folders/Hidden", Attributes: []string{`\Noselect`, `\Sent`}},
 		{Name: "Folders/Hidden/Old"},
 		{Name: "Folders/Lone", Attributes: []string{`\Noselect`}},
@@ -152,9 +155,9 @@ func TestMailboxManagement(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: mailboxSeeds()})
 		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
 		before := server.Snapshot()
-		long := "Folders/" + strings.Repeat("a", maxMailboxArgumentBytes-len("Folders/")+1)
+		long := "Folders/" + strings.Repeat("a", 505)
 		// 513 bytes, but only 261 characters.
-		wide := "Folders/" + strings.Repeat("é", (maxMailboxArgumentBytes-len("Folders/"))/2) + "a"
+		wide := "Folders/" + strings.Repeat("é", 252) + "a"
 		create := func(name string) map[string]any { return map[string]any{"name": name} }
 		rename := func(name, newName string) map[string]any { return map[string]any{"name": name, "newName": newName} }
 		for _, tc := range []struct {
@@ -202,6 +205,7 @@ func TestMailboxManagement(t *testing.T) {
 			// A placeholder for a missing parent is no mailbox to rename or
 			// delete, and one carrying a role is no placeholder.
 			{"rename placeholder", renameMailboxTool, rename("Folders/Gone", "Folders/Back"), true},
+			{"rename a folder below onto a listed one", renameMailboxTool, rename("Folders/Kept", "Folders/Gone"), true},
 			{"delete placeholder", deleteMailboxTool, create("Folders/Gone"), true},
 			{"create over a role placeholder", createMailboxTool, create("Folders/hidden"), true},
 			{"create over a childless placeholder", createMailboxTool, create("Folders/lone"), true},
@@ -234,11 +238,14 @@ func TestMailboxManagement(t *testing.T) {
 			}
 		}
 		requireState(t, server, before)
-		// A U+FFFD the client sent is a name character like any other.
-		mark := len(server.Commands())
-		requireToolError(t, callTool(t, session, deleteMailboxTool, create("Labels/Budget \uFFFD")), errNotFound)
-		if _, verbs := mailboxWrites(server, mark); !slices.Contains(verbs, "LIST") {
-			t.Fatalf("a U+FFFD name sent %q", verbs)
+		// A U+FFFD the client sent is a name character like any other, and a
+		// name of exactly 512 bytes is within the limit.
+		for _, name := range []string{"Labels/Budget \uFFFD", "Folders/" + strings.Repeat("a", 504)} {
+			mark := len(server.Commands())
+			requireToolError(t, callTool(t, session, deleteMailboxTool, create(name)), errNotFound)
+			if _, verbs := mailboxWrites(server, mark); !slices.Contains(verbs, "LIST") {
+				t.Fatalf("%q sent %q", name, verbs)
+			}
 		}
 	})
 }

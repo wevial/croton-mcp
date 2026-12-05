@@ -44,8 +44,10 @@ type StatefulOptions struct {
 	// unlisted name are answered NO. As in Gluon, CREATE and RENAME also
 	// create each missing parent of the new name, RENAME renames every
 	// mailbox below the old name, and DELETE removes only the named mailbox.
-	// A nonselectable mailbox stands for the missing parent Gluon lists but
-	// CREATE and RENAME do not see: either replaces it with the new mailbox.
+	// A nonselectable mailbox below the top level stands for the missing
+	// parent Gluon lists but CREATE and RENAME do not see: either replaces it
+	// with the new mailbox, or with a real parent when the new name is below
+	// it, and DELETE removes each one left with nothing below it.
 	ManageMailboxes bool
 	// RefuseEmptyUIDSearch answers a UID SEARCH with a UID key in an empty
 	// mailbox with NO, as Bridge v3.27.2 does.
@@ -527,10 +529,19 @@ func (server *Server) statefulManage(tag, name string, arguments []imapToken) []
 	store.mu.Lock()
 	defer store.mu.Unlock()
 
+	placeholder := func(mailbox *statefulMailbox) bool {
+		return mailbox != nil && !mailbox.selectable() && strings.Contains(mailbox.name, statefulDelimiter)
+	}
 	// createParents adds each missing parent of target, outermost first.
 	createParents := func(target string) {
 		for index := range len(target) {
-			if target[index:index+1] != statefulDelimiter || store.find(target[:index]) != nil {
+			if target[index:index+1] != statefulDelimiter {
+				continue
+			}
+			if parent := store.find(target[:index]); placeholder(parent) {
+				parent.attributes = nil
+			}
+			if store.find(target[:index]) != nil {
 				continue
 			}
 			uidValidity := uint32(1)
@@ -544,7 +555,7 @@ func (server *Server) statefulManage(tag, name string, arguments []imapToken) []
 	if name != "CREATE" && mailbox == nil {
 		return []string{tagged(tag, "NO [NONEXISTENT] no such mailbox")}
 	}
-	if target := store.find(arguments[want-1].value); name != "DELETE" && target != nil && !target.selectable() {
+	if target := store.find(arguments[want-1].value); name != "DELETE" && placeholder(target) {
 		store.mailboxes = slices.DeleteFunc(store.mailboxes, func(existing *statefulMailbox) bool { return existing == target })
 		if name == "CREATE" {
 			mailbox = nil
@@ -568,6 +579,14 @@ func (server *Server) statefulManage(tag, name string, arguments []imapToken) []
 		}
 	default:
 		store.mailboxes = slices.DeleteFunc(store.mailboxes, func(existing *statefulMailbox) bool { return existing == mailbox })
+		for parent := mailbox.name; strings.Contains(parent, statefulDelimiter); {
+			parent = parent[:strings.LastIndex(parent, statefulDelimiter)]
+			if found := store.find(parent); placeholder(found) && !slices.ContainsFunc(store.mailboxes, func(existing *statefulMailbox) bool {
+				return strings.HasPrefix(existing.name, parent+statefulDelimiter)
+			}) {
+				store.mailboxes = slices.DeleteFunc(store.mailboxes, func(existing *statefulMailbox) bool { return existing == found })
+			}
+		}
 	}
 	return []string{tagged(tag, "OK "+name+" completed")}
 }
