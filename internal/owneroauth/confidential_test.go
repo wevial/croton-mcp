@@ -74,15 +74,12 @@ func postClientToken(a *Authority, form url.Values, method, client, secret strin
 		form.Set("client_secret", secret)
 	case "client_secret_basic":
 		form.Del("client_id")
+		return PostToken(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.SetBasicAuth(url.QueryEscape(client), url.QueryEscape(secret))
+			a.ServeHTTP(w, r)
+		}), form)
 	}
-	r := httptest.NewRequest(http.MethodPost, issuer+"/token", strings.NewReader(form.Encode()))
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	if method == "client_secret_basic" {
-		r.SetBasicAuth(url.QueryEscape(client), url.QueryEscape(secret))
-	}
-	w := httptest.NewRecorder()
-	a.ServeHTTP(w, r)
-	return w
+	return PostToken(a, form)
 }
 
 func requireClientDenial(t *testing.T, w *httptest.ResponseRecorder) {
@@ -163,12 +160,13 @@ func TestConfidentialClientFlow(t *testing.T) {
 
 			c, code, req := pairHTTPClient(t, a, map[string]any{"token_endpoint_auth_method": method})
 			form := codeForm(code, req)
-			for _, bad := range []struct{ method, secret string }{
+			bad := []struct{ method, secret string }{
 				{method, "wrong-" + c.Secret},
 				{method, ""},
 				{"", ""},
 				{other[method], c.Secret},
-			} {
+			}
+			for _, bad := range bad {
 				requireClientDenial(t, postClientToken(a, form, bad.method, c.ID, bad.secret))
 			}
 			pair := IssuedPair(t, postClientToken(a, form, method, c.ID, c.Secret))
@@ -177,12 +175,7 @@ func TestConfidentialClientFlow(t *testing.T) {
 			}
 
 			refresh := refreshForm(c.ID, pair.Refresh)
-			for _, bad := range []struct{ method, secret string }{
-				{method, "wrong-" + c.Secret},
-				{method, ""},
-				{"", ""},
-				{other[method], c.Secret},
-			} {
+			for _, bad := range bad {
 				requireClientDenial(t, postClientToken(a, refresh, bad.method, c.ID, bad.secret))
 			}
 			if _, ok := a.Access(pair.Access); !ok {
