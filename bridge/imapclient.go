@@ -729,14 +729,19 @@ func (session *imapSession) UIDSearchWindow(ctx context.Context, query SearchQue
 	set := imap.UIDSet{}
 	set.AddRange(imap.UID(window.Start), imap.UID(window.End))
 	criteria := &imap.SearchCriteria{UID: []imap.UIDSet{set}, Since: query.Since, Before: query.Before}
-	if query.Sender != "" {
-		criteria.Header = append(criteria.Header, imap.SearchCriteriaHeaderField{Key: "FROM", Value: query.Sender})
+	for _, field := range []imap.SearchCriteriaHeaderField{
+		{Key: "FROM", Value: query.Sender},
+		{Key: "SUBJECT", Value: query.Subject},
+		{Key: "TO", Value: query.To},
+		{Key: "CC", Value: query.Cc},
+		{Key: "Message-ID", Value: query.messageID},
+	} {
+		if field.Value != "" {
+			criteria.Header = append(criteria.Header, field)
+		}
 	}
-	if query.Subject != "" {
-		criteria.Header = append(criteria.Header, imap.SearchCriteriaHeaderField{Key: "SUBJECT", Value: query.Subject})
-	}
-	if query.messageID != "" {
-		criteria.Header = append(criteria.Header, imap.SearchCriteriaHeaderField{Key: "Message-ID", Value: query.messageID})
+	if query.Text != "" {
+		criteria.Body = append(criteria.Body, query.Text)
 	}
 	if query.Unread {
 		criteria.NotFlag = append(criteria.NotFlag, imap.FlagSeen)

@@ -14,13 +14,14 @@
 //     responses and extra FETCH UID items.
 //   - Messages serves custom MIME messages at UIDs from 101, with Seen marking
 //     read ones. MetadataFlags picks the FLAGS shape of metadata FETCH, and
-//     BodyStructures gives each message a typed BODYSTRUCTURE tree.
+//     BodyStructures gives each message a typed BODYSTRUCTURE tree; without
+//     it, BODYSTRUCTURE is rendered from each message's own MIME headers.
 //   - Stateful serves mutable mailboxes seeded from StatefulOptions. It
 //     supports SELECT, EXAMINE, LIST, STATUS, UID SEARCH, UID FETCH with
-//     BODY.PEEK, UID STORE of \Seen only, UID MOVE when Move is set, and
-//     CREATE, RENAME and DELETE when ManageMailboxes is set. Every other
-//     mutation is refused without changing state. Snapshot and the
-//     mailbox controls let tests witness and alter that state directly.
+//     BODY.PEEK or BODYSTRUCTURE, UID STORE of \Seen only, UID MOVE when
+//     Move is set, and CREATE, RENAME and DELETE when ManageMailboxes is set.
+//     Every other mutation is refused without changing state. Snapshot and
+//     the mailbox controls let tests witness and alter that state directly.
 //
 // InjectFault arms a one-shot fault on a stateful UID STORE or UID MOVE that
 // applies the mutation and drops the connection before any response, so tests
