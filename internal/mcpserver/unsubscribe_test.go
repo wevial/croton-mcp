@@ -332,8 +332,6 @@ func TestUnsubscribe(t *testing.T) {
 			// Without one-click, a web link is passed over for the mailto:.
 			{listHeader("List-Unsubscribe: <https://unsubscribe.list.test/page>, <mailto:leave+list@list.test>\r\n"), "unsubscribe", "unsubscribe"},
 			{listHeader("List-Unsubscribe: (Leave the list) <mailto:leave+list@list.test?subject=> (thanks)\r\n"), "unsubscribe", "unsubscribe"},
-			// A bare mailto token without its colon is not a mailto: target.
-			{listHeader("List-Unsubscribe: <mailto>, <mailto:leave+list@list.test>\r\n"), "unsubscribe", "unsubscribe"},
 			// With nothing before the query, the only to field names the mailbox.
 			{listHeader("List-Unsubscribe: <mailto:?To=leave%2Blist@list.test&subject=unsubscribe>\r\n"), "unsubscribe", "unsubscribe"},
 		} {
@@ -353,10 +351,16 @@ func TestUnsubscribe(t *testing.T) {
 				t.Fatalf("the unsubscribe message differs from its mailto: command: %q", got.message)
 			}
 		}
-		if p.connections.Load() != 5 || p.data.Load() != 5 || list.connections.Load() != 0 {
+		if p.connections.Load() != 4 || p.data.Load() != 4 || list.connections.Load() != 0 {
 			t.Fatal("expected exactly one SMTP message per call and no POST")
 		}
 		p.connections.Store(0)
+
+		// A bare mailto token is a relative reference, not an absolute URI:
+		// it is refused, and the later mailto: is not used instead.
+		f.setHeader(listHeader("List-Unsubscribe: <mailto>, <mailto:leave+list@list.test>\r\n"))
+		refused(t, callTool(t, session, unsubscribeTool, args), errUnsupported)
+		requireNothingSent(t, "a bare mailto entry")
 
 		// An internationalized domain is addressed in its ASCII form.
 		f.setHeader(listHeader("List-Unsubscribe: <mailto:leave@b%C3%BCcher.list.test>\r\n"))

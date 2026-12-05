@@ -36,8 +36,8 @@ const (
 
 	oneClickTimeout = 10 * time.Second
 	oneClickBody    = "List-Unsubscribe=One-Click"
-	// maxOneClickResponseBytes bounds the status lines and interim headers
-	// read back.
+	// maxOneClickResponseBytes bounds all of the response read back,
+	// including bytes buffered past the final status line.
 	maxOneClickResponseBytes = 16 << 10
 	// maxUnsubscribeBodyBytes bounds a mailto: body command.
 	maxUnsubscribeBodyBytes = 1024
@@ -167,8 +167,10 @@ func unsubscribeTarget(offer bridge.ListUnsubscribe) (*url.URL, string) {
 			}
 			continue
 		}
+		// Every entry must be an absolute URI: a relative reference, such as
+		// a bare mailto token, is refused rather than skipped.
 		target, err := url.Parse(raw)
-		if err != nil {
+		if err != nil || target.Scheme == "" {
 			return nil, errUnsupported
 		}
 		if (target.Scheme == "https" || target.Scheme == "http") && web == nil {
@@ -329,7 +331,7 @@ func skipComments(value string) (string, bool) {
 // postOneClick sends exactly one RFC 8058 POST to target within
 // oneClickTimeout. It connects first, then writes the request through the
 // remote bearer's guard, so a revocation during DNS, TCP or TLS setup stops
-// the POST, and reads back only the final status line. It follows no
+// the POST, and stops parsing at the final status line. It follows no
 // redirect, keeps no cookie and sends no credential. It returns the response
 // status, or 0 when any of the request was written but no complete final
 // status line arrived, so the list may have acted on it. A failure before any byte was written returns a code.

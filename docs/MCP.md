@@ -1027,9 +1027,10 @@ Every header line must start or continue a field. The header may hold at
 most one `List-Unsubscribe` field and at most one `List-Unsubscribe-Post`
 field. `List-Unsubscribe` must be a comma-separated list of URIs, each in
 angle brackets (RFC 2369); whitespace inside the brackets is ignored, and
-comments, which may nest, may stand before or after any URI. Anything else,
-such as bare text, an empty `<>` entry or an unterminated comment, is
-refused. Croton then
+comments, which may nest, may stand before or after any URI. Each entry
+must be an absolute URI with a scheme. Anything else, such as bare text, an
+empty `<>` entry, a relative reference such as a bare `<mailto>`, or an
+unterminated comment, is refused, even when a later entry is usable. Croton then
 chooses exactly one method:
 
 1. **One-click.** When `List-Unsubscribe-Post` is exactly
@@ -1048,12 +1049,14 @@ chooses exactly one method:
    `imap.commandTimeoutMs`. That limit covers the host lookup, the TCP and
    TLS setup, the request and reading the reply. It is set as the socket's
    own read and write deadline, and when it ends Croton closes the socket
-   without waiting to send a TLS close alert. It reads back at most 16 KiB
-   of response in all: status lines, and the header of any interim `1xx`
-   response it reads past. The final status counts once its whole status
-   line has arrived; Croton reads nothing after it, so it never parses a
-   redirect's `Location`, and a long header, or a `Transfer-Encoding` Go
-   cannot decode, still reports the status. It
+   without waiting to send a TLS close alert. It reads at most 16 KiB of
+   the response in total, which holds the status lines and the header of
+   any interim `1xx` response it reads past. The final status counts once
+   its whole status line has arrived, and Croton stops parsing there. Its
+   buffered reader may already have fetched some of the final header or
+   body, but Croton never parses them, so it never follows a redirect's
+   `Location`, and a long header, or a `Transfer-Encoding` Go cannot
+   decode, still reports the status. It
    resolves the host once and refuses it
    with `refused_address`, before connecting, if any address is loopback,
    private (including IPv6 unique local), link-local, a tailnet address
