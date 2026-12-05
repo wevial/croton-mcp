@@ -401,7 +401,9 @@ A folder and a label can share a leaf name; `kind` tells them apart.
 `FLAGS` and `RFC822.SIZE` supplies all but `hasAttachments`; then each
 result's `UID BODYSTRUCTURE` is read as `list_attachments` reads it, one FETCH
 within a 128 KiB response budget. No body is read. Every FETCH of one call
-shares its command timeout.
+shares its command timeout, so once one structure was read, the page ends,
+`truncated` with a `nextCursor`, while twice the slowest structure FETCH (or,
+before a new window, the slowest window) is still left.
 
 - `from` is the decoded `From` header, at most 512 bytes; omitted when
   missing, repeated or invalid. It is sender-controlled and proves nothing.

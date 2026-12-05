@@ -85,7 +85,9 @@ type messageIDPayload struct {
 // HasAttachments. A non-nil HasAttachments implies it and keeps only results
 // whose HasAttachments is known and equal to it; IMAP SEARCH has no such key,
 // so the filter runs after those FETCHes. A structure FETCH that fails
-// leaves HasAttachments nil and ends the page just below that result.
+// leaves HasAttachments nil and ends the page just below that result. Those
+// FETCHes share the command timeout with the walk, so once one has run the
+// page also ends, with a cursor, before the timeout would cut it.
 type SearchQuery struct {
 	Mailbox        string
 	Since          time.Time
@@ -206,8 +208,18 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 		if query.Cursor != "" && cursor.UID < remaining {
 			remaining = cursor.UID
 		}
-		ended := false
+		// Once one structure was read, the page may end early and still
+		// advance, so the walk stops while twice its slowest step of that
+		// kind is left before the deadline.
+		deadline, bounded := operationContext.Deadline()
+		timeLeft := func(cost time.Duration) bool { return !bounded || time.Until(deadline) > 2*cost }
+		var slowestWindow, slowestStructure time.Duration
+		ended, decided := false, false
 		for windows := 0; !ended && remaining > 1 && windows < maxSearchWindows && len(attemptResults) < budget; windows++ {
+			if decided && !timeLeft(slowestWindow) {
+				break
+			}
+			began := time.Now()
 			start := uint32(1)
 			if remaining > searchWindowWidth {
 				start = remaining - searchWindowWidth
@@ -235,9 +247,20 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 				return err
 			}
 			sort.Slice(metadata, func(i, j int) bool { return metadata[i].uid > metadata[j].uid })
+			slowestWindow = max(slowestWindow, time.Since(began))
 
 			for index := 0; structure && index < len(metadata); index++ {
+				if decided && !timeLeft(slowestStructure) {
+					start = window.End + 1
+					if index > 0 {
+						start = metadata[index-1].uid
+					}
+					metadata, ended = metadata[:index], true
+					break
+				}
+				began := time.Now()
 				parsed, err := session.fetchUIDStructure(operationContext, metadata[index].uid)
+				slowestStructure, decided = max(slowestStructure, time.Since(began)), true
 				if code := CodeOf(err); code == CodeBoundsExceeded || code == CodeIMAPProtocol || code == CodeIMAPCommand {
 					// GetMessageAttachmentStructure fails on this structure
 					// too. The failed FETCH leaves the session unusable, so

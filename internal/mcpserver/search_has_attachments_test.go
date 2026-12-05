@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/testkit"
@@ -264,6 +265,40 @@ func TestSearchHasAttachments(t *testing.T) {
 		}
 	}
 	requireWire(t, server, 0, false)
+
+	// On a slow Bridge the structure FETCHes end the page before the command
+	// timeout, with a cursor, and paging still returns every match once.
+	slow := make([]string, 30)
+	for index := range slow {
+		slow[index] = fmt.Sprintf("From: Fixture <fixture@croton.test>\r\nSubject: Synthetic slow %d\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSynthetic slow body.\r\n", index)
+	}
+	_, adapter = startIntegrationAdapter(t, testkit.Options{Messages: slow, Scenario: testkit.Scenario{ResponseDelay: 60 * time.Millisecond}})
+	session = connectTestClient(t, Options{Mail: adapter})
+	var got []uint32
+	short := false
+	arguments = map[string]any{"mailbox": "INBOX", "hasAttachments": false}
+	for calls := 0; ; calls++ {
+		if calls == 10 {
+			t.Fatal("slow paging did not finish")
+		}
+		var page wireAttachmentSearch
+		callJSON(t, session, "search_mail", arguments, &page)
+		for _, item := range page.Results {
+			got = append(got, item.UID)
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		short = short || len(page.Results) < len(slow)
+		arguments = map[string]any{"mailbox": "INBOX", "hasAttachments": false, "cursor": page.NextCursor}
+	}
+	want := make([]uint32, 0, len(slow))
+	for uid := uint32(100 + len(slow)); uid > 100; uid-- {
+		want = append(want, uid)
+	}
+	if !slices.Equal(got, want) || !short {
+		t.Fatalf("slow pages = UIDs %v (ended early %v), want %v", got, short, want)
+	}
 }
 
 // sizedStructureMessages serves plain messages at UIDs 101, 103 and 105, and
