@@ -13,10 +13,10 @@ import (
 // Folders/ or Labels/ name: a folder may be nested, and Bridge creates any
 // missing parent folder with it, and a label is flat. A name outside the two
 // roots, either root itself, a nested label, a blank part, a name or created
-// parent Proton would see as a listed one's, as sameName decides, and a name
-// below a listed mailbox that is neither a role-free ordinary folder nor a
-// missing parent's placeholder fail as CodeInvalidRequest, the checks needing
-// a fresh LIST, with nothing written.
+// parent Proton would see as a listed one's other than a placeholder, as
+// sameName decides, and a name below a listed mailbox that is neither a
+// role-free ordinary folder nor a placeholder fail as CodeInvalidRequest, the
+// checks needing a fresh LIST, with nothing written.
 // A sent CREATE is reported as RenameMailbox describes and never replayed.
 func (adapter *Adapter) CreateMailbox(ctx context.Context, name string) (TriageResult, error) {
 	if err := validateManagedName(name); err != nil {
@@ -266,7 +266,8 @@ func placeholder(listing []listedMailbox, name string) bool {
 		match = &listing[index]
 	}
 	return match != nil && strings.HasPrefix(name, foldersPrefix) && hasAttribute(match.Attributes, []string{`\Noselect`}) &&
-		!hasAttribute(match.Attributes, slices.Concat(rootSystemAttributes, []string{importantAttribute, `\All`, `\Flagged`}))
+		!hasAttribute(match.Attributes, slices.Concat(rootSystemAttributes, []string{importantAttribute, `\All`, `\Flagged`})) &&
+		slices.ContainsFunc(listing, func(mailbox listedMailbox) bool { return strings.HasPrefix(mailbox.Name, name+"/") })
 }
 
 // requireManaged accepts only the one listed, selectable entry named exactly

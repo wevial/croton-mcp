@@ -16,8 +16,10 @@ import (
 var mailboxTools = []string{createMailboxTool, deleteMailboxTool, renameMailboxTool}
 
 // mailboxSeeds is a Proton-style namespace with system mailboxes, the two
-// nonselectable roots, a folder and a label, and a Folders/ entry and a
-// Labels/ entry that each carry a system role.
+// nonselectable roots, a folder and a label, a Folders/ entry and a Labels/
+// entry that each carry a system role, a placeholder for a missing parent,
+// and nonselectable Folders/ entries that are no placeholder: one carries a
+// role, the other has no folder below it.
 func mailboxSeeds() *testkit.StatefulOptions {
 	return &testkit.StatefulOptions{ManageMailboxes: true, Mailboxes: []testkit.MailboxSeed{
 		{Name: "INBOX"},
@@ -25,6 +27,11 @@ func mailboxSeeds() *testkit.StatefulOptions {
 		{Name: "Folders", Attributes: []string{`\Noselect`}},
 		{Name: "Folders/Work"},
 		{Name: "Folders/Outbox", Attributes: []string{`\Sent`}},
+		{Name: "Folders/Gone", Attributes: []string{`\Noselect`}},
+		{Name: "Folders/Gone/Old"},
+		{Name: "Folders/Hidden", Attributes: []string{`\Noselect`, `\Sent`}},
+		{Name: "Folders/Hidden/Old"},
+		{Name: "Folders/Lone", Attributes: []string{`\Noselect`}},
 		{Name: "Labels", Attributes: []string{`\Noselect`}},
 		{Name: "Labels/Travel"},
 		{Name: "Labels/Spam", Attributes: []string{`\Junk`}},
@@ -192,6 +199,12 @@ func TestMailboxManagement(t *testing.T) {
 			{"delete labels root", deleteMailboxTool, create("Labels"), false},
 			{"delete over 512 bytes", deleteMailboxTool, create(long), false},
 			{"delete role folder", deleteMailboxTool, create("Folders/Outbox"), true},
+			// A placeholder for a missing parent is no mailbox to rename or
+			// delete, and one carrying a role is no placeholder.
+			{"rename placeholder", renameMailboxTool, rename("Folders/Gone", "Folders/Back"), true},
+			{"delete placeholder", deleteMailboxTool, create("Folders/Gone"), true},
+			{"create over a role placeholder", createMailboxTool, create("Folders/hidden"), true},
+			{"create over a childless placeholder", createMailboxTool, create("Folders/lone"), true},
 			{"delete role label", deleteMailboxTool, create("Labels/Spam"), true},
 		} {
 			mark := len(server.Commands())
