@@ -30,18 +30,19 @@ func mailboxSeeds() *testkit.StatefulOptions {
 }
 
 // mailboxWrites returns the CREATE, RENAME and DELETE lines sent after mark,
-// untagged, and how many commands were sent in all.
-func mailboxWrites(server *testkit.Server, mark int) ([]string, int) {
-	commands := server.Commands()[mark:]
-	var writes []string
-	for _, recorded := range commands {
-		switch command := testkit.ParseTranscriptCommand(recorded); command.Verb {
+// untagged, and the verb of every command sent after mark.
+func mailboxWrites(server *testkit.Server, mark int) ([]string, []string) {
+	var writes, verbs []string
+	for _, recorded := range server.Commands()[mark:] {
+		command := testkit.ParseTranscriptCommand(recorded)
+		verbs = append(verbs, command.Verb)
+		switch command.Verb {
 		case "CREATE", "RENAME", "DELETE":
 			_, sent, _ := strings.Cut(command.Raw, " ")
 			writes = append(writes, sent)
 		}
 	}
-	return writes, len(commands)
+	return writes, verbs
 }
 
 func requireMailboxOutcome(t *testing.T, result *mcp.CallToolResult, want string) {
@@ -136,7 +137,8 @@ func TestMailboxManagement(t *testing.T) {
 	})
 
 	// Refusals fail with invalid_argument before any CREATE, RENAME or
-	// DELETE, and those the names alone show before any IMAP command.
+	// DELETE: those the names alone show before any IMAP command, the rest
+	// after one read-only LIST.
 	t.Run("Refusals", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: mailboxSeeds()})
 		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
@@ -184,9 +186,11 @@ func TestMailboxManagement(t *testing.T) {
 		} {
 			mark := len(server.Commands())
 			requireToolError(t, callTool(t, session, tc.tool, tc.args), errInvalidArgument)
-			writes, commands := mailboxWrites(server, mark)
-			if writes != nil || !tc.listing && commands != 0 {
-				t.Fatalf("%s sent %d commands, writes %q", tc.label, commands, writes)
+			_, verbs := mailboxWrites(server, mark)
+			// A fresh session logs in with CAPABILITY, LOGIN and a barrier NOOP.
+			checks := slices.DeleteFunc(slices.Clone(verbs), func(verb string) bool { return verb == "CAPABILITY" || verb == "LOGIN" || verb == "NOOP" })
+			if tc.listing && !slices.Equal(checks, []string{"LIST"}) || !tc.listing && verbs != nil {
+				t.Fatalf("%s sent %q", tc.label, verbs)
 			}
 		}
 		requireState(t, server, before)
