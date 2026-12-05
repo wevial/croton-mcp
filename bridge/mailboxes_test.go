@@ -32,6 +32,13 @@ func TestMailboxManagement(t *testing.T) {
 		{Name: "Folders/Away/Old"},
 		{Name: "Folders/Spare", Attributes: []string{`\Noselect`}},
 		{Name: "Folders/Spare/Old"},
+		{Name: "Folders/Left", Attributes: []string{`\Noselect`}},
+		{Name: "Folders/Left/Old"},
+		{Name: "Folders/Kept"},
+		{Name: "Folders/Kept/Old"},
+		{Name: "Folders/Deep", Attributes: []string{`\Noselect`}},
+		{Name: "Folders/Deep/Old", Attributes: []string{`\Noselect`}},
+		{Name: "Folders/Deep/Old/Leaf"},
 		{Name: "Labels", Attributes: []string{`\Noselect`}},
 		{Name: "Labels/Full", Messages: message},
 	}}})
@@ -144,6 +151,21 @@ func TestMailboxManagement(t *testing.T) {
 			})
 		requireApplied("delete below a placeholder parent", `DELETE "Folders/Away/Old"`, nil, []string{"Folders/Away", "Folders/Away/Old"},
 			func() (bridge.TriageResult, error) { return adapter.DeleteMailbox(ctx, "Folders/Away/Old") })
+		requireApplied("rename the last folder below a placeholder", `RENAME "Folders/Left/Old" "Folders/Right"`, []string{"Folders/Right"}, []string{"Folders/Left", "Folders/Left/Old"},
+			func() (bridge.TriageResult, error) {
+				return adapter.RenameMailbox(ctx, "Folders/Left/Old", "Folders/Right")
+			})
+		// A folder's own subtree never conflicts with its new name, but a
+		// folder moved with it may not land on a listed one.
+		requireApplied("rename folder case only", `RENAME "Folders/Kept" "Folders/kept"`, []string{"Folders/kept", "Folders/kept/Old"}, []string{"Folders/Kept", "Folders/Kept/Old"},
+			func() (bridge.TriageResult, error) { return adapter.RenameMailbox(ctx, "Folders/Kept", "Folders/kept") })
+		if _, err := call("rename a folder below onto a listed one", func() (bridge.TriageResult, error) {
+			return adapter.RenameMailbox(ctx, "Folders/kept", "Folders/Moved")
+		}); bridge.CodeOf(err) != bridge.CodeInvalidRequest {
+			t.Fatalf("rename a folder below onto a listed one = %v", err)
+		}
+		requireApplied("rename a folder below onto a placeholder", `RENAME "Folders/kept" "Folders/Deep"`, nil, []string{"Folders/kept", "Folders/kept/Old"},
+			func() (bridge.TriageResult, error) { return adapter.RenameMailbox(ctx, "Folders/kept", "Folders/Deep") })
 		// Labels share names with top-level folders only.
 		requireApplied("create nested folder named as a label", `CREATE "Folders/Parent/full"`, []string{"Folders/Parent/full"}, nil,
 			func() (bridge.TriageResult, error) { return adapter.CreateMailbox(ctx, "Folders/Parent/full") })
@@ -153,7 +175,7 @@ func TestMailboxManagement(t *testing.T) {
 			func() (bridge.TriageResult, error) {
 				return adapter.RenameMailbox(ctx, "Folders/Parent/full", "Folders/Moved")
 			})
-		for _, name := range []string{"Folders/Trips", "Folders/Tours", "Folders/Spare", "Folders/Moved"} {
+		for _, name := range []string{"Folders/Trips", "Folders/Tours", "Folders/Spare", "Folders/Moved", "Folders/Deep", "Folders/Deep/Old"} {
 			if state, ok := server.MailboxSnapshot(name); !ok || len(state.Attributes) != 0 {
 				t.Fatalf("%s = %+v, want a selectable folder", name, state)
 			}
@@ -219,9 +241,6 @@ func TestMailboxManagement(t *testing.T) {
 		}
 	})
 
-	// A folder holding messages, or with a folder below it, is never sent a
-	// DELETE. A label is deleted whatever it holds, and its messages keep
-	// their folders.
 	// A name of 513 bytes, even in fewer characters, is refused before any
 	// IMAP command, and one of 512 bytes is looked up.
 	t.Run("Bytes", func(t *testing.T) {
@@ -236,6 +255,9 @@ func TestMailboxManagement(t *testing.T) {
 		}
 	})
 
+	// A folder holding messages, or with a folder below it, is never sent a
+	// DELETE. A label is deleted whatever it holds, and its messages keep
+	// their folders. The roots stay nonselectable throughout.
 	t.Run("Delete", func(t *testing.T) {
 		before := server.Snapshot()
 		for _, name := range []string{"Folders/Full", "Folders/Parent"} {
@@ -251,6 +273,11 @@ func TestMailboxManagement(t *testing.T) {
 		for _, name := range []string{"INBOX", "Folders/Full"} {
 			if state, ok := server.MailboxSnapshot(name); !ok || len(state.Messages) != 1 {
 				t.Fatalf("%s lost its message", name)
+			}
+		}
+		for _, name := range []string{"Folders", "Labels"} {
+			if state, ok := server.MailboxSnapshot(name); !ok || !slices.Equal(state.Attributes, []string{`\Noselect`}) {
+				t.Fatalf("root %s = %+v", name, state)
 			}
 		}
 	})

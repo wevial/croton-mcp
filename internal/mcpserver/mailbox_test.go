@@ -18,9 +18,8 @@ var mailboxTools = []string{createMailboxTool, deleteMailboxTool, renameMailboxT
 // mailboxSeeds is a Proton-style namespace with system mailboxes, the two
 // nonselectable roots, a folder and a label, a Folders/ entry and a Labels/
 // entry that each carry a system role, a placeholder for a missing parent,
-// a folder holding a folder named as the one below that placeholder, and
-// nonselectable Folders/ entries that are no placeholder: one carries a role,
-// the other has no folder below it.
+// and nonselectable Folders/ entries that are no placeholder: one carries a
+// role, the other has no folder below it.
 func mailboxSeeds() *testkit.StatefulOptions {
 	return &testkit.StatefulOptions{ManageMailboxes: true, Mailboxes: []testkit.MailboxSeed{
 		{Name: "INBOX"},
@@ -30,8 +29,6 @@ func mailboxSeeds() *testkit.StatefulOptions {
 		{Name: "Folders/Outbox", Attributes: []string{`\Sent`}},
 		{Name: "Folders/Gone", Attributes: []string{`\Noselect`}},
 		{Name: "Folders/Gone/Old"},
-		{Name: "Folders/Kept"},
-		{Name: "Folders/Kept/Old"},
 		{Name: "Folders/Hidden", Attributes: []string{`\Noselect`, `\Sent`}},
 		{Name: "Folders/Hidden/Old"},
 		{Name: "Folders/Lone", Attributes: []string{`\Noselect`}},
@@ -205,7 +202,6 @@ func TestMailboxManagement(t *testing.T) {
 			// A placeholder for a missing parent is no mailbox to rename or
 			// delete, and one carrying a role is no placeholder.
 			{"rename placeholder", renameMailboxTool, rename("Folders/Gone", "Folders/Back"), true},
-			{"rename a folder below onto a listed one", renameMailboxTool, rename("Folders/Kept", "Folders/Gone"), true},
 			{"delete placeholder", deleteMailboxTool, create("Folders/Gone"), true},
 			{"create over a role placeholder", createMailboxTool, create("Folders/hidden"), true},
 			{"create over a childless placeholder", createMailboxTool, create("Folders/lone"), true},

@@ -47,7 +47,7 @@ type StatefulOptions struct {
 	// A nonselectable mailbox below the top level stands for the missing
 	// parent Gluon lists but CREATE and RENAME do not see: either replaces it
 	// with the new mailbox, or with a real parent when the new name is below
-	// it, and DELETE removes each one left with nothing below it.
+	// it, and RENAME and DELETE remove each one left with nothing below it.
 	ManageMailboxes bool
 	// RefuseEmptyUIDSearch answers a UID SEARCH with a UID key in an empty
 	// mailbox with NO, as Bridge v3.27.2 does.
@@ -564,11 +564,32 @@ func (server *Server) statefulManage(tag, name string, arguments []imapToken) []
 	if name == "CREATE" && mailbox != nil || name == "RENAME" && store.find(arguments[1].value) != nil {
 		return []string{tagged(tag, "NO [ALREADYEXISTS] mailbox exists")}
 	}
+	// dropEmptied removes each placeholder above name left with nothing below.
+	dropEmptied := func(name string) {
+		for parent := name; strings.Contains(parent, statefulDelimiter); {
+			parent = parent[:strings.LastIndex(parent, statefulDelimiter)]
+			if found := store.find(parent); placeholder(found) && !slices.ContainsFunc(store.mailboxes, func(existing *statefulMailbox) bool {
+				return strings.HasPrefix(existing.name, parent+statefulDelimiter)
+			}) {
+				store.mailboxes = slices.DeleteFunc(store.mailboxes, func(existing *statefulMailbox) bool { return existing == found })
+			}
+		}
+	}
 	switch name {
 	case "CREATE":
 		createParents(arguments[0].value + statefulDelimiter)
 	case "RENAME":
 		old := mailbox.name
+		// A placeholder where a folder below old lands gives way to it.
+		var landed []*statefulMailbox
+		for _, existing := range store.mailboxes {
+			if below, ok := strings.CutPrefix(existing.name, old+statefulDelimiter); ok {
+				if target := store.find(arguments[1].value + statefulDelimiter + below); placeholder(target) {
+					landed = append(landed, target)
+				}
+			}
+		}
+		store.mailboxes = slices.DeleteFunc(store.mailboxes, func(existing *statefulMailbox) bool { return slices.Contains(landed, existing) })
 		createParents(arguments[1].value)
 		for _, existing := range store.mailboxes {
 			if existing.name == old {
@@ -577,16 +598,10 @@ func (server *Server) statefulManage(tag, name string, arguments []imapToken) []
 				existing.name = arguments[1].value + statefulDelimiter + below
 			}
 		}
+		dropEmptied(old)
 	default:
 		store.mailboxes = slices.DeleteFunc(store.mailboxes, func(existing *statefulMailbox) bool { return existing == mailbox })
-		for parent := mailbox.name; strings.Contains(parent, statefulDelimiter); {
-			parent = parent[:strings.LastIndex(parent, statefulDelimiter)]
-			if found := store.find(parent); placeholder(found) && !slices.ContainsFunc(store.mailboxes, func(existing *statefulMailbox) bool {
-				return strings.HasPrefix(existing.name, parent+statefulDelimiter)
-			}) {
-				store.mailboxes = slices.DeleteFunc(store.mailboxes, func(existing *statefulMailbox) bool { return existing == found })
-			}
-		}
+		dropEmptied(mailbox.name)
 	}
 	return []string{tagged(tag, "OK "+name+" completed")}
 }
