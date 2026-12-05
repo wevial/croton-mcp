@@ -1008,8 +1008,9 @@ it is listed, omitted and refused by name under the same rules as
 `forward.smtpPort` and `forward.stateDir`, even for one-click, and over
 HTTP `mail.send` is offered only with SMTP settings. Where those rules
 omit it, the catalog omits `unsubscribe` and a call by name is refused
-before Bridge and sends nothing: stdio returns an unknown tool error and
-HTTP returns `access_denied`.
+before Bridge and sends nothing: stdio returns an unknown tool error, and
+HTTP returns `access_denied` when the bearer keeps another scope. A bearer
+left with no scope gets HTTP `401` before MCP dispatch, as for `send_mail`.
 
 | Argument | Rule |
 | --- | --- |
