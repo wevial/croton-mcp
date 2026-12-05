@@ -114,10 +114,11 @@ func TestSearchHasAttachments(t *testing.T) {
 		t.Fatalf("mix = %d with, %d without, %d unreadable, want 8, 21, 11", len(with), len(without), unreadable)
 	}
 
-	for _, filter := range []struct {
+	filters := []struct {
 		value bool
 		want  []uint32
-	}{{true, with}, {false, without}} {
+	}{{true, with}, {false, without}}
+	for _, filter := range filters {
 		var page wireAttachmentSearch
 		callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX", "limit": 50, "hasAttachments": filter.value}, &page)
 		got := make([]uint32, 0, len(page.Results))
@@ -137,10 +138,7 @@ func TestSearchHasAttachments(t *testing.T) {
 	server, adapter = startIntegrationAdapter(t, attachmentMixFixture(), bridge.BoundsPatch{MaxSearchResults: bridge.Int(2)})
 	session = connectTestClient(t, Options{Mail: adapter})
 	cursors := map[bool]string{}
-	for _, filter := range []struct {
-		value bool
-		want  []uint32
-	}{{true, with}, {false, without}} {
+	for _, filter := range filters {
 		var got []uint32
 		short := false
 		arguments := map[string]any{"mailbox": "INBOX", "limit": 2, "hasAttachments": filter.value}

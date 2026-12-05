@@ -754,7 +754,8 @@ func (server *Server) handle(rawConnection net.Conn, connectionID int) {
 
 				// A metadata FETCH that also asks for BODYSTRUCTURE is answered
 				// without it, as an unreadable structure.
-				if strings.Contains(strings.ToUpper(raw), "BODYSTRUCTURE") && !strings.Contains(strings.ToUpper(raw), "HEADER") {
+				header := strings.Contains(strings.ToUpper(raw), "HEADER")
+				if strings.Contains(strings.ToUpper(raw), "BODYSTRUCTURE") && !header {
 					structure := fmt.Sprintf(`* 1 FETCH (UID %d BODYSTRUCTURE ("text" "plain" ("charset" "utf-8") NIL NIL "7bit" %d 1 NIL NIL NIL NIL))`, fetchResponseUID(raw), len(syntheticMessageBody)-len(syntheticMessageHeader))
 					if !server.writeLines(writer, structure, tagged(tag, "OK FETCH completed")) {
 						return
@@ -764,7 +765,6 @@ func (server *Server) handle(rawConnection net.Conn, connectionID int) {
 				}
 
 				literal := syntheticMessageBody
-				header := strings.Contains(strings.ToUpper(raw), "HEADER")
 				if strings.Contains(strings.ToUpper(raw), "BODY.PEEK[1]<") {
 					literal = strings.TrimPrefix(syntheticMessageBody, syntheticMessageHeader)
 				}
