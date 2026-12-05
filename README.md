@@ -37,6 +37,7 @@ gets the groups you approve when pairing. See [docs/MCP.md](docs/MCP.md).
 - `send_mail`, `send_mail_with_attachments`, `send_draft`
 - `reply_mail`, `reply_mail_with_attachments`, `reply_all_mail`
 - `send_forward`, `forward_with_attachments`
+- `unsubscribe`
 
 Sending needs Bridge's SMTP port and an initialized forward state directory;
 a prepared inline forward over stdio also needs `forward.enabled`. A remote
