@@ -65,13 +65,16 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			name:        "search_mail",
-			description: "Search one mailbox with bounded structured criteria and return message metadata, including a bounded sender, the sender-supplied header Date with its source, and read state; unknown values are marked unknown. Results are in descending UID order, not chronological order. When matches remain, pass nextCursor back as cursor with the same mailbox and filters for the next older page.",
+			description: "Search one mailbox with bounded structured criteria and return message metadata, including a bounded sender, the sender-supplied header Date with its source, and read state; unknown values are marked unknown. Filters combine by AND: since, before, sender, subject, text (in the message body), to, cc (recipient headers) and unreadOnly. Results are in descending UID order, not chronological order. When matches remain, pass nextCursor back as cursor with the same mailbox and filters for the next older page.",
 			schema: objectSchema(map[string]json.RawMessage{
 				"mailbox":    stringSchema(maxMailboxArgumentBytes),
 				"since":      stringSchema(maxTimestampArgumentBytes),
 				"before":     stringSchema(maxTimestampArgumentBytes),
 				"sender":     stringSchema(maxSearchTermBytes),
 				"subject":    stringSchema(maxSearchTermBytes),
+				"text":       stringSchema(maxSearchTermBytes),
+				"to":         stringSchema(maxSearchTermBytes),
+				"cc":         stringSchema(maxSearchTermBytes),
 				"unreadOnly": booleanSchema(),
 				"limit":      integerSchema(1, maxSearchLimit),
 				"cursor":     stringSchema(maxMessageIDArgumentBytes),

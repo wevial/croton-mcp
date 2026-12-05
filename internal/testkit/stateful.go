@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/mail"
+	"net/textproto"
 	"regexp"
 	"slices"
 	"strconv"
@@ -787,8 +789,10 @@ func uidInRanges(uid uint32, ranges []uidRange) bool {
 	return false
 }
 
-// statefulSearch supports ALL, SEEN, UNSEEN, LARGER, SMALLER and UID sets
-// combined by AND. LARGER and SMALLER compare RFC822.SIZE.
+// statefulSearch supports ALL, SEEN, UNSEEN, LARGER, SMALLER, FROM, SUBJECT,
+// TO, CC, BODY and UID sets combined by AND. LARGER and SMALLER compare
+// RFC822.SIZE. FROM, SUBJECT, TO and CC match a case-insensitive substring of
+// any raw value of that field, and BODY of the text after the header.
 func statefulSearch(mailbox *statefulMailbox, tag string, arguments []imapToken) []string {
 	if len(arguments) == 0 {
 		return []string{tagged(tag, "BAD missing search criteria")}
@@ -818,6 +822,26 @@ func statefulSearch(mailbox *statefulMailbox, tag string, arguments []imapToken)
 					return uint64(len(message.body)) > size
 				}
 				return uint64(len(message.body)) < size
+			})
+		case "FROM", "SUBJECT", "TO", "CC", "BODY":
+			if index+1 >= len(arguments) || arguments[index+1].isList {
+				return []string{tagged(tag, "BAD search key requires a string")}
+			}
+			key := strings.ToUpper(argument.value)
+			index++
+			needle := strings.ToLower(arguments[index].value)
+			criteria = append(criteria, func(message *statefulMessage) bool {
+				header, text, _ := strings.Cut(message.body, "\r\n\r\n")
+				if key == "BODY" {
+					return strings.Contains(strings.ToLower(text), needle)
+				}
+				parsed, err := mail.ReadMessage(strings.NewReader(header + "\r\n\r\n"))
+				if err != nil {
+					return false
+				}
+				return slices.ContainsFunc(parsed.Header[textproto.CanonicalMIMEHeaderKey(key)], func(value string) bool {
+					return strings.Contains(strings.ToLower(value), needle)
+				})
 			})
 		case "ALL":
 		case "SEEN":

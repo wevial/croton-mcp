@@ -706,6 +706,15 @@ func (session *imapSession) UIDSearchWindow(ctx context.Context, query SearchQue
 	if query.Subject != "" {
 		criteria.Header = append(criteria.Header, imap.SearchCriteriaHeaderField{Key: "SUBJECT", Value: query.Subject})
 	}
+	if query.To != "" {
+		criteria.Header = append(criteria.Header, imap.SearchCriteriaHeaderField{Key: "TO", Value: query.To})
+	}
+	if query.Cc != "" {
+		criteria.Header = append(criteria.Header, imap.SearchCriteriaHeaderField{Key: "CC", Value: query.Cc})
+	}
+	if query.Text != "" {
+		criteria.Body = append(criteria.Body, query.Text)
+	}
 	if query.messageID != "" {
 		criteria.Header = append(criteria.Header, imap.SearchCriteriaHeaderField{Key: "Message-ID", Value: query.messageID})
 	}
