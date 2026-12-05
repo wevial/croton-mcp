@@ -168,9 +168,11 @@ func unsubscribeTarget(offer bridge.ListUnsubscribe) (*url.URL, string) {
 			continue
 		}
 		// Every entry must be an absolute URI: a relative reference, such as
-		// a bare mailto token, is refused rather than skipped.
+		// a bare mailto token, is refused rather than skipped. url.Parse
+		// leaves an opaque part, as in urn:example:%zz, unchecked; it never
+		// holds a '?', so the query check covers its path characters.
 		target, err := url.Parse(raw)
-		if err != nil || target.Scheme == "" || !validQuery(target.RawQuery) {
+		if err != nil || target.Scheme == "" || !validQuery(target.Opaque) || !validQuery(target.RawQuery) {
 			return nil, errUnsupported
 		}
 		if (target.Scheme == "https" || target.Scheme == "http") && web == nil {

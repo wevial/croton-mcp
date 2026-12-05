@@ -1028,10 +1028,12 @@ most one `List-Unsubscribe` field and at most one `List-Unsubscribe-Post`
 field. `List-Unsubscribe` must be a comma-separated list of URIs, each in
 angle brackets (RFC 2369); whitespace inside the brackets is ignored, and
 comments, which may nest, may stand before or after any URI. Each entry
-must be an absolute URI with a scheme, and its query may hold only RFC 3986
-query characters and complete percent escapes. Anything else, such as bare
+must be an absolute URI with a scheme, and its query, and an opaque part
+such as the `example:abc` of `urn:example:abc`, may hold only RFC 3986
+characters and complete percent escapes. Anything else, such as bare
 text, an empty `<>` entry, a relative reference such as a bare `<mailto>`,
-a query such as `?token=%zz` or `?token="abc"`, or an unterminated comment,
+a query such as `?token=%zz` or `?token="abc"`, an opaque part such as
+`urn:example:%zz`, or an unterminated comment,
 is refused, even when a later entry is usable; a `mailto:` URI is refused
 only when it is chosen, as below. Croton then chooses exactly one method:
 
@@ -1096,7 +1098,7 @@ only when it is chosen, as below. Croton then chooses exactly one method:
 
 A message with no `List-Unsubscribe` field, a repeated field, a malformed
 list or any URI in it that is not absolute, does not parse or has a
-malformed query, other than a `mailto:` URI that is not chosen, a one-click target that is not
+malformed query or opaque part, other than a `mailto:` URI that is not chosen, a one-click target that is not
 `https:` or carries a user name or password, a chosen `mailto:` URI that is
 not one bare mailbox or whose command breaks the rules above, or only other
 schemes returns `unsupported`. Each refusal happens before any request or

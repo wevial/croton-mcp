@@ -496,6 +496,10 @@ func TestUnsubscribe(t *testing.T) {
 			{listHeader("List-Unsubscribe: <https://unsubscribe.list.test/one-click?token=\"abc\">\r\n", oneClickPost), errUnsupported},
 			{listHeader("List-Unsubscribe: <https://unsubscribe.list.test/page?token=%zz>, <mailto:leave@list.test>\r\n"), errUnsupported},
 			{listHeader("List-Unsubscribe: <mailto:leave@list.test?cc=%zz>\r\n"), errUnsupported},
+			// url.Parse leaves an opaque part unchecked, so a malformed one is
+			// refused here, and a later mailto: is not used instead.
+			{listHeader("List-Unsubscribe: <urn:example:%zz>, <mailto:leave@list.test>\r\n"), errUnsupported},
+			{listHeader("List-Unsubscribe: <urn:example:\"abc\">, <mailto:leave@list.test>\r\n"), errUnsupported},
 		} {
 			f.setHeader(tc.header)
 			refused(t, callTool(t, session, unsubscribeTool, args), tc.want)
