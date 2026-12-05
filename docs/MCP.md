@@ -1012,8 +1012,9 @@ chooses exactly one method:
    ends first: over HTTP, the header read and the `POST` together get
    `imap.commandTimeoutMs`. That limit covers the host lookup, the TCP and
    TLS setup, the request and reading the reply, and Croton closes the
-   connection when it ends. It reads back only the status line and at most
-   16 KiB of response header, never parsing a redirect's `Location`. It
+   connection when it ends. It reads back only status lines and at most
+   16 KiB of response header in all, reading past any interim `1xx`
+   response to the final status and never parsing a redirect's `Location`. It
    resolves the host once and refuses it
    with `refused_address`, before connecting, if any address is loopback,
    private (including IPv6 unique local), link-local, a tailnet address
@@ -1034,7 +1035,8 @@ chooses exactly one method:
    own command as list managers such as Sympa expect, or `unsubscribe` when
    a field is absent or empty. Every other field, such as `to` or `cc`, is
    ignored. After percent decoding the subject must be at most 512 bytes
-   and the text at most 1 024 bytes, both valid UTF-8 with no control
+   and the text at most 1 024 bytes, counted before line ends are
+   normalized to CRLF, both valid UTF-8 with no control
    character other than a tab, or a CRLF or LF line end in the text;
    otherwise the call returns `unsupported`. These come from mail, so call
    the tool only for a message the user chose. From, the envelope, the MIME, the shared quota, outcomes and

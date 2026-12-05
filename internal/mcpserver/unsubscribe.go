@@ -201,13 +201,14 @@ func mailtoMessage(target *url.URL) (forwardPreview, string) {
 		}
 	}
 	subject := cmp.Or(fields["subject"], "unsubscribe")
-	body := strings.ReplaceAll(cmp.Or(fields["body"], "unsubscribe"), "\r\n", "\n")
+	decoded := cmp.Or(fields["body"], "unsubscribe")
+	body := strings.ReplaceAll(decoded, "\r\n", "\n")
 	invalid := func(text string, newline bool) bool {
 		return !utf8.ValidString(text) || strings.ContainsFunc(text, func(r rune) bool {
 			return unicode.IsControl(r) && r != '\t' && (r != '\n' || !newline)
 		})
 	}
-	if len(subject) > maxSendSubjectBytes || len(body) > maxUnsubscribeBodyBytes || invalid(subject, false) || invalid(body, true) {
+	if len(subject) > maxSendSubjectBytes || len(decoded) > maxUnsubscribeBodyBytes || invalid(subject, false) || invalid(body, true) {
 		return forwardPreview{}, errUnsupported
 	}
 	return forwardPreview{To: target.Opaque, Subject: subject, Body: strings.ReplaceAll(body, "\n", "\r\n")}, ""
@@ -264,7 +265,7 @@ func skipComments(value string) (string, bool) {
 // postOneClick sends exactly one RFC 8058 POST to target within
 // oneClickTimeout. It connects first, then writes the request through the
 // remote bearer's guard, so a revocation during DNS, TCP or TLS setup stops
-// the POST, and reads back only the status. It follows no redirect, keeps no
+// the POST, and reads back only the final status. It follows no redirect, keeps no
 // cookie and sends no credential. It returns the response status, or 0 when
 // any of the request was written but no response arrived, so the list may
 // have acted on it. A failure before any byte was written returns a code.
@@ -303,11 +304,17 @@ func postOneClick(ctx context.Context, dial oneClickDialer, target *url.URL) (in
 		return 0, ""
 	}
 
-	response, err := http.ReadResponse(bufio.NewReader(io.LimitReader(conn, maxOneClickResponseBytes)), request)
-	if err != nil {
-		return 0, ""
+	reader := bufio.NewReader(io.LimitReader(conn, maxOneClickResponseBytes))
+	for {
+		response, err := http.ReadResponse(reader, request)
+		if err != nil {
+			return 0, ""
+		}
+		// Interim responses (RFC 9110 section 15.2) precede the final one.
+		if response.StatusCode >= 200 || response.StatusCode == http.StatusSwitchingProtocols {
+			return response.StatusCode, ""
+		}
 	}
-	return response.StatusCode, ""
 }
 
 // dialPublicTLS resolves the host once, refuses it unless every address is

@@ -6,7 +6,6 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"io"
-	"maps"
 	"mime"
 	"mime/quotedprintable"
 	"net"
@@ -18,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
@@ -94,13 +94,6 @@ func listHeader(fields ...string) string {
 
 const oneClickPost = "List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n"
 
-func requireUnsubscribed(t *testing.T, result *mcp.CallToolResult, want string) {
-	t.Helper()
-	if text := resultText(t, result); result.IsError || text != want {
-		t.Fatalf("result = %s, want %s", text, want)
-	}
-}
-
 func TestUnsubscribe(t *testing.T) {
 	f := plainForwardFixture(t)
 	p := newSMTPPeer(t, "", "")
@@ -116,6 +109,34 @@ func TestUnsubscribe(t *testing.T) {
 		return connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: true, WriteGroups: &groups, Audit: auditor, oneClickDial: dial})
 	}
 	session := stdio(send, list.dial)
+	// audited requires the call just made to have written exactly one
+	// tool_call line with this outcome and code, then clears the log.
+	audited := func(t *testing.T, outcome, code string) {
+		t.Helper()
+		lines := auditLines(t, &audit)
+		audit.Reset()
+		if len(lines) != 1 {
+			t.Fatalf("audit lines = %v, want one %s:%s", lines, outcome, code)
+		}
+		requireAllowlistedKeys(t, lines[0])
+		if got, _ := lines[0]["code"].(string); lines[0]["event"] != "tool_call" || lines[0]["tool"] != unsubscribeTool || lines[0]["outcome"] != outcome || got != code {
+			t.Fatalf("audit line = %v, want %s:%s", lines[0], outcome, code)
+		}
+	}
+	refused := func(t *testing.T, result *mcp.CallToolResult, code string) {
+		t.Helper()
+		requireToolError(t, result, code)
+		audited(t, "error", code)
+	}
+	unsubscribed := func(t *testing.T, result *mcp.CallToolResult, want string) {
+		t.Helper()
+		if text := resultText(t, result); result.IsError || text != want {
+			t.Fatalf("result = %s, want %s", text, want)
+		}
+		var decoded struct{ Outcome string }
+		requireForwardSetup(t, json.Unmarshal([]byte(want), &decoded))
+		audited(t, decoded.Outcome, "")
+	}
 	requireNothingSent := func(t *testing.T, label string) {
 		t.Helper()
 		if list.connections.Load() != 0 || len(list.take()) != 0 || p.connections.Load() != 0 {
@@ -142,7 +163,7 @@ func TestUnsubscribe(t *testing.T) {
 			listHeader(oneClickPost, "List-Unsubscribe: (Use this to leave) <"+target+"> (one (nested\\) click))\r\n"),
 		} {
 			f.setHeader(header)
-			requireUnsubscribed(t, callTool(t, session, unsubscribeTool, args), `{"method":"one_click","outcome":"posted","status":307}`)
+			unsubscribed(t, callTool(t, session, unsubscribeTool, args), `{"method":"one_click","outcome":"posted","status":307}`)
 			requests := list.take()
 			want := listRequest{http.MethodPost, "unsubscribe.list.test", "/one-click?token=abc", "application/x-www-form-urlencoded", oneClickBody, false, false}
 			if len(requests) != 1 || requests[0] != want {
@@ -158,7 +179,18 @@ func TestUnsubscribe(t *testing.T) {
 			w.Header().Set("Location", "https://%zz/followed")
 			w.WriteHeader(http.StatusTemporaryRedirect)
 		}
-		requireUnsubscribed(t, callTool(t, session, unsubscribeTool, args), `{"method":"one_click","outcome":"posted","status":307}`)
+		unsubscribed(t, callTool(t, session, unsubscribeTool, args), `{"method":"one_click","outcome":"posted","status":307}`)
+		if len(list.take()) != 1 {
+			t.Fatal("expected exactly one POST")
+		}
+
+		// Interim responses are read past to the final status.
+		list.reply = func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Link", "</style.css>; rel=preload")
+			w.WriteHeader(http.StatusEarlyHints)
+			w.WriteHeader(http.StatusNoContent)
+		}
+		unsubscribed(t, callTool(t, session, unsubscribeTool, args), `{"method":"one_click","outcome":"posted","status":204}`)
 		if len(list.take()) != 1 {
 			t.Fatal("expected exactly one POST")
 		}
@@ -170,7 +202,7 @@ func TestUnsubscribe(t *testing.T) {
 				_ = conn.Close()
 			}
 		}
-		requireUnsubscribed(t, callTool(t, session, unsubscribeTool, args), `{"method":"one_click","outcome":"unknown"}`)
+		unsubscribed(t, callTool(t, session, unsubscribeTool, args), `{"method":"one_click","outcome":"unknown"}`)
 		if len(list.take()) != 1 {
 			t.Fatal("an unanswered one-click POST was resent")
 		}
@@ -183,13 +215,13 @@ func TestUnsubscribe(t *testing.T) {
 			conn, err := list.dial(ctx, network, address)
 			return partialConn{conn}, err
 		}
-		requireUnsubscribed(t, unsubscribe(t.Context(), f.store.adapter, p.config, partial, encoded, auditor), `{"method":"one_click","outcome":"unknown"}`)
+		unsubscribed(t, unsubscribe(t.Context(), f.store.adapter, p.config, partial, encoded, auditor), `{"method":"one_click","outcome":"unknown"}`)
 		list.take()
 
 		// A bearer revoked while the connection is set up is refused before
 		// the request is written.
 		revoked := bridge.WithWriteDispatch(t.Context(), func(func()) bool { return false })
-		requireToolError(t, unsubscribe(revoked, f.store.adapter, p.config, list.dial, encoded, auditor), errAccessDenied)
+		refused(t, unsubscribe(revoked, f.store.adapter, p.config, list.dial, encoded, auditor), errAccessDenied)
 		if len(list.take()) != 0 {
 			t.Fatal("a revoked bearer's POST was written")
 		}
@@ -205,7 +237,7 @@ func TestUnsubscribe(t *testing.T) {
 			{listHeader("List-Unsubscribe: (Leave the list) <mailto:leave+list@list.test?subject=> (thanks)\r\n"), "unsubscribe", "unsubscribe"},
 		} {
 			f.setHeader(tc.header)
-			requireUnsubscribed(t, callTool(t, session, unsubscribeTool, args), `{"method":"mailto","outcome":"accepted"}`)
+			unsubscribed(t, callTool(t, session, unsubscribeTool, args), `{"method":"mailto","outcome":"accepted"}`)
 			got := <-p.deliveries
 			if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != "RCPT TO:<leave+list@list.test>\r\n" {
 				t.Fatalf("SMTP envelope = %q %q, want the login to the one mailto: address", got.from, got.to)
@@ -247,12 +279,13 @@ func TestUnsubscribe(t *testing.T) {
 			{listHeader("List-Unsubscribe: <mailto:leave@list.test?subject=" + strings.Repeat("s", maxSendSubjectBytes+1) + ">\r\n"), errUnsupported},
 			{listHeader("List-Unsubscribe: <mailto:leave@list.test?subject=leave%0D%0ABcc:%20trap@sender.test>\r\n"), errUnsupported},
 			{listHeader("List-Unsubscribe: <mailto:leave@list.test?body=" + strings.Repeat("b", maxUnsubscribeBodyBytes+1) + ">\r\n"), errUnsupported},
+			{listHeader("List-Unsubscribe: <mailto:leave@list.test?body=" + strings.Repeat(strings.Repeat("b", 63)+"%0D%0A", 16) + ">\r\n"), errUnsupported},
 			{listHeader("List-Unsubscribe: <mailto:leave@list.test,trap@sender.test>\r\n"), errUnsupported},
 			{listHeader("List-Unsubscribe: <mailto:List%20Owner%20%3Cleave@list.test%3E>\r\n"), errUnsupported},
 			{listHeader("List-Unsubscribe: <ftp://list.test/leave>\r\n"), errUnsupported},
 		} {
 			f.setHeader(tc.header)
-			requireToolError(t, callTool(t, session, unsubscribeTool, args), tc.want)
+			refused(t, callTool(t, session, unsubscribeTool, args), tc.want)
 		}
 		requireNothingSent(t, "a refused offer")
 
@@ -268,7 +301,7 @@ func TestUnsubscribe(t *testing.T) {
 			"[64:ff9b::a00:1]", "[64:ff9b::a9fe:a9fe]", "[2002:7f00:1::1]", "[::7f00:1]", "0.1.2.3", "240.0.0.1",
 		} {
 			f.setHeader(listHeader("List-Unsubscribe: <https://"+host+"/one-click>\r\n", oneClickPost))
-			requireToolError(t, callTool(t, production, unsubscribeTool, args), errRefusedAddress)
+			refused(t, callTool(t, production, unsubscribeTool, args), errRefusedAddress)
 		}
 		requireNothingSent(t, "a non-public one-click host")
 
@@ -277,14 +310,14 @@ func TestUnsubscribe(t *testing.T) {
 		f.mu.Lock()
 		f.generation++
 		f.mu.Unlock()
-		requireToolError(t, callTool(t, session, unsubscribeTool, args), errStaleID)
+		refused(t, callTool(t, session, unsubscribeTool, args), errStaleID)
 		f.mu.Lock()
 		f.generation--
 		f.mu.Unlock()
 		requireNothingSent(t, "a stale ID")
 
 		for _, bad := range []any{map[string]any{}, map[string]any{"messageId": ""}, map[string]any{"messageID": f.id}, map[string]any{"messageId": f.id, "to": forwardTo}} {
-			requireToolError(t, callTool(t, session, unsubscribeTool, bad), errInvalidArgument)
+			refused(t, callTool(t, session, unsubscribeTool, bad), errInvalidArgument)
 		}
 	})
 
@@ -301,38 +334,40 @@ func TestUnsubscribe(t *testing.T) {
 			if tools, err := remote.ListTools(t.Context(), nil); err != nil || slices.ContainsFunc(tools.Tools, func(tool *mcp.Tool) bool { return tool.Name == unsubscribeTool }) {
 				t.Fatalf("%s lists unsubscribe", token)
 			}
-			requireToolError(t, callTool(t, remote, unsubscribeTool, args), errAccessDenied)
+			refused(t, callTool(t, remote, unsubscribeTool, args), errAccessDenied)
 		}
 		remote := seenClient(t, endpoint, "send.test", "2026-07-28")
 		requireSendHints(t, remote, unsubscribeTool)
 		f.setHeader(listHeader("List-Unsubscribe: <https://127.0.0.1:"+port+"/one-click>\r\n", oneClickPost))
-		requireToolError(t, callTool(t, remote, unsubscribeTool, args), errRefusedAddress)
+		refused(t, callTool(t, remote, unsubscribeTool, args), errRefusedAddress)
 		f.setHeader(listHeader("List-Unsubscribe: <mailto:leave@list.test>\r\n"))
-		requireUnsubscribed(t, callTool(t, remote, unsubscribeTool, args), `{"method":"mailto","outcome":"accepted"}`)
+		unsubscribed(t, callTool(t, remote, unsubscribeTool, args), `{"method":"mailto","outcome":"accepted"}`)
 		if got := <-p.deliveries; got.to != "RCPT TO:<leave@list.test>\r\n" {
 			t.Fatal("remote unsubscribe sent to another address")
 		}
 		if list.connections.Load() != 0 {
 			t.Fatal("remote unsubscribe reached a non-public host")
 		}
-	})
 
-	// Every call wrote exactly one tool_call line, refusals included.
-	counts := map[string]int{}
-	for _, line := range auditLines(t, &audit) {
-		if line["event"] != "tool_call" || line["tool"] != unsubscribeTool {
-			t.Fatalf("unexpected audit line %v", line)
+		// While one call holds the shared write slot, another is refused busy.
+		held := newSMTPPeer(t, "", holdGreeting)
+		heldEndpoint := forwardEndpoint(t, f, held.config, auditor, authorizeGroupToken)
+		first, second := seenClient(t, heldEndpoint, "send.test", "2026-07-28"), seenClient(t, heldEndpoint, "send.test", "2026-07-28")
+		done := make(chan *mcp.CallToolResult, 1)
+		go func() {
+			result, _ := first.CallTool(t.Context(), &mcp.CallToolParams{Name: unsubscribeTool, Arguments: args})
+			done <- result
+		}()
+		for deadline := time.Now().Add(2 * time.Second); held.connections.Load() == 0; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("unsubscribe did not reach SMTP")
+			}
 		}
-		requireAllowlistedKeys(t, line)
-		code, _ := line["code"].(string)
-		counts[line["outcome"].(string)+":"+code]++
-	}
-	want := map[string]int{
-		"posted:": 5, "unknown:": 2, "accepted:": 4,
-		"error:" + errNoOneClick: 2, "error:" + errUnsupported: 14, "error:" + errRefusedAddress: 21, "error:" + errStaleID: 1,
-		"error:" + errInvalidArgument: 4, "error:" + errAccessDenied: 4,
-	}
-	if !maps.Equal(counts, want) {
-		t.Fatalf("audit outcomes = %v, want %v", counts, want)
-	}
+		refused(t, callTool(t, second, unsubscribeTool, args), errBusy)
+		close(held.hold)
+		unsubscribed(t, waitFor(t, done, "held unsubscribe"), `{"method":"mailto","outcome":"accepted"}`)
+		if held.data.Load() != 1 {
+			t.Fatal("expected exactly one held message")
+		}
+	})
 }
