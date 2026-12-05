@@ -378,7 +378,7 @@ func publicAddress(address netip.Addr) bool {
 	address = address.Unmap()
 	bytes := address.As16()
 	switch {
-	case address.Is6() && (nat64.Contains(address) || compatible.Contains(address)):
+	case nat64.Contains(address) || compatible.Contains(address):
 		return publicAddress(netip.AddrFrom4([4]byte(bytes[12:])))
 	case sixToFour.Contains(address):
 		return publicAddress(netip.AddrFrom4([4]byte(bytes[2:6])))
