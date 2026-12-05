@@ -192,11 +192,8 @@ func validateManagedName(name string) error {
 	return nil
 }
 
-// requireNewName refuses a name some listed mailbox other than source has in
-// any case, and a last part some mailbox under the other root ends in, in any
-// case: Proton keeps folder and label names in one namespace. It also refuses
-// a name below a listed mailbox that is not a role-free ordinary folder.
-// Bridge creates a missing parent folder with the name.
+// requireNewName applies CreateMailbox's listing checks to name, ignoring the
+// listed mailbox source.
 func requireNewName(listing []listedMailbox, name, source string) error {
 	other := foldersPrefix
 	if strings.HasPrefix(name, foldersPrefix) {
