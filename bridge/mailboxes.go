@@ -166,10 +166,7 @@ func (adapter *Adapter) checkMailboxes(ctx context.Context, check func(context.C
 	if err == nil {
 		err = check(operationContext, session, listing)
 	}
-	if err != nil {
-		return session, mapIMAPError(operationContext, err)
-	}
-	return session, nil
+	return session, mapIMAPError(operationContext, err)
 }
 
 // validateManagedName accepts a bounded, printable name below Folders/ or
