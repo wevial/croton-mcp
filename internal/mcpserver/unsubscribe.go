@@ -51,9 +51,7 @@ var (
 	compatible = netip.MustParsePrefix("::/96")
 )
 
-// oneClickDialer opens the TLS connection for one one-click POST. Production
-// uses dialPublicTLS; only tests substitute a dialer for their loopback
-// server.
+// oneClickDialer opens the TLS connection for one one-click POST.
 type oneClickDialer func(ctx context.Context, network, address string) (net.Conn, error)
 
 // registerUnsubscribe adds unsubscribe on either transport. The client owns
