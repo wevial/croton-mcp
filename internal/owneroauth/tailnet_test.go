@@ -505,7 +505,7 @@ func TestTailnetOwnerPairing(t *testing.T) {
 }
 
 func publicRegister(a *Authority) (int, string) {
-	r := httptest.NewRequest("POST", issuer+"/register", strings.NewReader(`{"redirect_uris":["`+nativeRedirect+`"]}`))
+	r := httptest.NewRequest("POST", issuer+"/register", strings.NewReader(`{"redirect_uris":["`+nativeRedirect+`"],"token_endpoint_auth_method":"none"}`))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	a.ServeHTTP(w, r)

@@ -1,6 +1,7 @@
 package owneroauth
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
@@ -30,7 +31,61 @@ func Challenge(origin, basePath string, scopes []string) string {
 	return `Bearer resource_metadata="` + origin + ResourceMetadataPath(basePath) + `", scope="` + strings.Join(scopes, " ") + `"`
 }
 
-var errInvalid = errors.New("invalid request")
+var (
+	errInvalid = errors.New("invalid request")
+	errClient  = errors.New("client authentication failed")
+)
+
+var authMethods = []string{"none", "client_secret_post", "client_secret_basic"}
+
+// credentials are what a token request presented to authenticate its client.
+// The zero value presents none.
+type credentials struct {
+	method, secret string
+}
+
+// readCredentials takes a client secret from HTTP Basic or the form, never
+// both, and sets the form's client_id from Basic.
+func readCredentials(r *http.Request, form url.Values) (credentials, error) {
+	if r.Header.Get("Authorization") == "" {
+		if form.Has("client_secret") {
+			return credentials{"client_secret_post", form.Get("client_secret")}, nil
+		}
+		return credentials{}, nil
+	}
+
+	user, password, ok := r.BasicAuth()
+	if !ok || form.Has("client_secret") {
+		return credentials{}, errInvalid
+	}
+	// RFC 6749 form-encodes both parts before Basic encoding.
+	id, err := url.QueryUnescape(user)
+	if err != nil {
+		return credentials{}, errInvalid
+	}
+	secret, err := url.QueryUnescape(password)
+	if err != nil || (form.Has("client_id") && form.Get("client_id") != id) {
+		return credentials{}, errInvalid
+	}
+	form.Set("client_id", id)
+	return credentials{"client_secret_basic", secret}, nil
+}
+
+// authenticate checks the presented credentials against the client's
+// registered method and secret hash. A public client is authenticated by
+// PKCE alone and, as before, may not send Basic credentials.
+func (c credentials) authenticate(method string, secret []byte) error {
+	if !confidential(method) {
+		if c.method == "client_secret_basic" {
+			return errInvalid
+		}
+		return nil
+	}
+	if c.method != method || subtle.ConstantTimeCompare(digest(c.secret), secret) != 1 {
+		return errClient
+	}
+	return nil
+}
 
 func writeJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -111,7 +166,8 @@ func readRegistration(w http.ResponseWriter, r *http.Request) (registration, err
 		return registration{}, errInvalid
 	}
 
-	var c registration
+	// RFC 7591 defaults an omitted method to client_secret_basic.
+	c := registration{Auth: "client_secret_basic"}
 	for key, value := range metadata {
 		var field any
 		switch {
@@ -156,6 +212,9 @@ func (a *Authority) serve(w http.ResponseWriter, r *http.Request, route func(htt
 		return
 	case errors.Is(err, errState):
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
+	case errors.Is(err, errClient):
+		w.Header().Set("WWW-Authenticate", `Basic realm="croton"`)
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client"})
 	case errors.Is(err, oauth2.ErrInvalidScope):
 		writeJSON(w, 400, map[string]string{"error": "invalid_scope"})
 	case errors.Is(err, errDenied) && r.URL.EscapedPath() == a.settings.BasePath+"/token":
@@ -201,7 +260,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 			ScopesSupported:                   a.settings.Scopes(),
 			ResponseTypesSupported:            []string{"code"},
 			GrantTypesSupported:               a.supportedGrantTypes(),
-			TokenEndpointAuthMethodsSupported: []string{"none"},
+			TokenEndpointAuthMethodsSupported: authMethods,
 			CodeChallengeMethodsSupported:     []string{"S256"},
 			RFC9207AuthorizationServerIssuerIdentificationMetadata: &oauth2.RFC9207AuthorizationServerIssuerIdentificationMetadata{
 				AuthorizationResponseISSParameterSupported: true,
@@ -212,17 +271,29 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
+		// Only the hash is kept; the secret never expires.
+		var clientSecret string
+		if confidential(c.Auth) {
+			clientSecret = secret()
+			c.Secret = digest(clientSecret)
+		}
 
 		id, err := a.register(c)
 		if err != nil {
 			return err
 		}
 
-		writeJSON(w, http.StatusCreated, map[string]any{
+		registered := map[string]any{
 			"client_id": id, "client_name": c.Name, "redirect_uris": c.Redirects,
 			"token_endpoint_auth_method": "none",
 			"grant_types":                c.grantTypes(), "response_types": []string{"code"},
-		})
+		}
+		if clientSecret != "" {
+			registered["token_endpoint_auth_method"] = c.Auth
+			registered["client_secret"] = clientSecret
+			registered["client_secret_expires_at"] = 0
+		}
+		writeJSON(w, http.StatusCreated, registered)
 	case "GET " + base + "/authorize":
 		q, err := parseValues(r.URL.RawQuery)
 		if err != nil {
@@ -296,16 +367,17 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		if r.Header.Get("Authorization") != "" {
-			return errInvalid
+		presented, err := readCredentials(r, form)
+		if err != nil {
+			return err
 		}
 
 		var pair tokenPair
 		switch form.Get("grant_type") {
 		case "authorization_code":
-			pair, err = a.redeem(form)
+			pair, err = a.redeem(form, presented)
 		case "refresh_token":
-			pair, err = a.refresh(r.Context(), form)
+			pair, err = a.refresh(r.Context(), form, presented)
 		default:
 			return errInvalid
 		}

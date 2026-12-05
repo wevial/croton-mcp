@@ -138,7 +138,7 @@ func TestOwnerPages(t *testing.T) {
 		checkRefused(request(a, "GET", base+"/owner/pair", nil))
 		checkRefused(request(a, "GET", base+"/authorize?client_id="+detail, nil))
 
-		register := httptest.NewRequest("POST", issuer+base+"/register", strings.NewReader(`{"redirect_uris":["https://client.test/callback"]}`))
+		register := httptest.NewRequest("POST", issuer+base+"/register", strings.NewReader(`{"redirect_uris":["https://client.test/callback"],"token_endpoint_auth_method":"none"}`))
 		register.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		a.ServeHTTP(w, register)

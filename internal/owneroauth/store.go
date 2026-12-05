@@ -236,6 +236,8 @@ type grant struct {
 	Client, Redirect, Challenge, Resource string
 	Expires                               time.Time
 	Refresh                               bool
+	Auth                                  string // registered token endpoint auth method
+	Secret                                []byte // SHA-256 of a confidential client's secret
 }
 
 // BearerAccess identifies the client and its effective permissions at this resource.
@@ -291,7 +293,7 @@ func prune(tx *bolt.Tx, now time.Time) error {
 	return pruneFamilies(tx, now)
 }
 
-func (a *Authority) redeem(form url.Values) (tokenPair, error) {
+func (a *Authority) redeem(form url.Values, presented credentials) (tokenPair, error) {
 	code, client := form.Get("code"), form.Get("client_id")
 	redirect, resource, verifier := form.Get("redirect_uri"), form.Get("resource"), form.Get("code_verifier")
 
@@ -316,7 +318,13 @@ func (a *Authority) redeem(form url.Values) (tokenPair, error) {
 		if err := json.Unmarshal(data, &g); err != nil {
 			return errState
 		}
-		if !now.Before(g.Expires) || g.Client != client || g.Redirect != redirect || g.Resource != resource || !oauth2.IsPKCECodeVerifierMatch("S256", g.Challenge, verifier) {
+		if g.Client != client {
+			return errDenied
+		}
+		if err := presented.authenticate(g.Auth, g.Secret); err != nil {
+			return err
+		}
+		if !now.Before(g.Expires) || g.Redirect != redirect || g.Resource != resource || !oauth2.IsPKCECodeVerifierMatch("S256", g.Challenge, verifier) {
 			return errDenied
 		}
 
@@ -347,7 +355,7 @@ func (a *Authority) redeem(form url.Values) (tokenPair, error) {
 			}
 			pair.Refresh = secret()
 			state := refreshFamily{
-				Scopes: scopes, Grouped: g.Grouped,
+				Scopes: scopes, Grouped: g.Grouped, Auth: g.Auth, Secret: g.Secret,
 				Resource: resource, Access: digest(pair.Access), Refresh: digest(pair.Refresh),
 				Expires: now.Add(a.settings.RefreshIdleTimeout),
 			}
@@ -361,7 +369,7 @@ func (a *Authority) redeem(form url.Values) (tokenPair, error) {
 			Resource: resource, Expires: now.Add(a.settings.AccessLifetime),
 		})
 	})
-	if errors.Is(err, errDenied) || errors.Is(err, oauth2.ErrInvalidScope) {
+	if errors.Is(err, errDenied) || errors.Is(err, errClient) || errors.Is(err, errInvalid) || errors.Is(err, oauth2.ErrInvalidScope) {
 		return tokenPair{}, err
 	}
 	if err != nil {

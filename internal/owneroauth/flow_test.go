@@ -375,7 +375,7 @@ func TestOwnerOAuthCodeRedemption(t *testing.T) {
 	now = now.Add(59 * time.Second)
 	code := collectGrant(t, a, owner, req)
 	now = now.Add(time.Second)
-	if _, err := a.redeem(codeForm(code, req)); err == nil {
+	if _, err := a.redeem(codeForm(code, req), credentials{}); err == nil {
 		t.Fatal("expired code")
 	}
 
@@ -393,7 +393,7 @@ func TestOwnerOAuthCodeRedemption(t *testing.T) {
 	for key, value := range map[string]string{"client_id": "other", "redirect_uri": nativeRedirect, "resource": issuer, "code_verifier": strings.Repeat("x", 43)} {
 		form := codeForm(code, req)
 		form.Set(key, value)
-		if _, err := a.redeem(form); err == nil {
+		if _, err := a.redeem(form, credentials{}); err == nil {
 			t.Fatalf("redeemed unbound %s", key)
 		}
 	}
@@ -402,7 +402,7 @@ func TestOwnerOAuthCodeRedemption(t *testing.T) {
 	results := make(chan string, 12)
 	for range cap(results) {
 		wg.Go(func() {
-			if token, err := a.redeem(codeForm(code, req)); err == nil {
+			if token, err := a.redeem(codeForm(code, req), credentials{}); err == nil {
 				results <- token.Access
 			}
 		})
@@ -414,7 +414,7 @@ func TestOwnerOAuthCodeRedemption(t *testing.T) {
 	token := <-results
 	a.Close()
 	a = openTest(t, dir, settings)
-	if _, err := a.redeem(codeForm(code, req)); err != errDenied {
+	if _, err := a.redeem(codeForm(code, req), credentials{}); err != errDenied {
 		t.Fatal("replayed after restart")
 	}
 	now = now.Add(10*time.Minute - time.Second)
@@ -520,7 +520,7 @@ func TestOwnerOAuthCodeBrowserBinding(t *testing.T) {
 	if err != nil || callback.Host != "127.0.0.1" || callback.Path != "/callback" {
 		t.Fatal("wrong client callback")
 	}
-	if _, err := a.redeem(url.Values{"code": {callback.Query().Get("code")}, "client_id": {id}, "redirect_uri": {redirect}, "resource": {issuer + "/mcp"}, "code_verifier": {verifier}}); err != nil {
+	if _, err := a.redeem(url.Values{"code": {callback.Query().Get("code")}, "client_id": {id}, "redirect_uri": {redirect}, "resource": {issuer + "/mcp"}, "code_verifier": {verifier}}, credentials{}); err != nil {
 		t.Fatal("first client could not redeem its code")
 	}
 }
@@ -646,11 +646,11 @@ func TestOwnerOAuthCodeConfiguredLifetimes(t *testing.T) {
 
 	code, req := approvedGrant(t, a)
 	now = now.Add(3 * time.Second)
-	if _, err := a.redeem(codeForm(code, req)); err == nil {
+	if _, err := a.redeem(codeForm(code, req), credentials{}); err == nil {
 		t.Fatal("configured code expiry")
 	}
 	code, req = approvedGrant(t, a)
-	token, err := a.redeem(codeForm(code, req))
+	token, err := a.redeem(codeForm(code, req), credentials{})
 	if err != nil {
 		t.Fatal(err)
 	}

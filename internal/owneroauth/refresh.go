@@ -27,6 +27,8 @@ type tokenPair struct {
 type refreshFamily struct {
 	Scopes          oauth2.Arguments
 	Grouped         bool
+	Auth            string
+	Secret          []byte
 	Resource        string
 	Access, Refresh []byte
 	Expires         time.Time
@@ -67,7 +69,7 @@ type refreshTx struct {
 	now     time.Time
 }
 
-func (a *Authority) refresh(ctx context.Context, form url.Values) (tokenPair, error) {
+func (a *Authority) refresh(ctx context.Context, form url.Values, presented credentials) (tokenPair, error) {
 	if !a.supportedGrantTypes().Has("refresh_token") {
 		return tokenPair{}, errDenied
 	}
@@ -100,6 +102,9 @@ func (a *Authority) refresh(ctx context.Context, form url.Values) (tokenPair, er
 		}
 		if err := json.Unmarshal(bucket.Get([]byte("current")), &s.family); err != nil {
 			return errState
+		}
+		if err := presented.authenticate(s.family.Auth, s.family.Secret); err != nil {
+			return err
 		}
 		if s.family.Resource != resource {
 			return errDenied
@@ -171,8 +176,8 @@ func (a *Authority) refresh(ctx context.Context, form url.Values) (tokenPair, er
 
 		return nil
 	})
-	if errors.Is(err, oauth2.ErrInvalidScope) {
-		return tokenPair{}, oauth2.ErrInvalidScope
+	if errors.Is(err, oauth2.ErrInvalidScope) || errors.Is(err, errClient) || errors.Is(err, errInvalid) {
+		return tokenPair{}, err
 	}
 	if err != nil && !errors.Is(err, errDenied) {
 		return tokenPair{}, errState

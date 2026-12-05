@@ -142,7 +142,7 @@ func TestRemoteConnectorSetup(t *testing.T) {
 	browser.runScripts(t, pairURL, setupDocument(t, body), headers, nil, false)
 
 	_, body = p.request(t, "POST", path(metadata.Register), "application/json",
-		`{"client_name":"setup.test","redirect_uris":["`+clientRedirect+`"],"grant_types":["authorization_code","refresh_token"]}`, http.StatusCreated)
+		`{"client_name":"setup.test","redirect_uris":["`+clientRedirect+`"],"grant_types":["authorization_code","refresh_token"],"token_endpoint_auth_method":"none"}`, http.StatusCreated)
 	var client approvedClient
 	if json.Unmarshal(body, &client) != nil || client.ID == "" {
 		t.Fatal("client registration failed")
