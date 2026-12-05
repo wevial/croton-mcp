@@ -49,9 +49,6 @@ func projectAttachmentStructure(structure bodyStructure, bounds Bounds) ([]Attac
 // attachment for structure, or nil when structure is missing or cannot be
 // projected.
 func hasAttachments(structure bodyStructure, bounds Bounds) *bool {
-	if structure == nil {
-		return nil
-	}
 	attachments, _, err := projectAttachmentStructure(structure, bounds)
 	if err != nil {
 		return nil
