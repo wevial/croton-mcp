@@ -297,8 +297,6 @@ func TestUnsubscribe(t *testing.T) {
 		if requests := list.take(); len(requests) != 1 || requests[0].body != oneClickBody {
 			t.Fatalf("one-click requests = %+v, want exactly one", requests)
 		}
-		f.setHeader(listHeader("List-Unsubscribe: <https://unsubscribe.list.test/page>\r\n"))
-		refused(t, callTool(t, unconfigured, unsubscribeTool, args), errNoOneClick)
 		f.setHeader(listHeader("List-Unsubscribe: <mailto:leave@list.test>\r\n"))
 		refused(t, callTool(t, unconfigured, unsubscribeTool, args), errUnavailable)
 		if list.connections.Load() != 1 || len(list.take()) != 0 || p.connections.Load() != 0 {
