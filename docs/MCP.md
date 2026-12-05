@@ -89,7 +89,9 @@ before scope support allows the six read tools.
 `mail.organize` grants `mark_read`, `mark_unread`, `star_mail`,
 `unstar_mail`, `move_mail`, `restore_from_trash`, `mark_spam`,
 `unmark_spam`, `apply_label` (see [`apply_label`](#apply_label)),
-`remove_label` (see [`remove_label`](#remove_label)), `create_draft` (see
+`remove_label` (see [`remove_label`](#remove_label)), `create_mailbox`,
+`rename_mailbox` and `delete_mailbox` (see
+[Mailbox management](#mailbox-management)), `create_draft` (see
 [`create_draft`](#create_draft)), `edit_draft` (see
 [`edit_draft`](#edit_draft)) and `discard_draft` (see
 [`discard_draft`](#discard_draft)), which need no SMTP settings. Remote
@@ -167,16 +169,22 @@ Remote `remove_label` is the stdio tool. It takes one opaque `messageId`
 issued in a `Labels/` view and sends at most one `UID STORE` of `\Deleted`
 and one `UID EXPUNGE`, both for that view's UID only. See [`remove_label`](#remove_label).
 
+Remote `create_mailbox`, `rename_mailbox` and `delete_mailbox` are the stdio
+tools. Each takes exact `Folders/` or `Labels/` names and sends at most one
+`CREATE`, `RENAME` or `DELETE`. See [Mailbox management](#mailbox-management).
+
 The client owns tool approval, including **Always allow**. Each triage write
 call takes the exact mailbox, UIDVALIDITY and UIDs described under **Triage
 writes**. `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail`,
-`send_draft`, `create_draft`, `edit_draft`, `discard_draft`, `apply_label`
-and `remove_label` take the arguments under
+`send_draft`, `create_draft`, `edit_draft`, `discard_draft`, `apply_label`,
+`remove_label`, `create_mailbox`, `rename_mailbox` and `delete_mailbox` take
+the arguments under
 [Remote `send_forward`](#remote-send_forward), [`send_mail`](#send_mail),
 [`reply_mail`](#reply_mail), [`reply_all_mail`](#reply_all_mail),
 [`send_draft`](#send_draft), [`create_draft`](#create_draft),
 [`edit_draft`](#edit_draft), [`discard_draft`](#discard_draft),
-[`apply_label`](#apply_label) and [`remove_label`](#remove_label) instead. For a triage write, the
+[`apply_label`](#apply_label), [`remove_label`](#remove_label) and
+[Mailbox management](#mailbox-management) instead. For a triage write, the
 server checks the bearer at tool dispatch and again after confirming each
 UID is present (and, for a move, archive, trash, restore or spam move, its
 source and destination),
@@ -1389,15 +1397,17 @@ two counters are mailbox STATUS values, not the number of matches examined.
 ## Triage writes
 
 On stdio, unless the configuration sets `"writes": {"enabled": false}`,
-twelve more tools are registered, with `readOnlyHint: false` and
+fifteen more tools are registered, with `readOnlyHint: false` and
 `openWorldHint: false`. With writes off, they do not exist and Croton sends no
 write. A `writes.groups` list registers them only when it names
 `mail.organize`. Calling an unregistered writer by name fails as an unknown
 tool before Bridge is contacted (see
 [INSTALL.md](INSTALL.md#limit-local-writes-by-group)). Croton
 never sends or deletes mail, copies only to add a label with
-[`apply_label`](#apply_label), and stores `\Deleted` and expunges only to
-remove one label with [`remove_label`](#remove_label).
+[`apply_label`](#apply_label), stores `\Deleted` and expunges only to
+remove one label with [`remove_label`](#remove_label), and creates, renames
+or deletes only a folder or label with
+[Mailbox management](#mailbox-management).
 
 | Tool | Write | Hints |
 | --- | --- | --- |
@@ -1413,6 +1423,9 @@ remove one label with [`remove_label`](#remove_label).
 | `unmark_spam` | `UID MOVE <uid> INBOX` from the `\Junk` mailbox | destructive |
 | `apply_label` | `UID COPY <uid> <label>` to one `Labels/` mailbox | not idempotent, not destructive |
 | `remove_label` | `UID STORE <uid> +FLAGS.SILENT (\Deleted)`, then `UID EXPUNGE <uid>`, in one `Labels/` view | not idempotent, destructive |
+| `create_mailbox` | `CREATE <name>` of one `Folders/` folder or `Labels/` label | not idempotent, not destructive |
+| `rename_mailbox` | `RENAME <name> <newName>` within `Folders/` or within `Labels/` | not idempotent, destructive |
+| `delete_mailbox` | `DELETE <name>` of one empty `Folders/` folder or any `Labels/` label | not idempotent, destructive |
 
 Each STORE adds or removes its one flag only, and `remove_label`'s only adds
 `\Deleted`: `\Seen`, `\Flagged` and every
@@ -1426,7 +1439,8 @@ user approved.
 
 ### Arguments
 
-All but `apply_label` and `remove_label` take exactly `mailbox`, `uidvalidity` (positive 32-bit) and `uids`
+All but `apply_label`, `remove_label` and the
+[mailbox management](#mailbox-management) tools take exactly `mailbox`, `uidvalidity` (positive 32-bit) and `uids`
 (1 to 50 distinct positive 32-bit UIDs); `move_mail` and `restore_from_trash`
 also take `destination`. There is no approval, ordinal or opaque-ID argument. A missing,
 null, zero, out-of-range, duplicate or unknown value fails the request with
@@ -1728,6 +1742,97 @@ Neither write is ever replayed or undone. The session is kept only after a
 denial, which sends nothing, or an `applied`, and is otherwise discarded. Run a fresh read before any new call. Another client
 that stores a flag Proton does not hold after Croton reads `FLAGS` still has
 it cleared when the removal syncs, and Croton cannot prevent that.
+
+### Mailbox management
+
+`create_mailbox`, `rename_mailbox` and `delete_mailbox` manage Proton folders
+and labels, the `Folders/` and `Labels/` mailboxes `list_folders` shows with
+kind `folder` and `label`. They move, copy, flag or delete no mail, and
+change no folder colour or notification setting.
+
+| Tool | Arguments | Write |
+| --- | --- | --- |
+| `create_mailbox` | `name` | one `CREATE <name>` |
+| `rename_mailbox` | `name`, `newName` | one `RENAME <name> <newName>` |
+| `delete_mailbox` | `name` | one `DELETE <name>` |
+
+Each argument is a full, exact mailbox name of at most 512 bytes:
+`Folders/` followed by a folder name, which may be nested as
+`Folders/Parent/Child`, or `Labels/` followed by a flat label name. Bridge
+creates a missing parent folder of a new name with the one `CREATE` or
+`RENAME`. `*` and `%` are ordinary characters: names are compared exactly
+with the listing and never used as a `LIST` pattern.
+The calls fail with `invalid_argument` before any `CREATE`, `RENAME` or
+`DELETE` for:
+
+- a missing, empty or unknown argument, including a differently cased name
+  such as `Name`, a name over 512 bytes, one that is not UTF-8, including an
+  unpaired surrogate escape such as `\ud800`, or contains a control
+  character, or one with an empty or blank part such as `Folders/A//B` or
+  `Folders/A/ `;
+- INBOX, Sent, Drafts, Trash, Spam, Archive, All Mail, Starred and every
+  other name outside `Folders/` and `Labels/`, and the `Folders` and
+  `Labels` roots themselves;
+- a nested label such as `Labels/A/B`;
+- a `rename_mailbox` whose `newName` is under the other root, that would
+  put a folder below itself, or that would move a folder below `name` onto
+  a name Proton would see as another listed folder's, such as
+  `Folders/Kept` to `Folders/Gone` while `Folders/Kept/Old` and
+  `Folders/Gone/Old` are listed;
+- a new name, or a missing parent folder Bridge would create with it, that
+  Proton would see as a listed mailbox's name, including a `newName` that
+  Proton sees as `name`; a change of case only of `name` is allowed.
+  Proton ignores case and the spaces around each part, a folder conflicts with the folders
+  beside it, and labels and top-level folders share one set of names: while
+  `Labels/Travel` exists, `Labels/ travel`, `Folders/Travel` and, without a
+  `Folders/Travel` folder, `Folders/Travel/Receipts` are refused, but
+  `Folders/Trips/Travel` is not;
+- a new name below a listed mailbox that is neither a role-free, selectable
+  `Folders/` folder nor a placeholder: the role-free, nonselectable
+  `Folders/` entry Bridge lists for a missing parent folder while a folder
+  below it is still listed. A placeholder is no mailbox, so it never
+  conflicts with a new name, and a new name may be the placeholder's own;
+- an existing `name` that carries `\Sent`, `\Drafts`, `\Junk`, `\Archive`,
+  `\Trash` or `\Important`, is not selectable, or is listed twice;
+- a `delete_mailbox` of a folder that holds messages or has a folder below
+  it.
+
+The checks that names alone show run before any IMAP command. The others use
+one fresh `LIST "" "*"` and, for a folder `delete_mailbox`, one read-only
+`STATUS` of that folder, sent last before the `DELETE`. A `name` that the
+`LIST` does not show fails with `not_found`.
+
+`rename_mailbox` keeps a folder's messages and the folders below it, which
+Bridge renames with it, and keeps a label on its messages. `delete_mailbox`
+deletes a label whatever it holds: Proton removes the label from its
+messages, which stay in their folders and keep their other labels.
+
+A folder is deleted only when the `STATUS` shows it empty, but that shows
+only what this Bridge login sees. In Bridge's split-address mode a folder is
+shared by every address while each login sees only its own address's
+messages, and Bridge applies changes made elsewhere only once it next polls
+Proton's events, so a folder can still hold messages the `STATUS` does not
+count. Another client can also file mail into it between the `STATUS` and
+the `DELETE`. Deleting such a folder takes it off those messages, which stay
+in All Mail; Croton cannot see or prevent that.
+
+The write goes through the same one-command dispatch guard and confirming
+`NOOP` as `remove_label`'s STORE, under the shared write slot. A remote bearer
+is checked at dispatch and again as the write is submitted; a denial is
+`access_denied` with nothing written, and a write that never reached Bridge
+fails with its code, such as `unavailable` or `timed_out`, also with nothing
+written. Once it is sent, the result is
+`{"outcome": ..., "code": ...}`:
+
+- `applied`: Bridge returned a complete tagged OK, even if the connection
+  then ended.
+- `refused`: Bridge returned a complete NO or BAD (`unavailable`), for
+  example when another client took the new name after the `LIST`.
+- `unknown`: the connection dropped or the command deadline expired before a
+  complete reply (`unavailable` or `timed_out`).
+
+The write is never replayed. After `unknown`, run `list_folders` before any
+new call.
 
 ## Errors
 

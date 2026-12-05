@@ -32,8 +32,8 @@ type Options struct {
 	Mail Mail
 	// Triage registers the mark_read, mark_unread, star_mail, unstar_mail,
 	// move_mail, archive_mail, trash_mail, restore_from_trash, mark_spam,
-	// unmark_spam, apply_label and remove_label tools when non-nil and Writes
-	// is set.
+	// unmark_spam, apply_label, remove_label, create_mailbox, rename_mailbox
+	// and delete_mailbox tools when non-nil and Writes is set.
 	Triage       Triage
 	seen         SeenWriter
 	starrer      Starrer
@@ -44,6 +44,7 @@ type Options struct {
 	spammer      Spammer
 	labeler      Labeler
 	labelRemover LabelRemover
+	mailboxes    MailboxManager
 	// Forward enables inline preview only in the local stdio session.
 	Forward *ForwardPreviews
 	// smtp registers the remote send_forward, send_mail,
@@ -90,6 +91,9 @@ var mailGroups = map[string]string{
 	unmarkSpamTool:         bridge.WriteGroupOrganize,
 	applyLabelTool:         bridge.WriteGroupOrganize,
 	removeLabelTool:        bridge.WriteGroupOrganize,
+	createMailboxTool:      bridge.WriteGroupOrganize,
+	renameMailboxTool:      bridge.WriteGroupOrganize,
+	deleteMailboxTool:      bridge.WriteGroupOrganize,
 	createDraftTool:        bridge.WriteGroupOrganize,
 	editDraftTool:          bridge.WriteGroupOrganize,
 	discardDraftTool:       bridge.WriteGroupOrganize,
@@ -121,7 +125,7 @@ func New(options Options) *Server {
 		options.Triage = nil
 	}
 	if options.Triage != nil {
-		options.seen, options.starrer, options.restorer, options.spammer, options.labeler, options.labelRemover = options.Triage, options.Triage, options.Triage, options.Triage, options.Triage, options.Triage
+		options.seen, options.starrer, options.restorer, options.spammer, options.labeler, options.labelRemover, options.mailboxes = options.Triage, options.Triage, options.Triage, options.Triage, options.Triage, options.Triage, options.Triage
 	}
 	if options.ExportDir != "" && options.localWrite(saveAttachmentTool) {
 		options.attachments, _ = options.Mail.(AttachmentReader)

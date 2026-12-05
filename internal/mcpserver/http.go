@@ -33,8 +33,9 @@ type httpDispatch struct {
 // NewHTTP mounts a scoped SDK server and the owner's OAuth endpoints on
 // the exact configured origin, under settings.BasePath. Only the Seen and
 // Flagged writers, the ordinary-folder move_mail, restore_from_trash,
-// mark_spam, unmark_spam, apply_label, remove_label, create_draft,
-// edit_draft and discard_draft over a Bridge adapter, with explicitly
+// mark_spam, unmark_spam, apply_label, remove_label, create_mailbox,
+// rename_mailbox, delete_mailbox, create_draft, edit_draft and discard_draft
+// over a Bridge adapter, with explicitly
 // enabled writes archive_mail and trash_mail, with forward SMTP settings,
 // send_forward, send_mail, send_mail_with_attachments, reply_mail,
 // reply_mail_with_attachments, forward_with_attachments, reply_all_mail and
@@ -60,11 +61,12 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 	var spammer Spammer
 	var labeler Labeler
 	var labelRemover LabelRemover
+	var mailboxes MailboxManager
 	var smtp *bridge.ForwardConfig
 	var drafts *bridge.Adapter
 	var attachments AttachmentReader
 	if dispatchWrite != nil {
-		var seenOK, starOK, moveOK, archiveOK, trashOK, restoreOK, spamOK, labelOK, unlabelOK bool
+		var seenOK, starOK, moveOK, archiveOK, trashOK, restoreOK, spamOK, labelOK, unlabelOK, mailboxesOK bool
 		seen, seenOK = mail.(SeenWriter)
 		starrer, starOK = mail.(Starrer)
 		folders, moveOK = mail.(FolderMover)
@@ -74,8 +76,9 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 		spammer, spamOK = mail.(Spammer)
 		labeler, labelOK = mail.(Labeler)
 		labelRemover, unlabelOK = mail.(LabelRemover)
+		mailboxes, mailboxesOK = mail.(MailboxManager)
 		adapter, adapterOK := mail.(*bridge.Adapter)
-		if !seenOK || !starOK || !moveOK || !archiveOK || !trashOK || !restoreOK || !spamOK || !labelOK || !unlabelOK || forward != nil && !adapterOK {
+		if !seenOK || !starOK || !moveOK || !archiveOK || !trashOK || !restoreOK || !spamOK || !labelOK || !unlabelOK || !mailboxesOK || forward != nil && !adapterOK {
 			return nil, errors.New("HTTP mail writers unavailable")
 		}
 		if !settings.ExplicitWrites {
@@ -89,7 +92,7 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 		}
 	}
 
-	server := New(Options{Mail: mail, seen: seen, starrer: starrer, folders: folders, archiver: archiver, trasher: trasher, restorer: restorer, spammer: spammer, labeler: labeler, labelRemover: labelRemover, smtp: smtp, drafts: drafts, ExportDir: exportDir, attachments: attachments, Audit: audit})
+	server := New(Options{Mail: mail, seen: seen, starrer: starrer, folders: folders, archiver: archiver, trasher: trasher, restorer: restorer, spammer: spammer, labeler: labeler, labelRemover: labelRemover, mailboxes: mailboxes, smtp: smtp, drafts: drafts, ExportDir: exportDir, attachments: attachments, Audit: audit})
 	// offered reports whether New registered a writer, so a cached call to one
 	// this configuration leaves out, such as archive_mail without the explicit
 	// switch, is denied and audited like an ungranted one.

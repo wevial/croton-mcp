@@ -161,7 +161,7 @@ func listedTool(t *testing.T, session *mcp.ClientSession, name string) *mcp.Tool
 var (
 	readTools      = []string{"get_message", "get_thread", "list_attachments", "list_folders", "search_mail", "select_digest_candidates"}
 	starTools      = []string{"star_mail", "unstar_mail"}
-	triageTools    = slices.Concat([]string{"apply_label", "archive_mail", "mark_read", "mark_spam", "mark_unread", "move_mail", "remove_label", "restore_from_trash", "trash_mail", "unmark_spam"}, starTools)
+	triageTools    = slices.Concat([]string{"apply_label", "archive_mail", "mark_read", "mark_spam", "mark_unread", "move_mail", "remove_label", "restore_from_trash", "trash_mail", "unmark_spam", createMailboxTool, renameMailboxTool, deleteMailboxTool}, starTools)
 	organizeTools  = slices.Concat(triageTools, []string{createDraftTool, editDraftTool, discardDraftTool})
 	sendTools      = []string{sendForwardTool, sendMailTool, sendAttachmentsTool, replyMailTool, replyAttachmentsTool, forwardAttachmentsTool, replyAllMailTool, sendDraftTool}
 	mailWriteTools = slices.Concat(organizeTools, []string{saveAttachmentTool}, sendTools)
@@ -196,6 +196,10 @@ func writerArgs(name string) map[string]any {
 		return map[string]any{"messageId": "m", "subject": "s", "text": "t"}
 	case discardDraftTool, removeLabelTool:
 		return map[string]any{"messageId": "m"}
+	case createMailboxTool, deleteMailboxTool:
+		return map[string]any{"name": "Folders/New"}
+	case renameMailboxTool:
+		return map[string]any{"name": "Folders/Old", "newName": "Folders/New"}
 	}
 	return triageArgs([]uint32{101}, "")
 }

@@ -29,6 +29,8 @@ gets the groups you approve when pairing. See [docs/MCP.md](docs/MCP.md).
 - `mark_read`, `mark_unread`, `star_mail`, `unstar_mail`
 - `move_mail`, `archive_mail`, `trash_mail`, `restore_from_trash`
 - `mark_spam`, `unmark_spam`, `apply_label`, `remove_label`
+- `create_mailbox`, `rename_mailbox`, `delete_mailbox` (exact `Folders/` or
+  `Labels/` names; only an empty folder can be deleted)
 - `create_draft`, `edit_draft`, `discard_draft`
 - `save_attachment` (with `attachments.exportDir` set)
 
