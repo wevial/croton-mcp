@@ -18,16 +18,25 @@ func TestSearchTextAndRecipients(t *testing.T) {
 	server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{inbox}}})
 	session := connectTestClient(t, Options{Mail: adapter})
 
-	// Empty, over-long and non-string terms fail before any IMAP command; the
-	// bound is in bytes, so 513 two-byte runes are over it.
+	// Empty, over-long and non-string terms fail before any IMAP command. The
+	// bound is 1024 bytes, so 1025 bytes or 513 two-byte runes are over it.
 	before := len(server.Commands())
 	for _, field := range []string{"text", "to", "cc"} {
-		for _, value := range []any{"", strings.Repeat("s", maxSearchTermBytes+1), strings.Repeat("é", maxSearchTermBytes/2+1), 7, true, []string{"budget"}, map[string]any{}} {
+		for _, value := range []any{"", strings.Repeat("s", 1025), strings.Repeat("é", 513), 7, true, []string{"budget"}, map[string]any{}} {
 			requireToolError(t, callTool(t, session, "search_mail", map[string]any{"mailbox": "INBOX", field: value}), errInvalidArgument)
 		}
 	}
 	if commands := server.Commands()[before:]; len(commands) != 0 {
 		t.Fatalf("rejected terms reached the wire: %+v", commands)
+	}
+
+	// A term of exactly 1024 bytes is searched.
+	for _, field := range []string{"text", "to", "cc"} {
+		var page wireSearch
+		callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX", field: strings.Repeat("s", 1024)}, &page)
+		if len(page.Results) != 0 || page.Truncated {
+			t.Fatalf("%s 1024-byte term = %+v", field, page)
+		}
 	}
 
 	// A cursor is bound to each term's presence and value.
