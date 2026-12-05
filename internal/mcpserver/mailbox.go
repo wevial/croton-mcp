@@ -40,17 +40,7 @@ func mailboxToolDefinitions() []triageTool {
 				name:        createMailboxTool,
 				description: "Create one folder or label with one IMAP CREATE. name is the full new name: Folders/ followed by the folder name, which may be nested below an existing folder as Folders/Parent/Child, or Labels/ followed by a flat label name. A name any listed mailbox already has, in any case, is refused." + approved,
 				schema:      objectSchema(map[string]json.RawMessage{"name": nameSchema}, []string{"name"}),
-				run: func(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
-					var input struct {
-						Name string `json:"name"`
-					}
-					if !decodeArguments(arguments, &input) || !exactFields(arguments, "name") || !validMailboxArgument(input.Name) {
-						return nil, errInvalidArgument
-					}
-					return runMailboxWrite(deps, func(manager MailboxManager) (bridge.TriageResult, error) {
-						return manager.CreateMailbox(ctx, input.Name)
-					})
-				},
+				run:         runMailboxName(MailboxManager.CreateMailbox),
 			},
 		},
 		{
@@ -78,20 +68,25 @@ func mailboxToolDefinitions() []triageTool {
 				name:        deleteMailboxTool,
 				description: "Delete one existing folder or label, an exact Folders/ or Labels/ name from list_folders, with one IMAP DELETE. A folder is deleted only when it holds no messages and has no folder below it. A label is deleted whatever it holds; its messages stay in their folders and only lose the label. Never deletes mail." + approved,
 				schema:      objectSchema(map[string]json.RawMessage{"name": nameSchema}, []string{"name"}),
-				run: func(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
-					var input struct {
-						Name string `json:"name"`
-					}
-					if !decodeArguments(arguments, &input) || !exactFields(arguments, "name") || !validMailboxArgument(input.Name) {
-						return nil, errInvalidArgument
-					}
-					return runMailboxWrite(deps, func(manager MailboxManager) (bridge.TriageResult, error) {
-						return manager.DeleteMailbox(ctx, input.Name)
-					})
-				},
+				run:         runMailboxName(MailboxManager.DeleteMailbox),
 			},
 			destructive: true,
 		},
+	}
+}
+
+// runMailboxName runs create_mailbox or delete_mailbox on its one name.
+func runMailboxName(write func(MailboxManager, context.Context, string) (bridge.TriageResult, error)) toolFunc {
+	return func(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
+		var input struct {
+			Name string `json:"name"`
+		}
+		if !decodeArguments(arguments, &input) || !exactFields(arguments, "name") || !validMailboxArgument(input.Name) {
+			return nil, errInvalidArgument
+		}
+		return runMailboxWrite(deps, func(manager MailboxManager) (bridge.TriageResult, error) {
+			return write(manager, ctx, input.Name)
+		})
 	}
 }
 
