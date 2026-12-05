@@ -71,7 +71,7 @@ func readCredentials(r *http.Request, form url.Values) (credentials, error) {
 
 // authenticate checks the presented credentials against the client's
 // registered method and secret hash. A public client is authenticated by
-// PKCE alone and, as before, may not send Basic credentials.
+// PKCE alone and may not send Basic credentials.
 func (c credentials) authenticate(method string, secret []byte) error {
 	if !confidential(method) {
 		if c.method == "client_secret_basic" {
