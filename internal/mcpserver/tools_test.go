@@ -4,10 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
+	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"github.com/wevial/croton-mcp/internal/testkit"
 )
 
 // fakeMail is a deterministic Mail implementation for protocol-level tests;
@@ -196,3 +202,72 @@ func TestToolCatalogIsExactlySixReadOnlyTools(t *testing.T) {
 		t.Error("prompts/list unexpectedly succeeded")
 	}
 }
+
+// TestReadmeToolList requires the README to name every tool the full stdio
+// catalog registers exactly once, under the heading of its mail group, and no
+// other tool or retired setting.
+func TestReadmeToolList(t *testing.T) {
+	_, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
+	forward := NewForwardPreviews(adapter)
+	forward.Submission = newSMTPPeer(t, "", "").config
+	session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Forward: forward, Writes: true, ExportDir: t.TempDir()})
+	listed, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{}
+	for _, tool := range listed.Tools {
+		group, ok := mailGroups[tool.Name]
+		if !ok {
+			group = owneroauth.ScopeRead
+		}
+		want[tool.Name] = group
+	}
+	for name := range mailGroups {
+		if _, ok := want[name]; !ok {
+			t.Fatalf("full catalog does not register %s", name)
+		}
+	}
+
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	group := ""
+	for line := range strings.Lines(string(readme)) {
+		if strings.HasPrefix(line, "#") {
+			group = ""
+			if heading, ok := strings.CutPrefix(line, "### "); ok && slices.Contains([]string{owneroauth.ScopeRead, owneroauth.ScopeOrganize, owneroauth.ScopeSend}, strings.Trim(heading, "`\n")) {
+				group = strings.Trim(heading, "`\n")
+			}
+			continue
+		}
+		for _, match := range readmeToolName.FindAllStringSubmatch(line, -1) {
+			name := match[1]
+			if _, ok := got[name]; ok {
+				t.Errorf("README names %s more than once", name)
+			}
+			got[name] = group
+		}
+	}
+	for name, group := range want {
+		if got[name] != group {
+			t.Errorf("README lists %s under %q, want %q", name, got[name], group)
+		}
+	}
+	for name := range got {
+		if _, ok := want[name]; !ok {
+			t.Errorf("README names %s, which the catalog does not register", name)
+		}
+	}
+
+	for _, retired := range []string{"mutations", "remoteWrites", "no tagged release", "never sends mail", "labels are not supported"} {
+		if strings.Contains(strings.ToLower(string(readme)), strings.ToLower(retired)) {
+			t.Errorf("README still says %q", retired)
+		}
+	}
+}
+
+// readmeToolName matches a code span shaped like a tool name.
+var readmeToolName = regexp.MustCompile("`([a-z]+(?:_[a-z]+)+)`")
