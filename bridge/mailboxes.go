@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -212,11 +213,7 @@ func requireNewName(listing []listedMailbox, name string) error {
 // name that is a role-free ordinary folder or user label. An unlisted name is
 // CodeMailboxNotFound.
 func requireManaged(listing []listedMailbox, name string) error {
-	listed := false
-	for _, mailbox := range listing {
-		listed = listed || mailbox.Name == name
-	}
-	if !listed {
+	if !slices.ContainsFunc(listing, func(mailbox listedMailbox) bool { return mailbox.Name == name }) {
 		return errorCode(CodeMailboxNotFound)
 	}
 	if _, ok := resolveLabel(listing, name); ok {
