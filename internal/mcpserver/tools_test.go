@@ -233,19 +233,17 @@ func TestReadmeToolList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Only rendered text counts: an HTML comment, even an unclosed one,
-	// hides what it encloses, and an escape renders its character. A tool
-	// name counts whether or not it is code.
-	readme := readmeEscape.ReplaceAllString(readmeComment.ReplaceAllString(string(raw), ""), "$1")
+	// Only rendered text counts, headings included, and a tool name counts
+	// whether or not it is code.
+	visible := readmeVisible(string(raw))
 	got := map[string]string{}
 	group := ""
-	for line := range strings.Lines(readme) {
-		if strings.HasPrefix(line, "#") {
+	for _, line := range visible {
+		if heading, ok := strings.CutPrefix(line, "#"); ok {
 			group = ""
-			if heading, ok := strings.CutPrefix(line, "### "); ok && slices.Contains([]string{owneroauth.ScopeRead, owneroauth.ScopeOrganize, owneroauth.ScopeSend}, strings.Trim(heading, "`\n")) {
-				group = strings.Trim(heading, "`\n")
+			if name := strings.Trim(strings.TrimLeft(heading, "#"), " `\n"); strings.HasPrefix(line, "### ") && slices.Contains([]string{owneroauth.ScopeRead, owneroauth.ScopeOrganize, owneroauth.ScopeSend}, name) {
+				group = name
 			}
-			continue
 		}
 		for _, match := range readmeToolName.FindAllStringSubmatch(line, -1) {
 			name := match[1]
@@ -266,12 +264,12 @@ func TestReadmeToolList(t *testing.T) {
 		}
 	}
 
-	// A claim may wrap across lines, carry emphasis or code markup, or sit in
-	// link text; a retired key may also sit in a link target.
+	// A claim may wrap across lines or blocks, carry emphasis or code markup,
+	// or sit in link text; a retired key may also sit in a link destination.
 	prose := func(text string) string {
 		return strings.ToLower(strings.Join(strings.Fields(readmeMarkup.Replace(text)), " "))
 	}
-	rendered, linked := prose(readmeLinkTarget.ReplaceAllString(string(raw), "")), prose(string(raw))
+	rendered, linked := prose(strings.Join(visible, " ")), prose(string(raw))
 	for _, retired := range []string{"mutations", "remoteWrites", "no tagged release", "never sends mail", "labels are not supported"} {
 		if retired = strings.ToLower(retired); strings.Contains(rendered, retired) || strings.Contains(linked, retired) {
 			t.Errorf("README still says %q", retired)
@@ -279,13 +277,32 @@ func TestReadmeToolList(t *testing.T) {
 	}
 }
 
+// readmeVisible returns the README's lines as rendered: without HTML
+// comments (even an unclosed one), link destinations, link reference
+// definitions, backslash escapes or the blockquote markers that open a line.
+func readmeVisible(raw string) []string {
+	text := readmeComment.ReplaceAllString(raw, "")
+	text = readmeReference.ReplaceAllString(text, "")
+	text = readmeLinkTarget.ReplaceAllString(text, "]")
+	text = readmeEscape.ReplaceAllString(text, "$1")
+	var lines []string
+	for line := range strings.Lines(text) {
+		lines = append(lines, readmeQuote.ReplaceAllString(line, ""))
+	}
+	return lines
+}
+
 // readmeToolName matches a word shaped like a tool name, readmeComment an
-// HTML comment, readmeEscape a backslash escape, readmeLinkTarget the target
-// of an inline link and readmeMarkup the inline markup characters.
+// HTML comment, readmeReference a link reference definition,
+// readmeLinkTarget the destination of an inline link, readmeEscape a
+// backslash escape, readmeQuote the blockquote markers that open a line and
+// readmeMarkup the inline markup characters.
 var (
 	readmeToolName   = regexp.MustCompile(`(?:^|[^a-z0-9])([a-z]+(?:_[a-z]+)+)`)
 	readmeComment    = regexp.MustCompile(`(?s)<!--.*?(?:-->|$)`)
-	readmeEscape     = regexp.MustCompile(`\\([[:punct:]])`)
+	readmeReference  = regexp.MustCompile(`(?m)^ {0,3}\[[^\]]+\]:.*$`)
 	readmeLinkTarget = regexp.MustCompile(`\]\([^)]*\)`)
-	readmeMarkup     = strings.NewReplacer("*", "", "_", "", "`", "", "~", "", "\\", "", "[", "")
+	readmeEscape     = regexp.MustCompile(`\\([[:punct:]])`)
+	readmeQuote      = regexp.MustCompile(`^(?:[ \t]*>)+[ \t]?`)
+	readmeMarkup     = strings.NewReplacer("*", "", "_", "", "`", "", "~", "", "\\", "", "[", "", "]", "")
 )
