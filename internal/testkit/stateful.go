@@ -539,20 +539,16 @@ func (server *Server) statefulManage(tag, name string, arguments []imapToken) []
 		}
 	}
 	mailbox := store.find(arguments[0].value)
+	if name != "CREATE" && mailbox == nil {
+		return []string{tagged(tag, "NO [NONEXISTENT] no such mailbox")}
+	}
+	if name == "CREATE" && mailbox != nil || name == "RENAME" && store.find(arguments[1].value) != nil {
+		return []string{tagged(tag, "NO [ALREADYEXISTS] mailbox exists")}
+	}
 	switch name {
 	case "CREATE":
-		if mailbox != nil {
-			return []string{tagged(tag, "NO [ALREADYEXISTS] mailbox exists")}
-		}
 		createParents(arguments[0].value + statefulDelimiter)
-		return []string{tagged(tag, "OK CREATE completed")}
 	case "RENAME":
-		if mailbox == nil {
-			return []string{tagged(tag, "NO [NONEXISTENT] no such mailbox")}
-		}
-		if store.find(arguments[1].value) != nil {
-			return []string{tagged(tag, "NO [ALREADYEXISTS] mailbox exists")}
-		}
 		old := mailbox.name
 		createParents(arguments[1].value)
 		for _, existing := range store.mailboxes {
@@ -562,14 +558,10 @@ func (server *Server) statefulManage(tag, name string, arguments []imapToken) []
 				existing.name = arguments[1].value + statefulDelimiter + below
 			}
 		}
-		return []string{tagged(tag, "OK RENAME completed")}
 	default:
-		if mailbox == nil {
-			return []string{tagged(tag, "NO [NONEXISTENT] no such mailbox")}
-		}
 		store.mailboxes = slices.DeleteFunc(store.mailboxes, func(existing *statefulMailbox) bool { return existing == mailbox })
-		return []string{tagged(tag, "OK DELETE completed")}
 	}
+	return []string{tagged(tag, "OK "+name+" completed")}
 }
 
 // refuseLiteral reports whether raw ends in a literal and whether the
