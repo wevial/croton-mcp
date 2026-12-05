@@ -74,7 +74,8 @@ build a release tag from source with Go 1.27.4 instead, see
    [example](docs/INSTALL.md#4-write-the-configuration):
    `"credentialCommand": ["/home/you/bin/croton-credentials"]`.
 4. Register a stdio server with command `/home/you/bin/croton-mcp` and
-   arguments `["--config", "/home/you/.config/croton/mail.json"]`.
+   arguments `["--config", "/home/you/.config/croton/mail.json"]`, replacing
+   `/home/you` here and in step 3 with your absolute home directory.
 5. Ask your client to list your folders. The first call runs the helper and
    connects to Bridge.
 
@@ -139,10 +140,10 @@ and residual risks.
 
 ```sh
 test -z "$(gofmt -l $(git ls-files '*.go'))"
-go build ./... && go vet ./... && staticcheck ./... && go test -race ./...
+go build ./... && go vet ./... && "$GOBIN/staticcheck" ./... && go test -race ./...
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/RELEASE.md](docs/RELEASE.md).
+[CONTRIBUTING.md](CONTRIBUTING.md) sets `GOBIN`. See [docs/RELEASE.md](docs/RELEASE.md).
 
 ## License
 
