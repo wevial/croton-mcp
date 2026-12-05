@@ -233,7 +233,10 @@ func TestConfidentialClientFlow(t *testing.T) {
 		if c.Secret != "" {
 			t.Fatal("public client received a secret")
 		}
+		// A public client that names no client is refused as before.
+		requireGrantDenial(t, postClientToken(a, codeForm(code, req), "unnamed", c.ID, ""))
 		pair := IssuedPair(t, PostToken(a, codeForm(code, req)))
+		requireGrantDenial(t, postClientToken(a, refreshForm(c.ID, pair.Refresh), "unnamed", c.ID, ""))
 		IssuedPair(t, PostToken(a, refreshForm(c.ID, pair.Refresh)))
 	})
 }

@@ -319,6 +319,10 @@ func (a *Authority) redeem(form url.Values, presented credentials) (tokenPair, e
 			return errState
 		}
 		if g.Client != client {
+			// A confidential client that sent neither credentials nor its ID failed to authenticate.
+			if client == "" && confidential(g.Auth) {
+				return errClient
+			}
 			return errDenied
 		}
 		if err := presented.authenticate(g.Auth, g.Secret); err != nil {
