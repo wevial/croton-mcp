@@ -994,16 +994,22 @@ one method:
 
 1. **One-click.** When `List-Unsubscribe-Post` is exactly
    `List-Unsubscribe=One-Click` (RFC 8058), the first `http:` or `https:`
-   URI is the target, wherever a `mailto:` URI stands. It must be `https:`
+   URI is the target, wherever a `mailto:` URI stands, and any `mailto:`
+   URI is ignored. It must be `https:`
    with a host and no user name or password; its fragment is dropped.
    Croton sends exactly one `POST` with the body `List-Unsubscribe=One-Click`
    and `Content-Type: application/x-www-form-urlencoded`. It follows no
    redirect, sends and keeps no cookie, sends no credential, uses no proxy
-   and gives up after 10 seconds. It resolves the host once and refuses it
+   and gives up after 10 seconds, or sooner when the call's own deadline
+   ends first: over HTTP, the header read and the `POST` together get
+   `imap.commandTimeoutMs`. It resolves the host once and refuses it
    with `refused_address`, before connecting, if any address is loopback,
    private (including IPv6 unique local), link-local, a tailnet address
-   (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`), multicast or unspecified,
-   IPv4-mapped forms included. It connects only to the addresses it
+   (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`), multicast, unspecified or
+   reserved (`0.0.0.0/8`, `198.18.0.0/15`, `240.0.0.0/4` or
+   `64:ff9b:1::/48`). IPv4-mapped, well-known NAT64 (`64:ff9b::/96`), 6to4
+   (`2002::/16`) and IPv4-compatible addresses are judged by the IPv4
+   address they carry. It connects only to the addresses it
    checked and verifies the host's certificate against the system roots.
    Over HTTP, the bearer is rechecked just before the `POST`.
 2. **mailto:.** Otherwise the first `mailto:` URI is used. After percent
@@ -1018,9 +1024,9 @@ one method:
    follows such a link: it may need a browser and can confirm tracking.
 
 A message with no `List-Unsubscribe` field, a repeated field, a malformed
-list, a one-click target that is not `https:` or carries a user name or
-password, a `mailto:` URI that is not one bare mailbox, or only other
-schemes returns `unsupported`. Each refusal happens before any request or
+list or any URI in it that does not parse, a one-click target that is not
+`https:` or carries a user name or password, a chosen `mailto:` URI that is
+not one bare mailbox, or only other schemes returns `unsupported`. Each refusal happens before any request or
 SMTP connection and spends no quota slot.
 
 The result names the method. A one-click call returns

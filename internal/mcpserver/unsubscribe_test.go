@@ -16,9 +16,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
+	"github.com/wevial/croton-mcp/internal/owneroauth"
 )
 
 // listServer is a loopback one-click endpoint that records every request.
@@ -125,6 +127,8 @@ func TestUnsubscribe(t *testing.T) {
 			listHeader("List-Unsubscribe: <"+target+"#fragment>\r\n", oneClickPost),
 			// One-click wins over an earlier mailto: in either field order.
 			listHeader(oneClickPost, "List-unsubscribe:  <mailto:leave@list.test>,\r\n\t< "+target+" >\r\n"),
+			// An unusable mailto: does not block one-click.
+			listHeader(oneClickPost, "List-Unsubscribe: <mailto:not an address>, <"+target+">\r\n"),
 		} {
 			f.setHeader(header)
 			requireUnsubscribed(t, callTool(t, session, unsubscribeTool, args), `{"method":"one_click","outcome":"posted","status":307}`)
@@ -134,7 +138,7 @@ func TestUnsubscribe(t *testing.T) {
 				t.Fatalf("one-click requests = %+v, want exactly %+v", requests, want)
 			}
 		}
-		if list.connections.Load() != 2 || p.connections.Load() != 0 {
+		if list.connections.Load() != 3 || p.connections.Load() != 0 {
 			t.Fatal("expected one connection per call and no SMTP")
 		}
 
@@ -214,11 +218,24 @@ func TestUnsubscribe(t *testing.T) {
 			"10.1.2.3", "172.16.0.1", "192.168.1.1", "[fc00::1]",
 			"169.254.169.254", "[fe80::1]",
 			"100.100.100.100", "100.64.0.1", "[fd7a:115c:a1e0::1]",
+			// IPv4 inside NAT64, 6to4 and IPv4-compatible forms, and reserved IPv4.
+			"[64:ff9b::a00:1]", "[64:ff9b::a9fe:a9fe]", "[2002:7f00:1::1]", "[::7f00:1]", "0.1.2.3", "240.0.0.1",
 		} {
 			f.setHeader(listHeader("List-Unsubscribe: <https://"+host+"/one-click>\r\n", oneClickPost))
 			requireToolError(t, callTool(t, production, unsubscribeTool, args), errRefusedAddress)
 		}
 		requireNothingSent(t, "a non-public one-click host")
+
+		// An ID from an earlier mailbox generation is stale before any target is read.
+		f.setHeader(listHeader("List-Unsubscribe: <mailto:leave@list.test>\r\n"))
+		f.mu.Lock()
+		f.generation++
+		f.mu.Unlock()
+		requireToolError(t, callTool(t, session, unsubscribeTool, args), errStaleID)
+		f.mu.Lock()
+		f.generation--
+		f.mu.Unlock()
+		requireNothingSent(t, "a stale ID")
 
 		for _, bad := range []any{map[string]any{}, map[string]any{"messageId": ""}, map[string]any{"messageID": f.id}, map[string]any{"messageId": f.id, "to": forwardTo}} {
 			requireToolError(t, callTool(t, session, unsubscribeTool, bad), errInvalidArgument)
@@ -240,6 +257,20 @@ func TestUnsubscribe(t *testing.T) {
 			}
 			requireToolError(t, callTool(t, remote, unsubscribeTool, args), errAccessDenied)
 		}
+		// A bearer the guard no longer admits is refused before the POST,
+		// before the host is even resolved.
+		guarded := httptest.NewUnstartedServer(nil)
+		smtp := p.config
+		smtp.Enabled = false
+		handler, err := NewHTTP("http://"+guarded.Listener.Addr().String(), owneroauth.Settings{RemoteWrites: true, ExplicitWrites: true, RemoteForward: true}, false,
+			f.store.adapter, func(string, string, func()) bool { return false }, &smtp, "", auditor, 10*time.Second, authorizeGroupToken, http.NotFoundHandler())
+		requireForwardSetup(t, err)
+		guarded.Config.Handler = handler
+		guarded.Start()
+		t.Cleanup(guarded.Close)
+		f.setHeader(listHeader("List-Unsubscribe: <https://127.0.0.1:"+itoa(list.Listener.Addr().(*net.TCPAddr).Port)+"/one-click>\r\n", oneClickPost))
+		requireToolError(t, callTool(t, seenClient(t, guarded, "send.test", "2026-07-28"), unsubscribeTool, args), errAccessDenied)
+
 		remote := seenClient(t, endpoint, "send.test", "2026-07-28")
 		requireSendHints(t, remote, unsubscribeTool)
 		f.setHeader(listHeader("List-Unsubscribe: <https://127.0.0.1:"+itoa(list.Listener.Addr().(*net.TCPAddr).Port)+"/one-click>\r\n", oneClickPost))
@@ -264,9 +295,9 @@ func TestUnsubscribe(t *testing.T) {
 		counts[line["outcome"].(string)+":"+stringValue(line["code"])]++
 	}
 	want := map[string]int{
-		"posted:": 2, "unknown:": 1, "accepted:": 3,
-		"error:" + errNoOneClick: 2, "error:" + errUnsupported: 10, "error:" + errRefusedAddress: 15,
-		"error:" + errInvalidArgument: 4, "error:" + errAccessDenied: 3,
+		"posted:": 3, "unknown:": 1, "accepted:": 3,
+		"error:" + errNoOneClick: 2, "error:" + errUnsupported: 10, "error:" + errRefusedAddress: 21, "error:" + errStaleID: 1,
+		"error:" + errInvalidArgument: 4, "error:" + errAccessDenied: 4,
 	}
 	if len(counts) != len(want) {
 		t.Fatalf("audit outcomes = %v, want %v", counts, want)

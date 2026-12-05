@@ -34,8 +34,22 @@ const (
 
 var errNonPublicAddress = errors.New("one-click host is not public")
 
-// tailnetRanges are Tailscale's IPv4 CGNAT and IPv6 ULA ranges.
-var tailnetRanges = []netip.Prefix{netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("fd7a:115c:a1e0::/48")}
+// reservedRanges are not public though Go counts them global unicast:
+// Tailscale's IPv4 CGNAT and IPv6 ULA ranges, "this network", benchmarking,
+// reserved IPv4 and local-use NAT64.
+var reservedRanges = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("fd7a:115c:a1e0::/48"),
+	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("64:ff9b:1::/48"),
+}
+
+// IPv6 forms that carry an IPv4 address: well-known NAT64, 6to4 and
+// IPv4-compatible.
+var (
+	nat64      = netip.MustParsePrefix("64:ff9b::/96")
+	sixToFour  = netip.MustParsePrefix("2002::/16")
+	compatible = netip.MustParsePrefix("::/96")
+)
 
 // oneClickDialer opens the TLS connection for one one-click POST. Production
 // uses dialPublicTLS; only tests substitute a dialer for their loopback
@@ -130,39 +144,33 @@ func unsubscribeTarget(offer bridge.ListUnsubscribe) (*url.URL, string) {
 	}
 	oneClick := len(offer.Post) == 1 && strings.Trim(offer.Post[0], " \t") == oneClickBody
 
-	var mailto *url.URL
-	web := false
+	var web, mailto *url.URL
 	for _, raw := range targets {
 		target, err := url.Parse(raw)
 		if err != nil {
 			return nil, errUnsupported
 		}
-		switch target.Scheme {
-		case "https", "http":
-			if !oneClick {
-				web = true
-				continue
-			}
-			if target.Scheme != "https" || target.Opaque != "" || target.User != nil || target.Hostname() == "" {
-				return nil, errUnsupported
-			}
-			target.Fragment, target.RawFragment = "", ""
-			return target, ""
-		case "mailto":
-			if mailto != nil {
-				continue
-			}
-			address, err := url.PathUnescape(target.Opaque)
-			if err != nil || !bridge.ValidForwardMailbox(address) {
-				return nil, errUnsupported
-			}
-			mailto = &url.URL{Scheme: "mailto", Opaque: address}
+		switch {
+		case (target.Scheme == "https" || target.Scheme == "http") && web == nil:
+			web = target
+		case target.Scheme == "mailto" && mailto == nil:
+			mailto = target
 		}
 	}
 	switch {
+	case web != nil && oneClick:
+		if web.Scheme != "https" || web.Opaque != "" || web.User != nil || web.Hostname() == "" {
+			return nil, errUnsupported
+		}
+		web.Fragment, web.RawFragment = "", ""
+		return web, ""
 	case mailto != nil:
-		return mailto, ""
-	case web:
+		address, err := url.PathUnescape(mailto.Opaque)
+		if err != nil || !bridge.ValidForwardMailbox(address) {
+			return nil, errUnsupported
+		}
+		return &url.URL{Scheme: "mailto", Opaque: address}, ""
+	case web != nil:
 		return nil, errNoOneClick
 	}
 	return nil, errUnsupported
@@ -276,15 +284,22 @@ func dialPublicTLS(ctx context.Context, _, address string) (net.Conn, error) {
 	return session, nil
 }
 
-// publicAddress refuses loopback, private, link-local, tailnet, multicast
-// and unspecified addresses, IPv4-mapped forms included.
+// publicAddress refuses loopback, private, link-local, tailnet, multicast,
+// unspecified and reserved addresses, and an IPv6 address whose embedded
+// IPv4 address it refuses, IPv4-mapped forms included.
 func publicAddress(address netip.Addr) bool {
 	address = address.Unmap()
-	if !address.IsGlobalUnicast() || address.IsPrivate() {
+	bytes := address.As16()
+	switch {
+	case address.Is6() && (nat64.Contains(address) || compatible.Contains(address)):
+		return publicAddress(netip.AddrFrom4([4]byte(bytes[12:])))
+	case sixToFour.Contains(address):
+		return publicAddress(netip.AddrFrom4([4]byte(bytes[2:6])))
+	case !address.IsGlobalUnicast() || address.IsPrivate():
 		return false
 	}
-	for _, tailnet := range tailnetRanges {
-		if tailnet.Contains(address) {
+	for _, reserved := range reservedRanges {
+		if reserved.Contains(address) {
 			return false
 		}
 	}
