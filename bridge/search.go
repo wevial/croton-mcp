@@ -80,10 +80,12 @@ type messageIDPayload struct {
 // an earlier page with the same Mailbox and filters; it carries the exclusive
 // upper UID of the next page.
 //
-// Attachments adds the extended BODYSTRUCTURE to the metadata FETCH so each
-// result reports HasAttachments. A non-nil HasAttachments implies it and keeps
-// only results whose HasAttachments is known and equal to it; IMAP SEARCH has
-// no such key, so the filter runs after the FETCH.
+// Attachments reads each result's structure with the same UID FETCH and
+// response budget GetMessageAttachmentStructure uses, so each result reports
+// HasAttachments. A non-nil HasAttachments implies it and keeps only results
+// whose HasAttachments is known and equal to it; IMAP SEARCH has no such key,
+// so the filter runs after those FETCHes. A structure FETCH that fails
+// leaves HasAttachments nil and ends the page just below that result.
 type SearchQuery struct {
 	Mailbox        string
 	Since          time.Time
@@ -115,9 +117,8 @@ const searchCursorDomain = "search-cursor\x00"
 // address ownership. Date is RFC3339 UTC parsed only from the header Date and
 // is empty unless DateSource is DateSourceHeader. MetadataTruncated reports
 // that From was cut to its byte bound. HasAttachments is set only by a search
-// with Attachments, from the same FETCH's extended BODYSTRUCTURE under the
-// rule GetMessageAttachmentStructure lists by; it stays nil when that
-// structure is missing or cannot be read.
+// with Attachments, under the rule GetMessageAttachmentStructure lists by; it
+// stays nil when the structure cannot be read.
 type MessageMetadata struct {
 	ID                string
 	Mailbox           string
@@ -133,9 +134,6 @@ type MessageMetadata struct {
 	HasAttachments    *bool `json:",omitempty"`
 
 	uid uint32
-	// structure is the extended BODYSTRUCTURE from a metadata FETCH that
-	// requested it, or nil.
-	structure bodyStructure
 	// labelSyncKeepsFlags is set when the response's FLAGS are ones Bridge's
 	// flag reset on a label sync leaves unchanged.
 	labelSyncKeepsFlags bool
@@ -208,7 +206,8 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 		if query.Cursor != "" && cursor.UID < remaining {
 			remaining = cursor.UID
 		}
-		for windows := 0; remaining > 1 && windows < maxSearchWindows && len(attemptResults) < budget; windows++ {
+		ended := false
+		for windows := 0; !ended && remaining > 1 && windows < maxSearchWindows && len(attemptResults) < budget; windows++ {
 			start := uint32(1)
 			if remaining > searchWindowWidth {
 				start = remaining - searchWindowWidth
@@ -228,7 +227,7 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 				start = selected[len(selected)-1]
 			}
 
-			metadata, err := session.UIDFetchMetadata(operationContext, query.Mailbox, selected, adapter.config.Bounds.MaxHeaderBytes, structure)
+			metadata, err := session.UIDFetchMetadata(operationContext, query.Mailbox, selected, adapter.config.Bounds.MaxHeaderBytes)
 			if err != nil {
 				return err
 			}
@@ -237,11 +236,24 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 			}
 			sort.Slice(metadata, func(i, j int) bool { return metadata[i].uid > metadata[j].uid })
 
-			for _, item := range metadata {
-				if structure {
-					item.HasAttachments = hasAttachments(item.structure, adapter.config.Bounds)
-					item.structure = nil
+			for index := 0; structure && index < len(metadata); index++ {
+				parsed, err := session.fetchUIDStructure(operationContext, metadata[index].uid)
+				if code := CodeOf(err); code == CodeBoundsExceeded || code == CodeIMAPProtocol || code == CodeIMAPCommand {
+					// GetMessageAttachmentStructure fails on this structure
+					// too. The failed FETCH leaves the session unusable, so
+					// this result stays unknown and the page resumes just
+					// below it.
+					adapter.invalidate(session)
+					metadata, start, ended = metadata[:index+1], metadata[index].uid, true
+					break
 				}
+				if err != nil {
+					return err
+				}
+				metadata[index].HasAttachments = hasAttachments(parsed, adapter.config.Bounds)
+			}
+
+			for _, item := range metadata {
 				if query.HasAttachments != nil && (item.HasAttachments == nil || *item.HasAttachments != *query.HasAttachments) {
 					continue
 				}

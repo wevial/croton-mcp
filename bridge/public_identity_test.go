@@ -34,7 +34,7 @@ func (session *publicIdentitySession) UIDSearchWindow(_ context.Context, _ Searc
 	return uids, nil
 }
 
-func (session *publicIdentitySession) UIDFetchMetadata(_ context.Context, _ string, uids []uint32, _ int, _ bool) ([]MessageMetadata, error) {
+func (session *publicIdentitySession) UIDFetchMetadata(_ context.Context, _ string, uids []uint32, _ int) ([]MessageMetadata, error) {
 	if session.fetched != nil {
 		return session.fetched, nil
 	}

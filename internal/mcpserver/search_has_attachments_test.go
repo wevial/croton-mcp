@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/wevial/croton-mcp/bridge"
@@ -190,4 +191,96 @@ func TestSearchHasAttachments(t *testing.T) {
 		t.Fatalf("rejected cursors reached the wire: %+v", commands)
 	}
 	requireWire(t, server, 0, false)
+
+	// Each result is decided by the structure FETCH and budget
+	// list_attachments reads. A structure that FETCH refuses leaves the field
+	// out and ends the page just below its result; paging then continues.
+	server, adapter = startIntegrationAdapter(t, testkit.Options{Messages: sizedStructureMessages()})
+	session = connectTestClient(t, Options{Mail: adapter})
+	listed := map[uint32]bool{}
+	var pages [][]uint32
+	arguments := map[string]any{"mailbox": "INBOX"}
+	for calls := 0; ; calls++ {
+		if calls == 5 {
+			t.Fatal("sized structure paging did not finish")
+		}
+		var page wireAttachmentSearch
+		var pageKeys struct {
+			Results []map[string]json.RawMessage `json:"results"`
+		}
+		result := callTool(t, session, "search_mail", arguments)
+		decodeResult(t, result, &page)
+		decodeResult(t, result, &pageKeys)
+		var uids []uint32
+		for index, item := range page.Results {
+			uids = append(uids, item.UID)
+			attachments := callTool(t, session, "list_attachments", map[string]any{"messageId": item.ID})
+			if attachments.IsError {
+				requireToolError(t, attachments, errBoundsExceeded)
+				if value, present := pageKeys.Results[index]["hasAttachments"]; present {
+					t.Fatalf("UID %d hasAttachments = %s, want the key omitted for a structure list_attachments refuses", item.UID, value)
+				}
+				continue
+			}
+			var structure listAttachmentsResult
+			decodeResult(t, attachments, &structure)
+			if item.HasAttachments == nil || *item.HasAttachments != (len(structure.Attachments) > 0) {
+				t.Fatalf("UID %d hasAttachments = %v, want %v", item.UID, item.HasAttachments, len(structure.Attachments) > 0)
+			}
+			listed[item.UID] = *item.HasAttachments
+		}
+		pages = append(pages, uids)
+		if page.NextCursor == "" {
+			break
+		}
+		arguments = map[string]any{"mailbox": "INBOX", "cursor": page.NextCursor}
+	}
+	if fmt.Sprint(pages) != "[[105 104] [103 102 101]]" || len(listed) != 4 || !listed[102] || listed[101] || listed[103] || listed[105] {
+		t.Fatalf("sized structure pages = %v, decided %v", pages, listed)
+	}
+
+	for _, filter := range []struct {
+		value bool
+		want  []uint32
+	}{{true, []uint32{102}}, {false, []uint32{105, 103, 101}}} {
+		var got []uint32
+		arguments := map[string]any{"mailbox": "INBOX", "hasAttachments": filter.value}
+		for calls := 0; ; calls++ {
+			if calls == 5 {
+				t.Fatalf("sized hasAttachments %v paging did not finish", filter.value)
+			}
+			var page wireAttachmentSearch
+			callJSON(t, session, "search_mail", arguments, &page)
+			for _, item := range page.Results {
+				got = append(got, item.UID)
+			}
+			if page.NextCursor == "" {
+				break
+			}
+			arguments = map[string]any{"mailbox": "INBOX", "hasAttachments": filter.value, "cursor": page.NextCursor}
+		}
+		if !slices.Equal(got, filter.want) {
+			t.Fatalf("sized hasAttachments %v = UIDs %v, want %v", filter.value, got, filter.want)
+		}
+	}
+	requireWire(t, server, 0, false)
+}
+
+// sizedStructureMessages serves plain messages at UIDs 101, 103 and 105, and
+// a PDF whose padded part header renders a BODYSTRUCTURE of about 120 KB at
+// 102, inside the 128 KiB structure response, and about 140 KB at 104,
+// outside it.
+func sizedStructureMessages() []string {
+	header := "From: Fixture <fixture@croton.test>\r\nDate: Thu, 01 Jan 2026 00:00:00 +0000\r\nMIME-Version: 1.0\r\n"
+	plain := func(index int) string {
+		return header + fmt.Sprintf("Subject: Synthetic sized %d\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSynthetic sized body.\r\n", index)
+	}
+	padded := func(index, pad int) string {
+		return header + fmt.Sprintf("Subject: Synthetic sized %d\r\nContent-Type: multipart/mixed; boundary=sized\r\n\r\n", index) +
+			"--sized\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSynthetic sized body.\r\n" +
+			"--sized\r\nContent-Type: application/pdf; name=report.pdf; x-pad=" + strings.Repeat("p", pad) + "\r\n" +
+			"Content-Disposition: attachment; filename=report.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nU3ludGhldGlj\r\n--sized--\r\n"
+	}
+
+	return []string{plain(0), padded(1, 120000), plain(2), padded(3, 140000), plain(4)}
 }

@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"mime/multipart"
 	"net/mail"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -228,6 +230,84 @@ func validateBodyValue(value string, optional bool) error {
 	}
 
 	return nil
+}
+
+// messageBodyStructure renders the extended BODYSTRUCTURE of a message that
+// has no typed descriptor, read from its own MIME headers. A message/* leaf
+// renders as application/octet-stream, since this form carries no envelope.
+func messageBodyStructure(message string) string {
+	parsed, err := mail.ReadMessage(strings.NewReader(message))
+	if err != nil {
+		return `("text" "plain" NIL NIL NIL "7bit" 0 0 NIL NIL NIL NIL)`
+	}
+	content, _ := io.ReadAll(parsed.Body)
+
+	var builder strings.Builder
+	renderBodyPart(&builder, messagePart(parsed.Header.Get, content))
+	return builder.String()
+}
+
+func messagePart(header func(string) string, content []byte) *BodyPart {
+	mediaType, params, err := mime.ParseMediaType(header("Content-Type"))
+	if err != nil {
+		mediaType, params = "text/plain", map[string]string{"charset": "us-ascii"}
+	}
+	part := &BodyPart{Params: sortedBodyParams(params), Encoding: header("Content-Transfer-Encoding")}
+	if value, dispositionParams, err := mime.ParseMediaType(header("Content-Disposition")); err == nil {
+		part.Disposition = &BodyDisposition{Value: value, Params: sortedBodyParams(dispositionParams)}
+	}
+
+	mainType, subtype, _ := strings.Cut(mediaType, "/")
+	if mainType == "multipart" && params["boundary"] != "" {
+		reader := multipart.NewReader(bytes.NewReader(content), params["boundary"])
+		for {
+			child, err := reader.NextRawPart()
+			if err != nil {
+				break
+			}
+			childContent, _ := io.ReadAll(child)
+			part.Children = append(part.Children, messagePart(child.Header.Get, childContent))
+		}
+		if len(part.Children) > 0 {
+			part.Kind, part.Subtype, part.Encoding = BodyPartMultipart, subtype, ""
+			return part
+		}
+	}
+
+	part.Kind, part.Type, part.Subtype, part.Size = BodyPartBasic, mainType, subtype, uint32(len(content))
+	switch mainType {
+	case "text":
+		part.Kind, part.Lines = BodyPartText, uint32(bytes.Count(content, []byte("\n")))
+	case "message", "multipart":
+		part.Type, part.Subtype = "application", "octet-stream"
+	}
+	return part
+}
+
+func sortedBodyParams(params map[string]string) []BodyParam {
+	var sorted []BodyParam
+	for _, name := range slices.Sorted(maps.Keys(params)) {
+		sorted = append(sorted, BodyParam{Name: name, Value: params[name]})
+	}
+	return sorted
+}
+
+// writeMessageStructures answers a structure-only UID FETCH of custom
+// messages without typed descriptors.
+func (server *Server) writeMessageStructures(writer *bufio.Writer, tag, set string) bool {
+	for index, body := range server.options.Messages {
+		uid := uint32(101 + index)
+		if matched, err := uidSetContains(set, uid); err != nil {
+			return server.writeLines(writer, tagged(tag, "BAD "+err.Error()))
+		} else if !matched {
+			continue
+		}
+		if err := server.writeLine(writer, fmt.Sprintf("* %d FETCH (UID %d BODYSTRUCTURE %s)", index+1, uid, messageBodyStructure(body))); err != nil {
+			return false
+		}
+	}
+
+	return server.writeLines(writer, tagged(tag, "OK FETCH completed"))
 }
 
 // renderBodyPart writes the extended BODYSTRUCTURE form of a validated part.

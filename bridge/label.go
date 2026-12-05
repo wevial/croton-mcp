@@ -200,7 +200,7 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 		return value, nil
 	}
 
-	metadata, err := session.UIDFetchMetadata(operationContext, id.Mailbox, []uint32{id.UID}, adapter.config.Bounds.MaxHeaderBytes, false)
+	metadata, err := session.UIDFetchMetadata(operationContext, id.Mailbox, []uint32{id.UID}, adapter.config.Bounds.MaxHeaderBytes)
 	if err != nil {
 		return "", 0, abandon(err)
 	}
@@ -306,7 +306,7 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 	// Once the label's event syncs, Bridge resets the message's flags to the
 	// ones it rebuilds from Proton, so the flags are read last before the
 	// SELECT and must be ones that reset keeps.
-	metadata, err = session.UIDFetchMetadata(operationContext, id.Mailbox, []uint32{id.UID}, adapter.config.Bounds.MaxHeaderBytes, false)
+	metadata, err = session.UIDFetchMetadata(operationContext, id.Mailbox, []uint32{id.UID}, adapter.config.Bounds.MaxHeaderBytes)
 	if err != nil {
 		return "", 0, abandon(err)
 	}

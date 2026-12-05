@@ -397,10 +397,11 @@ A folder and a label can share a leaf name; `kind` tells them apart.
 `{"results": [...], "truncated", "nextCursor"}`. Each result carries `id`, `mailbox`,
 `uidvalidity`, `uid`, `subject`, `size`, `from`, `date`, `dateSource`,
 `readState`, `hasAttachments` and, when `from` or `subject` was cut,
-`metadataTruncated`. One metadata FETCH of `BODY.PEEK[HEADER]`, `FLAGS` and
-`BODYSTRUCTURE` supplies them; no body is read. Each message's share of the
-response budget is `bounds.maxHeaderBytes` plus 128 KiB of structure and 4 KiB
-of overhead.
+`metadataTruncated`. One metadata FETCH per window of `BODY.PEEK[HEADER]`,
+`FLAGS` and `RFC822.SIZE` supplies all but `hasAttachments`; then each
+result's `UID BODYSTRUCTURE` is read as `list_attachments` reads it, one FETCH
+within a 128 KiB response budget. No body is read. Every FETCH of one call
+shares its command timeout.
 
 - `from` is the decoded `From` header, at most 512 bytes; omitted when
   missing, repeated or invalid. It is sender-controlled and proves nothing.
@@ -409,15 +410,16 @@ of overhead.
 - `readState` is `read`, `unread`, or `unknown` when no `FLAGS` was seen.
 - `hasAttachments` is `true` when `list_attachments` would list at least one
   attachment for the message and `false` when it would list none. It is
-  omitted when no extended `BODYSTRUCTURE` came back, when it cannot be read,
-  or when its encoding would not fit the 128 KiB response `list_attachments`
-  reads it within, less 4 KiB for the rest of that response.
+  omitted when the structure cannot be projected, or when its FETCH fails as
+  over budget, malformed or refused. Such a failure ends the IMAP session, so
+  the page ends at that message, which is kept only without the filter, and
+  `nextCursor` resumes just below it.
 
 `hasAttachments: true` keeps only results with `hasAttachments: true`, and
 `false` only those with `hasAttachments: false`; a result whose structure
 cannot be read matches neither. IMAP SEARCH has no attachment key, so the
-filter runs after the FETCH of each window: a page can hold fewer than `limit`
-results, or none, and still be `truncated` with a `nextCursor`.
+filter runs after the structure FETCHes of each window: a page can hold fewer
+than `limit` results, or none, and still be `truncated` with a `nextCursor`.
 
 Results are in strictly descending UID order, not date order. A search walks
 at most 8 windows of 100 UIDs, newest first. A raw SEARCH response is capped

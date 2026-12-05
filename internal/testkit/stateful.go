@@ -859,9 +859,8 @@ var bodyPeekItem = regexp.MustCompile(`^BODY\.PEEK\[(|HEADER|TEXT)\](?:<([0-9]+)
 
 // statefulFetch supports UID, FLAGS, RFC822.SIZE, INTERNALDATE and
 // BODY.PEEK of the whole message, HEADER or TEXT with an optional partial.
-// BODYSTRUCTURE is accepted and left out of the response, as an unreadable
-// structure. Non-peek body items are refused because they would implicitly
-// set \Seen.
+// BODYSTRUCTURE is rendered from the message's own MIME headers. Non-peek
+// body items are refused because they would implicitly set \Seen.
 func statefulFetch(mailbox *statefulMailbox, tag string, arguments []imapToken) []string {
 	if len(arguments) != 2 {
 		return []string{tagged(tag, "BAD UID FETCH requires a UID set and items")}
@@ -899,7 +898,9 @@ func statefulFetch(mailbox *statefulMailbox, tag string, arguments []imapToken) 
 		parts := []string{fmt.Sprintf("UID %d", message.uid)}
 		for _, item := range items {
 			switch upper := strings.ToUpper(item.value); upper {
-			case "UID", "BODYSTRUCTURE":
+			case "UID":
+			case "BODYSTRUCTURE":
+				parts = append(parts, "BODYSTRUCTURE "+messageBodyStructure(message.body))
 			case "FLAGS":
 				parts = append(parts, fmt.Sprintf("FLAGS (%s)", strings.Join(message.flags, " ")))
 			case "RFC822.SIZE":

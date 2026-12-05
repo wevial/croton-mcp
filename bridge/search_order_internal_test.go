@@ -45,7 +45,7 @@ func (session *orderedSearchSession) UIDSearchWindow(_ context.Context, _ Search
 	return uids, nil
 }
 
-func (session *orderedSearchSession) UIDFetchMetadata(_ context.Context, _ string, uids []uint32, _ int, _ bool) ([]MessageMetadata, error) {
+func (session *orderedSearchSession) UIDFetchMetadata(_ context.Context, _ string, uids []uint32, _ int) ([]MessageMetadata, error) {
 	session.fetched = append(session.fetched, append([]uint32(nil), uids...))
 
 	metadata := make([]MessageMetadata, 0, len(uids))

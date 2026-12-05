@@ -103,7 +103,7 @@ func TestFetchRetriesOnceAfterFlagsOnlyReply(t *testing.T) {
 		{
 			name: "metadata",
 			fetch: func(ctx context.Context, session *imapSession) (string, error) {
-				items, err := session.UIDFetchMetadata(ctx, "INBOX", []uint32{flagsOnlyUID}, 1024, false)
+				items, err := session.UIDFetchMetadata(ctx, "INBOX", []uint32{flagsOnlyUID}, 1024)
 				if len(items) != 1 {
 					return fmt.Sprintf("%d items", len(items)), err
 				}

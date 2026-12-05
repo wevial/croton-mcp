@@ -201,7 +201,7 @@ func (adapter *Adapter) prepareUnlabel(ctx context.Context, session bridgeSessio
 	}
 	// Once the label removal syncs, Bridge resets the message's flags to the
 	// ones it rebuilds from Proton, so they must be ones that reset keeps.
-	metadata, err := session.UIDFetchMetadata(operationContext, id.Mailbox, []uint32{id.UID}, adapter.config.Bounds.MaxHeaderBytes, false)
+	metadata, err := session.UIDFetchMetadata(operationContext, id.Mailbox, []uint32{id.UID}, adapter.config.Bounds.MaxHeaderBytes)
 	if err != nil {
 		return abandon(err)
 	}

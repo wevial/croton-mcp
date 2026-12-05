@@ -752,10 +752,7 @@ func (server *Server) handle(rawConnection net.Conn, connectionID int) {
 					continue
 				}
 
-				// A metadata FETCH that also asks for BODYSTRUCTURE is answered
-				// without it, as an unreadable structure.
-				header := strings.Contains(strings.ToUpper(raw), "HEADER")
-				if strings.Contains(strings.ToUpper(raw), "BODYSTRUCTURE") && !header {
+				if strings.Contains(strings.ToUpper(raw), "BODYSTRUCTURE") {
 					structure := fmt.Sprintf(`* 1 FETCH (UID %d BODYSTRUCTURE ("text" "plain" ("charset" "utf-8") NIL NIL "7bit" %d 1 NIL NIL NIL NIL))`, fetchResponseUID(raw), len(syntheticMessageBody)-len(syntheticMessageHeader))
 					if !server.writeLines(writer, structure, tagged(tag, "OK FETCH completed")) {
 						return
@@ -765,6 +762,7 @@ func (server *Server) handle(rawConnection net.Conn, connectionID int) {
 				}
 
 				literal := syntheticMessageBody
+				header := strings.Contains(strings.ToUpper(raw), "HEADER")
 				if strings.Contains(strings.ToUpper(raw), "BODY.PEEK[1]<") {
 					literal = strings.TrimPrefix(syntheticMessageBody, syntheticMessageHeader)
 				}
@@ -1171,6 +1169,9 @@ func (server *Server) writeFixtureFetch(writer *bufio.Writer, tag, raw string) b
 	fields := strings.Fields(raw)
 	if len(fields) < 4 {
 		return server.writeLines(writer, tagged(tag, "BAD missing UID set"))
+	}
+	if strings.Contains(strings.ToUpper(raw), "BODYSTRUCTURE") {
+		return server.writeMessageStructures(writer, tag, fields[3])
 	}
 
 	header := strings.Contains(strings.ToUpper(raw), "HEADER")

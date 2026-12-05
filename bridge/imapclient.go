@@ -66,7 +66,7 @@ type bridgeSession interface {
 	SelectSource(context.Context, string) (mailboxSnapshot, error)
 	UIDSearchWindow(context.Context, SearchQuery, uidWindow, int) ([]uint32, error)
 	UIDSearchSize(context.Context, int64, int) ([]uint32, bool, error)
-	UIDFetchMetadata(context.Context, string, []uint32, int, bool) ([]MessageMetadata, error)
+	UIDFetchMetadata(context.Context, string, []uint32, int) ([]MessageMetadata, error)
 	UIDFetchHeaders(context.Context, uint32, int) (MessageHeaders, error)
 	UIDFetchBody(context.Context, uint32, []int, int) ([]byte, error)
 	fetchMIMEHeader(context.Context, uint32, []int, int) ([]byte, error)
@@ -726,13 +726,7 @@ func (session *imapSession) UIDSearchWindow(ctx context.Context, query SearchQue
 	return boundedSearchUIDs(data, window, limit)
 }
 
-// UIDFetchMetadata reads the header, FLAGS and size of uids in one FETCH,
-// adding the extended BODYSTRUCTURE when structure is set. A response may
-// omit FLAGS or BODYSTRUCTURE. A non-extended structure is left out, and so
-// is one whose encoding would not fit the response budget fetchUIDStructure
-// reads a structure within, so a search never decides from a structure
-// list_attachments refuses.
-func (session *imapSession) UIDFetchMetadata(ctx context.Context, _ string, uids []uint32, headerLimit int, structure bool) ([]MessageMetadata, error) {
+func (session *imapSession) UIDFetchMetadata(ctx context.Context, _ string, uids []uint32, headerLimit int) ([]MessageMetadata, error) {
 	if len(uids) == 0 {
 		return nil, nil
 	}
@@ -749,13 +743,8 @@ func (session *imapSession) UIDFetchMetadata(ctx context.Context, _ string, uids
 	}
 	section := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, Peek: true}
 	options := &imap.FetchOptions{UID: true, Flags: true, RFC822Size: true, BodySection: []*imap.FetchItemBodySection{section}}
-	limit := fetchInputBudget(headerLimit, len(uids))
-	if structure {
-		options.BodyStructure = &imap.FetchItemBodyStructure{Extended: true}
-		limit += len(uids) * maxStructureResponseBytes
-	}
 	var results []MessageMetadata
-	err := session.fetch(ctx, set, options, limit, nil, func(command *imapclient.FetchCommand) error {
+	err := session.fetch(ctx, set, options, fetchInputBudget(headerLimit, len(uids)), nil, func(command *imapclient.FetchCommand) error {
 		results = nil
 
 		for message := command.Next(); message != nil; message = command.Next() {
@@ -764,7 +753,6 @@ func (session *imapSession) UIDFetchMetadata(ctx context.Context, _ string, uids
 			uidItems := 0
 			flagsItems := 0
 			sizeItems := 0
-			structureItems := 0
 			for data := message.Next(); data != nil; data = message.Next() {
 				switch value := data.(type) {
 				case imapclient.FetchItemDataUID:
@@ -783,14 +771,6 @@ func (session *imapSession) UIDFetchMetadata(ctx context.Context, _ string, uids
 				case imapclient.FetchItemDataRFC822Size:
 					sizeItems++
 					item.Size = value.Size
-				case imapclient.FetchItemDataBodyStructure:
-					if structureItems != 0 {
-						return errorCode(CodeIMAPProtocol)
-					}
-					structureItems++
-					if structure && value.IsExtended && structureWireBytes(value.BodyStructure) <= maxStructureResponseBytes-fetchResponseOverheadBytes {
-						item.structure = value.BodyStructure
-					}
 				case imapclient.FetchItemDataBodySection:
 					if value.Literal == nil || value.Section == nil || !value.MatchCommand(section) || bodySections != 0 {
 						return errorCode(CodeIMAPProtocol)
@@ -807,7 +787,7 @@ func (session *imapSession) UIDFetchMetadata(ctx context.Context, _ string, uids
 					applyHeaderMetadata(&item, parsed.Header)
 				}
 			}
-			if uidItems == 1 && sizeItems == 0 && bodySections == 0 && structureItems == 0 {
+			if uidItems == 1 && sizeItems == 0 && bodySections == 0 {
 				return closeFetchWithError(command, errFlagsOnly)
 			}
 			if uidItems != 1 || bodySections != 1 {
@@ -1464,118 +1444,6 @@ type singlePartStructure = imap.BodyStructureSinglePart
 // multiPartStructure is one multipart container of a bodyStructure, named
 // for the same reason.
 type multiPartStructure = imap.BodyStructureMultiPart
-
-// structureWireBytes estimates how many octets a server spends encoding
-// structure as an extended BODYSTRUCTURE, following go-imap's encoder. The
-// decoded tree no longer says whether each string was quoted or sent as a
-// literal, so each counts at the larger of the two, and an embedded message's
-// subject and names at their Q encoded-word size.
-func structureWireBytes(structure bodyStructure) int {
-	switch part := structure.(type) {
-	case *singlePartStructure:
-		if part == nil {
-			return 0
-		}
-		size := 2 + wireString(part.Type) + 1 + wireString(part.Subtype) + 1 + wireParams(part.Params) + 1 +
-			wireString(part.ID) + 1 + wireString(part.Description) + 1 + wireString(part.Encoding) + 1 + len(strconv.FormatUint(uint64(part.Size), 10))
-		if message := part.MessageRFC822; message != nil {
-			size += 1 + wireEnvelope(message.Envelope) + 1 + structureWireBytes(message.BodyStructure) + 1 + len(strconv.FormatInt(message.NumLines, 10))
-		} else if text := part.Text; text != nil {
-			size += 1 + len(strconv.FormatInt(text.NumLines, 10))
-		}
-		if extended := part.Extended; extended != nil {
-			size += 4 + 1 + wireDisposition(extended.Disposition) + 1 + wireStrings(extended.Language) + 1 + wireString(extended.Location)
-		}
-		return size
-	case *multiPartStructure:
-		if part == nil {
-			return 0
-		}
-		size := 2 + 1 + wireString(part.Subtype)
-		for _, child := range part.Children {
-			size += structureWireBytes(child)
-		}
-		if extended := part.Extended; extended != nil {
-			size += 1 + wireParams(extended.Params) + 1 + wireDisposition(extended.Disposition) + 1 + wireStrings(extended.Language) + 1 + wireString(extended.Location)
-		}
-		return size
-	default:
-		return 0
-	}
-}
-
-// wireString is the larger of value's quoted and literal encodings, and at
-// least NIL.
-func wireString(value string) int {
-	quoted := 2 + len(value) + strings.Count(value, `"`) + strings.Count(value, `\`)
-	literal := len(value) + len(strconv.Itoa(len(value))) + 4
-	return max(quoted, literal, 3)
-}
-
-// wireEncodedWord sizes a header string sent as Q encoded words: three
-// octets per byte, plus framing for words of at most 75 octets.
-func wireEncodedWord(value string) int {
-	if value == "" {
-		return 3
-	}
-	return 2 + 4*len(value) + 12
-}
-
-func wireStrings(values []string) int {
-	if len(values) == 0 {
-		return 3
-	}
-	size := 2 + len(values) - 1
-	for _, value := range values {
-		size += wireString(value)
-	}
-	return size
-}
-
-func wireParams(params map[string]string) int {
-	if len(params) == 0 {
-		return 3
-	}
-	size := 2 + 2*len(params) - 1
-	for key, value := range params {
-		size += wireString(key) + wireString(value)
-	}
-	return size
-}
-
-func wireDisposition(disposition *imap.BodyStructureDisposition) int {
-	if disposition == nil {
-		return 3
-	}
-	return 2 + wireString(disposition.Value) + 1 + wireParams(disposition.Params)
-}
-
-func wireEnvelope(envelope *imap.Envelope) int {
-	if envelope == nil {
-		envelope = &imap.Envelope{}
-	}
-	// A date is one quoted RFC 2822 date of at most 31 octets.
-	size := 2 + 3 + 1 + wireEncodedWord(envelope.Subject) + 1 + 1 + wireString(envelope.MessageID)
-	if !envelope.Date.IsZero() {
-		size += 30
-	}
-	for _, addresses := range [][]imap.Address{envelope.From, envelope.Sender, envelope.ReplyTo, envelope.To, envelope.Cc, envelope.Bcc} {
-		size++
-		if len(addresses) == 0 {
-			size += 3
-			continue
-		}
-		size += 2
-		for _, address := range addresses {
-			size += 2 + wireEncodedWord(address.Name) + 1 + 3 + 1 + wireString(address.Mailbox) + 1 + wireString(address.Host)
-		}
-	}
-	size++
-	if len(envelope.InReplyTo) == 0 {
-		return size + 3
-	}
-	return size + wireString("<"+strings.Join(envelope.InReplyTo, "> <")+">")
-}
 
 // fetchUIDStructure sends one UID FETCH of uid for UID and extended
 // BODYSTRUCTURE. The response must carry that UID and one extended structure,
