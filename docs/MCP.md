@@ -1025,7 +1025,10 @@ chooses exactly one method:
    `List-Unsubscribe=One-Click` (RFC 8058), the first `http:` or `https:`
    URI is the target, wherever a `mailto:` URI stands, and any `mailto:`
    URI is ignored. It must be `https:`
-   with a host and no user name or password; its fragment is dropped.
+   with a host and no user name or password; its fragment is dropped. An
+   internationalized host name is converted to its ASCII form (IDNA,
+   RFC 5891) for the lookup, the certificate check and the `Host` header,
+   and one that cannot be converted returns `unsupported`.
    Croton sends exactly one `POST` with the body `List-Unsubscribe=One-Click`
    and `Content-Type: application/x-www-form-urlencoded`. It follows no
    redirect, sends and keeps no cookie, sends no credential, uses no proxy

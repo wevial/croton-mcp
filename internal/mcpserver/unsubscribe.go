@@ -21,6 +21,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
+	"golang.org/x/net/idna"
 )
 
 const (
@@ -165,6 +166,18 @@ func unsubscribeTarget(offer bridge.ListUnsubscribe) (*url.URL, string) {
 	case web != nil && oneClick:
 		if web.Scheme != "https" || web.User != nil || web.Hostname() == "" {
 			return nil, errUnsupported
+		}
+		// An internationalized name is looked up and verified in its ASCII
+		// form (RFC 5891).
+		if host, port := web.Hostname(), web.Port(); strings.ContainsFunc(host, func(r rune) bool { return r >= utf8.RuneSelf }) {
+			ascii, err := idna.Lookup.ToASCII(host)
+			if err != nil {
+				return nil, errUnsupported
+			}
+			web.Host = ascii
+			if port != "" {
+				web.Host = net.JoinHostPort(ascii, port)
+			}
 		}
 		return web, ""
 	case mailto != nil:
