@@ -159,8 +159,7 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 	if query.Mailbox == "" {
 		return SearchPage{}, errorCode(CodeMailboxNotFound)
 	}
-	if len(query.Mailbox) > maxMailboxNameBytes || len(query.Sender) > maxSearchTermBytes || len(query.Subject) > maxSearchTermBytes ||
-		len(query.Text) > maxSearchTermBytes || len(query.To) > maxSearchTermBytes || len(query.Cc) > maxSearchTermBytes || adapter.config.Bounds.MaxOutputBytes < 2 {
+	if len(query.Mailbox) > maxMailboxNameBytes || max(len(query.Sender), len(query.Subject), len(query.Text), len(query.To), len(query.Cc)) > maxSearchTermBytes || adapter.config.Bounds.MaxOutputBytes < 2 {
 		return SearchPage{}, errorCode(CodeBoundsExceeded)
 	}
 
