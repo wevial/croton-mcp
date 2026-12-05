@@ -146,12 +146,17 @@ func (adapter *Adapter) manageMailbox(ctx context.Context, operation string, che
 	return TriageResult{Outcome: OutcomeUnknown, Code: CodeOf(mapIMAPError(operationContext, err))}, nil
 }
 
-// checkMailboxes runs check on the session against one fresh LIST.
+// checkMailboxes runs check on the session against one fresh LIST. A retained
+// session Bridge already closed is replaced first, as it would fail the LIST.
 func (adapter *Adapter) checkMailboxes(ctx context.Context, check func(context.Context, bridgeSession, []listedMailbox) error) (bridgeSession, error) {
 	operationContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
 
 	session, err := adapter.sessionForOperation(operationContext)
+	if err == nil && !sessionOpen(adapter.connectionClosed) {
+		adapter.invalidate(session)
+		session, err = adapter.sessionForOperation(operationContext)
+	}
 	if err != nil {
 		return nil, mapIMAPError(operationContext, err)
 	}
