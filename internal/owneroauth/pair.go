@@ -123,6 +123,7 @@ func (a *Authority) start() (string, error) {
 		clients:        make(map[string]registration),
 		requests:       make(map[string]*authorization),
 	}
+	a.audit(AuditEvent{Event: "oauth_pairing_window"})
 
 	return a.issuer + "/owner/pair#" + a.window.handoff, nil
 }
@@ -183,27 +184,40 @@ func (a *Authority) register(c registration) (string, error) {
 	a.lane.Lock()
 	defer a.lane.Unlock()
 
+	// A rejected redirect can carry credentials, so the line leaves it out.
+	reject := func(reason string, err error) (string, error) {
+		a.audit(AuditEvent{Event: "oauth_register", Outcome: "rejected", Reason: reason, ClientName: c.Name})
+		return "", err
+	}
+
 	terminal := a.openWindow()
 	a.pruneUnattended()
-	if terminal && len(a.window.clients) >= a.settings.PendingLimit {
-		return "", errDenied
+	switch {
+	case !terminal && a.settings.Tailnet.Origin == "":
+		return reject("no_window", errDenied)
+	case terminal && len(a.window.clients) >= a.settings.PendingLimit, !terminal && len(a.unattended) >= unattendedLimit:
+		return reject("pending_limit", errDenied)
 	}
-	if !terminal && (a.settings.Tailnet.Origin == "" || len(a.unattended) >= unattendedLimit) {
-		return "", errDenied
-	}
-	if len(c.Redirects) == 0 || len(c.Redirects) > 8 || len(c.Name) > maxClientNameBytes || (c.Auth != "" && c.Auth != "none" && !confidential(c.Auth)) || (c.Application != "" && c.Application != "native" && c.Application != "web") {
-		return "", errInvalid
+	switch {
+	case len(c.Redirects) == 0 || len(c.Redirects) > 8:
+		return reject("redirect", errInvalid)
+	case len(c.Name) > maxClientNameBytes:
+		return reject("client_name", errInvalid)
+	case c.Auth != "" && c.Auth != "none" && !confidential(c.Auth):
+		return reject("auth_method", errInvalid)
+	case c.Application != "" && c.Application != "native" && c.Application != "web":
+		return reject("application_type", errInvalid)
 	}
 	grants := c.grantTypes()
 	if !grants.ExactOne("authorization_code") && !grants.Matches(a.supportedGrantTypes()...) {
-		return "", errInvalid
+		return reject("grant_types", errInvalid)
 	}
 	if c.Responses != nil && !slices.Equal(c.Responses, []string{"code"}) {
-		return "", errInvalid
+		return reject("response_types", errInvalid)
 	}
 	for _, raw := range c.Redirects {
 		if !validRedirect(raw) {
-			return "", errInvalid
+			return reject("redirect", errInvalid)
 		}
 	}
 
@@ -213,6 +227,7 @@ func (a *Authority) register(c registration) (string, error) {
 	} else {
 		a.unattended[id] = &unattended{registration: c, expires: a.settings.Now().Add(unattendedLifetime)}
 	}
+	a.audit(AuditEvent{Event: "oauth_register", Outcome: "accepted", ClientID: id, ClientName: c.Name})
 	return id, nil
 }
 
@@ -298,6 +313,7 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	} else {
 		a.window.requests[clientID] = request
 	}
+	a.audit(AuditEvent{Event: "oauth_authorize", ClientID: clientID, ClientName: client.Name, Redirect: raw})
 	return request, nil
 }
 
@@ -387,6 +403,7 @@ func (a *Authority) approve(ctx context.Context, id, comparison string, tailnet 
 		if deadline := now.Add(a.settings.CodeLifetime); deadline.Before(u.expires) {
 			u.expires = deadline
 		}
+		a.audit(AuditEvent{Event: "oauth_approve", ClientID: u.request.Client, ClientName: u.Name, Redirect: u.request.Redirect})
 		return nil
 	}
 
@@ -421,6 +438,7 @@ func (a *Authority) approve(ctx context.Context, id, comparison string, tailnet 
 		return errState
 	}
 
+	a.audit(AuditEvent{Event: "oauth_approve", ClientID: r.Client, ClientName: a.window.clients[r.Client].Name, Redirect: r.Redirect})
 	a.window = window{}
 	return nil
 }

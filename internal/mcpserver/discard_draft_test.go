@@ -109,7 +109,7 @@ func TestDiscardDraft(t *testing.T) {
 		requireDiscard(t, callTool(t, session, discardDraftTool, args), bridge.OutcomeApplied)
 		f.requireDiscardWire(t, f.discardMoved())
 		set(func() { f.emptyTrash = false })
-		const event = `{"event":"tool_call","tool":"discard_draft","outcome":"applied"}` + "\n"
+		const event = `{"event":"tool_call","tool":"discard_draft","outcome":"applied","client_id":"o"}` + "\n"
 		if audit.String() != strings.Repeat(event, 2) {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}
@@ -252,8 +252,8 @@ func TestDiscardDraft(t *testing.T) {
 		// The next call is a fresh discard with its own single MOVE.
 		requireDiscard(t, callTool(t, session, discardDraftTool, args), bridge.OutcomeApplied)
 		f.requireDiscardWire(t, f.discardMoved())
-		const unknown = `{"event":"tool_call","tool":"discard_draft","outcome":"unknown"}` + "\n"
-		const applied = `{"event":"tool_call","tool":"discard_draft","outcome":"applied"}` + "\n"
+		const unknown = `{"event":"tool_call","tool":"discard_draft","outcome":"unknown","client_id":"o"}` + "\n"
+		const applied = `{"event":"tool_call","tool":"discard_draft","outcome":"applied","client_id":"o"}` + "\n"
 		if audit.String() != strings.Repeat(unknown, 3)+applied {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}

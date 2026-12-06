@@ -1,11 +1,13 @@
 package mcpserver
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"sync"
 
 	"github.com/wevial/croton-mcp/bridge"
+	"github.com/wevial/croton-mcp/internal/owneroauth"
 )
 
 // Auditor emits allowlisted, metadata-only audit events as JSON lines. A nil
@@ -28,46 +30,72 @@ type Auditor struct {
 const backlog = 1024
 
 // NewAuditor creates an auditor writing to the given diagnostic stream,
-// normally stderr. A nil writer records nothing.
-func NewAuditor(writer io.Writer) *Auditor {
-	if writer == nil {
+// normally stderr, when the owner enabled audit. Otherwise, or with a nil
+// writer, it returns the nil Auditor, which records nothing.
+func NewAuditor(audit bridge.AuditConfig, writer io.Writer) *Auditor {
+	if !audit.Enabled || writer == nil {
 		return nil
 	}
 
 	return &Auditor{writer: writer}
 }
 
-// auditEvent is the complete allowlisted tool audit vocabulary. Every field is
-// server-chosen metadata; no caller input, mailbox data, or wrapped error
-// detail may reach it.
+// auditEvent is the complete allowlisted tool audit vocabulary. Every field
+// but the HTTP caller's client ID and self-reported name is server-chosen
+// metadata; no tool argument, mailbox data, or wrapped error detail may reach
+// it.
 type auditEvent struct {
-	Event     string `json:"event"`
-	Tool      string `json:"tool"`
-	Outcome   string `json:"outcome"`
-	Code      string `json:"code,omitempty"`
-	Truncated bool   `json:"truncated,omitempty"`
+	Event      string `json:"event"`
+	Tool       string `json:"tool"`
+	Outcome    string `json:"outcome"`
+	Code       string `json:"code,omitempty"`
+	Truncated  bool   `json:"truncated,omitempty"`
+	ClientID   string `json:"client_id,omitempty"`
+	ClientName string `json:"client_name,omitempty"`
 }
 
-// ToolCall records one tool invocation outcome. Callers pass only the static
-// tool name, outcome and error code constants, never caller input or error
-// detail. Like Gate, it only queues the line, even when the writer is idle,
-// so a stalled stderr never delays a tool response.
-func (auditor *Auditor) ToolCall(tool, outcome, code string, truncated bool) {
+type clientContextKey struct{}
+
+// withClient names the HTTP caller on the call's tool audit line.
+func withClient(ctx context.Context, access owneroauth.BearerAccess) context.Context {
+	return context.WithValue(ctx, clientContextKey{}, access)
+}
+
+// ToolCall records one tool invocation outcome, naming the HTTP caller that
+// ctx carries. Callers pass only the static tool name, outcome and error code
+// constants, never caller input or error detail. Like Gate, it only queues
+// the line, even when the writer is idle, so a stalled stderr never delays a
+// tool response.
+func (auditor *Auditor) ToolCall(ctx context.Context, tool, outcome, code string, truncated bool) {
 	if auditor == nil {
 		return
 	}
 
+	client, _ := ctx.Value(clientContextKey{}).(owneroauth.BearerAccess)
 	event := auditEvent{
-		Event:     "tool_call",
-		Tool:      tool,
-		Outcome:   outcome,
-		Code:      code,
-		Truncated: truncated,
+		Event:      "tool_call",
+		Tool:       tool,
+		Outcome:    outcome,
+		Code:       code,
+		Truncated:  truncated,
+		ClientID:   client.Client,
+		ClientName: client.Name,
 	}
 
 	auditor.queueMu.Lock()
 	defer auditor.queueMu.Unlock()
 	auditor.queue(event, &auditor.dropped.ToolCall)
+}
+
+// OAuth queues one OAuth lifecycle event as Gate does.
+func (auditor *Auditor) OAuth(event owneroauth.AuditEvent) {
+	if auditor == nil {
+		return
+	}
+
+	auditor.queueMu.Lock()
+	defer auditor.queueMu.Unlock()
+	auditor.queue(event, &auditor.dropped.OAuth)
 }
 
 // gateEvent is one Bridge operation's wait for the adapter's operation gate
@@ -80,11 +108,12 @@ type gateEvent struct {
 	HoldUs    *int64 `json:"hold_us,omitempty"`
 }
 
-// droppedEvent counts, by tool call or gate outcome, the lines refused while
-// the backlog was full.
+// droppedEvent counts, by tool call, OAuth event or gate outcome, the lines
+// refused while the backlog was full.
 type droppedEvent struct {
 	Event    string `json:"event"`
 	ToolCall int64  `json:"tool_call"`
+	OAuth    int64  `json:"oauth"`
 	Acquired int64  `json:"acquired"`
 	Canceled int64  `json:"canceled"`
 }

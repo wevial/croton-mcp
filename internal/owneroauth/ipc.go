@@ -112,8 +112,12 @@ func (a *Authority) handleOwner(conn *net.UnixConn) {
 		}) == nil
 	case command == "unpair" && validClientID(arg):
 		a.mu.Lock()
+		name, _ := a.pairedName(arg)
 		err := unpair(a.db, arg)
 		a.mu.Unlock()
+		if err == nil {
+			a.audit(AuditEvent{Event: "oauth_unpair", ClientID: arg, ClientName: name})
+		}
 		out.OK = err == nil
 		out.UnknownClient = errors.Is(err, errUnknownClient)
 

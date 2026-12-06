@@ -275,6 +275,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 	case "POST " + base + "/register":
 		c, err := readRegistration(w, r)
 		if err != nil {
+			a.audit(AuditEvent{Event: "oauth_register", Outcome: "rejected", Reason: "body"})
 			return err
 		}
 		// Only the hash is kept; the secret never expires.
@@ -365,33 +366,8 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 			w.WriteHeader(http.StatusSeeOther)
 		}
 	case "POST " + base + "/token":
-		if r.TLS == nil && !a.settings.BehindHTTPSProxy && strings.HasPrefix(a.issuer, "https://") {
-			return errDenied
-		}
-
-		form, err := readForm(w, r)
-		if err != nil {
-			return err
-		}
-		presented, err := readCredentials(r, form)
-		if err != nil {
-			return err
-		}
-
-		var pair tokenPair
-		switch form.Get("grant_type") {
-		case "authorization_code":
-			pair, err = a.redeem(form, presented)
-		case "refresh_token":
-			pair, err = a.refresh(r.Context(), form, presented)
-		default:
-			return errInvalid
-		}
-		if errors.Is(err, errDenied) && presented == (credentials{method: "client_secret_basic"}) {
-			// An empty Basic password authenticates no confidential client,
-			// so this is a public client probing Basic, refused as before.
-			return errInvalid
-		}
+		form, pair, err := a.token(w, r)
+		a.auditToken(form, err)
 		if err != nil {
 			return err
 		}
@@ -402,4 +378,36 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 		w.WriteHeader(http.StatusNotFound)
 	}
 	return nil
+}
+
+// token answers one token request and returns its form, nil when unread.
+func (a *Authority) token(w http.ResponseWriter, r *http.Request) (url.Values, tokenPair, error) {
+	if r.TLS == nil && !a.settings.BehindHTTPSProxy && strings.HasPrefix(a.issuer, "https://") {
+		return nil, tokenPair{}, errDenied
+	}
+
+	form, err := readForm(w, r)
+	if err != nil {
+		return nil, tokenPair{}, err
+	}
+	presented, err := readCredentials(r, form)
+	if err != nil {
+		return form, tokenPair{}, err
+	}
+
+	var pair tokenPair
+	switch form.Get("grant_type") {
+	case "authorization_code":
+		pair, err = a.redeem(form, presented)
+	case "refresh_token":
+		pair, err = a.refresh(r.Context(), form, presented)
+	default:
+		return form, tokenPair{}, errInvalid
+	}
+	if errors.Is(err, errDenied) && presented == (credentials{method: "client_secret_basic"}) {
+		// An empty Basic password authenticates no confidential client,
+		// so this is a public client probing Basic, refused as before.
+		return form, tokenPair{}, errInvalid
+	}
+	return form, pair, err
 }

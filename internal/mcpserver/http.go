@@ -253,17 +253,20 @@ func scopedTools(dispatchWrite func(group, token string, send func()) bool, offe
 				return list, nil
 			}
 
+			if valid {
+				ctx = withClient(ctx, access)
+			}
 			name := req.(*mcp.CallToolRequest).Params.Name
 			if group, write := mailGroups[name]; write {
 				if !allowed(name) {
-					audit.ToolCall(name, "error", errAccessDenied, false)
+					audit.ToolCall(ctx, name, "error", errAccessDenied, false)
 					return errorResult(errAccessDenied), nil
 				}
 				select {
 				case writeSlot <- struct{}{}:
 					defer func() { <-writeSlot }()
 				default:
-					audit.ToolCall(name, "error", errBusy, false)
+					audit.ToolCall(ctx, name, "error", errBusy, false)
 					return errorResult(errBusy), nil
 				}
 

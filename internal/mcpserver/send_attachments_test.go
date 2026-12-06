@@ -254,7 +254,7 @@ func TestComposeWithAttachments(t *testing.T) {
 			t.Fatal("a single attachment or the trailing line break changed")
 		}
 
-		const event = `{"event":"tool_call","tool":"send_mail_with_attachments","outcome":"accepted"}` + "\n"
+		const event = `{"event":"tool_call","tool":"send_mail_with_attachments","outcome":"accepted","client_id":"s"}` + "\n"
 		if audit.String() != event+event {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}
@@ -415,8 +415,8 @@ func TestComposeWithAttachments(t *testing.T) {
 		if lost.connections.Load() != 1 {
 			t.Fatal("an exhausted quota opened SMTP")
 		}
-		const event = `{"event":"tool_call","tool":"send_mail_with_attachments","outcome":"unknown"}` + "\n" +
-			`{"event":"tool_call","tool":"send_mail_with_attachments","outcome":"refused","code":"quota_reached"}` + "\n"
+		const event = `{"event":"tool_call","tool":"send_mail_with_attachments","outcome":"unknown","client_id":"s"}` + "\n" +
+			`{"event":"tool_call","tool":"send_mail_with_attachments","outcome":"refused","code":"quota_reached","client_id":"s"}` + "\n"
 		if lostAudit.String() != event {
 			t.Fatalf("unexpected audit fields: %s", lostAudit.String())
 		}

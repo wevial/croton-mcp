@@ -42,6 +42,7 @@ type Settings struct {
 	PendingLimit       int
 	Tailnet            Tailnet // zero unless the owner opted in to tailnet approval
 	Now                func() time.Time
+	Audit              func(AuditEvent) // records OAuth lifecycle events; nil records none
 }
 
 func Defaults() Settings {
@@ -240,9 +241,12 @@ type grant struct {
 	Secret                                []byte // SHA-256 of a confidential client's secret
 }
 
-// BearerAccess identifies the client and its effective permissions at this resource.
+// BearerAccess identifies the client and its effective permissions at this
+// resource. Name is the client's self-reported name, looked up on each access
+// and never stored with the token.
 type BearerAccess struct {
 	Client string
+	Name   string `json:"-"`
 	Scopes oauth2.Arguments
 }
 
@@ -412,6 +416,9 @@ func (a *Authority) Access(token string) (BearerAccess, bool) {
 		bearer.Scopes = a.settings.EffectiveScopes(record.Scopes, record.Grouped)
 		if len(bearer.Scopes) == 0 {
 			return errDenied
+		}
+		if clients := tx.Bucket([]byte("clients")); clients != nil && bearer.Client != "" {
+			bearer.Name = string(clients.Get([]byte(bearer.Client)))
 		}
 		return nil
 	})

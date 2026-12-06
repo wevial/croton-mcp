@@ -89,7 +89,7 @@ func registerUnsubscribe(server *mcp.Server, options Options, mail *bridge.Adapt
 // method they advertise, writing one audit line.
 func unsubscribe(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConfig, dial oneClickDialer, args json.RawMessage, audit *Auditor) *mcp.CallToolResult {
 	refuse := func(code string) *mcp.CallToolResult {
-		audit.ToolCall(unsubscribeTool, "error", code, false)
+		audit.ToolCall(ctx, unsubscribeTool, "error", code, false)
 		return errorResult(code)
 	}
 	var in struct {
@@ -124,7 +124,7 @@ func unsubscribe(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardCo
 	if status == 0 {
 		outcome = "unknown"
 	}
-	audit.ToolCall(unsubscribeTool, outcome, "", false)
+	audit.ToolCall(ctx, unsubscribeTool, outcome, "", false)
 	encoded, _ := json.Marshal(struct {
 		Method  string `json:"method"`
 		Outcome string `json:"outcome"`

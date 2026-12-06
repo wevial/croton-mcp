@@ -299,7 +299,7 @@ func (store *ForwardPreviews) send(ctx context.Context, cfg bridge.ForwardConfig
 	pending, confirmedVersion, result := store.approval(cfg, req)
 	if result != nil {
 		if result.IsError {
-			audit.ToolCall(sendForwardTool, "refused", "", false)
+			audit.ToolCall(ctx, sendForwardTool, "refused", "", false)
 		}
 		return result
 	}
@@ -312,12 +312,12 @@ func (store *ForwardPreviews) send(ctx context.Context, cfg bridge.ForwardConfig
 		_ = forwardpolicy.Learn(cfg, pending.Preview.From, pending.Preview.To, *confirmedVersion)
 	}
 
-	return submitted(sendForwardTool, outcome, err, nil, audit)
+	return submitted(ctx, sendForwardTool, outcome, err, nil, audit)
 }
 
 // submitted reports one submission outcome, with any omissions the caller
 // consented to, or a refusal before SMTP, and audits only static codes.
-func submitted(tool, outcome string, err error, omissions *bridge.ForwardOmissions, audit *Auditor) *mcp.CallToolResult {
+func submitted(ctx context.Context, tool, outcome string, err error, omissions *bridge.ForwardOmissions, audit *Auditor) *mcp.CallToolResult {
 	if err != nil {
 		code := errUnavailable
 		switch {
@@ -327,11 +327,11 @@ func submitted(tool, outcome string, err error, omissions *bridge.ForwardOmissio
 			code = errAccessDenied
 		}
 
-		audit.ToolCall(tool, "refused", code, false)
+		audit.ToolCall(ctx, tool, "refused", code, false)
 		return errorResult(code)
 	}
 
-	audit.ToolCall(tool, outcome, "", false)
+	audit.ToolCall(ctx, tool, outcome, "", false)
 	method := ""
 	if tool == unsubscribeTool {
 		method = "mailto"
@@ -362,7 +362,7 @@ func registerRemoteForward(server *mcp.Server, options Options) {
 func (options Options) sendRemoteForward(ctx context.Context, args json.RawMessage) *mcp.CallToolResult {
 	mail, ok := options.Mail.(*bridge.Adapter)
 	if !ok {
-		options.Audit.ToolCall(sendForwardTool, "error", errUnavailable, false)
+		options.Audit.ToolCall(ctx, sendForwardTool, "error", errUnavailable, false)
 		return errorResult(errUnavailable)
 	}
 
@@ -383,7 +383,7 @@ func submitOnce(ctx context.Context, tool string, mail *bridge.Adapter, cfg brid
 		}
 	}
 	if code != "" {
-		audit.ToolCall(tool, "error", code, false)
+		audit.ToolCall(ctx, tool, "error", code, false)
 		return errorResult(code)
 	}
 
@@ -391,7 +391,7 @@ func submitOnce(ctx context.Context, tool string, mail *bridge.Adapter, cfg brid
 	outcome, err := mail.SubmitForward(ctx, cfg, preview.From, recipients, message, closed, func(ctx context.Context) error {
 		return forwardpolicy.ReserveQuota(ctx, cfg, preview.From)
 	})
-	return submitted(tool, outcome, err, omissions, audit)
+	return submitted(ctx, tool, outcome, err, omissions, audit)
 }
 
 // The SDK handles legacy form round trips. Each challenge belongs to one preview, session and form.

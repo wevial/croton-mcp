@@ -137,7 +137,7 @@ func TestReplyAllMail(t *testing.T) {
 		if n := int32(len(cases)); p.connections.Load() != n || p.data.Load() != n {
 			t.Fatal("expected one SMTP transaction per reply")
 		}
-		const event = `{"event":"tool_call","tool":"reply_all_mail","outcome":"accepted"}` + "\n"
+		const event = `{"event":"tool_call","tool":"reply_all_mail","outcome":"accepted","client_id":"s"}` + "\n"
 		if audit.String() != strings.Repeat(event, len(cases)) {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}

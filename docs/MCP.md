@@ -1992,9 +1992,10 @@ endpoint or mailbox data reaches the client.
 ## Audit
 
 With `"audit": {"enabled": true}`, each tool call writes one stderr line with
-only `event` (`tool_call`), `tool`, `outcome`, `code` and `truncated`.
-Arguments, mailbox names, IDs, subjects, addresses and error text never
-appear. `outcome` is `ok` or `error`, except for sends and drafts. A triage
+only `event` (`tool_call`), `tool`, `outcome`, `code` and `truncated`, and,
+over HTTP, the caller's `client_id` and its self-reported `client_name` when
+it registered one. Arguments, mailbox names, message IDs, subjects, addresses
+and error text never appear. `outcome` is `ok` or `error`, except for sends and drafts. A triage
 call that returns per-UID rows logs `ok`; its UIDs and row outcomes are not
 logged.
 
@@ -2045,6 +2046,43 @@ Otherwise the line logs the result's `outcome`: `accepted`, `not_submitted`
 or `unknown` for a send, and `accepted`, `not_saved` or `unknown` for
 `create_draft`.
 
+HTTP also writes one line per OAuth step, with only `event`, `outcome`,
+`reason`, `client_id`, `client_name` and `redirect_uri`, each present only
+where it applies. `client_name` is the self-reported name, left out when the
+client registered none. No line holds a client secret, access or refresh
+token, authorization code, PKCE verifier or challenge, pairing handoff or
+proof, comparison code, `state` or message content.
+
+| `event` | Written when | Fields |
+| --- | --- | --- |
+| `oauth_register` | a registration is accepted (`outcome` `accepted`) or rejected (`rejected`) | `client_id` once accepted, `client_name`, and `reason` once rejected |
+| `oauth_pairing_window` | `croton-mcp pair` opens a pairing window | none |
+| `oauth_authorize` | an authorization request is accepted for sign-in | `client_id`, `client_name`, `redirect_uri` |
+| `oauth_approve` | the owner approves a request in the terminal or from the tailnet | `client_id`, `client_name`, `redirect_uri` |
+| `oauth_deny` | the owner denies a request from the tailnet | `client_id`, `client_name`, `redirect_uri` |
+| `oauth_exchange` | an authorization code is exchanged for tokens | `client_id`, `client_name`, `redirect_uri` |
+| `oauth_refresh` | a refresh token is exchanged | `client_id`, `client_name` |
+| `oauth_token_refused` | the token endpoint refuses a request | `reason`, and `client_id` and `client_name` when the request names a paired client |
+| `oauth_unpair` | `croton-mcp unpair` removes a client from the running server | `client_id`, `client_name` |
+
+A rejected registration's `reason` is `body` for a request body that is not
+JSON of the supported field types, is over 64 KiB or names an empty
+`token_endpoint_auth_method`, or a request with another content type or a
+query string, `no_window` when no
+pairing window is open and tailnet approval is off, `pending_limit` when the
+window or the tailnet lane already holds its pending registrations,
+`redirect` for a missing, excess or invalid redirect URI, `client_name` for a
+name over 256 bytes, `auth_method`, `application_type`, `grant_types` or
+`response_types` for an unsupported value of that field. A rejected
+registration's redirect URIs are never logged, since an invalid one can carry
+credentials, and a `client_name` over 256 bytes is left out. A
+refused token request's `reason` is the error code the endpoint answered:
+`invalid_request`, `invalid_client`, `invalid_grant`, `invalid_scope`,
+`server_error`, or `too_large` for a body over 64 KiB. Registration rejects
+an invalid redirect URI along with the whole request and never drops one, so
+no line reports a dropped redirect. An `unpair` run while the server is
+stopped writes no line.
+
 Every Bridge operation takes the adapter's one-slot operation gate, so reads
 queue behind writes. With audit on, each operation also writes one line with
 only `event` (`bridge_gate`), `operation`, `outcome`, `wait_us` and
@@ -2057,11 +2095,12 @@ queued; a `canceled` line has no `hold_us`. The line is queued after the
 gate is released and written in order by a background writer, so a stalled
 stderr never lengthens a hold or delays a call, its cancellation or its
 timeout. `tool_call` lines join the same queue, even when it is empty, so a
-stalled stderr never delays a tool response. Up to 1024 lines of either kind
-can wait for stderr. Past that, Croton counts each further line instead of queuing it, and
-writes the counts in order once stderr has room as one line with only
-`event` (`audit_dropped`), `tool_call`, `acquired` and `canceled`: the number
-of lost `tool_call` lines and of lost `bridge_gate` lines with each outcome. At
+stalled stderr never delays a tool response. OAuth lines join it too. Up to 1024
+lines of any kind can wait for stderr. Past that, Croton counts each further
+line instead of queuing it, and writes the counts in order once stderr has
+room as one line with only `event` (`audit_dropped`), `tool_call`, `oauth`,
+`acquired` and `canceled`: the number of lost `tool_call` lines, of lost
+OAuth lines and of lost `bridge_gate` lines with each outcome. At
 shutdown over stdio, Croton lets the Bridge logout run to its command
 timeout, then waits up to one second for queued lines, including the `close`
 line, to reach stderr. Over HTTP it waits up to one second to close the

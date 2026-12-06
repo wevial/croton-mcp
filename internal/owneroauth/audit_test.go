@@ -1,0 +1,263 @@
+//go:build linux || darwin
+
+package owneroauth_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/wevial/croton-mcp/bridge"
+	"github.com/wevial/croton-mcp/internal/mcpserver"
+	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"golang.org/x/oauth2"
+)
+
+// lockedBuffer is a stderr stand-in the audit writer can share with the test.
+type lockedBuffer struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.String()
+}
+
+type terminal struct {
+	io.Reader
+	io.Writer
+}
+
+func TestOAuthAudit(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		t.Run(map[bool]string{true: "on", false: "off"}[enabled], func(t *testing.T) {
+			testOAuthAudit(t, enabled)
+		})
+	}
+}
+
+func testOAuthAudit(t *testing.T, enabled bool) {
+	const (
+		origin   = "https://127.0.0.1:8787"
+		name     = "Audit \"client\".test"
+		redirect = "https://client.test/callback?tag=audit"
+		verifier = "audit.test-verifier-0123456789abcdef0123456789abcdef"
+		form     = "application/x-www-form-urlencoded"
+	)
+
+	root, err := filepath.EvalSymlinks("/tmp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := os.MkdirTemp(root, "croton-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(parent) })
+	dir := filepath.Join(parent, "state")
+
+	var log lockedBuffer
+	auditor := mcpserver.NewAuditor(bridge.AuditConfig{Enabled: enabled}, &log)
+	settings := owneroauth.Defaults()
+	settings.Audit = auditor.OAuth
+	a, err := owneroauth.Open(dir, origin, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	stop, err := a.ListenOwner(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+
+	send := func(method, path, media, body string, header http.Header, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, origin+path, strings.NewReader(body))
+		for key, values := range header {
+			r.Header[key] = values
+		}
+		if media != "" {
+			r.Header.Set("Content-Type", media)
+		}
+		if method == http.MethodPost && strings.HasPrefix(path, "/owner/") {
+			r.Header.Set("Origin", origin)
+		}
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("%s %s returned HTTP %d, want %d", method, path, w.Code, status)
+		}
+		return w
+	}
+	register := func(metadata map[string]any, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		body, err := json.Marshal(metadata)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return send("POST", "/register", "application/json", string(body), nil, status)
+	}
+	valid := map[string]any{
+		"client_name": name, "redirect_uris": []string{redirect},
+		"token_endpoint_auth_method": "client_secret_post", "grant_types": []string{"authorization_code", "refresh_token"},
+	}
+	with := func(key string, value any) map[string]any {
+		metadata := map[string]any{}
+		for k, v := range valid {
+			metadata[k] = v
+		}
+		metadata[key] = value
+		return metadata
+	}
+
+	// Rejected registrations, before and inside the pairing window.
+	register(valid, http.StatusForbidden)
+	send("POST", "/register", "application/json", `{"redirect_uris":`, nil, http.StatusBadRequest)
+
+	var display bytes.Buffer
+	if err := owneroauth.Terminal(t.Context(), dir, "pair", &display); err != nil {
+		t.Fatal(err)
+	}
+	link, err := url.Parse(strings.TrimSpace(display.String()))
+	if err != nil || link.Fragment == "" {
+		t.Fatal("missing owner handoff")
+	}
+	paired := send("POST", "/owner/pair", form, url.Values{"handoff": {link.Fragment}}.Encode(), nil, http.StatusOK)
+	proof := regexp.MustCompile(`data-owner="([A-Za-z0-9_-]+)"`).FindStringSubmatch(paired.Body.String())
+	if proof == nil {
+		t.Fatal("missing pairing proof")
+	}
+
+	register(with("redirect_uris", []string{"http://client.test/callback"}), http.StatusBadRequest)
+	register(with("token_endpoint_auth_method", "private_key_jwt"), http.StatusBadRequest)
+	register(with("grant_types", []string{"implicit"}), http.StatusBadRequest)
+
+	// One full pairing: register, authorize, approve, exchange, refresh.
+	var registered struct {
+		ID     string `json:"client_id"`
+		Secret string `json:"client_secret"`
+	}
+	if json.Unmarshal(register(valid, http.StatusCreated).Body.Bytes(), &registered) != nil || registered.ID == "" || registered.Secret == "" {
+		t.Fatal("registration response")
+	}
+	challenge := oauth2.S256ChallengeFromVerifier(verifier)
+	query := url.Values{
+		"client_id": {registered.ID}, "redirect_uri": {redirect}, "response_type": {"code"},
+		"code_challenge_method": {"S256"}, "code_challenge": {challenge}, "resource": {origin + "/mcp"}, "state": {"state.test"},
+	}
+	authorized := send("GET", "/authorize?"+query.Encode(), "", "", nil, http.StatusOK)
+	cookies := authorized.Result().Cookies()
+	request := regexp.MustCompile(`name="request" value="([A-Za-z0-9_-]+)"`).FindStringSubmatch(authorized.Body.String())
+	if len(cookies) != 1 || request == nil {
+		t.Fatal("missing sign-in request")
+	}
+	cookie := http.Header{"Cookie": {cookies[0].Name + "=" + cookies[0].Value}}
+	owner := url.Values{"request": {request[1]}, "owner": {proof[1]}}.Encode()
+	signin := send("POST", "/owner/signin", form, owner, cookie, http.StatusOK)
+	comparison := regexp.MustCompile(`<strong>([A-Z0-9_-]+)</strong>`).FindStringSubmatch(signin.Body.String())
+	if comparison == nil {
+		t.Fatal("missing comparison code")
+	}
+	if err := owneroauth.Terminal(t.Context(), dir, "approve", terminal{strings.NewReader(comparison[1] + "\n"), io.Discard}); err != nil {
+		t.Fatal(err)
+	}
+	finished := send("POST", "/owner/finish", form, owner, cookie, http.StatusSeeOther)
+	callback, err := url.Parse(finished.Header().Get("Location"))
+	code := callback.Query().Get("code")
+	if err != nil || code == "" {
+		t.Fatal("missing authorization code")
+	}
+
+	type tokenPair struct {
+		Access  string `json:"access_token"`
+		Refresh string `json:"refresh_token"`
+	}
+	token := func(values url.Values) tokenPair {
+		t.Helper()
+		values.Set("client_id", registered.ID)
+		values.Set("client_secret", registered.Secret)
+		var pair tokenPair
+		if json.Unmarshal(send("POST", "/token", form, values.Encode(), nil, http.StatusOK).Body.Bytes(), &pair) != nil || pair.Access == "" || pair.Refresh == "" {
+			t.Fatal("token response")
+		}
+		return pair
+	}
+	first := token(url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {redirect}, "resource": {origin + "/mcp"}, "code_verifier": {verifier}})
+
+	// The bearer names its client for the HTTP tool call audit line.
+	if access, ok := a.Access(first.Access); !ok || access.Client != registered.ID || access.Name != name {
+		t.Fatal("bearer does not name its client")
+	}
+
+	second := token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {first.Refresh}})
+	replay := url.Values{"grant_type": {"refresh_token"}, "client_id": {registered.ID}, "client_secret": {registered.Secret}, "refresh_token": {first.Refresh}}
+	send("POST", "/token", form, replay.Encode(), nil, http.StatusBadRequest)
+
+	if err := owneroauth.Admin(t.Context(), dir, "unpair", registered.ID, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+
+	auditor.Flush()
+	if !enabled {
+		if log.String() != "" {
+			t.Fatalf("audit off wrote lines: %s", log.String())
+		}
+		return
+	}
+
+	for _, secret := range []string{
+		registered.Secret, first.Access, first.Refresh, second.Access, second.Refresh, code, verifier, challenge,
+		comparison[1], link.Fragment, proof[1], request[1], cookies[0].Value,
+	} {
+		if strings.Contains(log.String(), secret) {
+			t.Fatalf("audit leaked a secret: %s", log.String())
+		}
+	}
+
+	id := registered.ID
+	want := []map[string]any{
+		{"event": "oauth_register", "outcome": "rejected", "reason": "no_window", "client_name": name},
+		{"event": "oauth_register", "outcome": "rejected", "reason": "body"},
+		{"event": "oauth_pairing_window"},
+		{"event": "oauth_register", "outcome": "rejected", "reason": "redirect", "client_name": name},
+		{"event": "oauth_register", "outcome": "rejected", "reason": "auth_method", "client_name": name},
+		{"event": "oauth_register", "outcome": "rejected", "reason": "grant_types", "client_name": name},
+		{"event": "oauth_register", "outcome": "accepted", "client_id": id, "client_name": name},
+		{"event": "oauth_authorize", "client_id": id, "client_name": name, "redirect_uri": redirect},
+		{"event": "oauth_approve", "client_id": id, "client_name": name, "redirect_uri": redirect},
+		{"event": "oauth_exchange", "client_id": id, "client_name": name, "redirect_uri": redirect},
+		{"event": "oauth_refresh", "client_id": id, "client_name": name},
+		{"event": "oauth_token_refused", "reason": "invalid_grant", "client_id": id, "client_name": name},
+		{"event": "oauth_unpair", "client_id": id, "client_name": name},
+	}
+	var got []map[string]any
+	for _, line := range strings.Split(strings.TrimSuffix(log.String(), "\n"), "\n") {
+		var event map[string]any
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatalf("audit line is not JSON: %q", line)
+		}
+		got = append(got, event)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("audit lines:\n%s\nwant %v", log.String(), want)
+	}
+}

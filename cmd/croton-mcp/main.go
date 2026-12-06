@@ -142,10 +142,7 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 		return err
 	}
 
-	var auditor *mcpserver.Auditor
-	if loaded.Audit.Enabled {
-		auditor = mcpserver.NewAuditor(stderr)
-	}
+	auditor := mcpserver.NewAuditor(loaded.Audit, stderr)
 
 	if command == "serve" {
 		if authorizer != "owner" {
@@ -309,6 +306,7 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 		forward = &cfg.Forward
 	}
 	exportDir := settings.SetExport(cfg.Attachments)
+	settings.Audit = auditor.OAuth
 	authority, err := owneroauth.Open(dir, origin, settings)
 	if err != nil {
 		return err

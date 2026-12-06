@@ -126,7 +126,7 @@ func TestReplyWithAttachments(t *testing.T) {
 			t.Fatal("expected one SMTP transaction")
 		}
 
-		const event = `{"event":"tool_call","tool":"reply_mail_with_attachments","outcome":"accepted"}` + "\n"
+		const event = `{"event":"tool_call","tool":"reply_mail_with_attachments","outcome":"accepted","client_id":"s"}` + "\n"
 		if audit.String() != event {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}
@@ -284,7 +284,7 @@ func TestReplyWithAttachments(t *testing.T) {
 			forwardpolicy.ReserveQuota(t.Context(), lost.config, forwardLogin) != forwardpolicy.ErrLimit {
 			t.Fatal("the uncertain submission did not spend exactly one slot")
 		}
-		const lostEvent = `{"event":"tool_call","tool":"reply_mail_with_attachments","outcome":"unknown"}` + "\n"
+		const lostEvent = `{"event":"tool_call","tool":"reply_mail_with_attachments","outcome":"unknown","client_id":"s"}` + "\n"
 		if lostAudit.String() != lostEvent {
 			t.Fatalf("unexpected audit fields: %s", lostAudit.String())
 		}

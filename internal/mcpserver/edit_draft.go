@@ -64,14 +64,14 @@ func editDraft(ctx context.Context, mail *bridge.Adapter, args json.RawMessage, 
 		wire, closed, code = composeDraft(ctx, mail, &message)
 	}
 	if code != "" {
-		audit.ToolCall(editDraftTool, "error", code, false)
+		audit.ToolCall(ctx, editDraftTool, "error", code, false)
 		return errorResult(code)
 	}
 
 	edit, err := mail.EditDraft(ctx, in.MessageID, message.From, wire, closed)
 	if err != nil {
 		code = mapAdapterError(err)
-		audit.ToolCall(editDraftTool, "refused", code, false)
+		audit.ToolCall(ctx, editDraftTool, "refused", code, false)
 		return errorResult(code)
 	}
 
@@ -82,7 +82,7 @@ func editDraft(ctx context.Context, mail *bridge.Adapter, args json.RawMessage, 
 	if edit.Original.Code != "" {
 		result.Original.Code = mapAdapterError(&bridge.Error{Code: edit.Original.Code})
 	}
-	audit.ToolCall(editDraftTool, edit.Replacement, "", false)
+	audit.ToolCall(ctx, editDraftTool, edit.Replacement, "", false)
 	encoded, _ := json.Marshal(result)
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(encoded)}}}
 }
