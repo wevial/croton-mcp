@@ -291,6 +291,10 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 		t.Fatal(err)
 	}
 
+	// The owner approves and denies terminal-window and unattended requests
+	// from the tailnet, each decision naming its own client.
+	tailnet := owneroauth.TailnetDecisions(t, settings)
+
 	auditor.Flush()
 	if !enabled {
 		if log.String() != "" {
@@ -302,6 +306,8 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	for _, secret := range []string{
 		registered.Secret, first.Access, first.Refresh, second.Access, second.Refresh, publicPair.Access, publicPair.Refresh, code, verifier, challenge,
 		comparison[1], link.Fragment, proof[1], request[1], cookies[0].Value,
+		tailnet[0].Comparison, tailnet[0].Request, tailnet[1].Comparison, tailnet[1].Request,
+		tailnet[2].Comparison, tailnet[2].Request, tailnet[3].Comparison, tailnet[3].Request,
 		"secret.test", "callback-credential.test", "path-credential.test", "userinfo-credential.test", "other-credential.test", "dropped-credential.test",
 	} {
 		if strings.Contains(log.String(), secret) {
@@ -358,6 +364,23 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 		{"event": "oauth_token_refused", "reason": "invalid_grant"},
 		{"event": "oauth_token_refused", "reason": "invalid_scope", "client_id": public},
 		{"event": "oauth_unpair", "client_id": id, "client_name": name},
+	}
+	for i, d := range tailnet {
+		if i < 2 {
+			want = append(want, map[string]any{"event": "oauth_pairing_window"})
+		}
+		decision := "oauth_approve"
+		if i%2 == 1 {
+			decision = "oauth_deny"
+		}
+		for _, event := range []map[string]any{
+			{"event": "oauth_register", "outcome": "accepted", "redirect_uri": "http://127.0.0.1"},
+			{"event": "oauth_authorize", "outcome": "accepted", "redirect_uri": "http://127.0.0.1:9876"},
+			{"event": decision, "redirect_uri": "http://127.0.0.1:9876"},
+		} {
+			event["client_id"], event["client_name"] = d.Client, d.Name
+			want = append(want, event)
+		}
 	}
 	var got []map[string]any
 	for _, line := range strings.Split(strings.TrimSuffix(log.String(), "\n"), "\n") {
