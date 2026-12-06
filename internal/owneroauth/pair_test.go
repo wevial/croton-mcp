@@ -282,24 +282,17 @@ func TestPairWithoutBrowserLink(t *testing.T) {
 
 	// With 8 requests pending, a ninth is refused and creates nothing, and
 	// the 8 stay approvable. The stale client is still registered.
-	// Below the limit, a registration's new sign-in replaces its pending
-	// request, keeping one approvable request per registration.
-	replaced := start(stale.client, 5)
-	pending := []signin{start(stale.client, 14)}
+	// A registration's retry is refused while its request is pending, so
+	// the code its first browser shows stays approvable.
+	pending := []signin{start(stale.client, 5)}
+	send("GET", authorizePath(attempt(stale.client, 14)), "", "", nil, http.StatusForbidden)
 	spare := register(4, http.StatusCreated)
 	for n := 5; n < 12; n++ {
 		pending = append(pending, start(register(n, http.StatusCreated), n+1))
 	}
-	// At the limit, a ninth sign-in is refused and creates nothing, even a
-	// retry from a registration whose request is pending.
-	for _, ninth := range []signin{attempt(spare, 13), attempt(stale.client, 15)} {
-		refused := send("GET", authorizePath(ninth), "", "", nil, http.StatusServiceUnavailable)
-		if !strings.Contains(refused.Body.String(), `"temporarily_unavailable"`) || len(refused.Result().Cookies()) != 0 {
-			t.Fatal("ninth request was not refused as temporarily unavailable")
-		}
-	}
-	if shown, err := approve(replaced.code + "\n"); err == nil || listed(shown, replaced) {
-		t.Fatal("a replaced request stayed approvable")
+	refused := send("GET", authorizePath(attempt(spare, 13)), "", "", nil, http.StatusServiceUnavailable)
+	if !strings.Contains(refused.Body.String(), `"temporarily_unavailable"`) || len(refused.Result().Cookies()) != 0 {
+		t.Fatal("ninth request was not refused as temporarily unavailable")
 	}
 	for n, s := range pending {
 		shown, err := approve(s.code + "\n")
@@ -316,7 +309,6 @@ func TestPairWithoutBrowserLink(t *testing.T) {
 		}
 		finish(s, http.StatusSeeOther)
 	}
-	finish(replaced, http.StatusForbidden)
 
 	// Once the window closes, authorization and registration are refused
 	// again, and approve keeps waiting until the owner stops it.

@@ -286,7 +286,9 @@ stdio. Croton never resends after `unknown`. For setup, see
 [Forward from a remote connector](INSTALL.md#forward-from-a-remote-connector).
 
 If sign-in was refused, run `croton-mcp pair` and start sign-in again from
-the client.
+the client. After `503 temporarily_unavailable`, eight requests are already
+pending: wait until one is approved or reaches its three minutes, then retry.
+Running `croton-mcp pair` again frees no request slot.
 
 After bearer expiry, the client can POST a URL-encoded form to the advertised HTTPS
 token endpoint with the pairing window closed. Send `grant_type=refresh_token`,
@@ -317,10 +319,10 @@ requests can be approved one after another. Each registration completes one
 approval, which frees its slot; the client must register again to pair again.
 Each authorization request stays pending for three minutes from its start,
 and stays approvable until then even after the window closes. At most eight
-requests are pending at once; any further sign-in, including a retry from a
-registration whose request is pending, returns `503 temporarily_unavailable`.
-With fewer pending, a new sign-in from a registration replaces its pending
-request. An approved code awaiting collection does not
+requests are pending at once; a further sign-in returns
+`503 temporarily_unavailable`. A registration has one pending request at a
+time: a retry is refused until that request is approved or expires, so the
+code its browser shows stays valid. An approved code awaiting collection does not
 block `pair`.
 The optional `serve` flags `--pairing-window`, `--code-lifetime` and
 `--access-lifetime` take Go durations. `--pending-limit` sets the pending
@@ -2099,9 +2101,8 @@ when no redirect remains after the invalid ones are dropped, `client_name` for a
 `application_type`, `grant_types` or `response_types` for an unsupported
 value of that field. A `client_name` over 256 bytes is left out of any line.
 A refused authorization's `reason` is `client` for a client without a
-pending registration or, for a registration made without a terminal window,
-with a request already pending, `pending_limit` when eight authorization
-requests are already pending, `request` for
+pending registration or with a request already pending, `pending_limit` when
+eight authorization requests are already pending, `request` for
 a malformed or repeated parameter, a wrong PKCE method or challenge, response type or
 resource, `redirect` for a redirect URI the client did not register,
 `scope` for an unsupported scope and `tailnet_scope` for a write scope

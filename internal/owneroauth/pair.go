@@ -286,8 +286,11 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 		a.audit(event)
 		return nil, err
 	}
+	// A registration keeps its one pending request until it is approved or
+	// expires, so a retry cannot void the code its first browser shows.
+	pending := slices.ContainsFunc(slices.Collect(maps.Values(a.requests)), func(r *authorization) bool { return r.Client == clientID })
 	switch {
-	case ok:
+	case ok && !pending:
 	case u != nil && u.request == nil:
 	default:
 		return reject("client", errDenied)
@@ -313,15 +316,6 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	if u != nil && !slices.Equal(scopes, oauth2.Arguments{ScopeRead}) {
 		return reject("tailnet_scope", errDenied)
 	}
-	// A new sign-in replaces its registration's pending request, so each
-	// pending request completes a different registration and stays approvable.
-	// At the limit nothing is replaced, so all pending requests stay approvable.
-	var replaced string
-	for id, r := range a.requests {
-		if r.Client == clientID {
-			replaced = id
-		}
-	}
 	if ok && len(a.requests) >= requestLimit {
 		return reject("pending_limit", errBusy)
 	}
@@ -344,7 +338,6 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	} else {
 		request.expires = a.settings.Now().Add(requestLifetime)
 		request.window = a.window.id
-		delete(a.requests, replaced)
 		a.requests[request.requestID] = request
 	}
 	a.audit(AuditEvent{Event: "oauth_authorize", Outcome: "accepted", ClientID: clientID, ClientName: client.Name, Redirect: raw})
