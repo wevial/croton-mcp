@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,7 +15,6 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/wevial/croton-mcp/bridge"
@@ -22,24 +22,6 @@ import (
 	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"golang.org/x/oauth2"
 )
-
-// lockedBuffer is a stderr stand-in the audit writer can share with the test.
-type lockedBuffer struct {
-	mu     sync.Mutex
-	buffer bytes.Buffer
-}
-
-func (b *lockedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buffer.Write(p)
-}
-
-func (b *lockedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buffer.String()
-}
 
 type terminal struct {
 	io.Reader
@@ -74,7 +56,8 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	t.Cleanup(func() { _ = os.RemoveAll(parent) })
 	dir := filepath.Join(parent, "state")
 
-	var log lockedBuffer
+	// Read only after Flush, which waits for the audit writer.
+	var log bytes.Buffer
 	auditor := mcpserver.NewAuditor(bridge.AuditConfig{Enabled: enabled}, &log)
 	settings := owneroauth.Defaults()
 	settings.Audit = auditor.OAuth
@@ -121,10 +104,7 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 		"token_endpoint_auth_method": "client_secret_post", "grant_types": []string{"authorization_code", "refresh_token"},
 	}
 	with := func(key string, value any) map[string]any {
-		metadata := map[string]any{}
-		for k, v := range valid {
-			metadata[k] = v
-		}
+		metadata := maps.Clone(valid)
 		metadata[key] = value
 		return metadata
 	}
