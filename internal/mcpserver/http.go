@@ -28,6 +28,7 @@ const responseGrace = 2 * time.Second
 type httpDispatch struct {
 	parent context.Context
 	token  string
+	access owneroauth.BearerAccess // the caller admitted at HTTP, for its audit lines
 }
 
 // NewHTTP mounts a scoped SDK server and the owner's OAuth endpoints on
@@ -157,12 +158,12 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 
 		mcpRequest := r.URL.EscapedPath() == mcpPath
 		var client, token string
+		var access owneroauth.BearerAccess
 		var valid bool
 		if mcpRequest || public {
 			var scheme string
 			scheme, token, _ = strings.Cut(r.Header.Get("Authorization"), " ")
 			if len(r.Header.Values("Authorization")) == 1 && strings.EqualFold(scheme, "Bearer") && token != "" {
-				var access owneroauth.BearerAccess
 				access, valid = authorize(token)
 				if valid {
 					client = access.Client
@@ -172,6 +173,9 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 
 		w.Header().Set("Cache-Control", "no-store")
 		if public && !limits.allow(client) {
+			if !mcpRequest {
+				auditLimited(audit, settings.BasePath, r)
+			}
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
@@ -214,8 +218,26 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 			r.Body = io.NopCloser(bytes.NewReader(body))
 		}
 
-		sdk.ServeHTTP(w, r.WithContext(context.WithValue(stream, httpContextKey{}, httpDispatch{parent: ctx, token: token})))
+		sdk.ServeHTTP(w, r.WithContext(context.WithValue(stream, httpContextKey{}, httpDispatch{parent: ctx, token: token, access: access})))
 	}), nil
+}
+
+// auditLimited records a registration, authorization or token request that
+// the public rate limit refused. The limit reads nothing of the request, so
+// the line names no client.
+func auditLimited(audit *Auditor, base string, r *http.Request) {
+	event := owneroauth.AuditEvent{Outcome: "rejected", Reason: "rate_limit"}
+	switch r.Method + " " + r.URL.EscapedPath() {
+	case "POST " + base + "/register":
+		event.Event = "oauth_register"
+	case "GET " + base + "/authorize":
+		event.Event = "oauth_authorize"
+	case "POST " + base + "/token":
+		event = owneroauth.AuditEvent{Event: "oauth_token_refused", Reason: "rate_limit"}
+	default:
+		return
+	}
+	audit.OAuth(event)
 }
 
 // All paired clients of this account share one write slot.
@@ -253,17 +275,19 @@ func scopedTools(dispatchWrite func(group, token string, send func()) bool, offe
 				return list, nil
 			}
 
+			// The line names the caller admitted at HTTP even once its bearer lapses.
+			ctx = context.WithValue(ctx, clientContextKey{}, dispatch.access)
 			name := req.(*mcp.CallToolRequest).Params.Name
 			if group, write := mailGroups[name]; write {
 				if !allowed(name) {
-					audit.ToolCall(name, "error", errAccessDenied, false)
+					audit.ToolCall(ctx, name, "error", errAccessDenied, false)
 					return errorResult(errAccessDenied), nil
 				}
 				select {
 				case writeSlot <- struct{}{}:
 					defer func() { <-writeSlot }()
 				default:
-					audit.ToolCall(name, "error", errBusy, false)
+					audit.ToolCall(ctx, name, "error", errBusy, false)
 					return errorResult(errBusy), nil
 				}
 

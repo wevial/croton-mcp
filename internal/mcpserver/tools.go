@@ -252,21 +252,21 @@ func makeHandler(definition toolDefinition, options Options) mcp.ToolHandler {
 	return func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		result, errCode := runTool(ctx, definition, options, toolArguments(request))
 		if errCode != "" {
-			options.Audit.ToolCall(definition.name, "error", errCode, false)
+			options.Audit.ToolCall(ctx, definition.name, "error", errCode, false)
 			return errorResult(errCode), nil
 		}
 
 		encoded, truncated, encodeErr := encodeBounded(result)
 		if errors.Is(encodeErr, errOutputExceeded) {
-			options.Audit.ToolCall(definition.name, "error", errBoundsExceeded, false)
+			options.Audit.ToolCall(ctx, definition.name, "error", errBoundsExceeded, false)
 			return errorResult(errBoundsExceeded), nil
 		}
 		if encodeErr != nil {
-			options.Audit.ToolCall(definition.name, "error", errInternal, false)
+			options.Audit.ToolCall(ctx, definition.name, "error", errInternal, false)
 			return errorResult(errInternal), nil
 		}
 
-		options.Audit.ToolCall(definition.name, "ok", "", truncated)
+		options.Audit.ToolCall(ctx, definition.name, "ok", "", truncated)
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{&mcp.TextContent{Text: string(encoded)}},
 		}, nil

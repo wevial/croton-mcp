@@ -516,6 +516,53 @@ func publicRegister(a *Authority) (int, string) {
 	return w.Code, out.ID
 }
 
+// TailnetDecision is one request the owner decided on the tailnet listener.
+type TailnetDecision struct {
+	Client, Name, Comparison, Request string
+}
+
+// TailnetDecisions has the owner approve and then deny from the tailnet a
+// terminal-window request, and then an unattended one, each from its own
+// named client, on a fresh authority, and returns them in that order.
+func TailnetDecisions(t *testing.T, settings Settings) []TailnetDecision {
+	t.Helper()
+	f := newTailnetFixture(t, settings)
+	var decisions []TailnetDecision
+	for _, step := range []struct {
+		name, decision string
+		window         bool
+	}{
+		{"Window approve.test", "approve", true},
+		{"Window deny.test", "deny", true},
+		{"Unattended approve.test", "approve", false},
+		{"Unattended deny.test", "deny", false},
+	} {
+		owner := ""
+		if step.window {
+			owner = pairBrowser(t, f.a, startWindow(t, f.a))
+		}
+		body := `{"client_name":"` + step.name + `","redirect_uris":["` + nativeRedirect + `"],"token_endpoint_auth_method":"none"}`
+		r := httptest.NewRequest("POST", issuer+"/register", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		f.a.ServeHTTP(w, r)
+		var registered struct {
+			ID string `json:"client_id"`
+		}
+		if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &registered) != nil {
+			t.Fatalf("register returned %d", w.Code)
+		}
+		p := f.authorize(t, registered.ID, "")
+		f.signInRequest(t, p, owner)
+		f.approve(t, p, step.decision, http.StatusOK)
+		if step.decision == "approve" {
+			f.finish(t, p, p.finishForm(), p.cookies, http.StatusSeeOther)
+		}
+		decisions = append(decisions, TailnetDecision{Client: p.clientID, Name: step.name, Comparison: p.comparison, Request: p.request})
+	}
+	return decisions
+}
+
 func pairedCount(t *testing.T, a *Authority) int {
 	t.Helper()
 	n := 0

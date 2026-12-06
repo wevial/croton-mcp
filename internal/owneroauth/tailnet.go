@@ -172,13 +172,18 @@ func (a *Authority) deny(id string) (bool, error) {
 	defer a.lane.Unlock()
 
 	if a.openWindow() && a.window.review != nil && matches(a.window.review.requestID, id) {
+		r := a.window.review
+		a.audit(AuditEvent{Event: "oauth_deny", ClientID: r.Client, ClientName: a.window.clients[r.Client].Name, Redirect: r.Redirect})
 		a.window = window{}
+		a.forgetWindow()
 		return false, nil
 	}
 	u := a.unattendedRequest(id)
 	if u == nil {
 		return false, errDenied
 	}
+	a.audit(AuditEvent{Event: "oauth_deny", ClientID: u.request.Client, ClientName: u.Name, Redirect: u.request.Redirect})
 	delete(a.unattended, u.request.Client)
+	a.forgetPending(u.request.Client)
 	return true, nil
 }

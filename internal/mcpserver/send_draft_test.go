@@ -219,7 +219,7 @@ func TestSendDraft(t *testing.T) {
 		if n := int32(len(cases)); p.connections.Load() != n || p.data.Load() != n {
 			t.Fatal("expected one SMTP transaction per send")
 		}
-		const event = `{"event":"tool_call","tool":"send_draft","outcome":"accepted"}` + "\n"
+		const event = `{"event":"tool_call","tool":"send_draft","outcome":"accepted","client_id":"s","client_name":""}` + "\n"
 		if audit.String() != strings.Repeat(event, len(cases)) {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}
@@ -419,8 +419,8 @@ func TestSendDraft(t *testing.T) {
 			t.Fatal("send_draft resent after an unknown outcome")
 		}
 		f.requireNoWrite(t)
-		const event = `{"event":"tool_call","tool":"send_draft","outcome":"unknown"}` + "\n" +
-			`{"event":"tool_call","tool":"send_draft","outcome":"refused","code":"quota_reached"}` + "\n"
+		const event = `{"event":"tool_call","tool":"send_draft","outcome":"unknown","client_id":"s","client_name":""}` + "\n" +
+			`{"event":"tool_call","tool":"send_draft","outcome":"refused","code":"quota_reached","client_id":"s","client_name":""}` + "\n"
 		if audit.String() != event {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}

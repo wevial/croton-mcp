@@ -31,15 +31,15 @@ func discardDraft(ctx context.Context, mail *bridge.Adapter, args json.RawMessag
 		MessageID string `json:"messageId"`
 	}
 	if !decodeArguments(args, &in) || !exactFields(args, "messageId") || !validMessageIdentifier(in.MessageID) {
-		audit.ToolCall(discardDraftTool, "error", errInvalidArgument, false)
+		audit.ToolCall(ctx, discardDraftTool, "error", errInvalidArgument, false)
 		return errorResult(errInvalidArgument)
 	}
 
 	outcome, err := mail.DiscardDraft(ctx, in.MessageID)
 	if err != nil {
 		code := mapAdapterError(err)
-		audit.ToolCall(discardDraftTool, "refused", code, false)
+		audit.ToolCall(ctx, discardDraftTool, "refused", code, false)
 		return errorResult(code)
 	}
-	return submitted(discardDraftTool, sanitizeTriageOutcome(outcome), nil, nil, audit)
+	return submitted(ctx, discardDraftTool, sanitizeTriageOutcome(outcome), nil, nil, audit)
 }

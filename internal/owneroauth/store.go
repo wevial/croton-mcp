@@ -42,6 +42,7 @@ type Settings struct {
 	PendingLimit       int
 	Tailnet            Tailnet // zero unless the owner opted in to tailnet approval
 	Now                func() time.Time
+	Audit              func(AuditEvent) // records OAuth lifecycle events; nil records none
 }
 
 func Defaults() Settings {
@@ -65,6 +66,8 @@ type Authority struct {
 	lane           sync.Mutex             // guards unattended; taken after mu, never mu after it
 	unattended     map[string]*unattended // tailnet lane, keyed by client ID
 	lookups        chan struct{}          // serializes tailnet peer checks
+	names          sync.Mutex             // guards pending; taken last, around no I/O
+	pending        map[string]pendingClient
 }
 
 func DefaultDir() (string, error) {
@@ -116,7 +119,7 @@ func Open(dir, origin string, settings Settings) (*Authority, error) {
 		db.Close()
 		return nil, errState
 	}
-	return &Authority{origin: origin, issuer: origin + settings.BasePath, settings: settings, db: db, unattended: make(map[string]*unattended), lookups: make(chan struct{}, 1)}, nil
+	return &Authority{origin: origin, issuer: origin + settings.BasePath, settings: settings, db: db, unattended: make(map[string]*unattended), lookups: make(chan struct{}, 1), pending: make(map[string]pendingClient)}, nil
 }
 
 func openStore(dir string, create bool) (*bolt.DB, error) {
@@ -240,9 +243,12 @@ type grant struct {
 	Secret                                []byte // SHA-256 of a confidential client's secret
 }
 
-// BearerAccess identifies the client and its effective permissions at this resource.
+// BearerAccess identifies the client and its effective permissions at this
+// resource. Name is the client's self-reported name, looked up on each access
+// and never stored with the token.
 type BearerAccess struct {
 	Client string
+	Name   string `json:"-"`
 	Scopes oauth2.Arguments
 }
 
@@ -298,10 +304,11 @@ func (a *Authority) redeem(form url.Values, presented credentials) (tokenPair, e
 	redirect, resource, verifier := form.Get("redirect_uri"), form.Get("resource"), form.Get("code_verifier")
 
 	if !validVerifier.MatchString(verifier) || resource != a.issuer+"/mcp" {
-		return tokenPair{}, errDenied
+		return tokenPair{redirect: a.verifiedRedirect(code, client, verifier, presented)}, errDenied
 	}
 
 	pair := tokenPair{Access: secret()}
+	var matched string // the grant's redirect once code, client and verifier match
 	err := a.db.Update(func(tx *bolt.Tx) error {
 		codes := tx.Bucket([]byte("codes"))
 		if codes == nil {
@@ -328,7 +335,11 @@ func (a *Authority) redeem(form url.Values, presented credentials) (tokenPair, e
 		if err := presented.authenticate(g.Auth, g.Secret); err != nil {
 			return err
 		}
-		if !now.Before(g.Expires) || g.Redirect != redirect || g.Resource != resource || !oauth2.IsPKCECodeVerifierMatch("S256", g.Challenge, verifier) {
+		if !oauth2.IsPKCECodeVerifierMatch("S256", g.Challenge, verifier) {
+			return errDenied
+		}
+		matched = g.Redirect
+		if !now.Before(g.Expires) || g.Redirect != redirect || g.Resource != resource {
 			return errDenied
 		}
 
@@ -374,12 +385,13 @@ func (a *Authority) redeem(form url.Values, presented credentials) (tokenPair, e
 		})
 	})
 	if errors.Is(err, errDenied) || errors.Is(err, errClient) || errors.Is(err, errInvalid) || errors.Is(err, oauth2.ErrInvalidScope) {
-		return tokenPair{}, err
+		return tokenPair{redirect: matched}, err
 	}
 	if err != nil {
-		return tokenPair{}, errState
+		return tokenPair{redirect: matched}, errState
 	}
 
+	pair.redirect = matched
 	return pair, nil
 }
 
@@ -412,6 +424,9 @@ func (a *Authority) Access(token string) (BearerAccess, bool) {
 		bearer.Scopes = a.settings.EffectiveScopes(record.Scopes, record.Grouped)
 		if len(bearer.Scopes) == 0 {
 			return errDenied
+		}
+		if clients := tx.Bucket([]byte("clients")); clients != nil && bearer.Client != "" {
+			bearer.Name = string(clients.Get([]byte(bearer.Client)))
 		}
 		return nil
 	})

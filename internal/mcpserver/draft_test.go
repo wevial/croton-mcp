@@ -256,7 +256,7 @@ func TestCreateDraft(t *testing.T) {
 				t.Fatalf("draft subject %q and body %q differ from the authored ones", decoded, body)
 			}
 		}
-		const event = `{"event":"tool_call","tool":"create_draft","outcome":"accepted"}` + "\n"
+		const event = `{"event":"tool_call","tool":"create_draft","outcome":"accepted","client_id":"o","client_name":""}` + "\n"
 		if audit.String() != strings.Repeat(event, 7) {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}

@@ -54,17 +54,17 @@ func createDraft(ctx context.Context, mail *bridge.Adapter, args json.RawMessage
 		wire, closed, code = composeDraft(ctx, mail, &message)
 	}
 	if code != "" {
-		audit.ToolCall(createDraftTool, "error", code, false)
+		audit.ToolCall(ctx, createDraftTool, "error", code, false)
 		return errorResult(code)
 	}
 
 	outcome, err := mail.AppendDraft(ctx, message.From, wire, closed)
 	if err != nil {
 		code = mapAdapterError(err)
-		audit.ToolCall(createDraftTool, "refused", code, false)
+		audit.ToolCall(ctx, createDraftTool, "refused", code, false)
 		return errorResult(code)
 	}
-	return submitted(createDraftTool, outcome, nil, nil, audit)
+	return submitted(ctx, createDraftTool, outcome, nil, nil, audit)
 }
 
 // draftMessage checks the create_draft fields and returns the message they

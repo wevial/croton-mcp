@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,7 +28,7 @@ type auditLog struct {
 
 // Auditor returns a new auditor writing to the log.
 func (audit *auditLog) Auditor() *Auditor {
-	audit.auditor = NewAuditor(audit)
+	audit.auditor = NewAuditor(bridge.AuditConfig{Enabled: true}, audit)
 	return audit.auditor
 }
 
@@ -75,7 +76,7 @@ func auditLines(t *testing.T, buffer fmt.Stringer) []map[string]any {
 func requireAllowlistedKeys(t *testing.T, event map[string]any) {
 	t.Helper()
 
-	allowed := map[string]bool{"event": true, "tool": true, "outcome": true, "code": true, "truncated": true}
+	allowed := map[string]bool{"event": true, "tool": true, "outcome": true, "code": true, "truncated": true, "client_id": true, "client_name": true}
 	for key := range event {
 		if !allowed[key] {
 			t.Fatalf("audit event carries non-allowlisted key %q: %v", key, event)
@@ -119,7 +120,7 @@ func TestAuditNeverRecordsInputsOrWrappedErrors(t *testing.T) {
 		}
 	}
 
-	NewAuditor(nil).ToolCall("list_folders", "ok", "", false)
+	NewAuditor(bridge.AuditConfig{Enabled: true}, nil).ToolCall(t.Context(), "list_folders", "ok", "", false)
 }
 
 // lineWriter hands each audit line to the test, blocking until it is taken.
@@ -134,7 +135,7 @@ func TestAuditGateLines(t *testing.T) {
 	t.Parallel()
 
 	lines := make(lineWriter)
-	auditor := NewAuditor(lines)
+	auditor := NewAuditor(bridge.AuditConfig{Enabled: true}, lines)
 	auditor.Gate(bridge.GateTiming{Operation: "move", Outcome: bridge.GateAcquired, Wait: 1500 * time.Microsecond, Hold: 2 * time.Millisecond})
 	auditor.Gate(bridge.GateTiming{Operation: "get_message", Outcome: bridge.GateCanceled, Wait: 3 * time.Millisecond})
 
@@ -187,7 +188,7 @@ func TestAuditGateLines(t *testing.T) {
 	}
 	gate("archive", bridge.GateAcquired)
 	gate("archive", bridge.GateCanceled)
-	nonblocking(func() { auditor.ToolCall("list_folders", "ok", "", false) })
+	nonblocking(func() { auditor.ToolCall(t.Context(), "list_folders", "ok", "", false) })
 	waitBacklog(backlog)
 
 	// Once a line is written, the count takes the freed slot ahead of any
@@ -224,8 +225,8 @@ func TestAuditGateLines(t *testing.T) {
 		}
 	}
 	for _, expected := range []map[string]any{
-		{"event": "audit_dropped", "tool_call": 1.0, "acquired": 1.0, "canceled": 1.0},
-		{"event": "audit_dropped", "tool_call": 0.0, "acquired": 1.0, "canceled": 0.0},
+		{"event": "audit_dropped", "tool_call": 1.0, "oauth": 0.0, "acquired": 1.0, "canceled": 1.0},
+		{"event": "audit_dropped", "tool_call": 0.0, "oauth": 0.0, "acquired": 1.0, "canceled": 0.0},
 	} {
 		if event := next(); !reflect.DeepEqual(event, expected) {
 			t.Fatalf("drop line = %v, want %v", event, expected)
@@ -237,8 +238,8 @@ func TestAuditGateLines(t *testing.T) {
 		t.Fatal("Flush did not return after the queue drained")
 	}
 
-	NewAuditor(nil).Flush()
-	NewAuditor(nil).Gate(bridge.GateTiming{Operation: "move", Outcome: bridge.GateAcquired})
+	NewAuditor(bridge.AuditConfig{Enabled: true}, nil).Flush()
+	NewAuditor(bridge.AuditConfig{Enabled: true}, nil).Gate(bridge.GateTiming{Operation: "move", Outcome: bridge.GateAcquired})
 }
 
 // waitQueued waits until the auditor holds want lines for its writer.
@@ -288,14 +289,14 @@ func TestAuditToolCallBehindStalledLine(t *testing.T) {
 			auditor.Gate(bridge.GateTiming{Operation: "list_folders", Outcome: bridge.GateAcquired})
 		}, map[string]any{"event": "bridge_gate", "operation": "list_folders", "outcome": "acquired", "wait_us": 0.0, "hold_us": 0.0}},
 		{"ToolCall", func(auditor *Auditor) {
-			auditor.ToolCall("move_mail", "ok", "", false)
+			auditor.ToolCall(context.Background(), "move_mail", "ok", "", false)
 		}, map[string]any{"event": "tool_call", "tool": "move_mail", "outcome": "ok"}},
 	} {
 		t.Run(stalled.name, func(t *testing.T) {
 			t.Parallel()
 
 			writer := stallWriter{entered: make(chan struct{}, 2), release: make(chan struct{}), lines: make(lineWriter, 2)}
-			auditor := NewAuditor(writer)
+			auditor := NewAuditor(bridge.AuditConfig{Enabled: true}, writer)
 			go stalled.record(auditor)
 			select {
 			case <-writer.entered:
@@ -305,7 +306,7 @@ func TestAuditToolCallBehindStalledLine(t *testing.T) {
 
 			called := make(chan struct{})
 			go func() {
-				auditor.ToolCall("list_folders", "ok", "", false)
+				auditor.ToolCall(t.Context(), "list_folders", "ok", "", false)
 				close(called)
 			}()
 			select {
@@ -347,7 +348,7 @@ func TestAuditToolCallBehindFullPipe(t *testing.T) {
 	// Pipe capacity varies by platform, so queue backlogs of gate lines until
 	// a tool-sized write would block. Each backlog's deadline fails the line
 	// that finds the pipe full and those after, so the writer goes idle.
-	auditor := NewAuditor(writer)
+	auditor := NewAuditor(bridge.AuditConfig{Enabled: true}, writer)
 	probe := []byte(`{"event":"tool_call","tool":"list_folders","outcome":"ok"}` + "\n")
 	for full := false; !full; {
 		if err := writer.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
@@ -374,7 +375,7 @@ func TestAuditToolCallBehindFullPipe(t *testing.T) {
 
 	called := make(chan struct{})
 	go func() {
-		auditor.ToolCall("list_folders", "ok", "", false)
+		auditor.ToolCall(t.Context(), "list_folders", "ok", "", false)
 		close(called)
 	}()
 	select {

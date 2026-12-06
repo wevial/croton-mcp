@@ -166,9 +166,9 @@ func TestRemoteMove(t *testing.T) {
 		requireWrites(t, server, "UID MOVE", `UID MOVE 101 "Folders/Existing"`, `UID MOVE 103 "Folders/Existing"`)
 		requireState(t, server, wantMoved(before, "Folders/Existing", 101, 103))
 
-		const events = `{"event":"tool_call","tool":"move_mail","outcome":"error","code":"busy"}
-{"event":"tool_call","tool":"mark_read","outcome":"error","code":"busy"}
-{"event":"tool_call","tool":"move_mail","outcome":"ok"}
+		const events = `{"event":"tool_call","tool":"move_mail","outcome":"error","code":"busy","client_id":"o","client_name":""}
+{"event":"tool_call","tool":"mark_read","outcome":"error","code":"busy","client_id":"a","client_name":""}
+{"event":"tool_call","tool":"move_mail","outcome":"ok","client_id":"a","client_name":""}
 `
 		if audit.String() != events {
 			t.Fatalf("unexpected audit fields or codes: %s", audit.String())

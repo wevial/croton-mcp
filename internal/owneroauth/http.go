@@ -1,6 +1,7 @@
 package owneroauth
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -126,46 +127,59 @@ func (a *Authority) setRequestCookie(w http.ResponseWriter, req *authorization) 
 	})
 }
 
+// parseValues refuses a malformed or repeated field. With the refusal it
+// still returns what parsed, for the audit line alone.
 func parseValues(raw string) (url.Values, error) {
 	q, err := url.ParseQuery(raw)
 	if err != nil {
-		return nil, errInvalid
+		return q, errInvalid
 	}
 	for _, values := range q {
 		if len(values) != 1 {
-			return nil, errInvalid
+			return q, errInvalid
 		}
 	}
 	return q, nil
 }
 
+// readBody refuses another media type or a query string. With any refusal it
+// still returns what it read, at most 64 KiB, for the audit line alone.
 func readBody(w http.ResponseWriter, r *http.Request, contentType string) ([]byte, error) {
-	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || media != contentType || r.URL.RawQuery != "" {
-		return nil, errInvalid
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, stdioframe.MaxFrameBytes))
+	media, _, mediaErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if mediaErr != nil || media != contentType || r.URL.RawQuery != "" {
+		return body, errInvalid
 	}
-
-	return io.ReadAll(http.MaxBytesReader(w, r.Body, stdioframe.MaxFrameBytes))
+	return body, err
 }
 
+// readForm returns, with a refusal, the fields read in full, for the audit
+// line alone: a body read to its limit may end in a field cut short, whatever
+// else refused it.
 func readForm(w http.ResponseWriter, r *http.Request) (url.Values, error) {
 	body, err := readBody(w, r, "application/x-www-form-urlencoded")
 	if err != nil {
-		return nil, err
+		if len(body) >= stdioframe.MaxFrameBytes {
+			body = body[:max(bytes.LastIndexByte(body, '&'), 0)]
+		}
+		q, _ := parseValues(string(body))
+		return q, err
 	}
 
 	return parseValues(string(body))
 }
 
-func readRegistration(w http.ResponseWriter, r *http.Request) (registration, error) {
+// readRegistration returns, with a rejection, any body it read, for the audit
+// line alone: an oversized body's first 64 KiB.
+func readRegistration(w http.ResponseWriter, r *http.Request) (registration, []byte, error) {
 	body, err := readBody(w, r, "application/json")
 	if err != nil {
-		return registration{}, err
+		return registration{}, body, err
 	}
 
 	var metadata map[string]json.RawMessage
 	if !strictjson.DecodeValue(body, stdioframe.MaxFrameBytes, &metadata) {
-		return registration{}, errInvalid
+		return registration{}, body, errInvalid
 	}
 
 	// RFC 7591 defaults an omitted method to client_secret_basic.
@@ -191,22 +205,65 @@ func readRegistration(w http.ResponseWriter, r *http.Request) (registration, err
 		}
 
 		if string(value) == "null" || json.Unmarshal(value, field) != nil {
-			return registration{}, errInvalid
+			return registration{}, body, errInvalid
 		}
 	}
 	// A null element is not a string, so it is refused rather than dropped.
 	for _, raw := range redirects {
 		if raw == nil {
-			return registration{}, errInvalid
+			return registration{}, body, errInvalid
 		}
 		c.Redirects = append(c.Redirects, *raw)
 	}
 	// Only an explicit empty method leaves Auth empty; a public client names "none".
 	if c.Auth == "" {
-		return registration{}, errInvalid
+		return registration{}, body, errInvalid
 	}
 
-	return c, nil
+	return c, nil, nil
+}
+
+// reportedRegistration reads a rejected registration's name and redirects
+// for its audit line alone. It reads top-level fields leniently, up to the
+// first malformed one, and keeps a field only when it is named once.
+func reportedRegistration(body []byte) registration {
+	var c registration
+	var names, redirects []json.RawMessage
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return c
+	}
+	for decoder.More() {
+		token, err := decoder.Token()
+		key, ok := token.(string)
+		if err != nil || !ok {
+			break
+		}
+		// A key counts once read, so a repeat with a malformed value still
+		// leaves its field out.
+		var field *[]json.RawMessage
+		switch {
+		case strings.EqualFold(key, "client_name"):
+			field = &names
+		case strings.EqualFold(key, "redirect_uris"):
+			field = &redirects
+		}
+		var value json.RawMessage
+		err = decoder.Decode(&value)
+		if field != nil {
+			*field = append(*field, value)
+		}
+		if err != nil {
+			break
+		}
+	}
+	if len(names) == 1 && json.Unmarshal(names[0], &c.Name) != nil {
+		c.Name = ""
+	}
+	if len(redirects) == 1 && json.Unmarshal(redirects[0], &c.Redirects) != nil {
+		c.Redirects = nil
+	}
+	return c
 }
 
 func (a *Authority) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -281,8 +338,12 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 			},
 		})
 	case "POST " + base + "/register":
-		c, err := readRegistration(w, r)
+		c, body, err := readRegistration(w, r)
 		if err != nil {
+			if a.settings.Audit != nil {
+				reported := reportedRegistration(body)
+				a.audit(AuditEvent{Event: "oauth_register", Outcome: "rejected", Reason: "body", ClientName: reported.Name, Redirect: reported.callback()})
+			}
 			return err
 		}
 		// Only the hash is kept; the secret never expires.
@@ -311,6 +372,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 	case "GET " + base + "/authorize":
 		q, err := parseValues(r.URL.RawQuery)
 		if err != nil {
+			a.refuseMalformed(q)
 			return err
 		}
 		req, err := a.authorize(q)
@@ -373,33 +435,8 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 			w.WriteHeader(http.StatusSeeOther)
 		}
 	case "POST " + base + "/token":
-		if r.TLS == nil && !a.settings.BehindHTTPSProxy && strings.HasPrefix(a.issuer, "https://") {
-			return errDenied
-		}
-
-		form, err := readForm(w, r)
-		if err != nil {
-			return err
-		}
-		presented, err := readCredentials(r, form)
-		if err != nil {
-			return err
-		}
-
-		var pair tokenPair
-		switch form.Get("grant_type") {
-		case "authorization_code":
-			pair, err = a.redeem(form, presented)
-		case "refresh_token":
-			pair, err = a.refresh(r.Context(), form, presented)
-		default:
-			return errInvalid
-		}
-		if errors.Is(err, errDenied) && presented == (credentials{method: "client_secret_basic"}) {
-			// An empty Basic password authenticates no confidential client,
-			// so this is a public client probing Basic, refused as before.
-			return errInvalid
-		}
+		form, pair, err := a.token(w, r)
+		a.auditToken(r, form, pair, err)
 		if err != nil {
 			return err
 		}
@@ -410,4 +447,37 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 		w.WriteHeader(http.StatusNotFound)
 	}
 	return nil
+}
+
+// token answers one token request and returns its form, nil when unread and
+// for the audit line alone when malformed.
+func (a *Authority) token(w http.ResponseWriter, r *http.Request) (url.Values, tokenPair, error) {
+	if r.TLS == nil && !a.settings.BehindHTTPSProxy && strings.HasPrefix(a.issuer, "https://") {
+		return nil, tokenPair{}, errDenied
+	}
+
+	form, err := readForm(w, r)
+	if err != nil {
+		return form, tokenPair{}, err
+	}
+	presented, err := readCredentials(r, form)
+	if err != nil {
+		return form, tokenPair{}, err
+	}
+
+	var pair tokenPair
+	switch form.Get("grant_type") {
+	case "authorization_code":
+		pair, err = a.redeem(form, presented)
+	case "refresh_token":
+		pair, err = a.refresh(r.Context(), form, presented)
+	default:
+		return form, tokenPair{}, errInvalid
+	}
+	if errors.Is(err, errDenied) && presented == (credentials{method: "client_secret_basic"}) {
+		// An empty Basic password authenticates no confidential client,
+		// so this is a public client probing Basic, refused as before.
+		return form, pair, errInvalid
+	}
+	return form, pair, err
 }

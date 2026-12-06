@@ -1996,9 +1996,13 @@ endpoint or mailbox data reaches the client.
 ## Audit
 
 With `"audit": {"enabled": true}`, each tool call writes one stderr line with
-only `event` (`tool_call`), `tool`, `outcome`, `code` and `truncated`.
-Arguments, mailbox names, IDs, subjects, addresses and error text never
-appear. `outcome` is `ok` or `error`, except for sends and drafts. A triage
+only `event` (`tool_call`), `tool`, `outcome`, `code` and `truncated`, and,
+over HTTP, `client_id` and `client_name`: the ID and self-reported name of the
+client whose bearer HTTP admitted, even when the bearer lapses before
+dispatch. `client_name` is empty when the client registered no name, and
+`client_id` is empty only for a bearer issued before client IDs. Arguments, mailbox names, message IDs, subjects,
+addresses and error text never appear. `outcome` is `ok` or `error`, except
+for sends and drafts. A triage
 call that returns per-UID rows logs `ok`; its UIDs and row outcomes are not
 logged.
 
@@ -2049,6 +2053,54 @@ Otherwise the line logs the result's `outcome`: `accepted`, `not_submitted`
 or `unknown` for a send, and `accepted`, `not_saved` or `unknown` for
 `create_draft`.
 
+HTTP also writes one line per OAuth step, with only `event`, `outcome`,
+`reason`, `client_id`, `client_name` and `redirect_uri`, each present only
+where it applies. `client_name` is the self-reported name, left out when the
+client reported none. `redirect_uri` is cut to its scheme and host: its user
+information, path, query and fragment, which can carry credentials, never
+appear, and it is left out when the URI does not parse, has no host or
+exceeds 2,048 bytes. No line holds a client secret, access or refresh token,
+authorization code, PKCE verifier or challenge, pairing handoff or proof,
+comparison code, `state` or message content.
+
+| `event` | Written when | Fields |
+| --- | --- | --- |
+| `oauth_register` | a registration is accepted (`outcome` `accepted`) or rejected (`rejected`) | `client_id` once accepted, `client_name`, `reason` once rejected, and `redirect_uri` when the request names exactly one readable redirect URI, or, once accepted, when exactly one redirect was kept; a rejected body is read leniently for these up to its first malformed member, and a body over 64 KiB up to that limit, keeping a field named once there, where a name followed by a malformed value counts |
+| `oauth_redirect_dropped` | a registration dropped a redirect URI, one line per dropped redirect after its `oauth_register` line, whether accepted or rejected | `client_id` once accepted, `client_name`, `redirect_uri` |
+| `oauth_pairing_window` | `croton-mcp pair` opens a pairing window | none |
+| `oauth_authorize` | an authorization request is accepted for sign-in (`accepted`) or refused before review (`rejected`) | `reason` once rejected, and `client_id`, `client_name` and the requested `redirect_uri` when the query names the client once and it holds a pending registration or is paired; a malformed query names the redirect only when it appears once, and its refusal never waits for a mail write |
+| `oauth_approve` | the owner approves a request in the terminal or from the tailnet | `client_id`, `client_name`, `redirect_uri` |
+| `oauth_deny` | the owner denies a request from the tailnet | `client_id`, `client_name`, `redirect_uri` |
+| `oauth_exchange` | an authorization code is exchanged for tokens | `client_id`, `client_name`, `redirect_uri` |
+| `oauth_refresh` | a refresh token is exchanged | `client_id`, `client_name` |
+| `oauth_token_refused` | the token endpoint refuses a request | `reason`; `client_id` and `client_name` of the client a refused refresh authenticated, a public client counting as authenticated only when it sent a refresh token of its own pairing, with `client_name` left out for a client paired before client listing; otherwise `client_id` and `client_name` when the form's single `client_id` and the Basic header name exactly one pending or paired client between them, even when the request is malformed or has another content type or a query string, and from the fields read in full when its body is over 64 KiB, and neither when they name two; and the grant's `redirect_uri` when a code, its client and its verifier matched, whatever redirect or resource the request sent and whether or not the client is named |
+| `oauth_unpair` | `croton-mcp unpair` removes a client from the running server | `client_id`, `client_name` |
+
+A rejected registration's `reason` is `body` for a request body that is not
+JSON of the supported field types, is over 64 KiB or names an empty
+`token_endpoint_auth_method`, or a request with another content type or a
+query string, with the `client_name` and redirect when readable,
+`no_window` when no pairing window is open and tailnet approval is off,
+`pending_limit` when the window or the tailnet lane already holds its
+pending registrations, `redirect` for a missing or excess redirect URI or
+when no redirect remains after the invalid ones are dropped, `client_name` for a name over 256 bytes, `auth_method`,
+`application_type`, `grant_types` or `response_types` for an unsupported
+value of that field. A `client_name` over 256 bytes is left out of any line.
+A refused authorization's `reason` is `client` for a client without a
+pending registration or with a request already pending, `request` for
+a malformed or repeated parameter, a wrong PKCE method or challenge, response type or
+resource, `redirect` for a redirect URI the client did not register,
+`scope` for an unsupported scope and `tailnet_scope` for a write scope
+requested where only the tailnet can approve. A refused token request's
+`reason` is the error code the endpoint answered: `invalid_request`,
+`invalid_client`, `invalid_grant`, `invalid_scope`, `server_error`, or
+`too_large` for a body over 64 KiB. Behind the public listener, a
+registration, authorization or token request that the public rate limit
+refuses with HTTP 429 writes its `oauth_register`, `oauth_authorize` or
+`oauth_token_refused` line with `reason` `rate_limit` and no client fields,
+since the limit reads nothing of the request. An `unpair` run while the
+server is stopped writes no line.
+
 Every Bridge operation takes the adapter's one-slot operation gate, so reads
 queue behind writes. With audit on, each operation also writes one line with
 only `event` (`bridge_gate`), `operation`, `outcome`, `wait_us` and
@@ -2061,11 +2113,12 @@ queued; a `canceled` line has no `hold_us`. The line is queued after the
 gate is released and written in order by a background writer, so a stalled
 stderr never lengthens a hold or delays a call, its cancellation or its
 timeout. `tool_call` lines join the same queue, even when it is empty, so a
-stalled stderr never delays a tool response. Up to 1024 lines of either kind
-can wait for stderr. Past that, Croton counts each further line instead of queuing it, and
-writes the counts in order once stderr has room as one line with only
-`event` (`audit_dropped`), `tool_call`, `acquired` and `canceled`: the number
-of lost `tool_call` lines and of lost `bridge_gate` lines with each outcome. At
+stalled stderr never delays a tool response. OAuth lines join it too. Up to 1024
+lines of any kind can wait for stderr. Past that, Croton counts each further
+line instead of queuing it, and writes the counts in order once stderr has
+room as one line with only `event` (`audit_dropped`), `tool_call`, `oauth`,
+`acquired` and `canceled`: the number of lost `tool_call` lines, of lost
+OAuth lines and of lost `bridge_gate` lines with each outcome. At
 shutdown over stdio, Croton lets the Bridge logout run to its command
 timeout, then waits up to one second for queued lines, including the `close`
 line, to reach stderr. Over HTTP it waits up to one second to close the

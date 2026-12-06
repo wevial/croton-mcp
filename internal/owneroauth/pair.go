@@ -116,6 +116,7 @@ func (a *Authority) start() (string, error) {
 		return "", err
 	}
 
+	a.forgetWindow()
 	a.window = window{
 		expires:        now.Add(a.settings.PairingWindow),
 		handoffExpires: now.Add(a.settings.HandoffLifetime),
@@ -123,6 +124,7 @@ func (a *Authority) start() (string, error) {
 		clients:        make(map[string]registration),
 		requests:       make(map[string]*authorization),
 	}
+	a.audit(AuditEvent{Event: "oauth_pairing_window"})
 
 	return a.issuer + "/owner/pair#" + a.window.handoff, nil
 }
@@ -185,36 +187,71 @@ func (a *Authority) register(c *registration) (string, error) {
 	a.lane.Lock()
 	defer a.lane.Unlock()
 
+	redirect := c.callback()
+	reject := func(reason string, err error) (string, error) {
+		a.audit(AuditEvent{Event: "oauth_register", Outcome: "rejected", Reason: reason, ClientName: c.Name, Redirect: redirect})
+		return "", err
+	}
+
 	terminal := a.openWindow()
 	a.pruneUnattended()
-	if terminal && len(a.window.clients) >= a.settings.PendingLimit {
-		return "", errDenied
+	switch {
+	case !terminal && a.settings.Tailnet.Origin == "":
+		return reject("no_window", errDenied)
+	case terminal && len(a.window.clients) >= a.settings.PendingLimit, !terminal && len(a.unattended) >= unattendedLimit:
+		return reject("pending_limit", errDenied)
 	}
-	if !terminal && (a.settings.Tailnet.Origin == "" || len(a.unattended) >= unattendedLimit) {
-		return "", errDenied
-	}
-	if len(c.Redirects) == 0 || len(c.Redirects) > 8 || len(c.Name) > maxClientNameBytes || (c.Auth != "" && c.Auth != "none" && !confidential(c.Auth)) || (c.Application != "" && c.Application != "native" && c.Application != "web") {
-		return "", errInvalid
+	switch {
+	case len(c.Redirects) == 0 || len(c.Redirects) > 8:
+		return reject("redirect", errInvalid)
+	case len(c.Name) > maxClientNameBytes:
+		return reject("client_name", errInvalid)
+	case c.Auth != "" && c.Auth != "none" && !confidential(c.Auth):
+		return reject("auth_method", errInvalid)
+	case c.Application != "" && c.Application != "native" && c.Application != "web":
+		return reject("application_type", errInvalid)
 	}
 	grants := c.grantTypes()
 	if !grants.ExactOne("authorization_code") && !grants.Matches(a.supportedGrantTypes()...) {
-		return "", errInvalid
+		return reject("grant_types", errInvalid)
 	}
 	if c.Responses != nil && !slices.Equal(c.Responses, []string{"code"}) {
-		return "", errInvalid
+		return reject("response_types", errInvalid)
 	}
-	c.Redirects = slices.DeleteFunc(slices.Clone(c.Redirects), func(raw string) bool { return !validRedirect(raw) })
+	requested := c.Redirects
+	c.Redirects = slices.DeleteFunc(slices.Clone(requested), func(raw string) bool { return !validRedirect(raw) })
+	dropped := func(id string) {
+		for _, raw := range requested {
+			if !validRedirect(raw) {
+				a.audit(AuditEvent{Event: "oauth_redirect_dropped", ClientID: id, ClientName: c.Name, Redirect: raw})
+			}
+		}
+	}
 	if len(c.Redirects) == 0 {
-		return "", errInvalid
+		_, err := reject("redirect", errInvalid)
+		dropped("")
+		return "", err
 	}
 
 	id := secret()
 	if terminal {
 		a.window.clients[id] = *c
+		a.notePending(id, pendingClient{name: c.Name, expires: a.window.expires, terminal: true})
 	} else {
 		a.unattended[id] = &unattended{registration: *c, expires: a.settings.Now().Add(unattendedLifetime)}
+		a.notePending(id, pendingClient{name: c.Name, expires: a.unattended[id].expires})
 	}
+	a.audit(AuditEvent{Event: "oauth_register", Outcome: "accepted", ClientID: id, ClientName: c.Name, Redirect: c.callback()})
+	dropped(id)
 	return id, nil
+}
+
+// callback is the redirect an audit line names: the only one registered.
+func (c registration) callback() string {
+	if len(c.Redirects) != 1 {
+		return ""
+	}
+	return c.Redirects[0]
 }
 
 func (client registration) matchesRedirect(raw string) bool {
@@ -253,33 +290,47 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	clientID, raw := q.Get("client_id"), q.Get("redirect_uri")
 	client, ok := a.window.clients[clientID]
 	u := a.unattended[clientID]
+	if u != nil {
+		client = u.registration
+	}
+	// A refusal names the client only when it is pending or paired.
+	reject := func(reason string, err error) (*authorization, error) {
+		if a.settings.Audit == nil {
+			return nil, err
+		}
+		event := AuditEvent{Event: "oauth_authorize", Outcome: "rejected", Reason: reason}
+		if name, known := a.knownName(clientID); known {
+			event.ClientID, event.ClientName, event.Redirect = clientID, name, raw
+		}
+		a.audit(event)
+		return nil, err
+	}
 	switch {
 	case ok && a.window.requests[clientID] == nil:
 	case u != nil && u.request == nil:
-		client = u.registration
 	default:
-		return nil, errDenied
+		return reject("client", errDenied)
 	}
 
 	challenge := q.Get("code_challenge")
 	decoded, err := base64.RawURLEncoding.Strict().DecodeString(challenge)
 	if err != nil || len(challenge) != 43 || len(decoded) != 32 || q.Get("code_challenge_method") != "S256" || q.Get("response_type") != "code" || q.Get("resource") != a.issuer+"/mcp" {
-		return nil, errInvalid
+		return reject("request", errInvalid)
 	}
 	if !validRedirect(raw) || !client.matchesRedirect(raw) {
-		return nil, errInvalid
+		return reject("redirect", errInvalid)
 	}
 
 	scopes := oauth2.Arguments{ScopeRead}
 	if q.Has("scope") {
 		scopes, err = requestedScopes(q.Get("scope"), a.settings.Scopes())
 		if err != nil {
-			return nil, err
+			return reject("scope", err)
 		}
 	}
 	// Only a read grant can be approved from the tailnet.
 	if u != nil && !slices.Equal(scopes, oauth2.Arguments{ScopeRead}) {
-		return nil, errDenied
+		return reject("tailnet_scope", errDenied)
 	}
 
 	request := &authorization{
@@ -299,6 +350,7 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	} else {
 		a.window.requests[clientID] = request
 	}
+	a.audit(AuditEvent{Event: "oauth_authorize", Outcome: "accepted", ClientID: clientID, ClientName: client.Name, Redirect: raw})
 	return request, nil
 }
 
@@ -388,6 +440,8 @@ func (a *Authority) approve(ctx context.Context, id, comparison string, tailnet 
 		if deadline := now.Add(a.settings.CodeLifetime); deadline.Before(u.expires) {
 			u.expires = deadline
 		}
+		a.notePending(u.request.Client, pendingClient{name: u.Name, expires: u.expires})
+		a.audit(AuditEvent{Event: "oauth_approve", ClientID: u.request.Client, ClientName: u.Name, Redirect: u.request.Redirect})
 		return nil
 	}
 
@@ -422,7 +476,9 @@ func (a *Authority) approve(ctx context.Context, id, comparison string, tailnet 
 		return errState
 	}
 
+	a.audit(AuditEvent{Event: "oauth_approve", ClientID: r.Client, ClientName: a.window.clients[r.Client].Name, Redirect: r.Redirect})
 	a.window = window{}
+	a.forgetWindow()
 	return nil
 }
 
@@ -528,6 +584,7 @@ func (a *Authority) finishUnattended(owner, browser string) (delivery, string, e
 	})
 	if err == nil {
 		delete(a.unattended, u.request.Client)
+		a.forgetPending(u.request.Client)
 	}
 	return d, code, err
 }

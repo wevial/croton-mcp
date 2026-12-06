@@ -124,7 +124,7 @@ func TestSendMail(t *testing.T) {
 		if ids[0] == "" || ids[0] == ids[1] || p.connections.Load() != 2 || p.rcpt.Load() != 2 || p.data.Load() != 2 {
 			t.Fatal("expected two SMTP transactions with fresh Message-IDs")
 		}
-		const event = `{"event":"tool_call","tool":"send_mail","outcome":"accepted"}` + "\n"
+		const event = `{"event":"tool_call","tool":"send_mail","outcome":"accepted","client_id":"s","client_name":""}` + "\n"
 		if audit.String() != event+event {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}
@@ -310,8 +310,8 @@ func TestSendMail(t *testing.T) {
 		if lost.connections.Load() != 1 {
 			t.Fatal("send_mail resent after an unknown outcome")
 		}
-		const event = `{"event":"tool_call","tool":"send_mail","outcome":"unknown"}` + "\n" +
-			`{"event":"tool_call","tool":"send_mail","outcome":"refused","code":"quota_reached"}` + "\n"
+		const event = `{"event":"tool_call","tool":"send_mail","outcome":"unknown","client_id":"s","client_name":""}` + "\n" +
+			`{"event":"tool_call","tool":"send_mail","outcome":"refused","code":"quota_reached","client_id":"s","client_name":""}` + "\n"
 		if audit.String() != event {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}
@@ -388,9 +388,9 @@ func TestMailRecipientRoles(t *testing.T) {
 		if p.connections.Load() != 2 || p.mail.Load() != 2 || p.data.Load() != 2 {
 			t.Fatal("expected one SMTP transaction and one quota slot per call")
 		}
-		const event = `{"event":"tool_call","tool":"send_mail","outcome":"accepted"}` + "\n" +
-			`{"event":"tool_call","tool":"reply_mail","outcome":"accepted"}` + "\n" +
-			`{"event":"tool_call","tool":"send_mail","outcome":"refused","code":"quota_reached"}` + "\n"
+		const event = `{"event":"tool_call","tool":"send_mail","outcome":"accepted","client_id":"r","client_name":""}` + "\n" +
+			`{"event":"tool_call","tool":"reply_mail","outcome":"accepted","client_id":"r","client_name":""}` + "\n" +
+			`{"event":"tool_call","tool":"send_mail","outcome":"refused","code":"quota_reached","client_id":"r","client_name":""}` + "\n"
 		if audit.String() != event {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}
@@ -494,8 +494,8 @@ func TestMailRecipientRoles(t *testing.T) {
 			t.Fatal("an unknown outcome was resent")
 		}
 		// Diagnostics carry no recipient.
-		const event = `{"event":"tool_call","tool":"send_mail","outcome":"unknown"}` + "\n" +
-			`{"event":"tool_call","tool":"reply_mail","outcome":"unknown"}` + "\n"
+		const event = `{"event":"tool_call","tool":"send_mail","outcome":"unknown","client_id":"r","client_name":""}` + "\n" +
+			`{"event":"tool_call","tool":"reply_mail","outcome":"unknown","client_id":"r","client_name":""}` + "\n"
 		if audit.String() != event {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}
