@@ -236,15 +236,25 @@ func reportedRegistration(body []byte) registration {
 	for decoder.More() {
 		token, err := decoder.Token()
 		key, ok := token.(string)
-		var value json.RawMessage
-		if err != nil || !ok || decoder.Decode(&value) != nil {
+		if err != nil || !ok {
 			break
 		}
+		// A key counts once read, so a repeat with a malformed value still
+		// leaves its field out.
+		var field *[]json.RawMessage
 		switch {
 		case strings.EqualFold(key, "client_name"):
-			names = append(names, value)
+			field = &names
 		case strings.EqualFold(key, "redirect_uris"):
-			redirects = append(redirects, value)
+			field = &redirects
+		}
+		var value json.RawMessage
+		err = decoder.Decode(&value)
+		if field != nil {
+			*field = append(*field, value)
+		}
+		if err != nil {
+			break
 		}
 	}
 	if len(names) == 1 && json.Unmarshal(names[0], &c.Name) != nil {

@@ -186,8 +186,9 @@ func (a *Authority) pairedName(id string) (string, bool) {
 
 // auditToken records one token request's outcome. A refusal names the client
 // a refresh authenticated, or else the one pending or paired client that the
-// form's single client_id and the Basic header name between them, and the
-// stored grant's redirect once the code, client and verifier matched.
+// form's single client_id and the Basic header name between them. It names
+// the stored grant's redirect once the code, client and verifier matched,
+// whether or not the client is named.
 func (a *Authority) auditToken(r *http.Request, form url.Values, pair tokenPair, err error) {
 	if a.settings.Audit == nil {
 		return
@@ -204,7 +205,7 @@ func (a *Authority) auditToken(r *http.Request, form url.Values, pair tokenPair,
 		return
 	}
 
-	event := AuditEvent{Event: "oauth_token_refused", Reason: tokenError(err)}
+	event := AuditEvent{Event: "oauth_token_refused", Reason: tokenError(err), Redirect: pair.redirect}
 	if pair.client != "" {
 		event.ClientID = pair.client
 		event.ClientName, _ = a.pairedName(pair.client)
@@ -230,7 +231,7 @@ func (a *Authority) auditToken(r *http.Request, form url.Values, pair tokenPair,
 	// Two different known clients leave the refusal unattributed.
 	if len(known) == 1 {
 		for id, name := range known {
-			event.ClientID, event.ClientName, event.Redirect = id, name, pair.redirect
+			event.ClientID, event.ClientName = id, name
 		}
 	}
 	a.audit(event)

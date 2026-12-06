@@ -131,6 +131,12 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	}
 	oversized = append(oversized[:len(oversized)-1], `,"jwks":"`+strings.Repeat("k", 64<<10)+`"}`...)
 	send("POST", "/register", "application/json", string(oversized), nil, http.StatusRequestEntityTooLarge)
+	// A name repeated before a malformed value is left out.
+	repeatedName, err := json.Marshal(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send("POST", "/register", "application/json", `{"redirect_uris":["https://client.test/callback"],"client_name":`+string(repeatedName)+`,"client_name":`, nil, http.StatusBadRequest)
 	send("POST", "/register?tenant=mail.test", "application/json", string(duplicate[:len(duplicate)-len(`,"extension.test":1,"extension.test":2}`)])+"}", nil, http.StatusBadRequest)
 
 	var display bytes.Buffer
@@ -242,6 +248,11 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	unapproved.Set("resource", origin+"/mcp")
 	unapproved.Set("redirect_uri", "https://client.test/wrong-callback")
 	send("POST", "/token", form, unapproved.Encode(), nil, http.StatusBadRequest)
+	// A verified exchange refusal keeps the grant's redirect for a client
+	// without a name record.
+	owneroauth.WithoutClientName(t, a, registered.ID, func() {
+		send("POST", "/token", form, unapproved.Encode(), nil, http.StatusBadRequest)
+	})
 	unapproved.Set("redirect_uri", redirect)
 	send("POST", "/token", form, unapproved.Encode(), nil, http.StatusBadRequest)
 	exchange.Del("scope")
@@ -323,6 +334,7 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 		{"event": "oauth_register", "outcome": "rejected", "reason": "body", "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "body", "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "body", "client_name": name, "redirect_uri": logged},
+		{"event": "oauth_register", "outcome": "rejected", "reason": "body", "redirect_uri": logged},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "body", "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_pairing_window"},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "redirect", "client_name": name, "redirect_uri": logged},
@@ -346,6 +358,7 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 		{"event": "oauth_authorize", "outcome": "rejected", "reason": "client", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_token_refused", "reason": "invalid_grant", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_token_refused", "reason": "invalid_grant", "client_id": id, "client_name": name, "redirect_uri": logged},
+		{"event": "oauth_token_refused", "reason": "invalid_grant", "redirect_uri": logged},
 		{"event": "oauth_token_refused", "reason": "invalid_scope", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_exchange", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_refresh", "client_id": id, "client_name": name},
