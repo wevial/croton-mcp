@@ -22,6 +22,7 @@ const socketName = "owner.sock"
 var (
 	errOffline         = errors.New("owner socket unavailable")
 	errApprovalUnknown = errors.New("approval outcome unknown; check croton-mcp clients")
+	errNoListing       = errors.New("pending requests unavailable")
 )
 
 // JSON can use six bytes per byte of the 2048-byte redirect and 256-byte
@@ -128,6 +129,17 @@ func (a *Authority) handleOwner(conn *net.UnixConn) {
 		}
 		// The window stays open after an approval, so revoke what is pending too.
 		revoked := a.retire(arg)
+		// An unattended registration, pending or approved, never collects its code.
+		a.lane.Lock()
+		if u := a.unattended[arg]; u != nil {
+			if !paired {
+				name = u.Name
+			}
+			delete(a.unattended, arg)
+			a.forgetPending(arg)
+			revoked = true
+		}
+		a.lane.Unlock()
 		err := unpair(a.db, arg)
 		if revoked && errors.Is(err, errUnknownClient) {
 			err = nil
@@ -250,7 +262,11 @@ func pendingRequests(ctx context.Context, dir string) ([]review, error) {
 		}
 		reviews = append(reviews, *out.Review)
 	}
-	return nil, errDenied
+	if errors.Is(rows.Err(), bufio.ErrTooLong) {
+		return nil, errState
+	}
+	// The listing can wait on a write submission past the socket deadline.
+	return nil, errNoListing
 }
 
 // Terminal writes untrusted client details only to the controlling terminal.
@@ -270,7 +286,7 @@ func Terminal(ctx context.Context, dir, command string, tty io.ReadWriter) error
 	}
 
 	reviews, err := pendingRequests(ctx, dir)
-	for waited := false; err == nil && len(reviews) == 0; waited = true {
+	for waited := false; (err == nil && len(reviews) == 0) || errors.Is(err, errNoListing); waited = true {
 		if !waited {
 			if _, err := fmt.Fprintln(tty, "Waiting for a client to start sign-in..."); err != nil {
 				return errDenied

@@ -229,10 +229,14 @@ for three minutes, with at most one sign-in for it, and refuses new ones while
 eight are waiting. `--pairing-window` and `--pending-limit` do not change these
 bounds. A full queue never takes the slots of a terminal window. While a
 terminal window is open, registrations use its `--pending-limit` slots,
-whoever sends them, as without these flags. If others fill the window or the
-queue before your registration, wait for theirs to expire or run
-`croton-mcp pair` again, then retry. When the public browser shows the
-comparison code, open the displayed private URL. Find the request with the
+whoever sends them, as without these flags. If others fill the window's
+registrations before yours, run `croton-mcp pair` again, then retry. If
+others fill the unattended queue, wait for their registrations to expire.
+If eight sign-ins are already pending in a terminal window, authorization
+returns `temporarily_unavailable` until one is approved or reaches its three
+minutes. Reopening the window does not free them, so wait, then retry.
+When the public browser shows the comparison code, open the displayed private
+URL. Find the request with the
 client, redirect, resource and scopes you expect. Enter the code and select
 **Approve read access**, or **Deny** to drop the request. Denying a request
 made in a terminal window also closes that window, unless `pair` has opened
@@ -258,7 +262,7 @@ commands on `owner.sock`. Without the flag, Linux uses
 | Setting on the serving process | Default | What it controls |
 | --- | --- | --- |
 | `--pairing-window` | `10m` | Time to register a client and start sign-in |
-| `--pending-limit` | `8` | Registrations per pairing window |
+| `--pending-limit` | `8` | Pending registrations per pairing window |
 | `--code-lifetime` | `1m` | Time after approval to finish and exchange the code |
 | `--access-lifetime` | `10m` | Access token lifetime |
 | `CROTON_REFRESH_IDLE_TIMEOUT` (environment) | `720h` | Idle lifetime, restarted on each refresh |

@@ -887,14 +887,14 @@ func TestDenyLeavesReplacementWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := a.deny(earlier.requestID); err != nil {
-		t.Fatal(err)
+	if closed, err := a.deny(earlier.requestID); err != nil || closed {
+		t.Fatal("denying a request from a replaced window reported closing a window", err)
 	}
 	if !a.openWindow() || len(a.requests) != 1 || a.requests[later.requestID] == nil {
 		t.Fatal("denying a request closed the window that replaced its own")
 	}
-	if _, err := a.deny(later.requestID); err != nil {
-		t.Fatal(err)
+	if closed, err := a.deny(later.requestID); err != nil || !closed {
+		t.Fatal("denying a request did not report closing its window", err)
 	}
 	if a.openWindow() || len(a.requests) != 0 {
 		t.Fatal("denial left its window open")

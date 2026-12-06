@@ -313,7 +313,15 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	if u != nil && !slices.Equal(scopes, oauth2.Arguments{ScopeRead}) {
 		return reject("tailnet_scope", errDenied)
 	}
-	if ok && len(a.requests) >= requestLimit {
+	// A new sign-in replaces its registration's pending request, so each
+	// pending request completes a different registration and stays approvable.
+	var replaced string
+	for id, r := range a.requests {
+		if r.Client == clientID {
+			replaced = id
+		}
+	}
+	if ok && replaced == "" && len(a.requests) >= requestLimit {
 		return reject("pending_limit", errBusy)
 	}
 
@@ -335,6 +343,7 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	} else {
 		request.expires = a.settings.Now().Add(requestLifetime)
 		request.window = a.window.id
+		delete(a.requests, replaced)
 		a.requests[request.requestID] = request
 	}
 	a.audit(AuditEvent{Event: "oauth_authorize", Outcome: "accepted", ClientID: clientID, ClientName: client.Name, Redirect: raw})

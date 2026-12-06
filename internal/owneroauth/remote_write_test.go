@@ -3,6 +3,7 @@
 package owneroauth
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -164,6 +165,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	t.Run("ApproveDuringDispatch/"+ScopeOrganize, testApproveDuringDispatch)
 	t.Run("ApproveDuringStoreWrite", testApproveDuringStoreWrite)
 	t.Run("ApproveExpiresDuringStoreWrite", testApproveExpiresDuringStoreWrite)
+	t.Run("ApproveWaitsThroughWrite", testApproveWaitsThroughWrite)
 	t.Run("ApproveWithoutStore", testApproveWithoutStore)
 	t.Run("AttachmentExport", testAttachmentExportGrant)
 	t.Run("SendNeedsSMTP", testSendGroupGrant)
@@ -451,6 +453,51 @@ func testApproveExpiresDuringStoreWrite(t *testing.T) {
 		return nil
 	}); err != nil || stored != 0 {
 		t.Fatal("approval committed after the request expired")
+	}
+}
+
+func testApproveWaitsThroughWrite(t *testing.T) {
+	dir := privateDir(t)
+	a := openTest(t, dir, Defaults())
+	stop, err := a.ListenOwner(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	a.start()
+
+	// A write submission in flight holds the authority lock past the
+	// socket deadline of approve's first listing.
+	a.mu.Lock()
+	typed, typing := io.Pipe()
+	shown, display := io.Pipe()
+	defer typing.Close()
+	defer display.Close()
+	approved := make(chan error, 1)
+	go func() {
+		err := Terminal(t.Context(), dir, "approve", struct {
+			io.Reader
+			io.Writer
+		}{typed, display})
+		display.CloseWithError(io.ErrUnexpectedEOF)
+		approved <- err
+	}()
+	line, err := bufio.NewReader(shown).ReadString('\n')
+	a.mu.Unlock()
+	if err != nil || !strings.HasPrefix(line, "Waiting for a client") {
+		t.Fatalf("approve did not keep waiting through the held lock: %q", line)
+	}
+	go func() { _, _ = io.Copy(io.Discard, shown) }()
+
+	req, err := a.authorize(authorizationQuery(registerClient(t, a, registration{Redirects: []string{nativeRedirect}}), nativeRedirect))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(typing, req.comparison+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-approved; err != nil {
+		t.Fatal(err)
 	}
 }
 

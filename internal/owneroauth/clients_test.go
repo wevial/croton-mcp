@@ -79,3 +79,32 @@ func TestUnpairRevokesPendingRegistration(t *testing.T) {
 		t.Fatalf("unpairing a revoked registration again returned %v", err)
 	}
 }
+
+func TestUnpairRevokesUnattendedRegistration(t *testing.T) {
+	dir := privateDir(t)
+	settings := Defaults()
+	settings.Tailnet = Tailnet{Origin: "https://owner.tail.test"}
+	a := openTest(t, dir, settings)
+	stop, err := a.ListenOwner(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+
+	// Registered without a window, approved from the tailnet, not yet collected.
+	id := registerClient(t, a, registration{Redirects: []string{nativeRedirect}})
+	req, err := a.authorize(authorizationQuery(id, nativeRedirect))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.approve(t.Context(), req.requestID, req.comparison, time.Time{}, true); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Admin(t.Context(), dir, "unpair", id, &bytes.Buffer{}); err != nil {
+		t.Fatalf("unpairing an unattended registration returned %v", err)
+	}
+	if _, err := a.finish(req.owner, req.browser); err == nil {
+		t.Fatal("unpaired unattended registration collected its code")
+	}
+}

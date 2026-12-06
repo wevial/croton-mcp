@@ -132,11 +132,11 @@ func (a *Authority) routePrivate(w http.ResponseWriter, r *http.Request) error {
 		}
 		renderPage(w, http.StatusOK, privateApprovedPage, pageData{})
 	case "deny":
-		unattended, err := a.deny(form.Get("request"))
+		closed, err := a.deny(form.Get("request"))
 		if err != nil {
 			return err
 		}
-		renderPage(w, http.StatusOK, privateDeniedPage, pageData{TailnetOnly: unattended})
+		renderPage(w, http.StatusOK, privateDeniedPage, pageData{TailnetOnly: !closed})
 	default:
 		return errInvalid
 	}
@@ -169,7 +169,7 @@ func (a *Authority) tailnetReviews() []review {
 // deny closes the window that admitted the request and drops that window's
 // pending requests, or drops the unattended registration, so the waiting
 // browser cannot collect a code. A window opened since is left alone. It
-// reports whether the request was unattended.
+// reports whether it closed the pairing window.
 func (a *Authority) deny(id string) (bool, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -179,12 +179,13 @@ func (a *Authority) deny(id string) (bool, error) {
 	a.pruneRequests()
 	if r := a.requests[id]; r != nil && matches(r.requestID, id) {
 		a.audit(AuditEvent{Event: "oauth_deny", ClientID: r.Client, ClientName: r.name, Redirect: r.Redirect})
-		if a.openWindow() && a.window.id == r.window {
+		closed := a.openWindow() && a.window.id == r.window
+		if closed {
 			a.window = window{}
 			a.forgetWindow()
 		}
 		maps.DeleteFunc(a.requests, func(_ string, other *authorization) bool { return other.window == r.window })
-		return false, nil
+		return closed, nil
 	}
 	u := a.unattendedRequest(id)
 	if u == nil {
@@ -193,5 +194,5 @@ func (a *Authority) deny(id string) (bool, error) {
 	a.audit(AuditEvent{Event: "oauth_deny", ClientID: u.request.Client, ClientName: u.Name, Redirect: u.request.Redirect})
 	delete(a.unattended, u.request.Client)
 	a.forgetPending(u.request.Client)
-	return true, nil
+	return false, nil
 }

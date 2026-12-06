@@ -64,6 +64,8 @@ func TestPairWithoutBrowserLink(t *testing.T) {
 	var offset atomic.Int64
 	settings := owneroauth.Defaults()
 	settings.Now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	// The registration limit exceeds the request limit, so requests are what fill up.
+	settings.PendingLimit = 10
 	advance := func(d time.Duration) { offset.Add(int64(d)) }
 	a, err := owneroauth.Open(dir, origin, settings)
 	if err != nil {
@@ -280,13 +282,21 @@ func TestPairWithoutBrowserLink(t *testing.T) {
 
 	// With 8 requests pending, a ninth is refused and creates nothing, and
 	// the 8 stay approvable. The stale client is still registered.
+	spare := register(4, http.StatusCreated)
 	pending := []signin{start(stale.client, 5)}
-	for n := 4; n < 11; n++ {
-		pending = append(pending, start(register(n, http.StatusCreated), n+2))
+	for n := 5; n < 12; n++ {
+		pending = append(pending, start(register(n, http.StatusCreated), n+1))
 	}
-	refused := send("GET", authorizePath(attempt(stale.client, 13)), "", "", nil, http.StatusServiceUnavailable)
+	refused := send("GET", authorizePath(attempt(spare, 13)), "", "", nil, http.StatusServiceUnavailable)
 	if !strings.Contains(refused.Body.String(), `"temporarily_unavailable"`) || len(refused.Result().Cookies()) != 0 {
 		t.Fatal("ninth request was not refused as temporarily unavailable")
+	}
+	// A registration's new sign-in replaces its pending request, keeping
+	// one approvable request per registration.
+	replaced := pending[0]
+	pending[0] = start(stale.client, 14)
+	if shown, err := approve(replaced.code + "\n"); err == nil || listed(shown, replaced) {
+		t.Fatal("a replaced request stayed approvable")
 	}
 	for n, s := range pending {
 		shown, err := approve(s.code + "\n")
@@ -303,12 +313,14 @@ func TestPairWithoutBrowserLink(t *testing.T) {
 		}
 		finish(s, http.StatusSeeOther)
 	}
+	finish(replaced, http.StatusForbidden)
 
-	// Once the window closes, registration and authorization are refused
+	// Once the window closes, authorization and registration are refused
 	// again, and approve keeps waiting until the owner stops it.
+	late := attempt(register(12, http.StatusCreated), 15)
 	advance(settings.PairingWindow)
-	register(11, http.StatusForbidden)
-	send("GET", authorizePath(attempt(stale.client, 14)), "", "", nil, http.StatusForbidden)
+	send("GET", authorizePath(late), "", "", nil, http.StatusForbidden)
+	register(13, http.StatusForbidden)
 	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 	defer cancel()
 	var waiting bytes.Buffer
