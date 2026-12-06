@@ -219,8 +219,17 @@ func (a *Authority) register(c *registration) (string, error) {
 	}
 	requested := c.Redirects
 	c.Redirects = slices.DeleteFunc(slices.Clone(requested), func(raw string) bool { return !validRedirect(raw) })
+	dropped := func(id string) {
+		for _, raw := range requested {
+			if !validRedirect(raw) {
+				a.audit(AuditEvent{Event: "oauth_redirect_dropped", ClientID: id, ClientName: c.Name, Redirect: raw})
+			}
+		}
+	}
 	if len(c.Redirects) == 0 {
-		return reject("redirect", errInvalid)
+		_, err := reject("redirect", errInvalid)
+		dropped("")
+		return "", err
 	}
 
 	id := secret()
@@ -230,11 +239,7 @@ func (a *Authority) register(c *registration) (string, error) {
 		a.unattended[id] = &unattended{registration: *c, expires: a.settings.Now().Add(unattendedLifetime)}
 	}
 	a.audit(AuditEvent{Event: "oauth_register", Outcome: "accepted", ClientID: id, ClientName: c.Name, Redirect: c.callback()})
-	for _, raw := range requested {
-		if !validRedirect(raw) {
-			a.audit(AuditEvent{Event: "oauth_redirect_dropped", ClientID: id, ClientName: c.Name, Redirect: raw})
-		}
-	}
+	dropped(id)
 	return id, nil
 }
 

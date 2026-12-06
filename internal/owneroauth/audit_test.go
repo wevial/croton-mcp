@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/mcpserver"
@@ -140,6 +141,7 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	}
 
 	register(with("redirect_uris", []string{"https://user.test:userinfo-credential.test@client.test/callback"}), http.StatusBadRequest)
+	register(with("redirect_uris", []string{"http://localhost:8787/dropped-credential.test", "http://example.test/dropped-credential.test"}), http.StatusBadRequest)
 	register(with("token_endpoint_auth_method", "private_key_jwt"), http.StatusBadRequest)
 	register(with("grant_types", []string{"implicit"}), http.StatusBadRequest)
 
@@ -166,6 +168,16 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	conflict := url.Values{"grant_type": {"refresh_token"}, "client_id": {registered.ID}, "refresh_token": {"pending-refresh.test"}}
 	otherBasic := base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(other.ID) + ":secret.test"))
 	send("POST", "/token", form, conflict.Encode(), http.Header{"Authorization": {"Basic " + otherBasic}}, http.StatusBadRequest)
+	// A refusal naming a pending client never waits for a mail write holding
+	// the authority; it names no client instead.
+	release := owneroauth.HoldAuthority(a)
+	held := time.AfterFunc(5*time.Second, release)
+	send("GET", "/authorize?client_id="+url.QueryEscape(other.ID)+"&scope=mail.read&scope=mail.read", "", "", nil, http.StatusBadRequest)
+	send("POST", "/token", form, "grant_type=refresh_token&client_id="+url.QueryEscape(other.ID)+"&refresh_token=held.test&refresh_token=held.test", nil, http.StatusBadRequest)
+	if !held.Stop() {
+		t.Fatal("refusal waited for the authority lock")
+	}
+	release()
 	challenge := oauth2.S256ChallengeFromVerifier(verifier)
 	query := url.Values{
 		"client_id": {registered.ID}, "redirect_uri": {redirect}, "response_type": {"code"},
@@ -234,6 +246,12 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	}
 
 	second := token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {first.Refresh}})
+	// A refused refresh names the client it authenticated, even one paired
+	// before client listing and so without a name record.
+	owneroauth.WithoutClientName(t, a, registered.ID, func() {
+		widened := url.Values{"grant_type": {"refresh_token"}, "client_id": {registered.ID}, "client_secret": {registered.Secret}, "refresh_token": {second.Refresh}, "scope": {"mail.organize"}}
+		send("POST", "/token", form, widened.Encode(), nil, http.StatusBadRequest)
+	})
 	replay := url.Values{"grant_type": {"refresh_token"}, "client_id": {registered.ID}, "client_secret": {registered.Secret}, "refresh_token": {first.Refresh}}
 	send("POST", "/token", form, replay.Encode(), nil, http.StatusBadRequest)
 	// A form secret beside Basic credentials is refused, still naming the client.
@@ -276,12 +294,18 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 		{"event": "oauth_register", "outcome": "rejected", "reason": "body", "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_pairing_window"},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "redirect", "client_name": name, "redirect_uri": logged},
+		{"event": "oauth_redirect_dropped", "client_name": name, "redirect_uri": logged},
+		{"event": "oauth_register", "outcome": "rejected", "reason": "redirect", "client_name": name},
+		{"event": "oauth_redirect_dropped", "client_name": name, "redirect_uri": "http://localhost:8787"},
+		{"event": "oauth_redirect_dropped", "client_name": name, "redirect_uri": "http://example.test"},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "auth_method", "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "grant_types", "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_register", "outcome": "accepted", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_redirect_dropped", "client_id": id, "client_name": name, "redirect_uri": "http://localhost:8787"},
 		{"event": "oauth_token_refused", "reason": "invalid_grant", "client_id": id, "client_name": name},
 		{"event": "oauth_register", "outcome": "accepted", "client_id": other.ID, "client_name": "Other.test", "redirect_uri": logged},
+		{"event": "oauth_token_refused", "reason": "invalid_request"},
+		{"event": "oauth_authorize", "outcome": "rejected", "reason": "request"},
 		{"event": "oauth_token_refused", "reason": "invalid_request"},
 		{"event": "oauth_authorize", "outcome": "rejected", "reason": "redirect", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_authorize", "outcome": "rejected", "reason": "request", "client_id": id, "client_name": name, "redirect_uri": logged},
@@ -293,6 +317,7 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 		{"event": "oauth_token_refused", "reason": "invalid_scope", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_exchange", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_refresh", "client_id": id, "client_name": name},
+		{"event": "oauth_token_refused", "reason": "invalid_scope", "client_id": id},
 		{"event": "oauth_token_refused", "reason": "invalid_grant", "client_id": id, "client_name": name},
 		{"event": "oauth_token_refused", "reason": "invalid_request", "client_id": id, "client_name": name},
 		{"event": "oauth_token_refused", "reason": "invalid_request", "client_id": id, "client_name": name},

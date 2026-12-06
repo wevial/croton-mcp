@@ -2066,14 +2066,14 @@ comparison code, `state` or message content.
 | `event` | Written when | Fields |
 | --- | --- | --- |
 | `oauth_register` | a registration is accepted (`outcome` `accepted`) or rejected (`rejected`) | `client_id` once accepted, `client_name`, `reason` once rejected, and `redirect_uri` when the request names exactly one readable redirect URI, or, once accepted, when exactly one redirect was kept; a rejected body is read leniently for these up to its first malformed member, keeping a field named once there |
-| `oauth_redirect_dropped` | an accepted registration dropped a redirect URI, one line per dropped redirect after its `oauth_register` line | `client_id`, `client_name`, `redirect_uri` |
+| `oauth_redirect_dropped` | a registration dropped a redirect URI, one line per dropped redirect after its `oauth_register` line, whether accepted or rejected | `client_id` once accepted, `client_name`, `redirect_uri` |
 | `oauth_pairing_window` | `croton-mcp pair` opens a pairing window | none |
-| `oauth_authorize` | an authorization request is accepted for sign-in (`accepted`) or refused before review (`rejected`) | `reason` once rejected, and `client_id`, `client_name` and the requested `redirect_uri` when the query names the client once and it holds a pending registration or is paired; a malformed query names the redirect only when it appears once |
+| `oauth_authorize` | an authorization request is accepted for sign-in (`accepted`) or refused before review (`rejected`) | `reason` once rejected, and `client_id`, `client_name` and the requested `redirect_uri` when the query names the client once and it holds a pending registration or is paired; a malformed query names the redirect only when it appears once, and names a pending client only when no mail write or other OAuth step holds the authority, since its refusal never waits for a mail write |
 | `oauth_approve` | the owner approves a request in the terminal or from the tailnet | `client_id`, `client_name`, `redirect_uri` |
 | `oauth_deny` | the owner denies a request from the tailnet | `client_id`, `client_name`, `redirect_uri` |
 | `oauth_exchange` | an authorization code is exchanged for tokens | `client_id`, `client_name`, `redirect_uri` |
 | `oauth_refresh` | a refresh token is exchanged | `client_id`, `client_name` |
-| `oauth_token_refused` | the token endpoint refuses a request | `reason`; `client_id` and `client_name` when the form's single `client_id` and the Basic header name exactly one pending or paired client between them, even when the request is malformed, and neither when they name two; and the grant's `redirect_uri` when a code, its client and its verifier matched, whatever redirect or resource the request sent |
+| `oauth_token_refused` | the token endpoint refuses a request | `reason`; `client_id` and `client_name` of the client a refused refresh authenticated, with `client_name` left out for a client paired before client listing; otherwise `client_id` and `client_name` when the form's single `client_id` and the Basic header name exactly one pending or paired client between them, even when the request is malformed, and neither when they name two, a pending client being named under the same condition as for `oauth_authorize`; and the grant's `redirect_uri` when a code, its client and its verifier matched, whatever redirect or resource the request sent |
 | `oauth_unpair` | `croton-mcp unpair` removes a client from the running server | `client_id`, `client_name` |
 
 A rejected registration's `reason` is `body` for a request body that is not
@@ -2094,8 +2094,7 @@ resource, `redirect` for a redirect URI the client did not register,
 requested where only the tailnet can approve. A refused token request's
 `reason` is the error code the endpoint answered: `invalid_request`,
 `invalid_client`, `invalid_grant`, `invalid_scope`, `server_error`, or
-`too_large` for a body over 64 KiB. A rejected registration writes no
-`oauth_redirect_dropped` line. An `unpair` run while the server is stopped writes no
+`too_large` for a body over 64 KiB. An `unpair` run while the server is stopped writes no
 line.
 
 Every Bridge operation takes the adapter's one-slot operation gate, so reads

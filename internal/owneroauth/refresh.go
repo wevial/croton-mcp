@@ -21,6 +21,7 @@ type tokenPair struct {
 	Type      string `json:"token_type"`
 	ExpiresIn int64  `json:"expires_in"`
 	redirect  string // a redeemed grant's redirect, for the audit line
+	client    string // a refused refresh's authenticated client, for the audit line
 }
 
 // Each approval gets a fresh client ID whose bucket holds the current pair's
@@ -87,6 +88,9 @@ func (a *Authority) refresh(ctx context.Context, form url.Values, presented cred
 	defer a.mu.Unlock()
 
 	var pair tokenPair
+	// A client paired before client listing has no name record, so the
+	// audit line takes its ID from here once it authenticated.
+	var verified string
 	err := a.db.Update(func(tx *bolt.Tx) error {
 		families := tx.Bucket([]byte("families"))
 		if families == nil {
@@ -110,6 +114,7 @@ func (a *Authority) refresh(ctx context.Context, form url.Values, presented cred
 		if err := presented.authenticate(s.family.Auth, s.family.Secret); err != nil {
 			return err
 		}
+		verified = client
 		if s.family.Resource != resource {
 			return errDenied
 		}
@@ -181,13 +186,13 @@ func (a *Authority) refresh(ctx context.Context, form url.Values, presented cred
 		return nil
 	})
 	if errors.Is(err, oauth2.ErrInvalidScope) || errors.Is(err, errClient) || errors.Is(err, errInvalid) {
-		return tokenPair{}, err
+		return tokenPair{client: verified}, err
 	}
 	if err != nil && !errors.Is(err, errDenied) {
-		return tokenPair{}, errState
+		return tokenPair{client: verified}, errState
 	}
 	if pair.Access == "" {
-		return tokenPair{}, errDenied
+		return tokenPair{client: verified}, errDenied
 	}
 
 	return pair, nil

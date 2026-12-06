@@ -81,8 +81,8 @@ func (a *Authority) knownName(id string) (string, bool) {
 }
 
 // lookupName is knownName for a caller holding neither lock. It reads a
-// paired record first and waits for the locks only to find a pending one,
-// which a mail write in flight can delay.
+// paired record first, and finds a pending one only when the authority lock
+// is free: a mail write in flight holds it, and a refusal never waits for it.
 func (a *Authority) lookupName(id string) (string, bool) {
 	if !validClientID(id) {
 		return "", false
@@ -91,7 +91,9 @@ func (a *Authority) lookupName(id string) (string, bool) {
 		return name, true
 	}
 
-	a.mu.Lock()
+	if !a.mu.TryLock() {
+		return "", false
+	}
 	defer a.mu.Unlock()
 	a.lane.Lock()
 	defer a.lane.Unlock()
@@ -141,9 +143,9 @@ func (a *Authority) pairedName(id string) (string, bool) {
 }
 
 // auditToken records one token request's outcome. A refusal names the client
-// when the form's single client_id and the Basic header's name exactly one
-// pending or paired client between them, and the stored grant's redirect once
-// the code, client and verifier matched.
+// a refresh authenticated, or else the one pending or paired client that the
+// form's single client_id and the Basic header name between them, and the
+// stored grant's redirect once the code, client and verifier matched.
 func (a *Authority) auditToken(r *http.Request, form url.Values, pair tokenPair, err error) {
 	if a.settings.Audit == nil {
 		return
@@ -160,6 +162,14 @@ func (a *Authority) auditToken(r *http.Request, form url.Values, pair tokenPair,
 		return
 	}
 
+	event := AuditEvent{Event: "oauth_token_refused", Reason: tokenError(err)}
+	if pair.client != "" {
+		event.ClientID = pair.client
+		event.ClientName, _ = a.pairedName(pair.client)
+		a.audit(event)
+		return
+	}
+
 	var candidates []string
 	if ids := form["client_id"]; len(ids) == 1 {
 		candidates = append(candidates, ids[0])
@@ -169,7 +179,6 @@ func (a *Authority) auditToken(r *http.Request, form url.Values, pair tokenPair,
 			candidates = append(candidates, id)
 		}
 	}
-	event := AuditEvent{Event: "oauth_token_refused", Reason: tokenError(err)}
 	known := map[string]string{}
 	for _, id := range candidates {
 		if name, ok := a.lookupName(id); ok {
