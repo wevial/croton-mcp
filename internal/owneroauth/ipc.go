@@ -119,12 +119,12 @@ func (a *Authority) handleOwner(conn *net.UnixConn) {
 		a.openWindow()
 		// A pending registration has no paired record to name it.
 		name, paired := a.pairedName(arg)
-		if c, ok := a.window.clients[arg]; ok && !paired {
-			name = c.Name
-		}
-		for _, r := range a.requests {
-			if r.Client == arg && !paired {
-				name = r.name
+		if !paired {
+			name = a.window.clients[arg].Name
+			for _, r := range a.requests {
+				if r.Client == arg {
+					name = r.name
+				}
 			}
 		}
 		// The window stays open after an approval, so revoke what is pending too.
