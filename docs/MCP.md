@@ -314,8 +314,11 @@ Each rotation restarts the 30-day idle timeout. To change it, set
 listener. An actively refreshed grant has no absolute lifetime.
 
 Opening a pairing window replaces any pending window. Each window holds at
-most eight pending registrations and stays open after an approval, so several
-requests can be approved one after another. Each registration completes one
+most eight pending registrations and stays open after an approval with
+`croton-mcp approve`, so several requests can be approved one after another.
+Approving a terminal request from the tailnet page instead closes the window
+to new registrations and sign-ins; requests already pending stay approvable
+with `croton-mcp approve` until their three minutes end. Each registration completes one
 approval, which frees its slot; the client must register again to pair again.
 Each authorization request stays pending for three minutes from its start,
 and `croton-mcp approve` can approve it until then even after the window

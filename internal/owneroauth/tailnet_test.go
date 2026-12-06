@@ -961,7 +961,11 @@ func TestDenyLeavesReplacementWindow(t *testing.T) {
 }
 
 func TestTailnetApprovalClosesAdmission(t *testing.T) {
-	a := openTest(t, privateDir(t), Defaults())
+	var offset atomic.Int64
+	settings := Defaults()
+	settings.Now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	settings.Audit = func(AuditEvent) {}
+	a := openTest(t, privateDir(t), settings)
 	a.start()
 	query := func(id string) url.Values { return authorizationQuery(id, nativeRedirect) }
 	approved, err := a.authorize(query(registerClient(t, a, registration{Redirects: []string{nativeRedirect}})))
@@ -989,6 +993,19 @@ func TestTailnetApprovalClosesAdmission(t *testing.T) {
 	if _, err := a.register(&registration{Redirects: []string{nativeRedirect}}); err == nil {
 		t.Fatal("registered a client after a private approval")
 	}
+	// The pending client keeps its audit name until its request expires,
+	// not until the closed window's deadline; the idle client loses it now.
+	if _, known := a.lookupName(idle); known {
+		t.Fatal("audit still names a registration the closed window dropped")
+	}
+	if _, known := a.lookupName(pending.Client); !known {
+		t.Fatal("audit forgot a client whose request is pending")
+	}
+	offset.Add(int64(requestLifetime))
+	if _, known := a.lookupName(pending.Client); known {
+		t.Fatal("audit named a client after its request expired")
+	}
+	offset.Add(-int64(requestLifetime))
 	if err := a.approve(t.Context(), "", pending.comparison, []string{pending.listing}, false); err != nil {
 		t.Fatal(err)
 	}

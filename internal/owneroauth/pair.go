@@ -493,11 +493,13 @@ func (a *Authority) approve(ctx context.Context, id, comparison string, shown []
 	a.retire(r.Client)
 	if tailnet {
 		// As in the base, a private approval closes the window to new
-		// registrations and requests. Pending requests keep their deadlines.
+		// registrations and requests. Pending requests keep their deadlines,
+		// and so do their clients' audit names.
 		for id := range a.window.clients {
-			if !slices.ContainsFunc(slices.Collect(maps.Values(a.requests)), func(p *authorization) bool { return p.Client == id }) {
-				a.forgetPending(id)
-			}
+			a.forgetPending(id)
+		}
+		for _, p := range a.requests {
+			a.notePending(p.Client, pendingClient{name: p.name, expires: p.expires, terminal: true})
 		}
 		a.window = window{}
 	}
