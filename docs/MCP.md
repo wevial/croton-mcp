@@ -359,6 +359,10 @@ Supported fields require values of
 the declared type. The 64 KiB limit and duplicate-key checks apply
 to the entire registration request. Each redirect URI can be up to 2,048 bytes.
 Clients may register HTTPS redirects or HTTP redirects to loopback IP literals.
+Registration drops any other redirect, such as `http://localhost/...`, and the
+response's `redirect_uris` lists only the redirects kept. At least one redirect
+must remain, or registration fails with `invalid_request`. Authorization with a
+dropped redirect is refused like any unregistered redirect.
 A native client may select its loopback port at authorization. The server checks
 Host, any Origin header, bearer, and the 64 KiB JSON frame before MCP dispatch.
 Tool calls share the configured IMAP command timeout across queuing and execution.

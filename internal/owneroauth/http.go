@@ -284,7 +284,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 			c.Secret = digest(clientSecret)
 		}
 
-		id, err := a.register(c)
+		id, err := a.register(&c)
 		if err != nil {
 			return err
 		}

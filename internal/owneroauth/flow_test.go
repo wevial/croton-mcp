@@ -90,7 +90,7 @@ func startWindow(t *testing.T, a *Authority) *url.URL {
 func registerClient(t *testing.T, a *Authority, c registration) string {
 	t.Helper()
 
-	id, err := a.register(c)
+	id, err := a.register(&c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestOwnerOAuthCodeWindow(t *testing.T) {
 	settings.Now = func() time.Time { return now }
 	a := openTest(t, privateDir(t), settings)
 	c := registration{Redirects: []string{nativeRedirect}}
-	if _, err := a.register(c); err == nil {
+	if _, err := a.register(&c); err == nil {
 		t.Fatal("closed registration")
 	}
 	if _, err := a.signin("", "", ""); err == nil {
@@ -161,7 +161,7 @@ func TestOwnerOAuthCodeWindow(t *testing.T) {
 	for range 8 {
 		registerClient(t, a, c)
 	}
-	if _, err := a.register(c); err == nil {
+	if _, err := a.register(&c); err == nil {
 		t.Fatal("ninth registration")
 	}
 	now = now.Add(2 * time.Minute)
@@ -169,7 +169,7 @@ func TestOwnerOAuthCodeWindow(t *testing.T) {
 		t.Fatal("expired handoff")
 	}
 	now = now.Add(time.Minute)
-	if _, err := a.register(c); err == nil {
+	if _, err := a.register(&c); err == nil {
 		t.Fatal("expired window")
 	}
 	if _, err := a.signin("", "", ""); err == nil {
@@ -239,7 +239,7 @@ func TestOwnerOAuthCodeRedirectAndPKCE(t *testing.T) {
 	a := openTest(t, privateDir(t), Defaults())
 	for _, bad := range []string{"com.example:/cb", "http://example.test/cb", "http://localhost/cb", "https://example.test/cb#fragment", "https://user@example.test/cb", "file:///cb", "https://example.test/cb?source=%ZZ"} {
 		startWindow(t, a)
-		if _, err := a.register(registration{Redirects: []string{bad}}); err == nil {
+		if _, err := a.register(&registration{Redirects: []string{bad}}); err == nil {
 			t.Fatal("accepted unsafe redirect")
 		}
 	}
@@ -269,6 +269,63 @@ func TestOwnerOAuthCodeRedirectAndPKCE(t *testing.T) {
 		if _, err := a.authorize(q); (err == nil) != test.ok {
 			t.Fatalf("redirect mismatch for %s to %s", test.registered, test.requested)
 		}
+	}
+}
+
+func TestRegistrationDropsUnusableRedirects(t *testing.T) {
+	const kept, dropped = "https://client.test/callback?source=test", "http://localhost:8787/callback"
+	a := openTest(t, privateDir(t), Defaults())
+	register := func(redirects ...string) *httptest.ResponseRecorder {
+		body, err := json.Marshal(map[string]any{"redirect_uris": redirects, "token_endpoint_auth_method": "none"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodPost, issuer+"/register", bytes.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, r)
+		return w
+	}
+	link := startWindow(t, a)
+	owner, err := a.claim(link.Fragment)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	requireInvalidRequest(t, register(dropped, "http://example.test/callback"))
+
+	w := register(kept, dropped)
+	var registered struct {
+		ID        string   `json:"client_id"`
+		Redirects []string `json:"redirect_uris"`
+	}
+	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &registered) != nil || registered.ID == "" {
+		t.Fatalf("registration status = %d", w.Code)
+	}
+	if len(registered.Redirects) != 1 || registered.Redirects[0] != kept {
+		t.Fatalf("registered redirects = %q", registered.Redirects)
+	}
+	if stored := a.window.clients[registered.ID].Redirects; len(stored) != 1 || stored[0] != kept {
+		t.Fatalf("stored redirects = %q", stored)
+	}
+
+	if _, err := a.authorize(authorizationQuery(registered.ID, dropped)); err != errInvalid {
+		t.Fatalf("authorized a dropped redirect: %v", err)
+	}
+	req, err := a.authorize(authorizationQuery(registered.ID, kept))
+	if err != nil {
+		t.Fatal(err)
+	}
+	details, err := a.signin(owner, req.browser, req.requestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.approve(t.Context(), req.requestID, details.Code, false); err != nil {
+		t.Fatal(err)
+	}
+	code := collectGrant(t, a, owner, req)
+	if w := PostToken(a, codeForm(code, req)); w.Code != http.StatusOK {
+		t.Fatalf("token status = %d", w.Code)
 	}
 }
 
@@ -323,7 +380,7 @@ func approveRequest(t *testing.T, a *Authority, grants ...string) (string, *auth
 	if err := a.approve(t.Context(), req.requestID, details.Code, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.register(registration{Redirects: []string{nativeRedirect}}); err == nil {
+	if _, err := a.register(&registration{Redirects: []string{nativeRedirect}}); err == nil {
 		t.Fatal("window left open")
 	}
 	if err := a.approve(t.Context(), req.requestID, details.Code, false); err == nil {
@@ -627,7 +684,7 @@ func TestOwnerOAuthCodeConfiguredLifetimes(t *testing.T) {
 		t.Fatal(err)
 	}
 	registerClient(t, a, c)
-	if _, err := a.register(c); err == nil {
+	if _, err := a.register(&c); err == nil {
 		t.Fatal("configured registration limit")
 	}
 	now = now.Add(8 * time.Second)
