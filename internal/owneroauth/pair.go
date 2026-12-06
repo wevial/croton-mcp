@@ -412,10 +412,9 @@ func (r *authorization) details() review {
 // approve takes the terminal request whose comparison code matches, or from
 // the tailnet the request with id when its code matches. Unless shown is zero,
 // a terminal request that expires after shown started after the owner's
-// listing, so it is not approved. It commits nothing
-// once ctx ends, because a caller that stopped waiting while a write
-// submission or another store write held a lock reports the approval as
-// refused.
+// listing, so it is not approved. It commits nothing once ctx ends, because a
+// caller that stopped waiting while a write submission or another store write
+// held a lock reports the approval as refused.
 func (a *Authority) approve(ctx context.Context, id, comparison string, shown time.Time, tailnet bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()

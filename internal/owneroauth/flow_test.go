@@ -83,7 +83,6 @@ func registerClient(t *testing.T, a *Authority, c registration) string {
 	return id
 }
 
-// pendingRequest returns a pending terminal request the client started.
 func pendingRequest(t *testing.T, a *Authority, client string) *authorization {
 	t.Helper()
 	a.mu.Lock()
