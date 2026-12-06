@@ -143,6 +143,16 @@ func (a *Authority) routePrivate(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// tailnetReviewable reports whether the private page may act on the terminal
+// request with id.
+func (a *Authority) tailnetReviewable(id string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	r := a.requests[id]
+	return r != nil && r.signed && a.admitting(r)
+}
+
 // tailnetReviews lists the read-only requests the owner may approve here.
 func (a *Authority) tailnetReviews() []review {
 	a.mu.Lock()

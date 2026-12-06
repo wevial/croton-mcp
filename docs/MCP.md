@@ -318,7 +318,8 @@ most eight pending registrations and stays open after an approval, so several
 requests can be approved one after another. Each registration completes one
 approval, which frees its slot; the client must register again to pair again.
 Each authorization request stays pending for three minutes from its start,
-and stays approvable until then even after the window closes. At most five
+and `croton-mcp approve` can approve it until then even after the window
+closes; tailnet approval acts on it only while its window is open. At most five
 requests are pending at once; a further sign-in returns
 `503 temporarily_unavailable`. A registration has one pending request at a
 time: a retry is refused until that request is approved or expires, so the

@@ -880,7 +880,12 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 }
 
 func TestDenyLeavesReplacementWindow(t *testing.T) {
-	a := openTest(t, privateDir(t), Defaults())
+	var offset atomic.Int64
+	settings := Defaults()
+	settings.Now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	// The window closes before its requests reach three minutes.
+	settings.PairingWindow = time.Minute
+	a := openTest(t, privateDir(t), settings)
 	a.start()
 	earlier, err := a.authorize(authorizationQuery(registerClient(t, a, registration{Redirects: []string{nativeRedirect}}), nativeRedirect))
 	if err != nil {
@@ -924,5 +929,33 @@ func TestDenyLeavesReplacementWindow(t *testing.T) {
 	}
 	if a.openWindow() || len(a.requests) != 1 || a.requests[earlier.requestID] == nil {
 		t.Fatal("denial left its window open or dropped another window's request")
+	}
+
+	// Once its window expires, a live request is out of the private page's
+	// reach and its sign-in page stops offering it, but approve can still
+	// approve it.
+	a.start()
+	last, err := a.authorize(authorizationQuery(registerClient(t, a, registration{Redirects: []string{nativeRedirect}}), nativeRedirect))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.signin(last.browser, last.requestID); err != nil {
+		t.Fatal(err)
+	}
+	if !a.tailnetReviewable(last.requestID) {
+		t.Fatal("private page cannot act on a signed-in request in the open window")
+	}
+	offset.Add(int64(settings.PairingWindow))
+	if len(a.tailnetReviews()) != 0 || a.tailnetReviewable(last.requestID) {
+		t.Fatal("private page offered a request after its window expired")
+	}
+	if _, err := a.deny(last.requestID); err == nil {
+		t.Fatal("denied a request after its window expired")
+	}
+	if a.approve(t.Context(), last.requestID, last.comparison, nil, true) == nil {
+		t.Fatal("approved a request on the private page after its window expired")
+	}
+	if err := a.approve(t.Context(), "", last.comparison, []string{last.listing}, false); err != nil {
+		t.Fatal(err)
 	}
 }
