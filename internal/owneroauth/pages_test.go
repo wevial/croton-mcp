@@ -69,7 +69,7 @@ func TestOwnerPages(t *testing.T) {
 
 	t.Run("Approve", func(t *testing.T) {
 		a := openTest(t, privateDir(t), Defaults())
-		startWindow(t, a)
+		a.start()
 
 		const name = "Reader <em>sample.test</em>\n"
 		redirect := "https://client.test/callback?tag=" + strings.Repeat("x", 1700) + "&source=owner"
@@ -98,7 +98,7 @@ func TestOwnerPages(t *testing.T) {
 
 	t.Run("Layout", func(t *testing.T) {
 		a := openTest(t, privateDir(t), Defaults())
-		startWindow(t, a)
+		a.start()
 		id := registerClient(t, a, registration{Redirects: []string{nativeRedirect}})
 		w := request(a, "GET", "/authorize?"+authorizationQuery(id, nativeRedirect).Encode(), nil)
 		signin := checkPage(t, w, http.StatusOK, true)
@@ -137,7 +137,7 @@ func TestOwnerPages(t *testing.T) {
 			t.Error("token denial changed")
 		}
 
-		startWindow(t, a)
+		a.start()
 		const owner = "owner-proof.test"
 		form := url.Values{"request": {detail}, "owner": {owner}}
 		checkRefused(request(a, "POST", base+"/owner/signin", form), owner)

@@ -72,12 +72,6 @@ func reopenTest(t *testing.T, a *Authority, dir string, settings Settings) *Auth
 	return openTest(t, dir, settings)
 }
 
-// startWindow opens the pairing window and returns the time it closes.
-func startWindow(t *testing.T, a *Authority) time.Time {
-	t.Helper()
-	return a.start()
-}
-
 func registerClient(t *testing.T, a *Authority, c registration) string {
 	t.Helper()
 
@@ -162,7 +156,7 @@ func TestOwnerOAuthCodeWindow(t *testing.T) {
 	if _, _, err := a.signin("", ""); err == nil {
 		t.Fatal("closed sign-in")
 	}
-	startWindow(t, a)
+	a.start()
 	for range 8 {
 		registerClient(t, a, c)
 	}
@@ -206,7 +200,7 @@ func TestOwnerOAuthCodeWindow(t *testing.T) {
 
 func TestOwnerOAuthCodeRegistrationMetadata(t *testing.T) {
 	a := openTest(t, privateDir(t), Defaults())
-	startWindow(t, a)
+	a.start()
 
 	const prefix = `{"redirect_uris":["https://client.test/callback"],`
 	for _, tc := range []struct {
@@ -239,7 +233,7 @@ func TestOwnerOAuthCodeRegistrationMetadata(t *testing.T) {
 func TestOwnerOAuthCodeRedirectAndPKCE(t *testing.T) {
 	a := openTest(t, privateDir(t), Defaults())
 	for _, bad := range []string{"com.example:/cb", "http://example.test/cb", "http://localhost/cb", "https://example.test/cb#fragment", "https://user@example.test/cb", "file:///cb", "https://example.test/cb?source=%ZZ"} {
-		startWindow(t, a)
+		a.start()
 		if _, err := a.register(&registration{Redirects: []string{bad}}); err == nil {
 			t.Fatal("accepted unsafe redirect")
 		}
@@ -257,7 +251,7 @@ func TestOwnerOAuthCodeRedirectAndPKCE(t *testing.T) {
 		{nativeRedirect, "http://127.0.0.1:9090/callback?source=else", "native", false},
 		{"http://[::1]/cb", "http://[::1]:9000/cb", "native", true},
 	} {
-		startWindow(t, a)
+		a.start()
 		id := registerClient(t, a, registration{Application: test.app, Redirects: []string{test.registered}})
 		q := authorizationQuery(id, test.requested)
 		for _, bad := range []string{"plain", "", "s256"} {
@@ -283,7 +277,7 @@ func TestRegistrationDropsUnusableRedirects(t *testing.T) {
 		a.ServeHTTP(w, r)
 		return w
 	}
-	startWindow(t, a)
+	a.start()
 
 	requireInvalidRequest(t, register(`["`+dropped+`","http://example.test/callback"]`))
 	requireInvalidRequest(t, register(`["`+kept+`",null]`))
@@ -327,7 +321,7 @@ func TestRegistrationDropsUnusableRedirects(t *testing.T) {
 // returns the request's finish proof with it.
 func approveRequest(t *testing.T, a *Authority, grants ...string) (string, *authorization) {
 	t.Helper()
-	startWindow(t, a)
+	a.start()
 	id := registerClient(t, a, registration{Name: "App\x1b[2J\n.test", Redirects: []string{nativeRedirect}, Grants: grants})
 	req, err := a.authorize(authorizationQuery(id, "http://127.0.0.1:9876/callback?source=test"))
 	if err != nil {
@@ -482,7 +476,7 @@ func TestOwnerOAuthCodeBrowserBinding(t *testing.T) {
 		return w
 	}
 
-	startWindow(t, a)
+	a.start()
 
 	// Exercise terminal review at the redirect and client name limits. Each
 	// ampersand expands to six bytes in the JSON reply on the owner socket.
@@ -548,7 +542,7 @@ func TestOwnerOAuthCodeLateApprovalCookie(t *testing.T) {
 		settings.PairingWindow = 12900 * time.Millisecond
 		settings.CodeLifetime = 3900 * time.Millisecond
 		a := openTest(t, privateDir(t), settings)
-		startWindow(t, a)
+		a.start()
 
 		id := registerClient(t, a, registration{Redirects: []string{nativeRedirect}})
 		time.Sleep(100 * time.Millisecond)
@@ -628,7 +622,7 @@ func TestOwnerOAuthCodeConfiguredLifetimes(t *testing.T) {
 	settings.Now = func() time.Time { return now }
 	a := openTest(t, privateDir(t), settings)
 
-	startWindow(t, a)
+	a.start()
 	c := registration{Redirects: []string{nativeRedirect}}
 	client := registerClient(t, a, c)
 	registerClient(t, a, c)
@@ -644,7 +638,7 @@ func TestOwnerOAuthCodeConfiguredLifetimes(t *testing.T) {
 		t.Fatal("configured window expiry")
 	}
 
-	startWindow(t, a)
+	a.start()
 	if _, err := a.authorize(authorizationQuery(client, nativeRedirect)); err == nil {
 		t.Fatal("unapproved client carried into next window")
 	}

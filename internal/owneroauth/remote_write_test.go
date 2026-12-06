@@ -27,7 +27,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 		a.ServeHTTP(w, httptest.NewRequest(http.MethodGet, issuer+path, nil))
 		return w
 	}
-	startWindow(t, a)
+	a.start()
 	id := registerClient(t, a, registration{Redirects: []string{nativeRedirect}})
 	query := authorizationQuery(id, nativeRedirect)
 	requireInvalidScope := func(w *httptest.ResponseRecorder) {
@@ -45,7 +45,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	settings.SetWrites(bridge.WritesConfig{})
 	settings.RemoteForward = true
 	a = reopenTest(t, a, dir, settings)
-	startWindow(t, a)
+	a.start()
 	id = registerClient(t, a, registration{Redirects: []string{nativeRedirect}, Grants: []string{"authorization_code", "refresh_token"}})
 	query = authorizationQuery(id, nativeRedirect)
 	// Per-tool scopes are retired; mail.send is now the whole send group.
@@ -257,7 +257,7 @@ func testSendOnlyGrant(t *testing.T) {
 // returns its tokens, its client ID and what the terminal approval showed.
 func terminalPair(t *testing.T, a *Authority, dir, scope string) (tokenPair, string, string) {
 	t.Helper()
-	startWindow(t, a)
+	a.start()
 	id := registerClient(t, a, registration{Redirects: []string{nativeRedirect}, Grants: []string{"authorization_code", "refresh_token"}})
 	query := authorizationQuery(id, nativeRedirect)
 	query.Set("scope", scope)
@@ -449,7 +449,7 @@ func testApproveWithoutStore(t *testing.T) {
 
 func reviewedRequest(t *testing.T, a *Authority) review {
 	t.Helper()
-	startWindow(t, a)
+	a.start()
 	req, err := a.authorize(authorizationQuery(registerClient(t, a, registration{Redirects: []string{nativeRedirect}}), nativeRedirect))
 	if err != nil {
 		t.Fatal(err)

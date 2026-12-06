@@ -139,7 +139,7 @@ func TestOwnerOAuthRefreshRegistration(t *testing.T) {
 				t.Fatal("discovery returned incorrect grant types")
 			}
 
-			startWindow(t, a)
+			a.start()
 			for _, grants := range [][]string{nil, {"authorization_code"}, {"refresh_token", "authorization_code"}} {
 				payload := map[string]any{"redirect_uris": []string{nativeRedirect}, "token_endpoint_auth_method": "none"}
 				want := []string{"authorization_code"}
@@ -384,7 +384,7 @@ func TestOwnerOAuthRefreshTransaction(t *testing.T) {
 // PairFixture approves and exchanges a refresh-enabled grant for scope.
 func PairFixture(t *testing.T, a *Authority, scope string) (string, tokenPair) {
 	t.Helper()
-	startWindow(t, a)
+	a.start()
 	query := authorizationQuery(registerClient(t, a, registration{Redirects: []string{nativeRedirect}, Grants: []string{"authorization_code", "refresh_token"}}), nativeRedirect)
 	query.Set("scope", scope)
 	req, err := a.authorize(query)

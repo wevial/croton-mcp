@@ -153,13 +153,13 @@ func (a *Authority) tailnetReviews() []review {
 	a.pruneRequests()
 	for _, r := range a.requests {
 		if slices.Equal(r.Scopes, oauth2.Arguments{ScopeRead}) {
-			reviews = append(reviews, r.details(r.name))
+			reviews = append(reviews, r.details())
 		}
 	}
 	a.pruneUnattended()
 	for _, u := range a.unattended {
 		if u.request != nil && !u.approved {
-			reviews = append(reviews, u.request.details(u.Name))
+			reviews = append(reviews, u.request.details())
 		}
 	}
 	return reviews

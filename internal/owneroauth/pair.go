@@ -345,7 +345,7 @@ func (a *Authority) signin(browser, id string) (review, string, error) {
 
 	a.pruneRequests()
 	if r := a.requests[id]; r != nil && matches(r.requestID, id) && matches(r.browser, browser) {
-		return r.details(r.name), r.owner, nil
+		return r.details(), r.owner, nil
 	}
 	return review{}, "", errDenied
 }
@@ -360,7 +360,7 @@ func (a *Authority) signinUnattended(browser, id string) (review, string, error)
 	if u == nil || !matches(u.request.browser, browser) {
 		return review{}, "", errDenied
 	}
-	return u.request.details(u.Name), u.request.owner, nil
+	return u.request.details(), u.request.owner, nil
 }
 
 // Caller holds lane.
@@ -394,16 +394,16 @@ func (a *Authority) reviews() ([]review, error) {
 	requests := slices.SortedFunc(maps.Values(a.requests), func(x, y *authorization) int { return x.expires.Compare(y.expires) })
 	reviews := make([]review, 0, len(requests))
 	for _, r := range requests {
-		details := r.details(r.name)
+		details := r.details()
 		details.RequestID, details.Code = "", ""
 		reviews = append(reviews, details)
 	}
 	return reviews, nil
 }
 
-func (r *authorization) details(name string) review {
+func (r *authorization) details() review {
 	return review{
-		RequestID: r.requestID, Name: name, Client: r.Client,
+		RequestID: r.requestID, Name: r.name, Client: r.Client,
 		Redirect: r.Redirect, Resource: r.Resource, Challenge: r.Challenge, Code: r.comparison, Scopes: strings.Join(r.Scopes, " "),
 		Expires: r.expires,
 	}
