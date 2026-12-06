@@ -105,7 +105,14 @@ func (a *Authority) handleOwner(conn *net.UnixConn) {
 	case command == "pair" && arg == "":
 		out = reply{OK: true, Closes: a.start()}
 	case command == "pending" && arg == "":
-		for _, details := range a.reviews() {
+		// The listener is serial, so a held lock ends the listing without a
+		// final status, which the terminal retries, and the next owner
+		// command is served.
+		reviews, ok := a.reviews(250 * time.Millisecond)
+		if !ok {
+			return
+		}
+		for _, details := range reviews {
 			if encoder.Encode(reply{OK: true, Review: &details}) != nil {
 				return
 			}
@@ -253,7 +260,8 @@ func pendingRequests(ctx context.Context, dir string) ([]review, error) {
 	if errors.Is(rows.Err(), bufio.ErrTooLong) {
 		return nil, errState
 	}
-	// The listing can wait on a write submission past the socket deadline.
+	// A listing that ends without a final status, as when a write submission
+	// holds the authority lock, can be retried.
 	return nil, errNoListing
 }
 

@@ -409,9 +409,14 @@ type review struct {
 }
 
 // reviews lists the terminal requests awaiting approval, oldest first,
-// without the comparison codes the owner must read from the browser.
-func (a *Authority) reviews() []review {
-	a.mu.Lock()
+// without the comparison codes the owner must read from the browser. It
+// reports false if mu stays held, as by a write submission, for wait.
+func (a *Authority) reviews(wait time.Duration) ([]review, bool) {
+	for deadline := time.Now().Add(wait); !a.mu.TryLock(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			return nil, false
+		}
+	}
 	defer a.mu.Unlock()
 
 	a.pruneRequests()
@@ -422,7 +427,7 @@ func (a *Authority) reviews() []review {
 		details.RequestID, details.Code = "", ""
 		reviews = append(reviews, details)
 	}
-	return reviews
+	return reviews, true
 }
 
 func (r *authorization) details() review {

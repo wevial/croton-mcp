@@ -313,8 +313,8 @@ Each rotation restarts the 30-day idle timeout. To change it, set
 `CROTON_REFRESH_IDLE_TIMEOUT` to a positive Go duration when starting the
 listener. An actively refreshed grant has no absolute lifetime.
 
-Opening a pairing window replaces any pending window. Each window holds at
-most eight pending registrations and stays open after an approval with
+Opening a pairing window replaces any pending window. Each window holds up
+to `--pending-limit` pending registrations, eight by default, and stays open after an approval with
 `croton-mcp approve`, so several requests can be approved one after another.
 Approving a terminal request from the tailnet page instead closes the window
 to new registrations and sign-ins; requests already pending stay approvable
@@ -323,8 +323,9 @@ approval, which frees its slot; the client must register again to pair again.
 Each authorization request stays pending for three minutes from its start,
 and `croton-mcp approve` can approve it until then even after the window
 closes; tailnet approval acts on it only while its window is open. At most five
-requests are pending at once; a further sign-in returns
-`503 temporarily_unavailable`. A registration has one pending request at a
+terminal requests are pending at once; a further terminal sign-in returns
+`503 temporarily_unavailable`. Sign-ins made without a terminal window while
+tailnet approval is on have a separate limit of eight. A registration has one pending request at a
 time: a retry is refused until that request is approved or expires, so the
 code its browser shows stays valid. An approved code awaiting collection does not
 block `pair`.

@@ -396,7 +396,7 @@ func testApproveDuringDispatch(t *testing.T) {
 	}
 
 	// The listener is serial, so this listing follows the late approval.
-	if reviews, err := pendingRequests(t.Context(), dir); err != nil || len(reviews) != 1 {
+	if reviews, err := pendingRequests(t.Context(), dir); err != nil || len(reviews) != 1 || storedDeliveries(t, a) != 0 {
 		t.Fatal("approval committed after the terminal reported it refused")
 	}
 }
@@ -423,35 +423,54 @@ func testApproveDuringStoreWrite(t *testing.T) {
 	if err := a.approve(ctx, "", details.Code, []string{details.Listing}, false); !errors.Is(err, errDenied) {
 		t.Fatalf("approval waiting on the store past its cutoff returned %v", err)
 	}
-	if len(a.reviews()) != 1 {
+	if reviews, _ := a.reviews(time.Second); len(reviews) != 1 || storedDeliveries(t, a) != 0 {
 		t.Fatal("approval committed after its cutoff")
 	}
 }
 
 func testApproveExpiresDuringStoreWrite(t *testing.T) {
-	var armed atomic.Bool
+	var armed, expired atomic.Bool
 	var calls atomic.Int32
+	swept := make(chan struct{})
 	settings := Defaults()
-	// Once armed, the request expires after approval's own sweep, as when
-	// another store write holds the lock past its three minutes.
 	settings.Now = func() time.Time {
-		if armed.Load() && calls.Add(1) > 2 {
+		if expired.Load() {
 			return time.Now().Add(requestLifetime)
+		}
+		// Approval reads the clock once, then once more in its sweep.
+		if armed.Load() && calls.Add(1) == 2 {
+			close(swept)
 		}
 		return time.Now()
 	}
 	a := openTest(t, privateDir(t), settings)
 	details := reviewedRequest(t, a)
 
+	// Another store write holds the lock while the request reaches its three
+	// minutes, after approval's own sweep and with its context still live.
+	held := make(chan struct{})
+	release := make(chan struct{})
+	go func() {
+		_ = a.db.Update(func(*bolt.Tx) error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
 	armed.Store(true)
-	if err := a.approve(t.Context(), "", details.Code, []string{details.Listing}, false); !errors.Is(err, errDenied) {
+	approved := make(chan error, 1)
+	go func() { approved <- a.approve(t.Context(), "", details.Code, []string{details.Listing}, false) }()
+	<-swept
+	// A check made before the store lock would read the clock by now.
+	time.Sleep(100 * time.Millisecond)
+	expired.Store(true)
+	close(release)
+
+	if err := <-approved; !errors.Is(err, errDenied) {
 		t.Fatalf("approval waiting on the store past the request's expiry returned %v", err)
 	}
-	var stored int
-	if err := a.db.View(func(tx *bolt.Tx) error {
-		stored = tx.Bucket([]byte("deliveries")).Stats().KeyN
-		return nil
-	}); err != nil || stored != 0 {
+	if storedDeliveries(t, a) != 0 {
 		t.Fatal("approval committed after the request expired")
 	}
 }
@@ -466,26 +485,37 @@ func testApproveWaitsThroughWrite(t *testing.T) {
 	defer stop()
 	a.start()
 
-	// A write submission in flight holds the authority lock past the
-	// socket deadline of approve's first listing.
+	// A write submission in flight holds the authority lock past the wait
+	// of approve's first listing.
 	a.mu.Lock()
 	typed, typing := io.Pipe()
 	shown, display := io.Pipe()
 	defer typing.Close()
 	defer display.Close()
+	// A terminal that never reaches the prompt gives up, and its exit fails
+	// the test's writes rather than leaving them blocked.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 	approved := make(chan error, 1)
 	go func() {
-		err := Terminal(t.Context(), dir, "approve", struct {
+		err := Terminal(ctx, dir, "approve", struct {
 			io.Reader
 			io.Writer
 		}{typed, display})
 		display.CloseWithError(io.ErrUnexpectedEOF)
+		typed.CloseWithError(io.ErrUnexpectedEOF)
 		approved <- err
 	}()
 	line, err := bufio.NewReader(shown).ReadString('\n')
-	a.mu.Unlock()
 	if err != nil || !strings.HasPrefix(line, "Waiting for a client") {
+		a.mu.Unlock()
 		t.Fatalf("approve did not keep waiting through the held lock: %q", line)
+	}
+	// The polling listing leaves the owner socket free for other commands.
+	err = Admin(ctx, dir, "clients", "", io.Discard)
+	a.mu.Unlock()
+	if err != nil {
+		t.Fatal("client listing failed while approve polled through the held lock", err)
 	}
 	go func() { _, _ = io.Copy(io.Discard, shown) }()
 
@@ -494,7 +524,7 @@ func testApproveWaitsThroughWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := io.WriteString(typing, req.comparison+"\n"); err != nil {
-		t.Fatal(err)
+		t.Fatal("approve exited before its prompt", err, <-approved)
 	}
 	if err := <-approved; err != nil {
 		t.Fatal(err)
@@ -522,6 +552,19 @@ func testApproveWithoutStore(t *testing.T) {
 	if !errors.Is(err, errApprovalUnknown) {
 		t.Fatalf("terminal reported an unconfirmed approval as %v", err)
 	}
+}
+
+// storedDeliveries counts the approvals awaiting collection.
+func storedDeliveries(t *testing.T, a *Authority) int {
+	t.Helper()
+	var stored int
+	if err := a.db.View(func(tx *bolt.Tx) error {
+		stored = tx.Bucket([]byte("deliveries")).Stats().KeyN
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return stored
 }
 
 func reviewedRequest(t *testing.T, a *Authority) review {
