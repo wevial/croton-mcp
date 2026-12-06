@@ -215,10 +215,9 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 		return pair
 	}
 	exchange := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {redirect}, "resource": {origin + "/mcp"}, "code_verifier": {verifier}, "scope": {"mail.organize"}}
-	unapproved := url.Values{"client_id": {registered.ID}, "client_secret": {registered.Secret}}
-	for key, values := range exchange {
-		unapproved[key] = values
-	}
+	unapproved := maps.Clone(exchange)
+	unapproved.Set("client_id", registered.ID)
+	unapproved.Set("client_secret", registered.Secret)
 	unapproved.Set("resource", origin)
 	send("POST", "/token", form, unapproved.Encode(), nil, http.StatusBadRequest)
 	unapproved.Set("resource", origin+"/mcp")
