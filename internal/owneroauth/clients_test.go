@@ -3,9 +3,13 @@
 package owneroauth
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	bolt "go.etcd.io/bbolt"
 )
@@ -45,5 +49,47 @@ func TestListClientsReleasesTransactionBeforeOutput(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatal("paged listing did not return every client in order")
+	}
+}
+
+func TestUnpairRevokesPendingRegistration(t *testing.T) {
+	dir := privateDir(t)
+	var offset atomic.Int64
+	settings := Defaults()
+	settings.Now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	a := openTest(t, dir, settings)
+	stop, err := a.ListenOwner(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	a.start()
+	id := registerClient(t, a, registration{Redirects: []string{nativeRedirect}})
+	req, err := a.authorize(authorizationQuery(id, nativeRedirect))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Admin(t.Context(), dir, "unpair", id, &bytes.Buffer{}); err != nil {
+		t.Fatalf("unpairing a pending registration returned %v", err)
+	}
+	if a.approve(t.Context(), "", req.comparison, []string{req.listing}, false) == nil {
+		t.Fatal("approved a request of an unpaired registration")
+	}
+	if _, err := a.authorize(authorizationQuery(id, nativeRedirect)); err == nil {
+		t.Fatal("unpaired registration started authorization")
+	}
+	if err := Admin(t.Context(), dir, "unpair", id, &bytes.Buffer{}); !errors.Is(err, errUnknownClient) {
+		t.Fatalf("unpairing a revoked registration again returned %v", err)
+	}
+
+	// Once its window and request have expired, nothing is left to revoke.
+	expired := registerClient(t, a, registration{Redirects: []string{nativeRedirect}})
+	if _, err := a.authorize(authorizationQuery(expired, nativeRedirect)); err != nil {
+		t.Fatal(err)
+	}
+	offset.Add(int64(settings.PairingWindow))
+	if err := Admin(t.Context(), dir, "unpair", expired, &bytes.Buffer{}); !errors.Is(err, errUnknownClient) {
+		t.Fatalf("unpairing an expired registration returned %v", err)
 	}
 }

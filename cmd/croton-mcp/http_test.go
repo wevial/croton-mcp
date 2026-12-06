@@ -412,19 +412,8 @@ func (p *httpProcess) pair(t *testing.T) string {
 	if err := owneroauth.Terminal(t.Context(), p.dir, "pair", &display); err != nil {
 		t.Fatal(err)
 	}
-	link, err := url.Parse(strings.TrimSpace(display.String()))
-	if err != nil || link.Fragment == "" || link.Scheme+"://"+link.Host != p.origin || link.Path != p.basePath+"/owner/pair" {
-		t.Fatal("missing owner handoff")
-	}
 	const form = "application/x-www-form-urlencoded"
-	p.request(t, "GET", link.Path, "", "", 200)
-	_, b := p.request(t, "POST", link.Path, form, url.Values{"handoff": {link.Fragment}}.Encode(), 200)
-	proof := regexp.MustCompile(`data-owner="([A-Za-z0-9_-]+)"`).FindSubmatch(b)
-	if proof == nil {
-		t.Fatal("missing origin-scoped pairing proof")
-	}
-
-	_, b = p.request(t, "POST", p.basePath+"/register", "application/json", `{"client_name":"Client\u001b\n.test","redirect_uris":["https://client.test/callback?tag=fixture"],"token_endpoint_auth_method":"none"}`, 201)
+	_, b := p.request(t, "POST", p.basePath+"/register", "application/json", `{"client_name":"Client\u001b\n.test","redirect_uris":["https://client.test/callback?tag=fixture"],"token_endpoint_auth_method":"none"}`, 201)
 	var dcr struct {
 		ID string `json:"client_id"`
 	}
@@ -445,7 +434,6 @@ func (p *httpProcess) pair(t *testing.T) string {
 	if signinURL != issuer+"/owner/signin" {
 		t.Fatal("incorrect owner sign-in form action")
 	}
-	signin.Set("owner", string(proof[1]))
 	_, b = p.request(t, "POST", p.basePath+"/owner/signin", form, signin.Encode(), 200)
 	match := regexp.MustCompile(`<strong>([A-Z0-9_-]+)</strong>`).FindSubmatch(b)
 	if match == nil {
@@ -455,7 +443,7 @@ func (p *httpProcess) pair(t *testing.T) string {
 	if err := owneroauth.Terminal(t.Context(), p.dir, "approve", terminalIO{strings.NewReader(string(match[1]) + "\n"), &display}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{params.Get("redirect_uri"), params.Get("resource"), params.Get("client_id"), params.Get("code_challenge"), `Client\x1b\n.test`, string(match[1])} {
+	for _, want := range []string{params.Get("redirect_uri"), params.Get("resource"), params.Get("client_id"), params.Get("code_challenge"), `Client\x1b\n.test`} {
 		if !strings.Contains(display.String(), want) {
 			t.Fatal("incomplete terminal review")
 		}

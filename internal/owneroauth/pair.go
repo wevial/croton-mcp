@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net"
 	"net/url"
 	"slices"
@@ -54,13 +55,20 @@ func (c registration) grantTypes() oauth2.Arguments {
 type authorization struct {
 	grant
 	state, requestID, browser, comparison string
-	owner                                 string // finish proof for an unattended request
+	owner                                 string    // finish proof, given only to the browser that started the request
+	name                                  string    // the client's self-reported name
+	expires                               time.Time // a terminal request's deadline for approval
+	window                                string    // ID of the window that admitted a terminal request
+	listing                               string    // names a terminal request in the owner's listing
+	signed                                bool      // its browser has signed in, so the tailnet page may show it
 }
 
-// The unattended lane has fixed bounds, independent of the terminal settings.
+// Pending requests and unattended registrations have fixed bounds,
+// independent of the terminal settings.
 const (
-	unattendedLimit    = 8
-	unattendedLifetime = 3 * time.Minute
+	requestLimit    = 5
+	unattendedLimit = 8
+	requestLifetime = 3 * time.Minute
 )
 
 // unattended is a registration made without a terminal window while tailnet
@@ -72,61 +80,47 @@ type unattended struct {
 	approved bool // keeps its slot until its browser collects the code or it expires
 }
 
+// window admits registration and authorization. A request it admitted stays
+// pending until its own deadline, even after the window closes.
 type window struct {
-	expires, handoffExpires time.Time
-	handoff, owner          string
-	clients                 map[string]registration
-	requests                map[string]*authorization
-	review                  *authorization
+	id      string
+	expires time.Time
+	clients map[string]registration
 }
 
-// Only the approving browser may collect the redirect after the window closes.
+// Only the approving browser may collect the redirect. A delivery is keyed by
+// its request's finish proof.
 type delivery struct {
 	grant
-	State                  string
-	OwnerHash, BrowserHash []byte
+	State       string
+	BrowserHash []byte
+}
+
+func later(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
 }
 
 func matches(a, b string) bool {
 	return a != "" && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
-// The IPC server is the sole caller of the window-opening and approval operations.
-func (a *Authority) start() (string, error) {
+// The IPC server is the sole caller of the window-opening and terminal approval
+// operations. start returns the time the window closes.
+func (a *Authority) start() time.Time {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	now := a.settings.Now()
-	err := a.db.View(func(tx *bolt.Tx) error {
-		data := tx.Bucket([]byte("deliveries")).Get(digest(a.issuer))
-		if data == nil {
-			return nil
-		}
-
-		var d delivery
-		if json.Unmarshal(data, &d) != nil {
-			return errState
-		}
-		if now.Before(d.Expires) {
-			return errDenied
-		}
-		return nil
-	})
-	if err != nil {
-		return "", err
-	}
-
 	a.forgetWindow()
 	a.window = window{
-		expires:        now.Add(a.settings.PairingWindow),
-		handoffExpires: now.Add(a.settings.HandoffLifetime),
-		handoff:        secret(),
-		clients:        make(map[string]registration),
-		requests:       make(map[string]*authorization),
+		id:      secret(),
+		expires: a.settings.Now().Add(a.settings.PairingWindow),
+		clients: make(map[string]registration),
 	}
 	a.audit(AuditEvent{Event: "oauth_pairing_window"})
-
-	return a.issuer + "/owner/pair#" + a.window.handoff, nil
+	return a.window.expires
 }
 
 // Caller holds lane. Expired entries free their slots without displacing live ones.
@@ -148,17 +142,20 @@ func (a *Authority) openWindow() bool {
 	return true
 }
 
-func (a *Authority) claim(handoff string) (string, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+// admitting reports whether the window that admitted a terminal request is
+// still open. Only then may the tailnet page act on it. Caller holds mu.
+func (a *Authority) admitting(r *authorization) bool {
+	return a.openWindow() && a.window.id == r.window
+}
 
-	if !a.openWindow() || !a.settings.Now().Before(a.window.handoffExpires) || !matches(a.window.handoff, handoff) {
-		return "", errDenied
+// Caller holds mu. Expired requests free their slots without displacing live ones.
+func (a *Authority) pruneRequests() {
+	now := a.settings.Now()
+	for id, r := range a.requests {
+		if !now.Before(r.expires) {
+			delete(a.requests, id)
+		}
 	}
-
-	a.window.handoff = ""
-	a.window.owner = secret()
-	return a.window.owner, nil
 }
 
 func validRedirect(raw string) bool {
@@ -238,7 +235,7 @@ func (a *Authority) register(c *registration) (string, error) {
 		a.window.clients[id] = *c
 		a.notePending(id, pendingClient{name: c.Name, expires: a.window.expires, terminal: true})
 	} else {
-		a.unattended[id] = &unattended{registration: *c, expires: a.settings.Now().Add(unattendedLifetime)}
+		a.unattended[id] = &unattended{registration: *c, expires: a.settings.Now().Add(requestLifetime)}
 		a.notePending(id, pendingClient{name: c.Name, expires: a.unattended[id].expires})
 	}
 	a.audit(AuditEvent{Event: "oauth_register", Outcome: "accepted", ClientID: id, ClientName: c.Name, Redirect: c.callback()})
@@ -286,6 +283,7 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	defer a.lane.Unlock()
 
 	a.openWindow()
+	a.pruneRequests()
 	a.pruneUnattended()
 	clientID, raw := q.Get("client_id"), q.Get("redirect_uri")
 	client, ok := a.window.clients[clientID]
@@ -305,8 +303,12 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 		a.audit(event)
 		return nil, err
 	}
+	// A registration keeps its one pending request until it is approved or
+	// expires, so a retry cannot void the code its first browser shows. At
+	// the request limit the retry is refused as busy, like any other.
+	pending := slices.ContainsFunc(slices.Collect(maps.Values(a.requests)), func(r *authorization) bool { return r.Client == clientID })
 	switch {
-	case ok && a.window.requests[clientID] == nil:
+	case ok && (!pending || len(a.requests) >= requestLimit):
 	case u != nil && u.request == nil:
 	default:
 		return reject("client", errDenied)
@@ -332,6 +334,9 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	if u != nil && !slices.Equal(scopes, oauth2.Arguments{ScopeRead}) {
 		return reject("tailnet_scope", errDenied)
 	}
+	if ok && len(a.requests) >= requestLimit {
+		return reject("pending_limit", errBusy)
+	}
 
 	request := &authorization{
 		grant: grant{
@@ -343,31 +348,35 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 		requestID:  secret(),
 		browser:    secret(),
 		comparison: strings.ToUpper(secret()[:10]),
+		owner:      secret(),
+		name:       client.Name,
 	}
 	if u != nil {
-		request.owner = secret()
 		u.request = request
 	} else {
-		a.window.requests[clientID] = request
+		request.expires = a.settings.Now().Add(requestLifetime)
+		request.window = a.window.id
+		request.listing = secret()[:16]
+		a.requests[request.requestID] = request
+		// The request can outlive its window, and its client stays named as long.
+		a.notePending(clientID, pendingClient{name: client.Name, expires: later(a.window.expires, request.expires), terminal: true})
 	}
 	a.audit(AuditEvent{Event: "oauth_authorize", Outcome: "accepted", ClientID: clientID, ClientName: client.Name, Redirect: raw})
 	return request, nil
 }
 
-func (a *Authority) signin(owner, browser, id string) (review, error) {
+// signin shows the comparison code only to the browser that started the
+// request, and returns the proof its finish form carries.
+func (a *Authority) signin(browser, id string) (review, string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	if !a.openWindow() || !matches(a.window.owner, owner) {
-		return review{}, errDenied
+	a.pruneRequests()
+	if r := a.requests[id]; r != nil && matches(r.browser, browser) {
+		r.signed = true
+		return r.details(), r.owner, nil
 	}
-	for _, req := range a.window.requests {
-		if matches(req.requestID, id) && matches(req.browser, browser) && (a.window.review == nil || a.window.review == req) {
-			a.window.review = req
-			return a.window.details(), nil
-		}
-	}
-	return review{}, errDenied
+	return review{}, "", errDenied
 }
 
 // signinUnattended shows the comparison code only to the browser that started
@@ -380,7 +389,7 @@ func (a *Authority) signinUnattended(browser, id string) (review, string, error)
 	if u == nil || !matches(u.request.browser, browser) {
 		return review{}, "", errDenied
 	}
-	return u.request.details(u.Name), u.request.owner, nil
+	return u.request.details(), u.request.owner, nil
 }
 
 // Caller holds lane.
@@ -396,40 +405,62 @@ func (a *Authority) unattendedRequest(id string) *unattended {
 
 type review struct {
 	RequestID, Name, Client, Redirect, Resource, Challenge, Code, Scopes string
+	Listing                                                              string `json:",omitempty"` // a terminal request's listing handle
 }
 
-func (a *Authority) inspect() (review, error) {
-	a.mu.Lock()
+// reviews lists the terminal requests awaiting approval, oldest first,
+// without the comparison codes the owner must read from the browser. It
+// reports false if mu stays held, as by a write submission, for wait.
+func (a *Authority) reviews(wait time.Duration) ([]review, bool) {
+	for deadline := time.Now().Add(wait); !a.mu.TryLock(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			return nil, false
+		}
+	}
 	defer a.mu.Unlock()
 
-	if !a.openWindow() || a.window.review == nil {
-		return review{}, errDenied
+	a.pruneRequests()
+	requests := slices.SortedFunc(maps.Values(a.requests), func(x, y *authorization) int { return x.expires.Compare(y.expires) })
+	reviews := make([]review, 0, len(requests))
+	for _, r := range requests {
+		details := r.details()
+		details.RequestID, details.Code = "", ""
+		reviews = append(reviews, details)
 	}
-	return a.window.details(), nil
+	return reviews, true
 }
 
-func (w *window) details() review {
-	return w.review.details(w.clients[w.review.Client].Name)
-}
-
-func (r *authorization) details(name string) review {
+func (r *authorization) details() review {
 	return review{
-		RequestID: r.requestID, Name: name, Client: r.Client,
+		RequestID: r.requestID, Name: r.name, Client: r.Client,
 		Redirect: r.Redirect, Resource: r.Resource, Challenge: r.Challenge, Code: r.comparison, Scopes: strings.Join(r.Scopes, " "),
+		Listing: r.listing,
 	}
 }
 
-// approve commits nothing once ctx ends, because a caller that stopped waiting
-// while a write submission or another store write held a lock reports the
-// approval as refused.
-func (a *Authority) approve(ctx context.Context, id, comparison string, tailnet bool) error {
+// approve takes the terminal request whose comparison code matches and whose
+// listing handle is in shown, the requests the owner's terminal displayed, or
+// from the tailnet the signed-in request with id, while its window is open,
+// when its code matches. It
+// commits nothing once ctx ends, because a caller that stopped waiting while a
+// write submission or another store write held a lock reports the approval as
+// refused.
+func (a *Authority) approve(ctx context.Context, id, comparison string, shown []string, tailnet bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.lane.Lock()
 	defer a.lane.Unlock()
 
 	now := a.settings.Now()
-	if !a.openWindow() || a.window.review == nil || !matches(a.window.review.requestID, id) {
+	a.pruneRequests()
+	var r *authorization
+	for _, req := range a.requests {
+		listed := tailnet && matches(req.requestID, id) && req.signed && a.admitting(req) || !tailnet && slices.Contains(shown, req.listing)
+		if matches(req.comparison, comparison) && listed {
+			r = req
+		}
+	}
+	if r == nil {
 		u := a.unattendedRequest(id)
 		if !tailnet || u == nil || !matches(u.request.comparison, comparison) {
 			return errDenied
@@ -445,29 +476,25 @@ func (a *Authority) approve(ctx context.Context, id, comparison string, tailnet 
 		return nil
 	}
 
-	r := a.window.review
-	if !matches(r.comparison, comparison) || (tailnet && !slices.Equal(r.Scopes, oauth2.Arguments{ScopeRead})) {
+	if tailnet && !slices.Equal(r.Scopes, oauth2.Arguments{ScopeRead}) {
 		return errDenied
 	}
-	d := delivery{
-		grant: r.grant, State: r.state,
-		OwnerHash: digest(a.window.owner), BrowserHash: digest(r.browser),
-	}
+	d := delivery{grant: r.grant, State: r.state, BrowserHash: digest(r.browser)}
 	d.Expires = now.Add(a.settings.CodeLifetime)
 
 	err := a.db.Update(func(tx *bolt.Tx) error {
 		// Checked after the store's write lock, the last wait before commit.
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || !a.settings.Now().Before(r.expires) {
 			return errDenied
 		}
 		if err := prune(tx, now); err != nil {
 			return err
 		}
-		if err := recordClient(tx, r.Client, a.window.clients[r.Client].Name); err != nil {
+		if err := recordClient(tx, r.Client, r.name); err != nil {
 			return err
 		}
 
-		return put(tx, "deliveries", a.issuer, d)
+		return put(tx, "deliveries", r.owner, d)
 	})
 	if errors.Is(err, errDenied) {
 		return errDenied
@@ -476,10 +503,30 @@ func (a *Authority) approve(ctx context.Context, id, comparison string, tailnet 
 		return errState
 	}
 
-	a.audit(AuditEvent{Event: "oauth_approve", ClientID: r.Client, ClientName: a.window.clients[r.Client].Name, Redirect: r.Redirect})
-	a.window = window{}
-	a.forgetWindow()
+	a.audit(AuditEvent{Event: "oauth_approve", ClientID: r.Client, ClientName: r.name, Redirect: r.Redirect})
+	a.retire(r.Client)
+	if tailnet {
+		// As in the base, a private approval closes the window to new
+		// registrations and requests. Pending requests keep their deadlines.
+		a.window = window{}
+		a.forgetWindow()
+	}
 	return nil
+}
+
+// retire drops a registration from the window with its pending requests. Each
+// registration completes at most one approval, as its client ID names one
+// refresh family. It reports whether anything was pending. Caller holds mu.
+func (a *Authority) retire(client string) bool {
+	_, registered := a.window.clients[client]
+	delete(a.window.clients, client)
+	pending := len(a.requests)
+	maps.DeleteFunc(a.requests, func(_ string, r *authorization) bool { return r.Client == client })
+	if !registered && len(a.requests) == pending {
+		return false
+	}
+	a.forgetPending(client)
+	return true
 }
 
 func recordClient(tx *bolt.Tx, id, name string) error {
@@ -495,7 +542,7 @@ func (a *Authority) finish(owner, browser string) (string, error) {
 		return "", errDenied
 	}
 
-	// Neither handoff takes the authority lock, so a mail write in flight
+	// Neither finish path takes the authority lock, so a mail write in flight
 	// cannot hold it past its deadline.
 	d, code, err := a.finishUnattended(owner, browser)
 	if errors.Is(err, errDenied) {
@@ -525,7 +572,7 @@ func (a *Authority) finishTerminal(owner, browser string) (delivery, string, err
 	var code string
 	err := a.db.Update(func(tx *bolt.Tx) error {
 		pending := tx.Bucket([]byte("deliveries"))
-		key := digest(a.issuer)
+		key := digest(owner)
 		data := pending.Get(key)
 		if data == nil {
 			return errDenied
@@ -533,9 +580,7 @@ func (a *Authority) finishTerminal(owner, browser string) (delivery, string, err
 		if json.Unmarshal(data, &d) != nil {
 			return errState
 		}
-		if !a.settings.Now().Before(d.Expires) ||
-			subtle.ConstantTimeCompare(d.OwnerHash, digest(owner)) != 1 ||
-			subtle.ConstantTimeCompare(d.BrowserHash, digest(browser)) != 1 {
+		if !a.settings.Now().Before(d.Expires) || subtle.ConstantTimeCompare(d.BrowserHash, digest(browser)) != 1 {
 			return errDenied
 		}
 

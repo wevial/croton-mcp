@@ -180,41 +180,32 @@ func (p *tailnetPending) finishForm() url.Values {
 	return url.Values{"owner": {p.owner}, "request": {p.request}}
 }
 
-// signIn pairs the public browser and reaches the approval page in it.
+// signIn opens a terminal window and reaches the approval page in the
+// browser that starts sign-in.
 func (f *tailnetFixture) signIn(t *testing.T, scope string) *tailnetPending {
 	t.Helper()
-	return f.reachApproval(t, pairBrowser(t, f.a, startWindow(t, f.a)), scope)
-}
-
-// pairBrowser claims the terminal link and returns the owner proof.
-func pairBrowser(t *testing.T, a *Authority, link *url.URL) string {
-	t.Helper()
-	paired := publicRequest(a, "POST", link.Path, url.Values{"handoff": {link.Fragment}}, nil, nil)
-	proof := regexp.MustCompile(`data-owner="([A-Za-z0-9_-]+)"`).FindStringSubmatch(paired.Body.String())
-	if proof == nil {
-		t.Fatal("missing owner proof")
-	}
-	return proof[1]
+	f.a.start()
+	return f.reachApproval(t, scope)
 }
 
 // unattendedSignIn starts sign-in on the public issuer without a terminal
 // window and reaches the comparison code in that browser.
 func (f *tailnetFixture) unattendedSignIn(t *testing.T) *tailnetPending {
 	t.Helper()
-	// The browser was never paired, so it posts no owner proof.
-	return f.reachApproval(t, "", "")
+	return f.reachApproval(t, "")
 }
 
-// reachApproval registers a client through DCR, signs in with the owner proof
-// and keeps the values the approval page's finish form carries.
-func (f *tailnetFixture) reachApproval(t *testing.T, owner, scope string) *tailnetPending {
+// reachApproval registers a client through DCR, signs in from the browser
+// that started the request and keeps the values the approval page's finish
+// form carries.
+func (f *tailnetFixture) reachApproval(t *testing.T, scope string) *tailnetPending {
 	t.Helper()
 	status, id := publicRegister(f.a)
 	if status != http.StatusCreated {
 		t.Fatalf("register returned %d", status)
 	}
 	p := f.authorize(t, id, scope)
-	f.signInRequest(t, p, owner)
+	f.signInRequest(t, p)
 	return p
 }
 
@@ -230,7 +221,11 @@ func (f *tailnetFixture) authorize(t *testing.T, clientID, scope string) *tailne
 	if authorize.Code != http.StatusOK {
 		t.Fatalf("authorize returned %d", authorize.Code)
 	}
+	// Either lane's request cookie outlives the request by the code lifetime.
 	p.cookies = authorize.Result().Cookies()
+	if len(p.cookies) != 1 || p.cookies[0].MaxAge != int((requestLifetime+f.a.settings.CodeLifetime)/time.Second) {
+		t.Fatal("request cookie lifetime")
+	}
 
 	started := renderedRequest.FindStringSubmatch(authorize.Body.String())
 	if started == nil {
@@ -241,14 +236,15 @@ func (f *tailnetFixture) authorize(t *testing.T, clientID, scope string) *tailne
 }
 
 var renderedRequest = regexp.MustCompile(`name="request" value="([A-Za-z0-9_-]+)"`)
+var renderedOwner = regexp.MustCompile(`name="owner" value="([A-Za-z0-9_-]+)"`)
 
-// signInRequest posts the owner proof from the browser that started the request.
-func (f *tailnetFixture) signInRequest(t *testing.T, p *tailnetPending, owner string) {
+// signInRequest posts the request from the browser that started it.
+func (f *tailnetFixture) signInRequest(t *testing.T, p *tailnetPending) {
 	t.Helper()
-	signin := publicRequest(f.a, "POST", "/owner/signin", url.Values{"owner": {owner}, "request": {p.request}}, p.cookies, nil)
+	signin := publicRequest(f.a, "POST", "/owner/signin", url.Values{"request": {p.request}}, p.cookies, nil)
 	body := signin.Body.String()
 	comparison := regexp.MustCompile(`<strong>([A-Z0-9_-]+)</strong>`).FindStringSubmatch(body)
-	proof := regexp.MustCompile(`name="owner" value="([A-Za-z0-9_-]+)"`).FindStringSubmatch(body)
+	proof := renderedOwner.FindStringSubmatch(body)
 	request := renderedRequest.FindStringSubmatch(body)
 	if signin.Code != http.StatusOK || comparison == nil || proof == nil || request == nil {
 		t.Fatal("public browser did not reach approval")
@@ -319,27 +315,39 @@ func TestTailnetOwnerPairing(t *testing.T) {
 		if !strings.Contains(p.approvePage, "<code>"+f.private+"/owner/approve</code>") {
 			t.Fatal("approval page does not offer tailnet approval")
 		}
+		// Another client signs in during the same window.
+		other := f.reachApproval(t, "")
 
 		status, page := f.privateRequest(t, "GET", "", nil, "", nil)
-		if status != http.StatusOK || !strings.Contains(page, `name="request" value="`+p.request+`"`) ||
-			!strings.Contains(page, `value="approve"`) || !strings.Contains(page, `value="deny"`) || strings.Contains(page, p.comparison) {
-			t.Fatal("private review page")
+		for _, r := range []*tailnetPending{p, other} {
+			if status != http.StatusOK || !strings.Contains(page, `name="request" value="`+r.request+`"`) || strings.Contains(page, r.comparison) {
+				t.Fatal("private review page")
+			}
+		}
+		if !strings.Contains(page, `value="approve"`) || !strings.Contains(page, `value="deny"`) {
+			t.Fatal("private review page offers no decision")
+		}
+		// A request is approved only with its own comparison code.
+		crossed := url.Values{"request": {p.request}, "code": {other.comparison}, "decision": {"approve"}}
+		if status, _ := f.privateRequest(t, "POST", "", crossed, f.private, nil); status != http.StatusForbidden {
+			t.Fatal("approved with another request's code")
 		}
 		if !strings.Contains(f.approve(t, p, "approve", http.StatusOK), "Continue after approval") {
 			t.Fatal("approval did not send the owner back to the browser")
 		}
 		f.exchange(t, p, f.finish(t, p, p.finishForm(), p.cookies, http.StatusSeeOther))
-		if calls := f.calls(t); len(calls) != 4 || calls[2] != "status --json --peers=false" || calls[3] != "whois --json "+f.lastLocalAddress() {
+		if calls := f.calls(t); len(calls) != 6 || calls[4] != "status --json --peers=false" || calls[5] != "whois --json "+f.lastLocalAddress() {
 			t.Fatalf("unexpected CLI calls %q", calls)
 		}
 
-		// The terminal path still completes while tailnet approval is configured.
+		// The terminal path still completes while tailnet approval is
+		// configured, and the tailnet approval left the other request pending.
 		stop, err := f.a.ListenOwner(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer stop()
-		p = f.signIn(t, "")
+		p = other
 		before := len(f.calls(t))
 		if err := Terminal(t.Context(), filepath.Dir(f.a.db.Path()), "approve", bytes.NewBufferString(p.comparison+"\n")); err != nil {
 			t.Fatal(err)
@@ -479,12 +487,14 @@ func TestTailnetOwnerPairing(t *testing.T) {
 		f.offset.Add(int64(settings.CodeLifetime))
 		f.finish(t, p, p.finishForm(), p.cookies, http.StatusForbidden)
 
-		// Denial closes the window.
+		// Denial closes the window and drops every pending terminal request.
 		p = f.signIn(t, "")
+		second := f.reachApproval(t, "")
 		f.approve(t, p, "deny", http.StatusOK)
 		f.approve(t, p, "approve", http.StatusForbidden)
+		f.approve(t, second, "approve", http.StatusForbidden)
 		f.finish(t, p, p.finishForm(), p.cookies, http.StatusForbidden)
-		if f.a.window.clients != nil {
+		if f.a.window.clients != nil || len(f.a.requests) != 0 {
 			t.Fatal("denial left the window open")
 		}
 
@@ -537,9 +547,8 @@ func TailnetDecisions(t *testing.T, settings Settings) []TailnetDecision {
 		{"Unattended approve.test", "approve", false},
 		{"Unattended deny.test", "deny", false},
 	} {
-		owner := ""
 		if step.window {
-			owner = pairBrowser(t, f.a, startWindow(t, f.a))
+			f.a.start()
 		}
 		body := `{"client_name":"` + step.name + `","redirect_uris":["` + nativeRedirect + `"],"token_endpoint_auth_method":"none"}`
 		r := httptest.NewRequest("POST", issuer+"/register", strings.NewReader(body))
@@ -553,7 +562,7 @@ func TailnetDecisions(t *testing.T, settings Settings) []TailnetDecision {
 			t.Fatalf("register returned %d", w.Code)
 		}
 		p := f.authorize(t, registered.ID, "")
-		f.signInRequest(t, p, owner)
+		f.signInRequest(t, p)
 		f.approve(t, p, step.decision, http.StatusOK)
 		if step.decision == "approve" {
 			f.finish(t, p, p.finishForm(), p.cookies, http.StatusSeeOther)
@@ -599,7 +608,7 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		if status, _ := f.privateRequest(t, "POST", "", wrong, f.private, nil); status != http.StatusForbidden {
 			t.Fatal("approved with a wrong code")
 		}
-		if f.a.approve(t.Context(), p.request, p.comparison, false) == nil {
+		if f.a.approve(t.Context(), p.request, p.comparison, nil, false) == nil {
 			t.Fatal("terminal approved without a window")
 		}
 		f.finish(t, p, p.finishForm(), p.cookies, http.StatusForbidden)
@@ -647,7 +656,7 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		f.offset.Add(int64(30 * time.Second))
 		if w := publicRequest(f.a, "POST", "/owner/finish", p.finishForm(), p.cookies, nil); w.Code != http.StatusForbidden ||
 			!strings.Contains(w.Body.String(), "no terminal window open, you can instead start sign-in again from your MCP client") ||
-			!strings.Contains(w.Body.String(), "While a terminal window is open, start sign-in again in the browser you paired with it") {
+			!strings.Contains(w.Body.String(), "without running <code>croton-mcp pair</code>") {
 			t.Fatal("expired handoff page does not qualify the browser retry")
 		}
 		if pairedCount(t, f.a) != 1 {
@@ -762,11 +771,17 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 			t.Fatal("terminal denial page does not send the owner to the terminal")
 		}
 
-		flood := func() int {
+		// flood registers anonymous clients until the window refuses one,
+		// starting authorization requests for them, when asked, until the
+		// pending requests are full.
+		flood := func(authorize bool) int {
 			for n := range settings.PendingLimit + 1 {
 				status, id := publicRegister(f.a)
 				if status == http.StatusForbidden {
 					return n
+				}
+				if !authorize || len(f.a.requests) == requestLimit {
+					continue
 				}
 				if w := publicRequest(f.a, "GET", "/authorize?"+authorizationQuery(id, nativeRedirect).Encode(), nil, nil, nil); w.Code != http.StatusOK {
 					t.Fatalf("window authorization returned %d", w.Code)
@@ -776,29 +791,11 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 			return 0
 		}
 
-		// Anonymous registrations sent between the connector's registration
-		// and its authorization request fill the window and are then
-		// refused. None replaces the connector's registration.
-		owner := pairBrowser(t, f.a, startWindow(t, f.a))
-		status, id := publicRegister(f.a)
-		if status != http.StatusCreated {
-			t.Fatalf("register returned %d", status)
-		}
-		if flood() != settings.PendingLimit-1 {
-			t.Fatal("window refused registrations before its slots were full")
-		}
-		p = f.authorize(t, id, "")
-		f.signInRequest(t, p, owner)
-		if err := Terminal(t.Context(), filepath.Dir(f.a.db.Path()), "approve", bytes.NewBufferString(p.comparison+"\n")); err != nil {
-			t.Fatal(err)
-		}
-		f.exchange(t, p, f.finishDuringWrite(t, p))
-
 		// Anonymous registrations sent before the connector's fill the window
 		// as they do without tailnet approval, so the window refuses the
 		// connector. The owner opens another window and retries.
-		pairBrowser(t, f.a, startWindow(t, f.a))
-		if flood() != settings.PendingLimit {
+		f.a.start()
+		if flood(false) != settings.PendingLimit {
 			t.Fatal("window refused registrations before its slots were full")
 		}
 		if status, _ := publicRegister(f.a); status != http.StatusForbidden {
@@ -808,7 +805,37 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		if err := Terminal(t.Context(), filepath.Dir(f.a.db.Path()), "approve", bytes.NewBufferString(p.comparison+"\n")); err != nil {
 			t.Fatal(err)
 		}
-		f.exchange(t, p, f.finish(t, p, p.finishForm(), p.cookies, http.StatusSeeOther))
+		f.exchange(t, p, f.finishDuringWrite(t, p))
+
+		// Anonymous registrations sent between the connector's registration
+		// and its authorization request fill the window's registration slots,
+		// and their authorization requests fill the pending requests, which
+		// the larger registration limit does not widen. The connector's
+		// request is refused as busy and displaces none of theirs.
+		f.a.start()
+		status, id := publicRegister(f.a)
+		if status != http.StatusCreated {
+			t.Fatalf("register returned %d", status)
+		}
+		if flood(true) != settings.PendingLimit-1 || len(f.a.requests) != requestLimit {
+			t.Fatal("window refused registrations or requests before its slots were full")
+		}
+		w := publicRequest(f.a, "GET", "/authorize?"+authorizationQuery(id, nativeRedirect).Encode(), nil, nil, nil)
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"temporarily_unavailable"`) || len(f.a.requests) != requestLimit {
+			t.Fatal("window took a request beyond its pending limit")
+		}
+
+		// One of them signs in and the owner denies it from the tailnet, which
+		// closes the window, so later registrations take the unattended lane again.
+		var flooded string
+		for id, r := range f.a.requests {
+			flooded = id
+			if _, _, err := f.a.signin(r.browser, id); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+		f.approve(t, &tailnetPending{request: flooded}, "deny", http.StatusOK)
 		f.exchange(t, waiting, f.finish(t, waiting, waiting.finishForm(), waiting.cookies, http.StatusSeeOther))
 
 		// The handoff frees its slot at once.
@@ -850,4 +877,210 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 			t.Fatal("private page lists other requests")
 		}
 	})
+}
+
+func TestDenyLeavesReplacementWindow(t *testing.T) {
+	var offset atomic.Int64
+	settings := Defaults()
+	settings.Now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	// The window closes before its requests reach three minutes.
+	settings.PairingWindow = time.Minute
+	a := openTest(t, privateDir(t), settings)
+	a.start()
+	earlier, err := a.authorize(authorizationQuery(registerClient(t, a, registration{Redirects: []string{nativeRedirect}}), nativeRedirect))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.start()
+	later, err := a.authorize(authorizationQuery(registerClient(t, a, registration{Redirects: []string{nativeRedirect}}), nativeRedirect))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The private page shows and denies a terminal request only once its
+	// browser has signed in.
+	if len(a.tailnetReviews()) != 0 {
+		t.Fatal("private page listed a request before its browser signed in")
+	}
+	if _, err := a.deny(earlier.requestID); err == nil || len(a.requests) != 2 {
+		t.Fatal("denied a request before its browser signed in")
+	}
+	for _, r := range []*authorization{earlier, later} {
+		if _, _, err := a.signin(r.browser, r.requestID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A request whose window was replaced stays pending for the terminal,
+	// but the private page neither lists, approves nor denies it.
+	if reviews := a.tailnetReviews(); len(reviews) != 1 || reviews[0].RequestID != later.requestID {
+		t.Fatal("private page listed a request from a replaced window")
+	}
+	if a.approve(t.Context(), earlier.requestID, earlier.comparison, nil, true) == nil {
+		t.Fatal("approved a request from a replaced window on the private page")
+	}
+	if _, err := a.deny(earlier.requestID); err == nil {
+		t.Fatal("denied a request from a replaced window on the private page")
+	}
+	if !a.openWindow() || len(a.requests) != 2 {
+		t.Fatal("a refused denial changed the window or its requests")
+	}
+	if closed, err := a.deny(later.requestID); err != nil || !closed {
+		t.Fatal("denying a request did not report closing its window", err)
+	}
+	if a.openWindow() || len(a.requests) != 1 || a.requests[earlier.requestID] == nil {
+		t.Fatal("denial left its window open or dropped another window's request")
+	}
+
+	// Once its window expires, a live request is out of the private page's
+	// reach and its sign-in page stops offering it, but approve can still
+	// approve it.
+	a.start()
+	last, err := a.authorize(authorizationQuery(registerClient(t, a, registration{Redirects: []string{nativeRedirect}}), nativeRedirect))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.signin(last.browser, last.requestID); err != nil {
+		t.Fatal(err)
+	}
+	if !a.tailnetReviewable(last.requestID) {
+		t.Fatal("private page cannot act on a signed-in request in the open window")
+	}
+	offset.Add(int64(settings.PairingWindow))
+	if len(a.tailnetReviews()) != 0 || a.tailnetReviewable(last.requestID) {
+		t.Fatal("private page offered a request after its window expired")
+	}
+	if _, err := a.deny(last.requestID); err == nil {
+		t.Fatal("denied a request after its window expired")
+	}
+	if a.approve(t.Context(), last.requestID, last.comparison, nil, true) == nil {
+		t.Fatal("approved a request on the private page after its window expired")
+	}
+	if err := a.approve(t.Context(), "", last.comparison, []string{last.listing}, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTailnetApprovalClosesAdmission(t *testing.T) {
+	var offset atomic.Int64
+	settings := Defaults()
+	settings.Now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	settings.Audit = func(AuditEvent) {}
+	a := openTest(t, privateDir(t), settings)
+	a.start()
+	query := func(id string) url.Values { return authorizationQuery(id, nativeRedirect) }
+	approved, err := a.authorize(query(registerClient(t, a, registration{Redirects: []string{nativeRedirect}})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := a.authorize(query(registerClient(t, a, registration{Redirects: []string{nativeRedirect}})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	idle := registerClient(t, a, registration{Redirects: []string{nativeRedirect}})
+	if _, _, err := a.signin(approved.browser, approved.requestID); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.approve(t.Context(), approved.requestID, approved.comparison, nil, true); err != nil {
+		t.Fatal(err)
+	}
+
+	// The private approval closes the window: a registered client starts no
+	// request and no new client registers, but the pending request stays
+	// approvable from the terminal.
+	if _, err := a.authorize(query(idle)); err == nil {
+		t.Fatal("authorized a request after a private approval")
+	}
+	if _, err := a.register(&registration{Redirects: []string{nativeRedirect}}); err == nil {
+		t.Fatal("registered a client after a private approval")
+	}
+	// The pending client keeps its audit name until its request expires,
+	// not until the closed window's deadline; the idle client loses it now.
+	if _, known := a.lookupName(idle); known {
+		t.Fatal("audit still names a registration the closed window dropped")
+	}
+	if _, known := a.lookupName(pending.Client); !known {
+		t.Fatal("audit forgot a client whose request is pending")
+	}
+	offset.Add(int64(requestLifetime))
+	if _, known := a.lookupName(pending.Client); known {
+		t.Fatal("audit named a client after its request expired")
+	}
+	offset.Add(-int64(requestLifetime))
+	if err := a.approve(t.Context(), "", pending.comparison, []string{pending.listing}, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPendingRequestsStayAttributable(t *testing.T) {
+	var offset atomic.Int64
+	var mu sync.Mutex
+	var events []AuditEvent
+	settings := Defaults()
+	settings.Now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	settings.Audit = func(e AuditEvent) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, e)
+	}
+	last := func() AuditEvent {
+		mu.Lock()
+		defer mu.Unlock()
+		return events[len(events)-1]
+	}
+	a := openTest(t, privateDir(t), settings)
+	start := func(name string) *authorization {
+		t.Helper()
+		req, err := a.authorize(authorizationQuery(registerClient(t, a, registration{Name: name, Redirects: []string{nativeRedirect}}), nativeRedirect))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return req
+	}
+	// named reports whether a refused retry and a refused token request both
+	// name the request's client.
+	named := func(req *authorization, name string) bool {
+		t.Helper()
+		if _, err := a.authorize(authorizationQuery(req.Client, nativeRedirect)); err == nil {
+			t.Fatal("authorized a retry")
+		}
+		retry := last()
+		PostToken(a, codeForm("unknown.test", req))
+		refused := last()
+		return retry.Event == "oauth_authorize" && retry.ClientID == req.Client && retry.ClientName == name &&
+			refused.Event == "oauth_token_refused" && refused.ClientID == req.Client && refused.ClientName == name
+	}
+
+	// A private approval closes the window; the other pending request's
+	// client stays named.
+	a.start()
+	approved, pending := start("Approved.test"), start("Pending.test")
+	if _, _, err := a.signin(approved.browser, approved.requestID); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.approve(t.Context(), approved.requestID, approved.comparison, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if !named(pending, "Pending.test") {
+		t.Fatal("a pending request's client went unnamed after a private approval")
+	}
+
+	// Replacing the window keeps it named too.
+	a.start()
+	if !named(pending, "Pending.test") {
+		t.Fatal("a pending request's client went unnamed after pair replaced the window")
+	}
+
+	// A request started near the window's close stays named after the
+	// window expires, until its own three minutes end.
+	offset.Add(int64(settings.PairingWindow - time.Minute))
+	late := start("Late.test")
+	offset.Add(int64(2 * time.Minute))
+	if !named(late, "Late.test") {
+		t.Fatal("a pending request's client went unnamed after its window expired")
+	}
+	offset.Add(int64(time.Minute))
+	PostToken(a, codeForm("unknown.test", late))
+	if refused := last(); refused.ClientID != "" {
+		t.Fatal("a client was named after its request expired")
+	}
 }

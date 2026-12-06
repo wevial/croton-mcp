@@ -308,10 +308,13 @@ func TestFunnelServeApproval(t *testing.T) {
 				}
 				for _, want := range []string{"https://croton.tail.test", f.target, "All routes on port 443", "exclusive operator control",
 					"/mcp,", "/.well-known/oauth-protected-resource/mcp,", "/.well-known/oauth-authorization-server,", "/register,",
-					"/authorize,", "/token,", "/owner/pair,", "/owner/signin,", "/owner/finish\n"} {
+					"/authorize,", "/token,", "/owner/signin,", "/owner/finish\n"} {
 					if !strings.Contains(review, want) {
 						t.Errorf("review is missing %q", want)
 					}
+				}
+				if strings.Contains(review, "/owner/pair") {
+					t.Error("review lists the removed pairing route")
 				}
 				switch tc.name {
 				case "occupied after yes":

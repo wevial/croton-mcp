@@ -5,6 +5,7 @@ import (
 	"context"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"maps"
 	"net/http"
 	"net/netip"
 	"os/exec"
@@ -126,20 +127,30 @@ func (a *Authority) routePrivate(w http.ResponseWriter, r *http.Request) error {
 	}
 	switch form.Get("decision") {
 	case "approve":
-		if err := a.approve(r.Context(), form.Get("request"), form.Get("code"), true); err != nil {
+		if err := a.approve(r.Context(), form.Get("request"), form.Get("code"), nil, true); err != nil {
 			return err
 		}
 		renderPage(w, http.StatusOK, privateApprovedPage, pageData{})
 	case "deny":
-		unattended, err := a.deny(form.Get("request"))
+		closed, err := a.deny(form.Get("request"))
 		if err != nil {
 			return err
 		}
-		renderPage(w, http.StatusOK, privateDeniedPage, pageData{TailnetOnly: unattended})
+		renderPage(w, http.StatusOK, privateDeniedPage, pageData{TailnetOnly: !closed})
 	default:
 		return errInvalid
 	}
 	return nil
+}
+
+// tailnetReviewable reports whether the private page may act on the terminal
+// request with id.
+func (a *Authority) tailnetReviewable(id string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	r := a.requests[id]
+	return r != nil && r.signed && a.admitting(r)
 }
 
 // tailnetReviews lists the read-only requests the owner may approve here.
@@ -150,33 +161,37 @@ func (a *Authority) tailnetReviews() []review {
 	defer a.lane.Unlock()
 
 	var reviews []review
-	if a.openWindow() && a.window.review != nil && slices.Equal(a.window.review.Scopes, oauth2.Arguments{ScopeRead}) {
-		reviews = append(reviews, a.window.details())
+	a.pruneRequests()
+	for _, r := range a.requests {
+		if r.signed && a.admitting(r) && slices.Equal(r.Scopes, oauth2.Arguments{ScopeRead}) {
+			reviews = append(reviews, r.details())
+		}
 	}
 	a.pruneUnattended()
 	for _, u := range a.unattended {
 		if u.request != nil && !u.approved {
-			reviews = append(reviews, u.request.details(u.Name))
+			reviews = append(reviews, u.request.details())
 		}
 	}
 	return reviews
 }
 
-// deny closes the window or drops the unattended registration, so the
-// waiting browser cannot collect a code. It reports whether the request was
-// unattended.
+// deny closes the open window that admitted the request and drops its pending
+// requests, or drops the unattended registration, so the waiting browser
+// cannot collect a code. It reports whether it closed the pairing window.
 func (a *Authority) deny(id string) (bool, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.lane.Lock()
 	defer a.lane.Unlock()
 
-	if a.openWindow() && a.window.review != nil && matches(a.window.review.requestID, id) {
-		r := a.window.review
-		a.audit(AuditEvent{Event: "oauth_deny", ClientID: r.Client, ClientName: a.window.clients[r.Client].Name, Redirect: r.Redirect})
+	a.pruneRequests()
+	if r := a.requests[id]; r != nil && r.signed && a.admitting(r) {
+		a.audit(AuditEvent{Event: "oauth_deny", ClientID: r.Client, ClientName: r.name, Redirect: r.Redirect})
 		a.window = window{}
+		maps.DeleteFunc(a.requests, func(_ string, other *authorization) bool { return other.window == r.window })
 		a.forgetWindow()
-		return false, nil
+		return true, nil
 	}
 	u := a.unattendedRequest(id)
 	if u == nil {
@@ -185,5 +200,5 @@ func (a *Authority) deny(id string) (bool, error) {
 	a.audit(AuditEvent{Event: "oauth_deny", ClientID: u.request.Client, ClientName: u.Name, Redirect: u.request.Redirect})
 	delete(a.unattended, u.request.Client)
 	a.forgetPending(u.request.Client)
-	return true, nil
+	return false, nil
 }

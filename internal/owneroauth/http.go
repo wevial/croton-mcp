@@ -3,6 +3,7 @@ package owneroauth
 import (
 	"bytes"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -35,6 +36,7 @@ func Challenge(origin, basePath string, scopes []string) string {
 var (
 	errInvalid = errors.New("invalid request")
 	errClient  = errors.New("client authentication failed")
+	errBusy    = errors.New("too many pending requests")
 )
 
 // credentials are what a token request presented to authenticate its client.
@@ -104,14 +106,17 @@ func cookie(r *http.Request, name string) string {
 	return cookies[0].Value
 }
 
+// requestCookie names a request's cookie by a digest of its ID. Cookies are
+// shared across ports, but the ID travels only in the authorization response
+// body, so a service on another port that receives the cookie cannot sign in.
+func requestCookie(id string) string {
+	return requestCookiePrefix + base64.RawURLEncoding.EncodeToString(digest(id))
+}
+
 func (a *Authority) setRequestCookie(w http.ResponseWriter, req *authorization) {
 	// Both durations are positive. Their sum fits in uint64 even when it
 	// exceeds time.Duration, and Max-Age must round up to a whole second.
-	window := a.settings.PairingWindow
-	if req.owner != "" {
-		window = unattendedLifetime
-	}
-	lifetime := uint64(window) + uint64(a.settings.CodeLifetime)
+	lifetime := uint64(requestLifetime) + uint64(a.settings.CodeLifetime)
 	seconds := 1 + (lifetime-1)/uint64(time.Second)
 
 	path := a.settings.BasePath + "/owner/"
@@ -121,7 +126,7 @@ func (a *Authority) setRequestCookie(w http.ResponseWriter, req *authorization) 
 	}
 
 	http.SetCookie(w, &http.Cookie{
-		Name: requestCookiePrefix + req.requestID, Value: req.browser, Path: path,
+		Name: requestCookie(req.requestID), Value: req.browser, Path: path,
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		MaxAge: int(seconds),
 	})
@@ -286,6 +291,8 @@ func (a *Authority) serve(w http.ResponseWriter, r *http.Request, route func(htt
 	case errors.Is(err, errClient):
 		w.Header().Set("WWW-Authenticate", `Basic realm="croton"`)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client"})
+	case errors.Is(err, errBusy):
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "temporarily_unavailable"})
 	case errors.Is(err, oauth2.ErrInvalidScope):
 		writeJSON(w, 400, map[string]string{"error": "invalid_scope"})
 	case errors.Is(err, errDenied) && r.URL.EscapedPath() == a.settings.BasePath+"/token":
@@ -310,7 +317,6 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 	base := a.settings.BasePath
 	// The SDK re-escapes the issuer path when it inserts a well-known prefix.
 	escapedBase := (&url.URL{Path: base}).EscapedPath()
-	pairPath := base + "/owner/pair"
 	signinPath := base + "/owner/signin"
 	finishPath := base + "/owner/finish"
 	path := r.URL.EscapedPath()
@@ -382,16 +388,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 
 		a.setRequestCookie(w, req)
 		renderPage(w, http.StatusOK, signinPage, pageData{review: review{RequestID: req.requestID}})
-	case "GET " + pairPath:
-		a.mu.Lock()
-		open := a.openWindow() && a.window.handoff != "" && a.settings.Now().Before(a.window.handoffExpires)
-		a.mu.Unlock()
-		if !open {
-			return errDenied
-		}
-
-		renderPage(w, http.StatusOK, pairPage, pageData{})
-	case "POST " + pairPath, "POST " + signinPath, "POST " + finishPath:
+	case "POST " + signinPath, "POST " + finishPath:
 		if r.Header.Get("Origin") != a.origin {
 			return errDenied
 		}
@@ -400,19 +397,11 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		switch path {
-		case pairPath:
-			owner, err := a.claim(form.Get("handoff"))
-			if err != nil {
-				return err
-			}
-
-			renderPage(w, http.StatusOK, pairedPage, pageData{PairedOwner: owner})
 		case signinPath:
-			owner := form.Get("owner")
 			id := form.Get("request")
-			browser := cookie(r, requestCookiePrefix+id)
-			details, err := a.signin(owner, browser, id)
-			data := pageData{review: details, FormOwner: owner}
+			browser := cookie(r, requestCookie(id))
+			var data pageData
+			data.review, data.FormOwner, err = a.signin(browser, id)
 			if err != nil {
 				data.review, data.FormOwner, err = a.signinUnattended(browser, id)
 				data.TailnetOnly = true
@@ -421,12 +410,12 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 				return err
 			}
 
-			if origin := a.settings.Tailnet.Origin; origin != "" && data.Scopes == ScopeRead {
+			if origin := a.settings.Tailnet.Origin; origin != "" && data.Scopes == ScopeRead && (data.TailnetOnly || a.tailnetReviewable(id)) {
 				data.TailnetApprove = origin + base + "/owner/approve"
 			}
 			renderPage(w, http.StatusOK, approvePage, data)
 		case finishPath:
-			location, err := a.finish(form.Get("owner"), cookie(r, requestCookiePrefix+form.Get("request")))
+			location, err := a.finish(form.Get("owner"), cookie(r, requestCookie(form.Get("request"))))
 			if err != nil {
 				return err
 			}

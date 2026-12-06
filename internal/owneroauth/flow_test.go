@@ -72,21 +72,6 @@ func reopenTest(t *testing.T, a *Authority, dir string, settings Settings) *Auth
 	return openTest(t, dir, settings)
 }
 
-func startWindow(t *testing.T, a *Authority) *url.URL {
-	t.Helper()
-
-	handoff, err := a.start()
-	if err != nil {
-		t.Fatal(err)
-	}
-	link, err := url.Parse(handoff)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return link
-}
-
 func registerClient(t *testing.T, a *Authority, c registration) string {
 	t.Helper()
 
@@ -96,6 +81,19 @@ func registerClient(t *testing.T, a *Authority, c registration) string {
 	}
 
 	return id
+}
+
+func pendingRequest(t *testing.T, a *Authority, client string) *authorization {
+	t.Helper()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, r := range a.requests {
+		if r.Client == client {
+			return r
+		}
+	}
+	t.Fatal("no pending request for the client")
+	return nil
 }
 
 func authorizationQuery(client, redirect string) url.Values {
@@ -154,25 +152,21 @@ func TestOwnerOAuthCodeWindow(t *testing.T) {
 	if _, err := a.register(&c); err == nil {
 		t.Fatal("closed registration")
 	}
-	if _, err := a.signin("", "", ""); err == nil {
+	if _, _, err := a.signin("", ""); err == nil {
 		t.Fatal("closed sign-in")
 	}
-	link := startWindow(t, a)
+	a.start()
 	for range 8 {
 		registerClient(t, a, c)
 	}
 	if _, err := a.register(&c); err == nil {
 		t.Fatal("ninth registration")
 	}
-	now = now.Add(2 * time.Minute)
-	if _, err := a.claim(link.Fragment); err == nil {
-		t.Fatal("expired handoff")
-	}
-	now = now.Add(time.Minute)
+	now = now.Add(settings.PairingWindow)
 	if _, err := a.register(&c); err == nil {
 		t.Fatal("expired window")
 	}
-	if _, err := a.signin("", "", ""); err == nil {
+	if _, _, err := a.signin("", ""); err == nil {
 		t.Fatal("expired sign-in")
 	}
 	if len(a.window.clients) != 0 {
@@ -205,7 +199,7 @@ func TestOwnerOAuthCodeWindow(t *testing.T) {
 
 func TestOwnerOAuthCodeRegistrationMetadata(t *testing.T) {
 	a := openTest(t, privateDir(t), Defaults())
-	startWindow(t, a)
+	a.start()
 
 	const prefix = `{"redirect_uris":["https://client.test/callback"],`
 	for _, tc := range []struct {
@@ -238,7 +232,7 @@ func TestOwnerOAuthCodeRegistrationMetadata(t *testing.T) {
 func TestOwnerOAuthCodeRedirectAndPKCE(t *testing.T) {
 	a := openTest(t, privateDir(t), Defaults())
 	for _, bad := range []string{"com.example:/cb", "http://example.test/cb", "http://localhost/cb", "https://example.test/cb#fragment", "https://user@example.test/cb", "file:///cb", "https://example.test/cb?source=%ZZ"} {
-		startWindow(t, a)
+		a.start()
 		if _, err := a.register(&registration{Redirects: []string{bad}}); err == nil {
 			t.Fatal("accepted unsafe redirect")
 		}
@@ -256,7 +250,7 @@ func TestOwnerOAuthCodeRedirectAndPKCE(t *testing.T) {
 		{nativeRedirect, "http://127.0.0.1:9090/callback?source=else", "native", false},
 		{"http://[::1]/cb", "http://[::1]:9000/cb", "native", true},
 	} {
-		startWindow(t, a)
+		a.start()
 		id := registerClient(t, a, registration{Application: test.app, Redirects: []string{test.registered}})
 		q := authorizationQuery(id, test.requested)
 		for _, bad := range []string{"plain", "", "s256"} {
@@ -282,11 +276,7 @@ func TestRegistrationDropsUnusableRedirects(t *testing.T) {
 		a.ServeHTTP(w, r)
 		return w
 	}
-	link := startWindow(t, a)
-	owner, err := a.claim(link.Fragment)
-	if err != nil {
-		t.Fatal(err)
-	}
+	a.start()
 
 	requireInvalidRequest(t, register(`["`+dropped+`","http://example.test/callback"]`))
 	requireInvalidRequest(t, register(`["`+kept+`",null]`))
@@ -313,11 +303,11 @@ func TestRegistrationDropsUnusableRedirects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	details, err := a.signin(owner, req.browser, req.requestID)
+	details, owner, err := a.signin(req.browser, req.requestID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.approve(t.Context(), req.requestID, details.Code, false); err != nil {
+	if err := a.approve(t.Context(), "", details.Code, []string{details.Listing}, false); err != nil {
 		t.Fatal(err)
 	}
 	code := collectGrant(t, a, owner, req)
@@ -326,61 +316,34 @@ func TestRegistrationDropsUnusableRedirects(t *testing.T) {
 	}
 }
 
+// approveRequest approves one terminal request by its comparison code and
+// returns the request's finish proof with it.
 func approveRequest(t *testing.T, a *Authority, grants ...string) (string, *authorization) {
 	t.Helper()
-	link := startWindow(t, a)
-	owner, err := a.claim(link.Fragment)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.claim(link.Fragment); err == nil {
-		t.Fatal("replayed handoff")
-	}
+	a.start()
 	id := registerClient(t, a, registration{Name: "App\x1b[2J\n.test", Redirects: []string{nativeRedirect}, Grants: grants})
-	q := authorizationQuery(id, "http://127.0.0.1:9876/callback?source=test")
-	req, err := a.authorize(q)
+	req, err := a.authorize(authorizationQuery(id, "http://127.0.0.1:9876/callback?source=test"))
 	if err != nil {
 		t.Fatal(err)
-	}
-	q.Set("code_challenge", strings.Repeat("A", 43))
-	if _, err := a.authorize(q); err == nil {
-		t.Fatal("replaced pending request")
 	}
 
-	if _, err := a.signin("", req.browser, req.requestID); err == nil {
-		t.Fatal("foreign browser")
-	}
-	if _, err := a.signin(owner, "other-browser", req.requestID); err == nil {
+	if _, _, err := a.signin("other-browser", req.requestID); err == nil {
 		t.Fatal("relayed sign-in")
 	}
-	if err := a.approve(t.Context(), req.requestID, req.comparison, false); err == nil {
-		t.Fatal("approved without sign-in")
-	}
-	details, err := a.signin(owner, req.browser, req.requestID)
+	details, owner, err := a.signin(req.browser, req.requestID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	other := registerClient(t, a, registration{Redirects: []string{nativeRedirect}})
-	second, err := a.authorize(authorizationQuery(other, nativeRedirect))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.signin(owner, second.browser, second.requestID); err == nil {
-		t.Fatal("replaced terminal review with a second client")
-	}
-	if err := a.approve(t.Context(), second.requestID, details.Code, false); err == nil {
-		t.Fatal("approved an unreviewed request")
-	}
-	if err := a.approve(t.Context(), req.requestID, "incorrect", false); err == nil {
+	if err := a.approve(t.Context(), "", "incorrect", []string{details.Listing}, false); err == nil {
 		t.Fatal("wrong comparison")
 	}
-	if err := a.approve(t.Context(), req.requestID, details.Code, false); err != nil {
+	if err := a.approve(t.Context(), "", details.Code, []string{"unlisted.test"}, false); err == nil {
+		t.Fatal("approved a request the listing did not show")
+	}
+	if err := a.approve(t.Context(), "", details.Code, []string{details.Listing}, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.register(&registration{Redirects: []string{nativeRedirect}}); err == nil {
-		t.Fatal("window left open")
-	}
-	if err := a.approve(t.Context(), req.requestID, details.Code, false); err == nil {
+	if err := a.approve(t.Context(), "", details.Code, []string{details.Listing}, false); err == nil {
 		t.Fatal("second approval")
 	}
 
@@ -396,9 +359,6 @@ func approvedGrant(t *testing.T, a *Authority, grants ...string) (string, *autho
 
 func collectGrant(t *testing.T, a *Authority, owner string, req *authorization) string {
 	t.Helper()
-	if _, err := a.start(); err != errDenied {
-		t.Fatal("opened a window while callback awaited delivery")
-	}
 	if _, err := a.finish("", req.browser); err == nil {
 		t.Fatal("delivered callback with only the request cookie")
 	}
@@ -515,49 +475,45 @@ func TestOwnerOAuthCodeBrowserBinding(t *testing.T) {
 		return w
 	}
 
-	link := startWindow(t, a)
-	paired := request("POST", link.Path, url.Values{"handoff": {link.Fragment}}, 200)
-	proof := regexp.MustCompile(`data-owner="([A-Za-z0-9_-]+)"`).FindStringSubmatch(paired.Body.String())
-	if proof == nil {
-		t.Fatal("missing origin-scoped proof")
-	}
+	a.start()
 
 	// Exercise terminal review at the redirect and client name limits. Each
 	// ampersand expands to six bytes in the JSON reply on the owner socket.
 	redirect := nativeRedirect + strings.Repeat("&", 2048-len(nativeRedirect))
 	id := registerClient(t, a, registration{Name: strings.Repeat("&", 256), Redirects: []string{redirect}})
 	request("GET", "/authorize?"+authorizationQuery(id, redirect).Encode(), nil, 200)
+	req := pendingRequest(t, a, id)
+	form := url.Values{"request": {req.requestID}}
+	page := request("POST", "/owner/signin", form, 200)
+	if !strings.Contains(page.Body.String(), `name="request" value="`+req.requestID+`"`) {
+		t.Fatal("Continue form lost the first request")
+	}
+	proof := renderedOwner.FindStringSubmatch(page.Body.String())
+	comparison := regexp.MustCompile(`<strong>([A-Z0-9_-]+)</strong>`).FindStringSubmatch(page.Body.String())
+	if proof == nil || comparison == nil {
+		t.Fatal("missing finish proof or comparison code for the first request")
+	}
 	shared := jar.Cookies(sibling)
 	if len(shared) == 0 {
 		t.Fatal("fixture has no cross-port cookie")
 	}
 	for _, c := range shared {
 		if strings.Contains(c.Value, proof[1]) {
-			t.Fatal("owner proof exposed in a cross-port cookie")
+			t.Fatal("finish proof exposed in a cross-port cookie")
 		}
 	}
-
-	req := a.window.requests[id]
-	form := url.Values{"request": {req.requestID}}
-	request("POST", "/owner/signin", form, 403)
-	if _, err := a.inspect(); err == nil {
-		t.Fatal("cookie-only sign-in reached terminal review")
-	}
 	form.Set("owner", proof[1])
-	page := request("POST", "/owner/signin", form, 200)
-	if !strings.Contains(page.Body.String(), `name="request" value="`+req.requestID+`"`) {
-		t.Fatal("Continue form lost the first request")
-	}
-	comparison := regexp.MustCompile(`<strong>([A-Z0-9_-]+)</strong>`).FindStringSubmatch(page.Body.String())
-	if comparison == nil {
-		t.Fatal("missing comparison code for the first request")
-	}
 
+	// A second request signs in beside the first, and the first code approves only the first.
 	const otherRedirect = "https://other.test/callback"
 	other := registerClient(t, a, registration{Redirects: []string{otherRedirect}})
 	request("GET", "/authorize?"+authorizationQuery(other, otherRedirect).Encode(), nil, 200)
-	otherForm := url.Values{"owner": {proof[1]}, "request": {a.window.requests[other].requestID}}
-	request("POST", "/owner/signin", otherForm, 403)
+	otherForm := url.Values{"request": {pendingRequest(t, a, other).requestID}}
+	otherProof := renderedOwner.FindStringSubmatch(request("POST", "/owner/signin", otherForm, 200).Body.String())
+	if otherProof == nil || otherProof[1] == proof[1] {
+		t.Fatal("second request did not get its own finish proof")
+	}
+	otherForm.Set("owner", otherProof[1])
 
 	tty := bytes.NewBufferString(comparison[1] + "\n")
 	if err := Terminal(t.Context(), dir, "approve", tty); err != nil {
@@ -585,11 +541,7 @@ func TestOwnerOAuthCodeLateApprovalCookie(t *testing.T) {
 		settings.PairingWindow = 12900 * time.Millisecond
 		settings.CodeLifetime = 3900 * time.Millisecond
 		a := openTest(t, privateDir(t), settings)
-		link := startWindow(t, a)
-		owner, err := a.claim(link.Fragment)
-		if err != nil {
-			t.Fatal(err)
-		}
+		a.start()
 
 		id := registerClient(t, a, registration{Redirects: []string{nativeRedirect}})
 		time.Sleep(100 * time.Millisecond)
@@ -602,15 +554,17 @@ func TestOwnerOAuthCodeLateApprovalCookie(t *testing.T) {
 
 		jar, _ := cookiejar.New(nil)
 		jar.SetCookies(authorize.URL, w.Result().Cookies())
-		req := a.window.requests[id]
-		details, err := a.signin(owner, req.browser, req.requestID)
+		req := pendingRequest(t, a, id)
+		details, owner, err := a.signin(req.browser, req.requestID)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		// Approve at 12.8s, then continue at 16.3s, before delivery expires at 16.7s.
-		time.Sleep(12700 * time.Millisecond)
-		if err := a.approve(t.Context(), req.requestID, details.Code, false); err != nil {
+		// The request outlives the window. Approve at 180s, just before the
+		// request expires at 180.1s, then continue at 183.5s, before delivery
+		// expires at 183.9s.
+		time.Sleep(179900 * time.Millisecond)
+		if err := a.approve(t.Context(), "", details.Code, []string{details.Listing}, false); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(3500 * time.Millisecond)
@@ -660,7 +614,6 @@ func TestOwnerOAuthCodeTokenStorageFailure(t *testing.T) {
 func TestOwnerOAuthCodeConfiguredLifetimes(t *testing.T) {
 	settings := Defaults()
 	settings.PairingWindow = 12 * time.Second
-	settings.HandoffLifetime = 5 * time.Second
 	settings.PendingLimit = 2
 	settings.CodeLifetime = 3 * time.Second
 	settings.AccessLifetime = 4 * time.Second
@@ -668,32 +621,23 @@ func TestOwnerOAuthCodeConfiguredLifetimes(t *testing.T) {
 	settings.Now = func() time.Time { return now }
 	a := openTest(t, privateDir(t), settings)
 
-	link := startWindow(t, a)
-	now = now.Add(4 * time.Second)
-	owner, err := a.claim(link.Fragment)
-	if err != nil {
-		t.Fatal(err)
-	}
+	a.start()
 	c := registration{Redirects: []string{nativeRedirect}}
 	client := registerClient(t, a, c)
-	req, err := a.authorize(authorizationQuery(client, nativeRedirect))
-	if err != nil {
-		t.Fatal(err)
-	}
 	registerClient(t, a, c)
 	if _, err := a.register(&c); err == nil {
 		t.Fatal("configured registration limit")
 	}
+	now = now.Add(4 * time.Second)
+	if _, err := a.authorize(authorizationQuery(client, nativeRedirect)); err != nil {
+		t.Fatal(err)
+	}
 	now = now.Add(8 * time.Second)
-	if _, err := a.signin(owner, req.browser, req.requestID); err == nil {
-		t.Fatal("expired sign-in with both browser bindings")
+	if _, err := a.authorize(authorizationQuery(client, nativeRedirect)); err == nil {
+		t.Fatal("configured window expiry")
 	}
 
-	link = startWindow(t, a)
-	now = now.Add(5 * time.Second)
-	if _, err := a.claim(link.Fragment); err == nil {
-		t.Fatal("configured handoff expiry")
-	}
+	a.start()
 	if _, err := a.authorize(authorizationQuery(client, nativeRedirect)); err == nil {
 		t.Fatal("unapproved client carried into next window")
 	}
@@ -722,7 +666,6 @@ func TestOwnerOAuthCodeDeliveryExpiry(t *testing.T) {
 	owner, req := approveRequest(t, a)
 
 	now = now.Add(settings.CodeLifetime)
-	startWindow(t, a)
 	if _, err := a.finish(owner, req.browser); err != errDenied {
 		t.Fatal("delivered expired callback")
 	}

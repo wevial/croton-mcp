@@ -49,21 +49,17 @@ func registerHTTP(t *testing.T, a *Authority, metadata map[string]any) registere
 // pairHTTPClient registers over HTTP during a fresh window and collects an approved code.
 func pairHTTPClient(t *testing.T, a *Authority, metadata map[string]any) (registeredClient, string, *authorization) {
 	t.Helper()
-	link := startWindow(t, a)
-	owner, err := a.claim(link.Fragment)
-	if err != nil {
-		t.Fatal(err)
-	}
+	a.start()
 	c := registerHTTP(t, a, metadata)
 	req, err := a.authorize(authorizationQuery(c.ID, nativeRedirect))
 	if err != nil {
 		t.Fatal(err)
 	}
-	details, err := a.signin(owner, req.browser, req.requestID)
+	details, owner, err := a.signin(req.browser, req.requestID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.approve(t.Context(), req.requestID, details.Code, false); err != nil {
+	if err := a.approve(t.Context(), "", details.Code, []string{details.Listing}, false); err != nil {
 		t.Fatal(err)
 	}
 	return c, collectGrant(t, a, owner, req), req
@@ -135,7 +131,7 @@ func TestConfidentialClientRegistration(t *testing.T) {
 				metadata["token_endpoint_auth_method"] = tc.method
 			}
 			// The pending registration keeps only the secret's SHA-256.
-			startWindow(t, a)
+			a.start()
 			pending := registerHTTP(t, a, maps.Clone(metadata))
 			if stored := a.window.clients[pending.ID]; stored.Auth != tc.want || !bytes.Equal(stored.Secret, digest(pending.Secret)) {
 				t.Fatal("registration state does not hold the secret's digest")
@@ -165,7 +161,7 @@ func TestConfidentialClientRegistration(t *testing.T) {
 	}
 
 	a := openTest(t, privateDir(t), Defaults())
-	startWindow(t, a)
+	a.start()
 	if c := registerHTTP(t, a, map[string]any{"token_endpoint_auth_method": "none"}); c.Method != "none" || c.Secret != "" || c.Expires != nil {
 		t.Fatal("public client received a secret")
 	}
@@ -197,7 +193,7 @@ func TestConfidentialClientFlow(t *testing.T) {
 			a := openTest(t, privateDir(t), Defaults())
 
 			// PKCE S256 binds a confidential client's authorization as it does a public one's.
-			startWindow(t, a)
+			a.start()
 			c := registerHTTP(t, a, map[string]any{"token_endpoint_auth_method": method})
 			q := authorizationQuery(c.ID, nativeRedirect)
 			q.Del("code_challenge")

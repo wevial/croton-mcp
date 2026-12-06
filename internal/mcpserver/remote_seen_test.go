@@ -406,12 +406,9 @@ func pairOwner(t *testing.T, a *owneroauth.Authority, dir, origin, scope string)
 	}
 	const form = "application/x-www-form-urlencoded"
 
-	var handoff bytes.Buffer
-	if err := owneroauth.Terminal(t.Context(), dir, "pair", &handoff); err != nil {
+	if err := owneroauth.Terminal(t.Context(), dir, "pair", &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
-	_, fragment, _ := strings.Cut(strings.TrimSpace(handoff.String()), "#")
-	owner := field(serve("POST", "/owner/pair", form, url.Values{"handoff": {fragment}}.Encode(), nil, http.StatusOK), `data-owner="([^"]+)"`)
 	client := field(serve("POST", "/register", "application/json", `{"redirect_uris":["`+redirect+`"],"token_endpoint_auth_method":"none"}`, nil, http.StatusCreated), `"client_id":"([^"]+)"`)
 	query := url.Values{
 		"client_id": {client}, "redirect_uri": {redirect}, "response_type": {"code"}, "scope": {scope},
@@ -419,8 +416,10 @@ func pairOwner(t *testing.T, a *owneroauth.Authority, dir, origin, scope string)
 	}
 	authorized := serve("GET", "/authorize?"+query.Encode(), "", "", nil, http.StatusOK)
 	cookies := authorized.Result().Cookies()
-	request := url.Values{"owner": {owner}, "request": {field(authorized, `name="request" value="([^"]+)"`)}}
-	code := field(serve("POST", "/owner/signin", form, request.Encode(), cookies, http.StatusOK), `<strong>([^<]+)</strong>`)
+	request := url.Values{"request": {field(authorized, `name="request" value="([^"]+)"`)}}
+	signin := serve("POST", "/owner/signin", form, request.Encode(), cookies, http.StatusOK)
+	code := field(signin, `<strong>([^<]+)</strong>`)
+	request.Set("owner", field(signin, `name="owner" value="([^"]+)"`))
 	if err := owneroauth.Terminal(t.Context(), dir, "approve", struct {
 		io.Reader
 		io.Writer

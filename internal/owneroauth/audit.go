@@ -68,12 +68,17 @@ func (a *Authority) refuseMalformed(q url.Values) {
 	a.audit(event)
 }
 
-// knownName returns the name of a client with a pending registration or a
-// paired record. Caller holds mu and lane, with the window and the
-// unattended lane already pruned.
+// knownName returns the name of a client with a pending registration, a
+// pending request or a paired record. Caller holds mu and lane, with the
+// window, the requests and the unattended lane already pruned.
 func (a *Authority) knownName(id string) (string, bool) {
 	if client, ok := a.window.clients[id]; ok {
 		return client.Name, true
+	}
+	for _, r := range a.requests {
+		if r.Client == id {
+			return r.name, true
+		}
 	}
 	if u := a.unattended[id]; u != nil {
 		return u.Name, true
@@ -116,13 +121,24 @@ func (a *Authority) forgetPending(id string) {
 	delete(a.pending, id)
 }
 
-// forgetWindow drops the mirror of every registration in a closed pairing window.
+// forgetWindow drops the mirror of every registration in a closed pairing
+// window, but keeps each client with a live request named until that
+// request's deadline. Caller holds mu.
 func (a *Authority) forgetWindow() {
 	a.names.Lock()
 	defer a.names.Unlock()
 	for id, c := range a.pending {
 		if c.terminal {
 			delete(a.pending, id)
+		}
+	}
+	if a.settings.Audit == nil {
+		return
+	}
+	now := a.settings.Now()
+	for _, r := range a.requests {
+		if now.Before(r.expires) {
+			a.pending[r.Client] = pendingClient{name: r.name, expires: r.expires, terminal: true}
 		}
 	}
 }

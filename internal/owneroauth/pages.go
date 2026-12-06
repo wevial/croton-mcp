@@ -8,11 +8,11 @@ import (
 
 type pageData struct {
 	review
-	Title, Nonce           string
-	PairedOwner, FormOwner string // Keep the approval form's proof out of data-owner.
-	TailnetApprove         string // private approval URL when the owner opted in
-	TailnetOnly            bool   // sign-in can complete without a terminal window
-	Reviews                []review
+	Title, Nonce   string
+	FormOwner      string // the approval form's finish proof
+	TailnetApprove string // private approval URL when the owner opted in
+	TailnetOnly    bool   // sign-in can complete without a terminal window
+	Reviews        []review
 }
 
 const pageHeader = `<!doctype html>
@@ -64,7 +64,7 @@ input[name="code"] { font: inherit; margin: .25rem 0 1rem; padding: .4rem; width
 [role="status"] { font-size: .9rem; }
 </style>
 </head>
-<body{{with .PairedOwner}} data-owner="{{.}}"{{end}}>
+<body>
 <main>
 <h1>{{.Title}}</h1>
 `
@@ -73,29 +73,12 @@ func page(title, content string) *template.Template {
 	return template.Must(template.New(title).Funcs(template.FuncMap{"quote": strconv.QuoteToASCII}).Parse(pageHeader + content + "\n</main></body></html>"))
 }
 
-var pairPage = page("Pair Croton", `
-<p>Pair this browser to authorize your MCP client.</p>
-<form method="post"><input name="handoff" type="hidden"><button>Pair this browser</button></form>
-<script nonce="{{.Nonce}}">
-document.forms[0].handoff.value = location.hash.slice(1);
-history.replaceState(null, "", location.pathname);
-</script>`)
-
-var pairedPage = page("Browser paired", `
-<p>Start authorization in your MCP client using this browser.</p>
-<script nonce="{{.Nonce}}">
-localStorage.setItem("croton-owner", document.body.dataset.owner);
-</script>`)
-
 var signinPage = page("Sign in to Croton", `
 <form method="post" action="owner/signin">
 	<input type="hidden" name="request" value="{{.RequestID}}">
-	<input type="hidden" name="owner">
 </form>
 <script nonce="{{.Nonce}}">
-const form = document.forms[0];
-form.elements.owner.value = localStorage.getItem("croton-owner") || "";
-form.submit();
+document.forms[0].submit();
 </script>`)
 
 var approvePage = page("Approve Croton client", `
@@ -104,7 +87,7 @@ var approvePage = page("Approve Croton client", `
 	<dt>Redirect URI</dt><dd><code>{{quote .Redirect}}</code></dd>
 </dl>
 {{if .TailnetOnly}}<p>Open <code>{{.TailnetApprove}}</code> in a browser on another of your tailnet devices. Check the client and redirect, then enter the comparison code.</p>
-{{else}}<p>Run <code>croton-mcp approve</code> in your terminal. Check the client and redirect, then enter the comparison code.</p>
+{{else}}<p>Run <code>croton-mcp approve</code> in your terminal. Check the client and redirect, then enter this comparison code.</p>
 {{with .TailnetApprove}}<p>To approve read access from a browser on your tailnet instead, open <code>{{.}}</code>.</p>
 {{end}}{{end}}
 <div class="comparison">
@@ -161,9 +144,8 @@ var privateDeniedPage = page("Request denied", `
 {{end}}`)
 
 var refusedPage = page("Sign-in was refused", `
-<p>If a terminal approval is pending, it blocks new pairing. Wait for its code to expire before retrying.</p>
-<p>Run <code>croton-mcp pair</code> again in your terminal and open the new link.</p>
-{{if .TailnetOnly}}<p>With tailnet approval and no terminal window open, you can instead start sign-in again from your MCP client in any browser. While a terminal window is open, start sign-in again in the browser you paired with it.</p>
+<p>Run <code>croton-mcp pair</code> in your terminal, then start sign-in again from your MCP client.</p>
+{{if .TailnetOnly}}<p>With tailnet approval and no terminal window open, you can instead start sign-in again from your MCP client without running <code>croton-mcp pair</code>.</p>
 {{end}}`)
 
 func renderPage(w http.ResponseWriter, status int, tmpl *template.Template, data pageData) {

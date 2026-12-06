@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"golang.org/x/net/html"
 )
@@ -70,21 +69,18 @@ func TestOwnerPages(t *testing.T) {
 
 	t.Run("Approve", func(t *testing.T) {
 		a := openTest(t, privateDir(t), Defaults())
-		owner, err := a.claim(startWindow(t, a).Fragment)
-		if err != nil {
-			t.Fatal(err)
-		}
+		a.start()
 
 		const name = "Reader <em>sample.test</em>\n"
 		redirect := "https://client.test/callback?tag=" + strings.Repeat("x", 1700) + "&source=owner"
 		id := registerClient(t, a, registration{Name: name, Redirects: []string{redirect}})
 		auth := request(a, "GET", "/authorize?"+authorizationQuery(id, redirect).Encode(), nil)
-		req := a.window.requests[id]
-		if auth.Code != http.StatusOK || req == nil {
+		if auth.Code != http.StatusOK {
 			t.Fatal("authorization request failed")
 		}
+		req := pendingRequest(t, a, id)
 
-		form := url.Values{"request": {req.requestID}, "owner": {owner}}
+		form := url.Values{"request": {req.requestID}}
 		w := request(a, "POST", "/owner/signin", form, auth.Result().Cookies()...)
 		body := checkPage(t, w, http.StatusOK, true)
 		if strings.Contains(w.Header().Get("Content-Security-Policy"), "form-action") {
@@ -96,46 +92,37 @@ func TestOwnerPages(t *testing.T) {
 			t.Error("unescaped client name")
 		}
 		contains(t, body, `id="comparison-code"><strong>`+req.comparison+"</strong></code>", `type="button" id="copy-code">Copy code</button>`,
-			`action="finish"`, `name="request" value="`+req.requestID+`"`, `name="owner" value="`+owner+`"`, "Continue after approval</button>")
+			`action="finish"`, `name="request" value="`+req.requestID+`"`, `name="owner" value="`+req.owner+`"`, "Continue after approval</button>")
 		testCopyCode(t, body, req.comparison)
 	})
 
 	t.Run("Layout", func(t *testing.T) {
 		a := openTest(t, privateDir(t), Defaults())
-		link := startWindow(t, a)
-		checkPage(t, request(a, "GET", link.Path, nil), http.StatusOK, true,
-			`method="post"`, `name="handoff"`, "Pair this browser</button>", "location.hash.slice(1)", "history.replaceState(")
-
-		w := request(a, "POST", link.Path, url.Values{"handoff": {link.Fragment}})
-		checkPage(t, w, http.StatusOK, true, `data-owner="`+a.window.owner+`"`, `localStorage.setItem("croton-owner", document.body.dataset.owner)`)
-
+		a.start()
 		id := registerClient(t, a, registration{Redirects: []string{nativeRedirect}})
-		w = request(a, "GET", "/authorize?"+authorizationQuery(id, nativeRedirect).Encode(), nil)
+		w := request(a, "GET", "/authorize?"+authorizationQuery(id, nativeRedirect).Encode(), nil)
 		signin := checkPage(t, w, http.StatusOK, true)
-		contains(t, signin, `method="post" action="owner/signin"`, `name="request" value="`+a.window.requests[id].requestID+`"`,
-			`name="owner"`, `localStorage.getItem("croton-owner")`, "form.submit()")
+		contains(t, signin, `method="post" action="owner/signin"`, `name="request" value="`+pendingRequest(t, a, id).requestID+`"`,
+			"document.forms[0].submit()")
 	})
 
 	t.Run("Refused", func(t *testing.T) {
 		const base = "/croton"
-		now := time.Now()
 		settings := Defaults()
 		settings.BasePath = base
-		settings.Now = func() time.Time { return now }
 		a := openTest(t, privateDir(t), settings)
 
 		const detail = "private-client.test"
 		checkRefused := func(w *httptest.ResponseRecorder, sensitive ...string) {
 			t.Helper()
 			body := checkPage(t, w, http.StatusForbidden, false, "Sign-in was refused",
-				"approval is pending", "blocks new pairing", "Wait for its code to expire before retrying", "Run <code>croton-mcp pair</code> again")
+				"Run <code>croton-mcp pair</code> in your terminal, then start sign-in again from your MCP client.")
 			for _, value := range append(sensitive, detail) {
 				if strings.Contains(body, value) {
 					t.Fatal("refusal disclosed request details")
 				}
 			}
 		}
-		checkRefused(request(a, "GET", base+"/owner/pair", nil))
 		checkRefused(request(a, "GET", base+"/authorize?client_id="+detail, nil))
 
 		register := httptest.NewRequest("POST", issuer+base+"/register", strings.NewReader(`{"redirect_uris":["https://client.test/callback"],"token_endpoint_auth_method":"none"}`))
@@ -150,14 +137,8 @@ func TestOwnerPages(t *testing.T) {
 			t.Error("token denial changed")
 		}
 
-		link := startWindow(t, a)
-		now = now.Add(settings.HandoffLifetime)
-		checkRefused(request(a, "POST", link.Path, url.Values{"handoff": {link.Fragment}}), link.Fragment)
-
-		owner, err := a.claim(startWindow(t, a).Fragment)
-		if err != nil {
-			t.Fatal(err)
-		}
+		a.start()
+		const owner = "owner-proof.test"
 		form := url.Values{"request": {detail}, "owner": {owner}}
 		checkRefused(request(a, "POST", base+"/owner/signin", form), owner)
 		checkRefused(request(a, "POST", base+"/owner/finish", form), owner)

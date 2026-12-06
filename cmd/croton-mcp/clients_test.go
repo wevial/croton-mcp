@@ -51,18 +51,11 @@ func approveClient(t *testing.T, p *httpProcess, scopes ...string) approvedClien
 		return string(match[1])
 	}
 
-	handoff, err := adminCommand(t, p.dir, "pair")
-	if err != nil {
+	if _, err := adminCommand(t, p.dir, "pair"); err != nil {
 		t.Fatal(err)
 	}
-	link, err := url.Parse(strings.TrimSpace(handoff))
-	if err != nil {
-		t.Fatal("invalid pairing link")
-	}
-	_, body := p.request(t, "POST", link.Path, clientForm, url.Values{"handoff": {link.Fragment}}.Encode(), 200)
-	owner := field(body, `data-owner="([^"]+)"`)
 
-	_, body = p.request(t, "POST", "/register", "application/json",
+	_, body := p.request(t, "POST", "/register", "application/json",
 		`{"client_name":"Client\u001b\n.test","redirect_uris":["https://client.test/callback"],"grant_types":["authorization_code","refresh_token"],"token_endpoint_auth_method":"none"}`, 201)
 	var client approvedClient
 	if json.Unmarshal(body, &client) != nil || client.ID == "" {
@@ -78,9 +71,10 @@ func approveClient(t *testing.T, p *httpProcess, scopes ...string) approvedClien
 		query.Set("scope", strings.Join(scopes, " "))
 	}
 	_, body = p.request(t, "GET", "/authorize?"+query.Encode(), "", "", 200)
-	client.finish = url.Values{"owner": {owner}, "request": {field(body, `name="request" value="([^"]+)"`)}}
-	_, body = p.request(t, "POST", "/owner/signin", clientForm, client.finish.Encode(), 200)
+	signin := url.Values{"request": {field(body, `name="request" value="([^"]+)"`)}}
+	_, body = p.request(t, "POST", "/owner/signin", clientForm, signin.Encode(), 200)
 	code := field(body, `<strong>([^<]+)</strong>`)
+	client.finish = url.Values{"owner": {field(body, `name="owner" value="([^"]+)"`)}, "request": signin["request"]}
 
 	if err := runOwnerCommand(t.Context(), "approve", []string{"--state-dir", p.dir}, terminalIO{strings.NewReader(code + "\n"), io.Discard}); err != nil {
 		t.Fatal(err)
