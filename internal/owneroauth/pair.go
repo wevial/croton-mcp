@@ -59,6 +59,8 @@ type authorization struct {
 	name                                  string    // the client's self-reported name
 	expires                               time.Time // a terminal request's deadline for approval
 	window                                string    // ID of the window that admitted a terminal request
+	listing                               string    // names a terminal request in the owner's listing
+	signed                                bool      // its browser has signed in, so the tailnet page may show it
 }
 
 // Pending requests and unattended registrations have fixed bounds,
@@ -289,10 +291,11 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 		return nil, err
 	}
 	// A registration keeps its one pending request until it is approved or
-	// expires, so a retry cannot void the code its first browser shows.
+	// expires, so a retry cannot void the code its first browser shows. At
+	// the request limit the retry is refused as busy, like any other.
 	pending := slices.ContainsFunc(slices.Collect(maps.Values(a.requests)), func(r *authorization) bool { return r.Client == clientID })
 	switch {
-	case ok && !pending:
+	case ok && (!pending || len(a.requests) >= requestLimit):
 	case u != nil && u.request == nil:
 	default:
 		return reject("client", errDenied)
@@ -340,6 +343,7 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	} else {
 		request.expires = a.settings.Now().Add(requestLifetime)
 		request.window = a.window.id
+		request.listing = secret()[:16]
 		a.requests[request.requestID] = request
 	}
 	a.audit(AuditEvent{Event: "oauth_authorize", Outcome: "accepted", ClientID: clientID, ClientName: client.Name, Redirect: raw})
@@ -354,6 +358,7 @@ func (a *Authority) signin(browser, id string) (review, string, error) {
 
 	a.pruneRequests()
 	if r := a.requests[id]; r != nil && matches(r.browser, browser) {
+		r.signed = true
 		return r.details(), r.owner, nil
 	}
 	return review{}, "", errDenied
@@ -385,7 +390,7 @@ func (a *Authority) unattendedRequest(id string) *unattended {
 
 type review struct {
 	RequestID, Name, Client, Redirect, Resource, Challenge, Code, Scopes string
-	Expires                                                              time.Time `json:",omitzero"` // a terminal request's deadline
+	Listing                                                              string `json:",omitempty"` // a terminal request's listing handle
 }
 
 // reviews lists the terminal requests awaiting approval, oldest first,
@@ -409,17 +414,17 @@ func (r *authorization) details() review {
 	return review{
 		RequestID: r.requestID, Name: r.name, Client: r.Client,
 		Redirect: r.Redirect, Resource: r.Resource, Challenge: r.Challenge, Code: r.comparison, Scopes: strings.Join(r.Scopes, " "),
-		Expires: r.expires,
+		Listing: r.listing,
 	}
 }
 
-// approve takes the terminal request whose comparison code matches, or from
-// the tailnet the request with id when its code matches. Unless shown is zero,
-// a terminal request that expires after shown started after the owner's
-// listing, so it is not approved. It commits nothing once ctx ends, because a
-// caller that stopped waiting while a write submission or another store write
-// held a lock reports the approval as refused.
-func (a *Authority) approve(ctx context.Context, id, comparison string, shown time.Time, tailnet bool) error {
+// approve takes the terminal request whose comparison code matches and whose
+// listing handle is in shown, the requests the owner's terminal displayed, or
+// from the tailnet the signed-in request with id when its code matches. It
+// commits nothing once ctx ends, because a caller that stopped waiting while a
+// write submission or another store write held a lock reports the approval as
+// refused.
+func (a *Authority) approve(ctx context.Context, id, comparison string, shown []string, tailnet bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.lane.Lock()
@@ -429,7 +434,8 @@ func (a *Authority) approve(ctx context.Context, id, comparison string, shown ti
 	a.pruneRequests()
 	var r *authorization
 	for _, req := range a.requests {
-		if matches(req.comparison, comparison) && (!tailnet || matches(req.requestID, id)) && (shown.IsZero() || !req.expires.After(shown)) {
+		listed := tailnet && matches(req.requestID, id) && req.signed || !tailnet && slices.Contains(shown, req.listing)
+		if matches(req.comparison, comparison) && listed {
 			r = req
 		}
 	}

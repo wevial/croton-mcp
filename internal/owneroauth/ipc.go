@@ -92,7 +92,8 @@ func (a *Authority) handleOwner(conn *net.UnixConn) {
 		return
 	}
 
-	data, err := bufio.NewReader(io.LimitReader(conn, 128)).ReadString('\n')
+	// An approval carries the code, its cutoff and the listing handles shown.
+	data, err := bufio.NewReader(io.LimitReader(conn, 256)).ReadString('\n')
 	if err != nil {
 		return
 	}
@@ -129,17 +130,6 @@ func (a *Authority) handleOwner(conn *net.UnixConn) {
 		}
 		// The window stays open after an approval, so revoke what is pending too.
 		revoked := a.retire(arg)
-		// An unattended registration, pending or approved, never collects its code.
-		a.lane.Lock()
-		if u := a.unattended[arg]; u != nil {
-			if !paired {
-				name = u.Name
-			}
-			delete(a.unattended, arg)
-			a.forgetPending(arg)
-			revoked = true
-		}
-		a.lane.Unlock()
 		err := unpair(a.db, arg)
 		if revoked && errors.Is(err, errUnknownClient) {
 			err = nil
@@ -157,21 +147,17 @@ func (a *Authority) handleOwner(conn *net.UnixConn) {
 		}
 	case command == "approve":
 		fields := strings.Fields(arg)
-		if len(fields) != 3 {
+		if len(fields) < 3 || len(fields) > 2+requestLimit {
 			break
 		}
-		shown, err := strconv.ParseInt(fields[1], 10, 64)
-		if err != nil {
-			break
-		}
-		cutoff, err := strconv.ParseInt(fields[2], 10, 64)
+		cutoff, err := strconv.ParseInt(fields[1], 10, 64)
 		if err != nil {
 			break
 		}
 		// The terminal stops waiting a second after its cutoff, so an approval
 		// still waiting on a write submission at the cutoff commits nothing.
 		ctx, cancel := context.WithDeadline(context.Background(), time.UnixMilli(cutoff))
-		err = a.approve(ctx, "", fields[0], time.Unix(0, shown), false)
+		err = a.approve(ctx, "", fields[0], fields[2:], false)
 		cancel()
 		out.OK = err == nil
 		out.Unknown = errors.Is(err, errState)
@@ -302,15 +288,13 @@ func Terminal(ctx context.Context, dir, command string, tty io.ReadWriter) error
 	if err != nil {
 		return err
 	}
-	// Only a listed request can be approved: none that started after it.
-	var shown time.Time
+	// Only a request this terminal displayed can be approved.
+	var shown []string
 	for _, r := range reviews {
-		if r.Expires.IsZero() {
+		if r.Listing == "" || strings.ContainsFunc(r.Listing, unicode.IsSpace) {
 			return errState
 		}
-		if r.Expires.After(shown) {
-			shown = r.Expires
-		}
+		shown = append(shown, r.Listing)
 		_, err = fmt.Fprintf(tty, "Self-reported client name: %+q\nClient ID: %+q\nFull redirect: %+q\nResource: %+q\nRequested scopes: %s\nS256 challenge: %+q\n\n", r.Name, r.Client, r.Redirect, r.Resource, r.Scopes, r.Challenge)
 		if err != nil {
 			return errDenied
@@ -327,7 +311,7 @@ func Terminal(ctx context.Context, dir, command string, tty io.ReadWriter) error
 
 	// The owner socket waits two seconds from after this point.
 	cutoff := time.Now().Add(time.Second).UnixMilli()
-	conn, err := sendOwnerRequest(ctx, dir, "approve "+code+" "+strconv.FormatInt(shown.UnixNano(), 10)+" "+strconv.FormatInt(cutoff, 10))
+	conn, err := sendOwnerRequest(ctx, dir, "approve "+code+" "+strconv.FormatInt(cutoff, 10)+" "+strings.Join(shown, " "))
 	if err != nil {
 		return err
 	}

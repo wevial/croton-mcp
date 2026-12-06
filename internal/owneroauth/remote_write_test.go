@@ -420,7 +420,7 @@ func testApproveDuringStoreWrite(t *testing.T) {
 	defer cancel()
 	time.AfterFunc(300*time.Millisecond, func() { close(release) })
 
-	if err := a.approve(ctx, "", details.Code, time.Time{}, false); !errors.Is(err, errDenied) {
+	if err := a.approve(ctx, "", details.Code, []string{details.Listing}, false); !errors.Is(err, errDenied) {
 		t.Fatalf("approval waiting on the store past its cutoff returned %v", err)
 	}
 	if len(a.reviews()) != 1 {
@@ -444,7 +444,7 @@ func testApproveExpiresDuringStoreWrite(t *testing.T) {
 	details := reviewedRequest(t, a)
 
 	armed.Store(true)
-	if err := a.approve(t.Context(), "", details.Code, time.Time{}, false); !errors.Is(err, errDenied) {
+	if err := a.approve(t.Context(), "", details.Code, []string{details.Listing}, false); !errors.Is(err, errDenied) {
 		t.Fatalf("approval waiting on the store past the request's expiry returned %v", err)
 	}
 	var stored int

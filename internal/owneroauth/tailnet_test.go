@@ -608,7 +608,7 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		if status, _ := f.privateRequest(t, "POST", "", wrong, f.private, nil); status != http.StatusForbidden {
 			t.Fatal("approved with a wrong code")
 		}
-		if f.a.approve(t.Context(), p.request, p.comparison, time.Time{}, false) == nil {
+		if f.a.approve(t.Context(), p.request, p.comparison, nil, false) == nil {
 			t.Fatal("terminal approved without a window")
 		}
 		f.finish(t, p, p.finishForm(), p.cookies, http.StatusForbidden)
@@ -825,11 +825,15 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 			t.Fatal("window took a request beyond its pending limit")
 		}
 
-		// The owner denies one of them from the tailnet, which closes the
-		// window, so later registrations take the unattended lane again.
+		// One of them signs in and the owner denies it from the tailnet, which
+		// closes the window, so later registrations take the unattended lane again.
 		var flooded string
-		for r := range f.a.requests {
-			flooded = r
+		for id, r := range f.a.requests {
+			flooded = id
+			if _, _, err := f.a.signin(r.browser, id); err != nil {
+				t.Fatal(err)
+			}
+			break
 		}
 		f.approve(t, &tailnetPending{request: flooded}, "deny", http.StatusOK)
 		f.exchange(t, waiting, f.finish(t, waiting, waiting.finishForm(), waiting.cookies, http.StatusSeeOther))
@@ -886,6 +890,23 @@ func TestDenyLeavesReplacementWindow(t *testing.T) {
 	later, err := a.authorize(authorizationQuery(registerClient(t, a, registration{Redirects: []string{nativeRedirect}}), nativeRedirect))
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	// The private page shows and denies a terminal request only once its
+	// browser has signed in.
+	if len(a.tailnetReviews()) != 0 {
+		t.Fatal("private page listed a request before its browser signed in")
+	}
+	if _, err := a.deny(earlier.requestID); err == nil || len(a.requests) != 2 {
+		t.Fatal("denied a request before its browser signed in")
+	}
+	for _, r := range []*authorization{earlier, later} {
+		if _, _, err := a.signin(r.browser, r.requestID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(a.tailnetReviews()) != 2 {
+		t.Fatal("private page did not list the signed-in requests")
 	}
 
 	if closed, err := a.deny(earlier.requestID); err != nil || closed {

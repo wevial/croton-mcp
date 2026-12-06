@@ -307,7 +307,7 @@ func TestRegistrationDropsUnusableRedirects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.approve(t.Context(), "", details.Code, time.Time{}, false); err != nil {
+	if err := a.approve(t.Context(), "", details.Code, []string{details.Listing}, false); err != nil {
 		t.Fatal(err)
 	}
 	code := collectGrant(t, a, owner, req)
@@ -334,16 +334,16 @@ func approveRequest(t *testing.T, a *Authority, grants ...string) (string, *auth
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.approve(t.Context(), "", "incorrect", time.Time{}, false); err == nil {
+	if err := a.approve(t.Context(), "", "incorrect", []string{details.Listing}, false); err == nil {
 		t.Fatal("wrong comparison")
 	}
-	if err := a.approve(t.Context(), "", details.Code, req.expires.Add(-time.Nanosecond), false); err == nil {
-		t.Fatal("approved a request started after the listing")
+	if err := a.approve(t.Context(), "", details.Code, []string{"unlisted.test"}, false); err == nil {
+		t.Fatal("approved a request the listing did not show")
 	}
-	if err := a.approve(t.Context(), "", details.Code, time.Time{}, false); err != nil {
+	if err := a.approve(t.Context(), "", details.Code, []string{details.Listing}, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.approve(t.Context(), "", details.Code, time.Time{}, false); err == nil {
+	if err := a.approve(t.Context(), "", details.Code, []string{details.Listing}, false); err == nil {
 		t.Fatal("second approval")
 	}
 
@@ -564,7 +564,7 @@ func TestOwnerOAuthCodeLateApprovalCookie(t *testing.T) {
 		// request expires at 180.1s, then continue at 183.5s, before delivery
 		// expires at 183.9s.
 		time.Sleep(179900 * time.Millisecond)
-		if err := a.approve(t.Context(), "", details.Code, time.Time{}, false); err != nil {
+		if err := a.approve(t.Context(), "", details.Code, []string{details.Listing}, false); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(3500 * time.Millisecond)

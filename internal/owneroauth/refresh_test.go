@@ -395,7 +395,7 @@ func PairFixture(t *testing.T, a *Authority, scope string) (string, tokenPair) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.approve(t.Context(), "", details.Code, time.Time{}, false); err != nil {
+	if err := a.approve(t.Context(), "", details.Code, []string{details.Listing}, false); err != nil {
 		t.Fatal(err)
 	}
 	return req.Client, IssuedPair(t, PostToken(a, codeForm(collectGrant(t, a, owner, req), req)))

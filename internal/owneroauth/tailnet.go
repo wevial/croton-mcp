@@ -127,7 +127,7 @@ func (a *Authority) routePrivate(w http.ResponseWriter, r *http.Request) error {
 	}
 	switch form.Get("decision") {
 	case "approve":
-		if err := a.approve(r.Context(), form.Get("request"), form.Get("code"), time.Time{}, true); err != nil {
+		if err := a.approve(r.Context(), form.Get("request"), form.Get("code"), nil, true); err != nil {
 			return err
 		}
 		renderPage(w, http.StatusOK, privateApprovedPage, pageData{})
@@ -153,7 +153,7 @@ func (a *Authority) tailnetReviews() []review {
 	var reviews []review
 	a.pruneRequests()
 	for _, r := range a.requests {
-		if slices.Equal(r.Scopes, oauth2.Arguments{ScopeRead}) {
+		if r.signed && slices.Equal(r.Scopes, oauth2.Arguments{ScopeRead}) {
 			reviews = append(reviews, r.details())
 		}
 	}
@@ -177,7 +177,7 @@ func (a *Authority) deny(id string) (bool, error) {
 	defer a.lane.Unlock()
 
 	a.pruneRequests()
-	if r := a.requests[id]; r != nil {
+	if r := a.requests[id]; r != nil && r.signed {
 		a.audit(AuditEvent{Event: "oauth_deny", ClientID: r.Client, ClientName: r.name, Redirect: r.Redirect})
 		closed := a.openWindow() && a.window.id == r.window
 		if closed {

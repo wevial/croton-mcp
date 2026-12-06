@@ -294,6 +294,11 @@ func TestPairWithoutBrowserLink(t *testing.T) {
 	if !strings.Contains(refused.Body.String(), `"temporarily_unavailable"`) || len(refused.Result().Cookies()) != 0 {
 		t.Fatal("sixth request was not refused as temporarily unavailable")
 	}
+	// At the limit a pending registration's retry is refused the same way.
+	retry := send("GET", authorizePath(attempt(stale.client, 16)), "", "", nil, http.StatusServiceUnavailable)
+	if !strings.Contains(retry.Body.String(), `"temporarily_unavailable"`) || len(retry.Result().Cookies()) != 0 {
+		t.Fatal("a pending registration's retry at the limit was not refused as temporarily unavailable")
+	}
 	for n, s := range pending {
 		shown, err := approve(s.code + "\n")
 		if err != nil {
@@ -310,12 +315,41 @@ func TestPairWithoutBrowserLink(t *testing.T) {
 		finish(s, http.StatusSeeOther)
 	}
 
+	// approve binds the code to the requests it displayed, so a request
+	// started while it waits is not approved unseen, even after the clock
+	// steps back.
+	listedFirst := start(register(9, http.StatusCreated), 17)
+	input, typed = io.Pipe()
+	t.Cleanup(func() { _ = typed.Close() })
+	display = &lockedBuffer{}
+	go func() {
+		approved <- owneroauth.Terminal(t.Context(), dir, "approve", terminal{input, display})
+	}()
+	waitFor(display, prompt)
+	if !listed(display.String(), listedFirst) {
+		t.Fatalf("approve did not list the request before the prompt: %q", display.String())
+	}
+	advance(-time.Minute)
+	unshown := start(register(10, http.StatusCreated), 18)
+	if _, err := io.WriteString(typed, unshown.code+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-approved; err == nil {
+		t.Fatal("approved a request approve never displayed")
+	}
+	finish(unshown, http.StatusForbidden)
+	advance(time.Minute)
+	if shown, err := approve(unshown.code + "\n"); err != nil || !listed(shown, unshown) {
+		t.Fatalf("approve did not approve the displayed request: %v", err)
+	}
+	finish(unshown, http.StatusSeeOther)
+
 	// Once the window closes, authorization and registration are refused
 	// again, and approve keeps waiting until the owner stops it.
-	late := attempt(register(9, http.StatusCreated), 15)
+	late := attempt(register(11, http.StatusCreated), 15)
 	advance(settings.PairingWindow)
 	send("GET", authorizePath(late), "", "", nil, http.StatusForbidden)
-	register(10, http.StatusForbidden)
+	register(12, http.StatusForbidden)
 	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 	defer cancel()
 	var waiting bytes.Buffer

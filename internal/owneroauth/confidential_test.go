@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	bolt "go.etcd.io/bbolt"
 )
@@ -60,7 +59,7 @@ func pairHTTPClient(t *testing.T, a *Authority, metadata map[string]any) (regist
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.approve(t.Context(), "", details.Code, time.Time{}, false); err != nil {
+	if err := a.approve(t.Context(), "", details.Code, []string{details.Listing}, false); err != nil {
 		t.Fatal(err)
 	}
 	return c, collectGrant(t, a, owner, req), req
