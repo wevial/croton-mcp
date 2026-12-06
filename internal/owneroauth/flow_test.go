@@ -275,22 +275,23 @@ func TestOwnerOAuthCodeRedirectAndPKCE(t *testing.T) {
 func TestRegistrationDropsUnusableRedirects(t *testing.T) {
 	const kept, dropped = "https://client.test/callback?source=test", "http://localhost:8787/callback"
 	a := openTest(t, privateDir(t), Defaults())
-	register := func(redirects ...string) *httptest.ResponseRecorder {
-		body, err := json.Marshal(map[string]any{"redirect_uris": redirects, "token_endpoint_auth_method": "none"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		r := httptest.NewRequest(http.MethodPost, issuer+"/register", bytes.NewReader(body))
+	register := func(redirects string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, issuer+"/register", strings.NewReader(`{"redirect_uris":`+redirects+`,"token_endpoint_auth_method":"none"}`))
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		a.ServeHTTP(w, r)
 		return w
 	}
-	startWindow(t, a)
+	link := startWindow(t, a)
+	owner, err := a.claim(link.Fragment)
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	requireInvalidRequest(t, register(dropped, "http://example.test/callback"))
+	requireInvalidRequest(t, register(`["`+dropped+`","http://example.test/callback"]`))
+	requireInvalidRequest(t, register(`["`+kept+`",null]`))
 
-	w := register(kept, dropped)
+	w := register(`["` + kept + `","` + dropped + `"]`)
 	var registered struct {
 		ID        string   `json:"client_id"`
 		Redirects []string `json:"redirect_uris"`
@@ -307,6 +308,21 @@ func TestRegistrationDropsUnusableRedirects(t *testing.T) {
 
 	if _, err := a.authorize(authorizationQuery(registered.ID, dropped)); err != errInvalid {
 		t.Fatalf("authorized a dropped redirect: %v", err)
+	}
+	req, err := a.authorize(authorizationQuery(registered.ID, kept))
+	if err != nil {
+		t.Fatal(err)
+	}
+	details, err := a.signin(owner, req.browser, req.requestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.approve(t.Context(), req.requestID, details.Code, false); err != nil {
+		t.Fatal(err)
+	}
+	code := collectGrant(t, a, owner, req)
+	if w := PostToken(a, codeForm(code, req)); w.Code != http.StatusOK {
+		t.Fatalf("token status = %d", w.Code)
 	}
 }
 

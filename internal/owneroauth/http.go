@@ -170,13 +170,14 @@ func readRegistration(w http.ResponseWriter, r *http.Request) (registration, err
 
 	// RFC 7591 defaults an omitted method to client_secret_basic.
 	c := registration{Auth: "client_secret_basic"}
+	var redirects []*string
 	for key, value := range metadata {
 		var field any
 		switch {
 		case strings.EqualFold(key, "client_name"):
 			field = &c.Name
 		case strings.EqualFold(key, "redirect_uris"):
-			field = &c.Redirects
+			field = &redirects
 		case strings.EqualFold(key, "application_type"):
 			field = &c.Application
 		case strings.EqualFold(key, "token_endpoint_auth_method"):
@@ -192,6 +193,13 @@ func readRegistration(w http.ResponseWriter, r *http.Request) (registration, err
 		if string(value) == "null" || json.Unmarshal(value, field) != nil {
 			return registration{}, errInvalid
 		}
+	}
+	// A null element is not a string, so it is refused rather than dropped.
+	for _, raw := range redirects {
+		if raw == nil {
+			return registration{}, errInvalid
+		}
+		c.Redirects = append(c.Redirects, *raw)
 	}
 	// Only an explicit empty method leaves Auth empty; a public client names "none".
 	if c.Auth == "" {
