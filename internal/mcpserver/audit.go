@@ -54,12 +54,8 @@ type auditEvent struct {
 	ClientName string `json:"client_name,omitempty"`
 }
 
+// clientContextKey carries the HTTP caller's owneroauth.BearerAccess.
 type clientContextKey struct{}
-
-// withClient names the HTTP caller on the call's tool audit line.
-func withClient(ctx context.Context, access owneroauth.BearerAccess) context.Context {
-	return context.WithValue(ctx, clientContextKey{}, access)
-}
 
 // ToolCall records one tool invocation outcome, naming the HTTP caller that
 // ctx carries. Callers pass only the static tool name, outcome and error code

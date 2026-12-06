@@ -254,7 +254,7 @@ func scopedTools(dispatchWrite func(group, token string, send func()) bool, offe
 			}
 
 			if valid {
-				ctx = withClient(ctx, access)
+				ctx = context.WithValue(ctx, clientContextKey{}, access)
 			}
 			name := req.(*mcp.CallToolRequest).Params.Name
 			if group, write := mailGroups[name]; write {
