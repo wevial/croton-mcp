@@ -41,8 +41,8 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	const (
 		origin   = "https://127.0.0.1:8787"
 		name     = "Audit \"client\".test"
-		redirect = "https://client.test/callback?access_token=callback-credential.test"
-		logged   = "https://client.test/callback"
+		redirect = "https://client.test/path-credential.test/callback?access_token=callback-credential.test"
+		logged   = "https://client.test"
 		verifier = "audit.test-verifier-0123456789abcdef0123456789abcdef"
 		form     = "application/x-www-form-urlencoded"
 	)
@@ -115,6 +115,7 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	register(valid, http.StatusForbidden)
 	send("POST", "/register", "application/json", `{"redirect_uris":`, nil, http.StatusBadRequest)
 	register(with("redirect_uris", redirect), http.StatusBadRequest)
+	register(with("token_endpoint_auth_method", ""), http.StatusBadRequest)
 
 	var display bytes.Buffer
 	if err := owneroauth.Terminal(t.Context(), dir, "pair", &display); err != nil {
@@ -150,6 +151,7 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	query.Set("redirect_uri", "https://client.test/other?access_token=other-credential.test")
 	send("GET", "/authorize?"+query.Encode(), "", "", nil, http.StatusBadRequest)
 	query.Set("redirect_uri", redirect)
+	send("GET", "/authorize?"+query.Encode()+"&scope=mail.read&scope=mail.read", "", "", nil, http.StatusBadRequest)
 	authorized := send("GET", "/authorize?"+query.Encode(), "", "", nil, http.StatusOK)
 	cookies := authorized.Result().Cookies()
 	request := regexp.MustCompile(`name="request" value="([A-Za-z0-9_-]+)"`).FindStringSubmatch(authorized.Body.String())
@@ -192,6 +194,9 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	for key, values := range exchange {
 		unapproved[key] = values
 	}
+	unapproved.Set("redirect_uri", "https://client.test/wrong-callback")
+	send("POST", "/token", form, unapproved.Encode(), nil, http.StatusBadRequest)
+	unapproved.Set("redirect_uri", redirect)
 	send("POST", "/token", form, unapproved.Encode(), nil, http.StatusBadRequest)
 	exchange.Del("scope")
 	first := token(exchange)
@@ -208,6 +213,10 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	basic := base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(registered.ID) + ":" + url.QueryEscape(registered.Secret)))
 	both := url.Values{"grant_type": {"refresh_token"}, "client_secret": {registered.Secret}, "refresh_token": {second.Refresh}}
 	send("POST", "/token", form, both.Encode(), http.Header{"Authorization": {"Basic " + basic}}, http.StatusBadRequest)
+	stale := url.Values{"grant_type": {"refresh_token"}, "client_id": {"stale-client.test"}, "refresh_token": {second.Refresh}}
+	send("POST", "/token", form, stale.Encode(), http.Header{"Authorization": {"Basic " + basic}}, http.StatusBadRequest)
+	repeated := url.Values{"grant_type": {"refresh_token"}, "client_id": {registered.ID}, "client_secret": {registered.Secret}, "refresh_token": {second.Refresh}, "scope": {"mail.read", "mail.read"}}
+	send("POST", "/token", form, repeated.Encode(), nil, http.StatusBadRequest)
 
 	if err := owneroauth.Admin(t.Context(), dir, "unpair", registered.ID, io.Discard); err != nil {
 		t.Fatal(err)
@@ -224,7 +233,7 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	for _, secret := range []string{
 		registered.Secret, first.Access, first.Refresh, second.Access, second.Refresh, code, verifier, challenge,
 		comparison[1], link.Fragment, proof[1], request[1], cookies[0].Value,
-		"callback-credential.test", "userinfo-credential.test", "other-credential.test",
+		"callback-credential.test", "path-credential.test", "userinfo-credential.test", "other-credential.test",
 	} {
 		if strings.Contains(log.String(), secret) {
 			t.Fatalf("audit leaked a secret: %s", log.String())
@@ -236,18 +245,23 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 		{"event": "oauth_register", "outcome": "rejected", "reason": "no_window", "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "body"},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "body", "client_name": name},
+		{"event": "oauth_register", "outcome": "rejected", "reason": "body", "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_pairing_window"},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "redirect", "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "auth_method", "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "grant_types", "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_register", "outcome": "accepted", "client_id": id, "client_name": name, "redirect_uri": logged},
-		{"event": "oauth_authorize", "outcome": "rejected", "reason": "redirect", "client_id": id, "client_name": name, "redirect_uri": "https://client.test/other"},
+		{"event": "oauth_authorize", "outcome": "rejected", "reason": "redirect", "client_id": id, "client_name": name, "redirect_uri": logged},
+		{"event": "oauth_authorize", "outcome": "rejected", "reason": "request", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_authorize", "outcome": "accepted", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_approve", "client_id": id, "client_name": name, "redirect_uri": logged},
+		{"event": "oauth_token_refused", "reason": "invalid_grant", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_token_refused", "reason": "invalid_scope", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_exchange", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_refresh", "client_id": id, "client_name": name},
 		{"event": "oauth_token_refused", "reason": "invalid_grant", "client_id": id, "client_name": name},
+		{"event": "oauth_token_refused", "reason": "invalid_request", "client_id": id, "client_name": name},
+		{"event": "oauth_token_refused", "reason": "invalid_request", "client_id": id, "client_name": name},
 		{"event": "oauth_token_refused", "reason": "invalid_request", "client_id": id, "client_name": name},
 		{"event": "oauth_unpair", "client_id": id, "client_name": name},
 	}

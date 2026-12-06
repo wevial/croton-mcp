@@ -1995,8 +1995,8 @@ With `"audit": {"enabled": true}`, each tool call writes one stderr line with
 only `event` (`tool_call`), `tool`, `outcome`, `code` and `truncated`, and,
 over HTTP, `client_id` and `client_name`: the ID and self-reported name of the
 client whose bearer HTTP admitted, even when the bearer lapses before
-dispatch. Each is empty when the client registered no name or the bearer
-predates client IDs. Arguments, mailbox names, message IDs, subjects,
+dispatch. `client_name` is empty when the client registered no name, and
+`client_id` is empty only for a bearer issued before client IDs. Arguments, mailbox names, message IDs, subjects,
 addresses and error text never appear. `outcome` is `ok` or `error`, except
 for sends and drafts. A triage
 call that returns per-UID rows logs `ok`; its UIDs and row outcomes are not
@@ -2052,8 +2052,8 @@ or `unknown` for a send, and `accepted`, `not_saved` or `unknown` for
 HTTP also writes one line per OAuth step, with only `event`, `outcome`,
 `reason`, `client_id`, `client_name` and `redirect_uri`, each present only
 where it applies. `client_name` is the self-reported name, left out when the
-client reported none. `redirect_uri` is cut to its scheme, host and path:
-its user information, query and fragment, which can carry credentials, never
+client reported none. `redirect_uri` is cut to its scheme and host: its user
+information, path, query and fragment, which can carry credentials, never
 appear, and it is left out when the URI does not parse, has no host or
 exceeds 2,048 bytes. No line holds a client secret, access or refresh token,
 authorization code, PKCE verifier or challenge, pairing handoff or proof,
@@ -2061,20 +2061,20 @@ comparison code, `state` or message content.
 
 | `event` | Written when | Fields |
 | --- | --- | --- |
-| `oauth_register` | a registration is accepted (`outcome` `accepted`) or rejected (`rejected`) | `client_id` once accepted, `client_name`, `reason` once rejected, and `redirect_uri` when a request read past its body names exactly one redirect URI |
+| `oauth_register` | a registration is accepted (`outcome` `accepted`) or rejected (`rejected`) | `client_id` once accepted, `client_name`, `reason` once rejected, and `redirect_uri` when the request names exactly one readable redirect URI |
 | `oauth_pairing_window` | `croton-mcp pair` opens a pairing window | none |
-| `oauth_authorize` | an authorization request is accepted for sign-in (`accepted`) or refused before review (`rejected`) | `reason` once rejected, and `client_id`, `client_name` and the requested `redirect_uri` when the client holds a pending registration |
+| `oauth_authorize` | an authorization request is accepted for sign-in (`accepted`) or refused before review (`rejected`) | `reason` once rejected, and `client_id`, `client_name` and the requested `redirect_uri` when the query names the client once and it holds a pending registration; a malformed query names the redirect only when it appears once |
 | `oauth_approve` | the owner approves a request in the terminal or from the tailnet | `client_id`, `client_name`, `redirect_uri` |
 | `oauth_deny` | the owner denies a request from the tailnet | `client_id`, `client_name`, `redirect_uri` |
 | `oauth_exchange` | an authorization code is exchanged for tokens | `client_id`, `client_name`, `redirect_uri` |
 | `oauth_refresh` | a refresh token is exchanged | `client_id`, `client_name` |
-| `oauth_token_refused` | the token endpoint refuses a request | `reason`; `client_id` and `client_name` when the form or Basic header names a paired client; and the grant's `redirect_uri` when a code, its client and its verifier matched |
+| `oauth_token_refused` | the token endpoint refuses a request | `reason`; `client_id` and `client_name` of the first paired client named by the form's single `client_id` or the Basic header, even when the request is malformed; and the grant's `redirect_uri` when a code, its client and its verifier matched, whatever redirect the request sent |
 | `oauth_unpair` | `croton-mcp unpair` removes a client from the running server | `client_id`, `client_name` |
 
 A rejected registration's `reason` is `body` for a request body that is not
 JSON of the supported field types, is over 64 KiB or names an empty
 `token_endpoint_auth_method`, or a request with another content type or a
-query string, with the `client_name` when it is a readable string,
+query string, with the `client_name` and redirect when readable,
 `no_window` when no pairing window is open and tailnet approval is off,
 `pending_limit` when the window or the tailnet lane already holds its
 pending registrations, `redirect` for a missing, excess or invalid redirect
@@ -2083,7 +2083,7 @@ URI, `client_name` for a name over 256 bytes, `auth_method`,
 value of that field. A `client_name` over 256 bytes is left out of any line.
 A refused authorization's `reason` is `client` for a client without a
 pending registration or with a request already pending, `request` for
-malformed parameters, a wrong PKCE method or challenge, response type or
+a malformed or repeated parameter, a wrong PKCE method or challenge, response type or
 resource, `redirect` for a redirect URI the client did not register,
 `scope` for an unsupported scope and `tailnet_scope` for a write scope
 requested where only the tailnet can approve. A refused token request's

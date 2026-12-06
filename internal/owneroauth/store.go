@@ -306,7 +306,7 @@ func (a *Authority) redeem(form url.Values, presented credentials) (tokenPair, e
 	}
 
 	pair := tokenPair{Access: secret()}
-	var matched string // the grant's redirect once code, client and PKCE match
+	var matched string // the grant's redirect once code, client and verifier match
 	err := a.db.Update(func(tx *bolt.Tx) error {
 		codes := tx.Bucket([]byte("codes"))
 		if codes == nil {
@@ -333,10 +333,13 @@ func (a *Authority) redeem(form url.Values, presented credentials) (tokenPair, e
 		if err := presented.authenticate(g.Auth, g.Secret); err != nil {
 			return err
 		}
-		if !now.Before(g.Expires) || g.Redirect != redirect || g.Resource != resource || !oauth2.IsPKCECodeVerifierMatch("S256", g.Challenge, verifier) {
+		if !oauth2.IsPKCECodeVerifierMatch("S256", g.Challenge, verifier) {
 			return errDenied
 		}
 		matched = g.Redirect
+		if !now.Before(g.Expires) || g.Redirect != redirect || g.Resource != resource {
+			return errDenied
+		}
 
 		scopes := a.settings.EffectiveScopes(g.Scopes, g.Grouped)
 		if len(scopes) == 0 {

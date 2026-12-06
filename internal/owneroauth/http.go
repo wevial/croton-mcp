@@ -126,14 +126,16 @@ func (a *Authority) setRequestCookie(w http.ResponseWriter, req *authorization) 
 	})
 }
 
+// parseValues refuses a malformed or repeated field. With the refusal it
+// still returns what parsed, for the audit line alone.
 func parseValues(raw string) (url.Values, error) {
 	q, err := url.ParseQuery(raw)
 	if err != nil {
-		return nil, errInvalid
+		return q, errInvalid
 	}
 	for _, values := range q {
 		if len(values) != 1 {
-			return nil, errInvalid
+			return q, errInvalid
 		}
 	}
 	return q, nil
@@ -167,6 +169,19 @@ func readRegistration(w http.ResponseWriter, r *http.Request) (registration, err
 	if !strictjson.DecodeValue(body, stdioframe.MaxFrameBytes, &metadata) {
 		return registration{}, errInvalid
 	}
+	// A rejected registration keeps the name and redirects it reported, for its audit line.
+	reported := func() registration {
+		var c registration
+		for key, value := range metadata {
+			switch {
+			case strings.EqualFold(key, "client_name"):
+				_ = json.Unmarshal(value, &c.Name)
+			case strings.EqualFold(key, "redirect_uris"):
+				_ = json.Unmarshal(value, &c.Redirects)
+			}
+		}
+		return c
+	}
 
 	// RFC 7591 defaults an omitted method to client_secret_basic.
 	c := registration{Auth: "client_secret_basic"}
@@ -190,27 +205,15 @@ func readRegistration(w http.ResponseWriter, r *http.Request) (registration, err
 		}
 
 		if string(value) == "null" || json.Unmarshal(value, field) != nil {
-			return registration{Name: reportedName(metadata)}, errInvalid
+			return reported(), errInvalid
 		}
 	}
 	// Only an explicit empty method leaves Auth empty; a public client names "none".
 	if c.Auth == "" {
-		return registration{Name: c.Name}, errInvalid
+		return reported(), errInvalid
 	}
 
 	return c, nil
-}
-
-// reportedName is the client_name of a rejected registration, for its audit
-// line, or empty when it is not a string.
-func reportedName(metadata map[string]json.RawMessage) string {
-	for key, value := range metadata {
-		var name string
-		if strings.EqualFold(key, "client_name") && json.Unmarshal(value, &name) == nil {
-			return name
-		}
-	}
-	return ""
 }
 
 func (a *Authority) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -287,7 +290,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 	case "POST " + base + "/register":
 		c, err := readRegistration(w, r)
 		if err != nil {
-			a.audit(AuditEvent{Event: "oauth_register", Outcome: "rejected", Reason: "body", ClientName: c.Name})
+			a.audit(AuditEvent{Event: "oauth_register", Outcome: "rejected", Reason: "body", ClientName: c.Name, Redirect: c.callback()})
 			return err
 		}
 		// Only the hash is kept; the secret never expires.
@@ -316,7 +319,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 	case "GET " + base + "/authorize":
 		q, err := parseValues(r.URL.RawQuery)
 		if err != nil {
-			a.audit(AuditEvent{Event: "oauth_authorize", Outcome: "rejected", Reason: "request"})
+			a.refuseMalformed(q)
 			return err
 		}
 		req, err := a.authorize(q)
@@ -393,7 +396,8 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// token answers one token request and returns its form, nil when unread.
+// token answers one token request and returns its form, nil when unread and
+// for the audit line alone when malformed.
 func (a *Authority) token(w http.ResponseWriter, r *http.Request) (url.Values, tokenPair, error) {
 	if r.TLS == nil && !a.settings.BehindHTTPSProxy && strings.HasPrefix(a.issuer, "https://") {
 		return nil, tokenPair{}, errDenied
@@ -401,7 +405,7 @@ func (a *Authority) token(w http.ResponseWriter, r *http.Request) (url.Values, t
 
 	form, err := readForm(w, r)
 	if err != nil {
-		return nil, tokenPair{}, err
+		return form, tokenPair{}, err
 	}
 	presented, err := readCredentials(r, form)
 	if err != nil {

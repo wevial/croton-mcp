@@ -184,11 +184,7 @@ func (a *Authority) register(c registration) (string, error) {
 	a.lane.Lock()
 	defer a.lane.Unlock()
 
-	// A line names the callback of a client that registers exactly one.
-	var redirect string
-	if len(c.Redirects) == 1 {
-		redirect = c.Redirects[0]
-	}
+	redirect := c.callback()
 	reject := func(reason string, err error) (string, error) {
 		a.audit(AuditEvent{Event: "oauth_register", Outcome: "rejected", Reason: reason, ClientName: c.Name, Redirect: redirect})
 		return "", err
@@ -233,6 +229,14 @@ func (a *Authority) register(c registration) (string, error) {
 	}
 	a.audit(AuditEvent{Event: "oauth_register", Outcome: "accepted", ClientID: id, ClientName: c.Name, Redirect: redirect})
 	return id, nil
+}
+
+// callback is the redirect an audit line names: the only one registered.
+func (c registration) callback() string {
+	if len(c.Redirects) != 1 {
+		return ""
+	}
+	return c.Redirects[0]
 }
 
 func (client registration) matchesRedirect(raw string) bool {
