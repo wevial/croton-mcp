@@ -489,7 +489,7 @@ func TestOwnerOAuthCodeBrowserBinding(t *testing.T) {
 	if !strings.Contains(page.Body.String(), `name="request" value="`+req.requestID+`"`) {
 		t.Fatal("Continue form lost the first request")
 	}
-	proof := regexp.MustCompile(`name="owner" value="([A-Za-z0-9_-]+)"`).FindStringSubmatch(page.Body.String())
+	proof := renderedOwner.FindStringSubmatch(page.Body.String())
 	comparison := regexp.MustCompile(`<strong>([A-Z0-9_-]+)</strong>`).FindStringSubmatch(page.Body.String())
 	if proof == nil || comparison == nil {
 		t.Fatal("missing finish proof or comparison code for the first request")
@@ -510,7 +510,7 @@ func TestOwnerOAuthCodeBrowserBinding(t *testing.T) {
 	other := registerClient(t, a, registration{Redirects: []string{otherRedirect}})
 	request("GET", "/authorize?"+authorizationQuery(other, otherRedirect).Encode(), nil, 200)
 	otherForm := url.Values{"request": {pendingRequest(t, a, other).requestID}}
-	otherProof := regexp.MustCompile(`name="owner" value="([A-Za-z0-9_-]+)"`).FindStringSubmatch(request("POST", "/owner/signin", otherForm, 200).Body.String())
+	otherProof := renderedOwner.FindStringSubmatch(request("POST", "/owner/signin", otherForm, 200).Body.String())
 	if otherProof == nil || otherProof[1] == proof[1] {
 		t.Fatal("second request did not get its own finish proof")
 	}

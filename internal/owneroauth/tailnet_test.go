@@ -236,6 +236,7 @@ func (f *tailnetFixture) authorize(t *testing.T, clientID, scope string) *tailne
 }
 
 var renderedRequest = regexp.MustCompile(`name="request" value="([A-Za-z0-9_-]+)"`)
+var renderedOwner = regexp.MustCompile(`name="owner" value="([A-Za-z0-9_-]+)"`)
 
 // signInRequest posts the request from the browser that started it.
 func (f *tailnetFixture) signInRequest(t *testing.T, p *tailnetPending) {
@@ -243,7 +244,7 @@ func (f *tailnetFixture) signInRequest(t *testing.T, p *tailnetPending) {
 	signin := publicRequest(f.a, "POST", "/owner/signin", url.Values{"request": {p.request}}, p.cookies, nil)
 	body := signin.Body.String()
 	comparison := regexp.MustCompile(`<strong>([A-Z0-9_-]+)</strong>`).FindStringSubmatch(body)
-	proof := regexp.MustCompile(`name="owner" value="([A-Za-z0-9_-]+)"`).FindStringSubmatch(body)
+	proof := renderedOwner.FindStringSubmatch(body)
 	request := renderedRequest.FindStringSubmatch(body)
 	if signin.Code != http.StatusOK || comparison == nil || proof == nil || request == nil {
 		t.Fatal("public browser did not reach approval")
