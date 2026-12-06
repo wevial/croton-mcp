@@ -412,7 +412,7 @@ func pairOwner(t *testing.T, a *owneroauth.Authority, dir, origin, scope string)
 	}
 	_, fragment, _ := strings.Cut(strings.TrimSpace(handoff.String()), "#")
 	owner := field(serve("POST", "/owner/pair", form, url.Values{"handoff": {fragment}}.Encode(), nil, http.StatusOK), `data-owner="([^"]+)"`)
-	client := field(serve("POST", "/register", "application/json", `{"redirect_uris":["`+redirect+`"]}`, nil, http.StatusCreated), `"client_id":"([^"]+)"`)
+	client := field(serve("POST", "/register", "application/json", `{"redirect_uris":["`+redirect+`"],"token_endpoint_auth_method":"none"}`, nil, http.StatusCreated), `"client_id":"([^"]+)"`)
 	query := url.Values{
 		"client_id": {client}, "redirect_uri": {redirect}, "response_type": {"code"}, "scope": {scope},
 		"code_challenge": {oauth2.S256ChallengeFromVerifier(verifier)}, "code_challenge_method": {"S256"}, "resource": {origin + "/mcp"},

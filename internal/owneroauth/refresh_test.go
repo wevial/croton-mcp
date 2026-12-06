@@ -141,7 +141,7 @@ func TestOwnerOAuthRefreshRegistration(t *testing.T) {
 
 			startWindow(t, a)
 			for _, grants := range [][]string{nil, {"authorization_code"}, {"refresh_token", "authorization_code"}} {
-				payload := map[string]any{"redirect_uris": []string{nativeRedirect}}
+				payload := map[string]any{"redirect_uris": []string{nativeRedirect}, "token_endpoint_auth_method": "none"}
 				want := []string{"authorization_code"}
 				if grants != nil {
 					payload["grant_types"] = grants

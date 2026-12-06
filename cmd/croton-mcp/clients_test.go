@@ -63,7 +63,7 @@ func approveClient(t *testing.T, p *httpProcess, scopes ...string) approvedClien
 	owner := field(body, `data-owner="([^"]+)"`)
 
 	_, body = p.request(t, "POST", "/register", "application/json",
-		`{"client_name":"Client\u001b\n.test","redirect_uris":["https://client.test/callback"],"grant_types":["authorization_code","refresh_token"]}`, 201)
+		`{"client_name":"Client\u001b\n.test","redirect_uris":["https://client.test/callback"],"grant_types":["authorization_code","refresh_token"],"token_endpoint_auth_method":"none"}`, 201)
 	var client approvedClient
 	if json.Unmarshal(body, &client) != nil || client.ID == "" {
 		t.Fatal("missing registered client ID")

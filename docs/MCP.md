@@ -55,7 +55,7 @@ IP. The Bridge connection uses the TLS pin or anchor in the Croton configuration
    contains a single-use secret valid for two minutes. The pairing page saves
    a browser proof in local storage for the exact listener origin, including
    its port. Allow JavaScript and local storage in the pairing browser.
-2. Start authorization in the MCP client. Its public client registration and
+2. Start authorization in the MCP client. Its client registration and
    authorization request must arrive during the three-minute pairing window.
    The browser shows the self-reported client name, full redirect URI and
    comparison code. Select **Copy code**. If clipboard access is unavailable,
@@ -72,6 +72,22 @@ IP. The Bridge connection uses the TLS pin or anchor in the Croton configuration
    the client for `authorization_code` only. To receive an opaque refresh
    token, use the HTTPS listener and explicitly register for both
    `authorization_code` and `refresh_token`.
+
+Registration accepts `token_endpoint_auth_method` `none`, `client_secret_post`
+or `client_secret_basic`, the three methods the authorization server metadata
+lists in `token_endpoint_auth_methods_supported`. An omitted method means
+`client_secret_basic`, so a public client must send `none`; an empty method
+returns `400 invalid_request`. A confidential
+client receives a random `client_secret` with `client_secret_expires_at: 0`;
+Croton keeps only its SHA-256 hash and cannot show it again. At the token
+endpoint, for the code exchange and every refresh, a `client_secret_post`
+client sends `client_secret` in the form and a `client_secret_basic` client
+sends HTTP Basic credentials, its form-encoded `client_id` and secret, and may
+omit `client_id` from the form. Empty `client_id` and `client_secret` form
+fields count as omitted. A missing or wrong secret, the other method,
+or a request that names no client for a confidential client's code or refresh
+token returns `401 invalid_client` and consumes neither. Confidential clients follow every other rule here, PKCE S256 included.
+A `none` client sends no secret and no `Authorization` header.
 
 The protected resource metadata and the `401` challenge list every scope the
 configuration enables, the same `scopes_supported` list as the authorization
@@ -271,7 +287,8 @@ before pairing again. To retry, run `croton-mcp pair` and open the new link.
 
 After bearer expiry, the client can POST a URL-encoded form to the advertised HTTPS
 token endpoint with the pairing window closed. Send `grant_type=refresh_token`,
-the original `client_id` and the latest `refresh_token`. Omit `resource` or send
+the original `client_id` and the latest `refresh_token`, with the client secret
+if the client registered as confidential. Omit `resource` or send
 the exact approved MCP resource URL. Omit `scope` to keep the approved grant.
 Both tokens rotate, and the new bearer and the response `scope` carry only the
 approved scopes that the current configuration permits. A scope withheld while

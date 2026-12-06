@@ -24,8 +24,15 @@ type registration struct {
 	Redirects   []string
 	Application string
 	Auth        string
+	Secret      []byte // SHA-256 of a confidential client's secret
 	Grants      []string
 	Responses   []string
+}
+
+// confidential reports whether a token endpoint auth method needs a client secret.
+// The zero value is a public client, as in records from before confidential clients.
+func confidential(method string) bool {
+	return method == "client_secret_post" || method == "client_secret_basic"
 }
 
 func (a *Authority) supportedGrantTypes() oauth2.Arguments {
@@ -184,7 +191,7 @@ func (a *Authority) register(c registration) (string, error) {
 	if !terminal && (a.settings.Tailnet.Origin == "" || len(a.unattended) >= unattendedLimit) {
 		return "", errDenied
 	}
-	if len(c.Redirects) == 0 || len(c.Redirects) > 8 || len(c.Name) > maxClientNameBytes || (c.Auth != "" && c.Auth != "none") || (c.Application != "" && c.Application != "native" && c.Application != "web") {
+	if len(c.Redirects) == 0 || len(c.Redirects) > 8 || len(c.Name) > maxClientNameBytes || (c.Auth != "" && c.Auth != "none" && !confidential(c.Auth)) || (c.Application != "" && c.Application != "native" && c.Application != "web") {
 		return "", errInvalid
 	}
 	grants := c.grantTypes()
@@ -278,6 +285,7 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 		grant: grant{
 			Client: clientID, Redirect: raw, Challenge: challenge, Resource: q.Get("resource"),
 			Scopes: scopes, Grouped: true, Refresh: client.grantTypes().Has("refresh_token"),
+			Auth: client.Auth, Secret: client.Secret,
 		},
 		state:      q.Get("state"),
 		requestID:  secret(),
