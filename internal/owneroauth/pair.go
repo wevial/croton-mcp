@@ -58,6 +58,7 @@ type authorization struct {
 	owner                                 string    // finish proof, given only to the browser that started the request
 	name                                  string    // the client's self-reported name
 	expires                               time.Time // a terminal request's deadline for approval
+	window                                string    // ID of the window that admitted a terminal request
 }
 
 // Pending requests have fixed bounds, independent of the terminal settings.
@@ -78,6 +79,7 @@ type unattended struct {
 // window admits registration and authorization. A request it admitted stays
 // pending until its own deadline, even after the window closes.
 type window struct {
+	id      string
 	expires time.Time
 	clients map[string]registration
 }
@@ -102,6 +104,7 @@ func (a *Authority) start() time.Time {
 
 	a.forgetWindow()
 	a.window = window{
+		id:      secret(),
 		expires: a.settings.Now().Add(a.settings.PairingWindow),
 		clients: make(map[string]registration),
 	}
@@ -331,6 +334,7 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 		u.request = request
 	} else {
 		request.expires = a.settings.Now().Add(requestLifetime)
+		request.window = a.window.id
 		a.requests[request.requestID] = request
 	}
 	a.audit(AuditEvent{Event: "oauth_authorize", Outcome: "accepted", ClientID: clientID, ClientName: client.Name, Redirect: raw})
@@ -380,17 +384,12 @@ type review struct {
 }
 
 // reviews lists the terminal requests awaiting approval, oldest first,
-// without the comparison codes the owner must read from the browser. It
-// refuses once the window is closed and no request is pending.
-func (a *Authority) reviews() ([]review, error) {
+// without the comparison codes the owner must read from the browser.
+func (a *Authority) reviews() []review {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	open := a.openWindow()
 	a.pruneRequests()
-	if !open && len(a.requests) == 0 {
-		return nil, errDenied
-	}
 	requests := slices.SortedFunc(maps.Values(a.requests), func(x, y *authorization) int { return x.expires.Compare(y.expires) })
 	reviews := make([]review, 0, len(requests))
 	for _, r := range requests {
@@ -398,7 +397,7 @@ func (a *Authority) reviews() ([]review, error) {
 		details.RequestID, details.Code = "", ""
 		reviews = append(reviews, details)
 	}
-	return reviews, nil
+	return reviews
 }
 
 func (r *authorization) details() review {
@@ -453,7 +452,7 @@ func (a *Authority) approve(ctx context.Context, id, comparison string, shown ti
 
 	err := a.db.Update(func(tx *bolt.Tx) error {
 		// Checked after the store's write lock, the last wait before commit.
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || !a.settings.Now().Before(r.expires) {
 			return errDenied
 		}
 		if err := prune(tx, now); err != nil {
@@ -473,8 +472,23 @@ func (a *Authority) approve(ctx context.Context, id, comparison string, shown ti
 	}
 
 	a.audit(AuditEvent{Event: "oauth_approve", ClientID: r.Client, ClientName: r.name, Redirect: r.Redirect})
-	delete(a.requests, r.requestID)
+	a.retire(r.Client)
 	return nil
+}
+
+// retire drops a registration from the window with its pending requests. Each
+// registration completes at most one approval, as its client ID names one
+// refresh family. It reports whether anything was pending. Caller holds mu.
+func (a *Authority) retire(client string) bool {
+	_, registered := a.window.clients[client]
+	delete(a.window.clients, client)
+	pending := len(a.requests)
+	maps.DeleteFunc(a.requests, func(_ string, r *authorization) bool { return r.Client == client })
+	if !registered && len(a.requests) == pending {
+		return false
+	}
+	a.forgetPending(client)
+	return true
 }
 
 func recordClient(tx *bolt.Tx, id, name string) error {

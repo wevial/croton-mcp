@@ -4,7 +4,9 @@ package owneroauth_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -43,13 +45,10 @@ func (b *lockedBuffer) String() string {
 
 func TestPairWithoutBrowserLink(t *testing.T) {
 	const (
-		origin   = "https://127.0.0.1:8787"
-		redirect = "https://client.test/callback"
-		verifier = "pairing.test-verifier-0123456789abcdef0123456789abcdef"
-		form     = "application/x-www-form-urlencoded"
-		prompt   = "Enter the comparison code shown in the browser that started sign-in: "
+		origin = "https://127.0.0.1:8787"
+		form   = "application/x-www-form-urlencoded"
+		prompt = "Enter the comparison code shown in the browser that started sign-in: "
 	)
-	challenge := oauth2.S256ChallengeFromVerifier(verifier)
 
 	root, err := filepath.EvalSymlinks("/tmp")
 	if err != nil {
@@ -104,15 +103,17 @@ func TestPairWithoutBrowserLink(t *testing.T) {
 		}
 		return w
 	}
-	register := func(name string, status int) string {
+	type client struct{ id, name, redirect string }
+	register := func(n int, status int) client {
 		t.Helper()
-		body, err := json.Marshal(map[string]any{"client_name": name, "redirect_uris": []string{redirect}, "token_endpoint_auth_method": "none"})
+		c := client{name: fmt.Sprintf("Pairing \"client\" %d.test", n), redirect: fmt.Sprintf("https://client.test/callback/%d", n)}
+		body, err := json.Marshal(map[string]any{"client_name": c.name, "redirect_uris": []string{c.redirect}, "token_endpoint_auth_method": "none"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		w := send("POST", "/register", "application/json", string(body), nil, status)
 		if status != http.StatusCreated {
-			return ""
+			return c
 		}
 		var registered struct {
 			ID string `json:"client_id"`
@@ -120,31 +121,41 @@ func TestPairWithoutBrowserLink(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &registered); err != nil || registered.ID == "" {
 			t.Fatal("registration returned no client ID")
 		}
-		return registered.ID
-	}
-	authorizePath := func(client string) string {
-		return "/authorize?" + url.Values{
-			"client_id": {client}, "redirect_uri": {redirect}, "response_type": {"code"}, "resource": {origin + "/mcp"},
-			"code_challenge": {challenge}, "code_challenge_method": {"S256"}, "state": {"state.test"},
-		}.Encode()
+		c.id = registered.ID
+		return c
 	}
 
 	// One sign-in in a browser that never opened any pairing link.
 	type signin struct {
-		client, request, code, owner string
-		cookie                       *http.Cookie
+		client
+		verifier, challenge, request, code, owner string
+		cookie                                    *http.Cookie
 	}
-	start := func(client string) signin {
+	authorizePath := func(s signin) string {
+		return "/authorize?" + url.Values{
+			"client_id": {s.id}, "redirect_uri": {s.redirect}, "response_type": {"code"}, "resource": {origin + "/mcp"},
+			"code_challenge": {s.challenge}, "code_challenge_method": {"S256"}, "state": {"state.test"},
+		}.Encode()
+	}
+	attempt := func(c client, n int) signin {
+		s := signin{client: c, verifier: fmt.Sprintf("pairing.test-verifier-%02d-0123456789abcdef0123456789abcdef", n)}
+		s.challenge = oauth2.S256ChallengeFromVerifier(s.verifier)
+		return s
+	}
+	start := func(c client, n int) signin {
 		t.Helper()
-		w := send("GET", authorizePath(client), "", "", nil, http.StatusOK)
-		s := signin{client: client, request: field(w.Body.String(), `name="request" value="([^"]+)"`)}
+		s := attempt(c, n)
+		w := send("GET", authorizePath(s), "", "", nil, http.StatusOK)
+		s.request = field(w.Body.String(), `name="request" value="([^"]+)"`)
 		for _, c := range w.Result().Cookies() {
-			if c.Name == "croton-request-"+s.request {
+			if strings.HasPrefix(c.Name, "croton-request-") {
 				s.cookie = c
 			}
 		}
-		if s.cookie == nil {
-			t.Fatal("authorization set no request cookie")
+		// A service on another port of this host receives the cookie, so
+		// its name must not reveal the request ID that signs in.
+		if s.cookie == nil || strings.Contains(s.cookie.Name, s.request) {
+			t.Fatal("authorization set no request cookie that hides the request ID")
 		}
 		page := send("POST", "/owner/signin", form, url.Values{"request": {s.request}}.Encode(), s.cookie, http.StatusOK).Body.String()
 		s.code = field(page, `<strong>([^<]+)</strong>`)
@@ -160,12 +171,39 @@ func TestPairWithoutBrowserLink(t *testing.T) {
 		err := owneroauth.Terminal(t.Context(), dir, "approve", terminal{strings.NewReader(input), &display})
 		return display.String(), err
 	}
+	// listed reports whether approve showed all six fields of the request
+	// before its prompt, and never its code.
 	listed := func(display string, s signin) bool {
-		return strings.Contains(display, fmt.Sprintf("Client ID: %+q\n", s.client))
+		t.Helper()
+		if strings.Contains(display, s.code) {
+			t.Fatal("approve displayed a comparison code")
+		}
+		fields := fmt.Sprintf("Self-reported client name: %+q\nClient ID: %+q\nFull redirect: %+q\nResource: %+q\nRequested scopes: %s\nS256 challenge: %+q\n",
+			s.name, s.id, s.redirect, origin+"/mcp", owneroauth.ScopeRead, s.challenge)
+		i := strings.Index(display, fields)
+		return i >= 0 && i < strings.Index(display, prompt)
+	}
+	waitFor := func(display *lockedBuffer, text string) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); !strings.Contains(display.String(), text); {
+			if time.Now().After(deadline) {
+				t.Fatalf("approve did not print %q: %q", text, display.String())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
 
-	// With no window open, registration is refused, and pair prints no link.
-	register("Closed client.test", http.StatusForbidden)
+	// With no window open, registration is refused. approve waits for a
+	// request even before pair opens a window, and pair prints no link.
+	register(0, http.StatusForbidden)
+	input, typed := io.Pipe()
+	t.Cleanup(func() { _ = typed.Close() })
+	display := &lockedBuffer{}
+	approved := make(chan error, 1)
+	go func() {
+		approved <- owneroauth.Terminal(t.Context(), dir, "approve", terminal{input, display})
+	}()
+	waitFor(display, "Waiting for a client to start sign-in")
 	var paired bytes.Buffer
 	if err := owneroauth.Terminal(t.Context(), dir, "pair", &paired); err != nil {
 		t.Fatal(err)
@@ -175,41 +213,12 @@ func TestPairWithoutBrowserLink(t *testing.T) {
 	}
 	send("GET", "/owner/pair", "", "", nil, http.StatusNotFound)
 
-	// approve waits for a request, lists it without its code, and approves
-	// the request whose browser code the owner enters.
-	name := "Pairing \"client\".test"
-	client := register(name, http.StatusCreated)
-	input, typed := io.Pipe()
-	t.Cleanup(func() { _ = typed.Close() })
-	display := &lockedBuffer{}
-	approved := make(chan error, 1)
-	go func() {
-		approved <- owneroauth.Terminal(t.Context(), dir, "approve", terminal{input, display})
-	}()
-	waitFor := func(text string) {
-		t.Helper()
-		for deadline := time.Now().Add(10 * time.Second); !strings.Contains(display.String(), text); {
-			if time.Now().After(deadline) {
-				t.Fatalf("approve did not print %q: %q", text, display.String())
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
-	waitFor("Waiting for a client to start sign-in")
-	first := start(client)
-	waitFor(prompt)
-	shown := display.String()
-	for _, want := range []string{
-		fmt.Sprintf("Self-reported client name: %+q\n", name), fmt.Sprintf("Client ID: %+q\n", client),
-		fmt.Sprintf("Full redirect: %+q\n", redirect), fmt.Sprintf("Resource: %+q\n", origin+"/mcp"),
-		"Requested scopes: " + owneroauth.ScopeRead + "\n", fmt.Sprintf("S256 challenge: %+q\n", challenge),
-	} {
-		if i := strings.Index(shown, want); i < 0 || i > strings.Index(shown, prompt) {
-			t.Fatalf("approve did not show %q before the prompt: %q", want, shown)
-		}
-	}
-	if strings.Contains(shown, first.code) {
-		t.Fatal("approve displayed the comparison code")
+	// approve lists the request without its code and approves the request
+	// whose browser code the owner enters.
+	first := start(register(1, http.StatusCreated), 1)
+	waitFor(display, prompt)
+	if !listed(display.String(), first) {
+		t.Fatalf("approve did not list the request before the prompt: %q", display.String())
 	}
 	finish(first, http.StatusForbidden)
 	if _, err := io.WriteString(typed, strings.ToLower(first.code)+"\n"); err != nil {
@@ -224,12 +233,12 @@ func TestPairWithoutBrowserLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	query := location.Query()
-	if location.Scheme+"://"+location.Host+location.Path != redirect || query.Get("code") == "" || query.Get("state") != "state.test" || query.Get("iss") != origin {
+	if location.Scheme+"://"+location.Host+location.Path != first.redirect || query.Get("code") == "" || query.Get("state") != "state.test" || query.Get("iss") != origin {
 		t.Fatal("finish did not redirect with the code")
 	}
 	token := send("POST", "/token", form, url.Values{
-		"grant_type": {"authorization_code"}, "code": {query.Get("code")}, "client_id": {client},
-		"redirect_uri": {redirect}, "resource": {origin + "/mcp"}, "code_verifier": {verifier},
+		"grant_type": {"authorization_code"}, "code": {query.Get("code")}, "client_id": {first.id},
+		"redirect_uri": {first.redirect}, "resource": {origin + "/mcp"}, "code_verifier": {first.verifier},
 	}.Encode(), nil, http.StatusOK)
 	var issued struct {
 		Access string `json:"access_token"`
@@ -237,13 +246,14 @@ func TestPairWithoutBrowserLink(t *testing.T) {
 	if err := json.Unmarshal(token.Body.Bytes(), &issued); err != nil || issued.Access == "" {
 		t.Fatal("code exchange issued no access token")
 	}
+	// Its registration completed one approval, so it starts no other.
+	send("GET", authorizePath(attempt(first.client, 2)), "", "", nil, http.StatusForbidden)
 
 	// A code that matches no pending request approves nothing.
-	other := register("Other client.test", http.StatusCreated)
-	stale := start(other)
+	stale := start(register(2, http.StatusCreated), 3)
 	advance(2 * time.Minute)
-	live := start(client)
-	shown, err = approve("NOMATCH000\n")
+	live := start(register(3, http.StatusCreated), 4)
+	shown, err := approve("NOMATCH000\n")
 	if err == nil {
 		t.Fatal("approved an unmatched code")
 	}
@@ -268,12 +278,13 @@ func TestPairWithoutBrowserLink(t *testing.T) {
 	}
 	finish(live, http.StatusSeeOther)
 
-	// With 8 requests pending, a ninth is refused and creates nothing, and the 8 stay approvable.
-	var pending []signin
-	for n := range 8 {
-		pending = append(pending, start([]string{client, other}[n%2]))
+	// With 8 requests pending, a ninth is refused and creates nothing, and
+	// the 8 stay approvable. The stale client is still registered.
+	pending := []signin{start(stale.client, 5)}
+	for n := 4; n < 11; n++ {
+		pending = append(pending, start(register(n, http.StatusCreated), n+2))
 	}
-	refused := send("GET", authorizePath(client), "", "", nil, http.StatusServiceUnavailable)
+	refused := send("GET", authorizePath(attempt(stale.client, 13)), "", "", nil, http.StatusServiceUnavailable)
 	if !strings.Contains(refused.Body.String(), `"temporarily_unavailable"`) || len(refused.Result().Cookies()) != 0 {
 		t.Fatal("ninth request was not refused as temporarily unavailable")
 	}
@@ -282,17 +293,26 @@ func TestPairWithoutBrowserLink(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		for _, other := range pending[n:] {
+			if !listed(shown, other) {
+				t.Fatalf("approve did not list every pending request: %q", shown)
+			}
+		}
 		if got := strings.Count(shown, "Client ID: "); got != len(pending)-n {
 			t.Fatalf("approve listed %d requests, want %d", got, len(pending)-n)
 		}
 		finish(s, http.StatusSeeOther)
 	}
 
-	// Once the window closes, registration and authorization are refused again.
+	// Once the window closes, registration and authorization are refused
+	// again, and approve keeps waiting until the owner stops it.
 	advance(settings.PairingWindow)
-	register("Late client.test", http.StatusForbidden)
-	send("GET", authorizePath(client), "", "", nil, http.StatusForbidden)
-	if _, err := approve("NOMATCH000\n"); err == nil {
-		t.Fatal("approved with no window and no pending request")
+	register(11, http.StatusForbidden)
+	send("GET", authorizePath(attempt(stale.client, 14)), "", "", nil, http.StatusForbidden)
+	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+	defer cancel()
+	var waiting bytes.Buffer
+	if err := owneroauth.Terminal(ctx, dir, "approve", terminal{strings.NewReader("NOMATCH000\n"), &waiting}); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(waiting.String(), "Waiting for a client to start sign-in") {
+		t.Fatalf("approve with nothing pending returned %v", err)
 	}
 }

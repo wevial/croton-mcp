@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -162,6 +163,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	t.Run("UnpairDuringDispatch/"+ScopeOrganize, testUnpairDuringDispatch)
 	t.Run("ApproveDuringDispatch/"+ScopeOrganize, testApproveDuringDispatch)
 	t.Run("ApproveDuringStoreWrite", testApproveDuringStoreWrite)
+	t.Run("ApproveExpiresDuringStoreWrite", testApproveExpiresDuringStoreWrite)
 	t.Run("ApproveWithoutStore", testApproveWithoutStore)
 	t.Run("AttachmentExport", testAttachmentExportGrant)
 	t.Run("SendNeedsSMTP", testSendGroupGrant)
@@ -419,8 +421,36 @@ func testApproveDuringStoreWrite(t *testing.T) {
 	if err := a.approve(ctx, "", details.Code, time.Time{}, false); !errors.Is(err, errDenied) {
 		t.Fatalf("approval waiting on the store past its cutoff returned %v", err)
 	}
-	if reviews, err := a.reviews(); err != nil || len(reviews) != 1 {
+	if len(a.reviews()) != 1 {
 		t.Fatal("approval committed after its cutoff")
+	}
+}
+
+func testApproveExpiresDuringStoreWrite(t *testing.T) {
+	var armed atomic.Bool
+	var calls atomic.Int32
+	settings := Defaults()
+	// Once armed, the request expires after approval's own sweep, as when
+	// another store write holds the lock past its three minutes.
+	settings.Now = func() time.Time {
+		if armed.Load() && calls.Add(1) > 2 {
+			return time.Now().Add(requestLifetime)
+		}
+		return time.Now()
+	}
+	a := openTest(t, privateDir(t), settings)
+	details := reviewedRequest(t, a)
+
+	armed.Store(true)
+	if err := a.approve(t.Context(), "", details.Code, time.Time{}, false); !errors.Is(err, errDenied) {
+		t.Fatalf("approval waiting on the store past the request's expiry returned %v", err)
+	}
+	var stored int
+	if err := a.db.View(func(tx *bolt.Tx) error {
+		stored = tx.Bucket([]byte("deliveries")).Stats().KeyN
+		return nil
+	}); err != nil || stored != 0 {
+		t.Fatal("approval committed after the request expired")
 	}
 }
 

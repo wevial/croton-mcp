@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -104,11 +103,7 @@ func (a *Authority) handleOwner(conn *net.UnixConn) {
 	case command == "pair" && arg == "":
 		out = reply{OK: true, Closes: a.start()}
 	case command == "pending" && arg == "":
-		reviews, err := a.reviews()
-		if err != nil {
-			break
-		}
-		for _, details := range reviews {
+		for _, details := range a.reviews() {
 			if encoder.Encode(reply{OK: true, Review: &details}) != nil {
 				return
 			}
@@ -120,11 +115,23 @@ func (a *Authority) handleOwner(conn *net.UnixConn) {
 		}) == nil
 	case command == "unpair" && validClientID(arg):
 		a.mu.Lock()
-		// The window stays open after an approval, so drop the client from it too.
-		delete(a.window.clients, arg)
-		maps.DeleteFunc(a.requests, func(_ string, r *authorization) bool { return r.Client == arg })
-		name, _ := a.pairedName(arg)
+		a.openWindow()
+		// A pending registration has no paired record to name it.
+		name, paired := a.pairedName(arg)
+		if c, ok := a.window.clients[arg]; ok && !paired {
+			name = c.Name
+		}
+		for _, r := range a.requests {
+			if r.Client == arg && !paired {
+				name = r.name
+			}
+		}
+		// The window stays open after an approval, so revoke what is pending too.
+		revoked := a.retire(arg)
 		err := unpair(a.db, arg)
+		if revoked && errors.Is(err, errUnknownClient) {
+			err = nil
+		}
 		a.mu.Unlock()
 		if err == nil {
 			a.audit(AuditEvent{Event: "oauth_unpair", ClientID: arg, ClientName: name})

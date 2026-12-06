@@ -64,7 +64,8 @@ IP. The Bridge connection uses the TLS pin or anchor in the Croton configuration
    requested scopes and S256 challenge, and waits for one if none is pending.
    Check them, then enter the code shown in the browser to approve that request.
    A request that starts after the list is shown is not approved; run
-   `croton-mcp approve` again to see it.
+   `croton-mcp approve` again to see it. `approve` keeps waiting, even with
+   no window open, until a request arrives or you stop it.
 4. Select **Continue after approval** in that browser.
    The client receives the code and issuer at its redirect URI. It has 60 seconds
    from terminal approval to collect and exchange the code with the original redirect,
@@ -312,9 +313,11 @@ listener. An actively refreshed grant has no absolute lifetime.
 
 Opening a pairing window replaces any pending window. Each window admits
 eight registrations and stays open after an approval, so several requests can
-be approved one after another. Each authorization request stays pending for
-three minutes from its start, and stays approvable until then even after the
-window closes. At most eight requests are pending at once; a ninth returns
+be approved one after another. Each registration completes one approval:
+approving a request drops the registration's other pending requests, and the
+client must register again to pair again. Each authorization request stays
+pending for three minutes from its start, and stays approvable until then even
+after the window closes. At most eight requests are pending at once; a ninth returns
 `503 temporarily_unavailable`. An approved code awaiting collection does not
 block `pair`.
 The optional `serve` flags `--pairing-window`, `--code-lifetime` and
@@ -324,8 +327,9 @@ registration limit.
 Run `croton-mcp clients` in the owner terminal to see each approved client’s
 stable registration ID and quoted, self-reported name. Run
 `croton-mcp unpair CLIENT_ID` to revoke that client’s pending authorizations,
-bearer and refresh tokens. If the server is stopped, both commands take the
-exclusive database lock. If the lock is held and the owner socket is
+bearer and refresh tokens. With the server running, it also revokes a pending
+registration and its requests, by the client ID that `approve` lists. If the
+server is stopped, both commands take the exclusive database lock. If the lock is held and the owner socket is
 unavailable, the command fails.
 
 The listing covers approvals recorded since client listing was introduced.

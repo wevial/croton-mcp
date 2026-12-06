@@ -3,9 +3,12 @@
 package owneroauth
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	bolt "go.etcd.io/bbolt"
 )
@@ -45,5 +48,34 @@ func TestListClientsReleasesTransactionBeforeOutput(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatal("paged listing did not return every client in order")
+	}
+}
+
+func TestUnpairRevokesPendingRegistration(t *testing.T) {
+	dir := privateDir(t)
+	a := openTest(t, dir, Defaults())
+	stop, err := a.ListenOwner(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	a.start()
+	id := registerClient(t, a, registration{Redirects: []string{nativeRedirect}})
+	req, err := a.authorize(authorizationQuery(id, nativeRedirect))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Admin(t.Context(), dir, "unpair", id, &bytes.Buffer{}); err != nil {
+		t.Fatalf("unpairing a pending registration returned %v", err)
+	}
+	if a.approve(t.Context(), "", req.comparison, time.Time{}, false) == nil {
+		t.Fatal("approved a request of an unpaired registration")
+	}
+	if _, err := a.authorize(authorizationQuery(id, nativeRedirect)); err == nil {
+		t.Fatal("unpaired registration started authorization")
+	}
+	if err := Admin(t.Context(), dir, "unpair", id, &bytes.Buffer{}); !errors.Is(err, errUnknownClient) {
+		t.Fatalf("unpairing a revoked registration again returned %v", err)
 	}
 }

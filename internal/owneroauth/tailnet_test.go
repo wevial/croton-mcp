@@ -873,3 +873,30 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		}
 	})
 }
+
+func TestDenyLeavesReplacementWindow(t *testing.T) {
+	a := openTest(t, privateDir(t), Defaults())
+	a.start()
+	earlier, err := a.authorize(authorizationQuery(registerClient(t, a, registration{Redirects: []string{nativeRedirect}}), nativeRedirect))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.start()
+	later, err := a.authorize(authorizationQuery(registerClient(t, a, registration{Redirects: []string{nativeRedirect}}), nativeRedirect))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.deny(earlier.requestID); err != nil {
+		t.Fatal(err)
+	}
+	if !a.openWindow() || len(a.requests) != 1 || a.requests[later.requestID] == nil {
+		t.Fatal("denying a request closed the window that replaced its own")
+	}
+	if _, err := a.deny(later.requestID); err != nil {
+		t.Fatal(err)
+	}
+	if a.openWindow() || len(a.requests) != 0 {
+		t.Fatal("denial left its window open")
+	}
+}

@@ -3,6 +3,7 @@ package owneroauth
 import (
 	"bytes"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -105,6 +106,13 @@ func cookie(r *http.Request, name string) string {
 	return cookies[0].Value
 }
 
+// requestCookie names a request's cookie by a digest of its ID. Cookies are
+// shared across ports, but the ID travels only in the authorization response
+// body, so a service on another port that receives the cookie cannot sign in.
+func requestCookie(id string) string {
+	return requestCookiePrefix + base64.RawURLEncoding.EncodeToString(digest(id))
+}
+
 func (a *Authority) setRequestCookie(w http.ResponseWriter, req *authorization) {
 	// Both durations are positive. Their sum fits in uint64 even when it
 	// exceeds time.Duration, and Max-Age must round up to a whole second.
@@ -118,7 +126,7 @@ func (a *Authority) setRequestCookie(w http.ResponseWriter, req *authorization) 
 	}
 
 	http.SetCookie(w, &http.Cookie{
-		Name: requestCookiePrefix + req.requestID, Value: req.browser, Path: path,
+		Name: requestCookie(req.requestID), Value: req.browser, Path: path,
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		MaxAge: int(seconds),
 	})
@@ -391,7 +399,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 		switch path {
 		case signinPath:
 			id := form.Get("request")
-			browser := cookie(r, requestCookiePrefix+id)
+			browser := cookie(r, requestCookie(id))
 			var data pageData
 			data.review, data.FormOwner, err = a.signin(browser, id)
 			if err != nil {
@@ -407,7 +415,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 			}
 			renderPage(w, http.StatusOK, approvePage, data)
 		case finishPath:
-			location, err := a.finish(form.Get("owner"), cookie(r, requestCookiePrefix+form.Get("request")))
+			location, err := a.finish(form.Get("owner"), cookie(r, requestCookie(form.Get("request"))))
 			if err != nil {
 				return err
 			}

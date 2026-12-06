@@ -235,9 +235,9 @@ queue before your registration, wait for theirs to expire or run
 comparison code, open the displayed private URL. Find the request with the
 client, redirect, resource and scopes you expect. Enter the code and select
 **Approve read access**, or **Deny** to drop the request. Denying a request
-made in a terminal window also closes the window and drops every pending
-terminal request. Then select **Continue after approval** in the
-public browser within `--code-lifetime` of approving (one minute by default).
+made in a terminal window also closes that window, unless `pair` has opened
+a newer one, and drops every pending request it admitted. Then select
+**Continue after approval** in the public browser within `--code-lifetime` of approving (one minute by default).
 A request made without a terminal window must also continue before its three
 minutes end. Croton records such a client only when that browser continues.
 Until then, or until either deadline passes, the request keeps its place in

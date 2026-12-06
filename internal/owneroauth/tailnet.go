@@ -5,6 +5,7 @@ import (
 	"context"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"maps"
 	"net/http"
 	"net/netip"
 	"os/exec"
@@ -165,8 +166,9 @@ func (a *Authority) tailnetReviews() []review {
 	return reviews
 }
 
-// deny closes the window and drops its pending requests, or drops the
-// unattended registration, so the waiting browser cannot collect a code. It
+// deny closes the window that admitted the request and drops that window's
+// pending requests, or drops the unattended registration, so the waiting
+// browser cannot collect a code. A window opened since is left alone. It
 // reports whether the request was unattended.
 func (a *Authority) deny(id string) (bool, error) {
 	a.mu.Lock()
@@ -177,9 +179,11 @@ func (a *Authority) deny(id string) (bool, error) {
 	a.pruneRequests()
 	if r := a.requests[id]; r != nil && matches(r.requestID, id) {
 		a.audit(AuditEvent{Event: "oauth_deny", ClientID: r.Client, ClientName: r.name, Redirect: r.Redirect})
-		a.window = window{}
-		clear(a.requests)
-		a.forgetWindow()
+		if a.openWindow() && a.window.id == r.window {
+			a.window = window{}
+			a.forgetWindow()
+		}
+		maps.DeleteFunc(a.requests, func(_ string, other *authorization) bool { return other.window == r.window })
 		return false, nil
 	}
 	u := a.unattendedRequest(id)
