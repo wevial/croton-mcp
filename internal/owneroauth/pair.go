@@ -178,7 +178,9 @@ func validRedirect(raw string) bool {
 	return u.Scheme == "https" || (u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())
 }
 
-func (a *Authority) register(c registration) (string, error) {
+// register keeps only the redirects that pass validRedirect, as RFC 7591
+// allows, and refuses the client when none remains.
+func (a *Authority) register(c *registration) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.lane.Lock()
@@ -215,17 +217,16 @@ func (a *Authority) register(c registration) (string, error) {
 	if c.Responses != nil && !slices.Equal(c.Responses, []string{"code"}) {
 		return reject("response_types", errInvalid)
 	}
-	for _, raw := range c.Redirects {
-		if !validRedirect(raw) {
-			return reject("redirect", errInvalid)
-		}
+	c.Redirects = slices.DeleteFunc(slices.Clone(c.Redirects), func(raw string) bool { return !validRedirect(raw) })
+	if len(c.Redirects) == 0 {
+		return reject("redirect", errInvalid)
 	}
 
 	id := secret()
 	if terminal {
-		a.window.clients[id] = c
+		a.window.clients[id] = *c
 	} else {
-		a.unattended[id] = &unattended{registration: c, expires: a.settings.Now().Add(unattendedLifetime)}
+		a.unattended[id] = &unattended{registration: *c, expires: a.settings.Now().Add(unattendedLifetime)}
 	}
 	a.audit(AuditEvent{Event: "oauth_register", Outcome: "accepted", ClientID: id, ClientName: c.Name, Redirect: redirect})
 	return id, nil

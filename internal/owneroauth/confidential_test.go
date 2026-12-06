@@ -175,7 +175,7 @@ func TestConfidentialClientRegistration(t *testing.T) {
 	a.ServeHTTP(w, empty)
 	requireInvalidRequest(t, w)
 	for _, method := range []string{"private_key_jwt", "client_secret_jwt"} {
-		if _, err := a.register(registration{Auth: method, Redirects: []string{nativeRedirect}}); err != errInvalid {
+		if _, err := a.register(&registration{Auth: method, Redirects: []string{nativeRedirect}}); err != errInvalid {
 			t.Fatalf("accepted %s", method)
 		}
 	}
