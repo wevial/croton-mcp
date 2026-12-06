@@ -114,7 +114,11 @@ func (a *Authority) refresh(ctx context.Context, form url.Values, presented cred
 		if err := presented.authenticate(s.family.Auth, s.family.Secret); err != nil {
 			return err
 		}
-		verified = client
+		// A public client proves only its ID, so only its family's own
+		// refresh token, current or consumed, names it.
+		if token := digest(form.Get("refresh_token")); confidential(s.family.Auth) || bytes.Equal(token, s.family.Refresh) || bucket.Get(token) != nil {
+			verified = client
+		}
 		if s.family.Resource != resource {
 			return errDenied
 		}

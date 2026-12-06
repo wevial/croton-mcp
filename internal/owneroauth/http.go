@@ -142,19 +142,28 @@ func parseValues(raw string) (url.Values, error) {
 	return q, nil
 }
 
+// readBody refuses another media type or a query string. With any refusal it
+// still returns what it read, at most 64 KiB, for the audit line alone.
 func readBody(w http.ResponseWriter, r *http.Request, contentType string) ([]byte, error) {
-	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || media != contentType || r.URL.RawQuery != "" {
-		return nil, errInvalid
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, stdioframe.MaxFrameBytes))
+	media, _, mediaErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if mediaErr != nil || media != contentType || r.URL.RawQuery != "" {
+		return body, errInvalid
 	}
-
-	return io.ReadAll(http.MaxBytesReader(w, r.Body, stdioframe.MaxFrameBytes))
+	return body, err
 }
 
+// readForm returns, with a refusal, the fields read in full, for the audit
+// line alone: a body read to its limit may end in a field cut short, whatever
+// else refused it.
 func readForm(w http.ResponseWriter, r *http.Request) (url.Values, error) {
 	body, err := readBody(w, r, "application/x-www-form-urlencoded")
 	if err != nil {
-		return nil, err
+		if len(body) >= stdioframe.MaxFrameBytes {
+			body = body[:max(bytes.LastIndexByte(body, '&'), 0)]
+		}
+		q, _ := parseValues(string(body))
+		return q, err
 	}
 
 	return parseValues(string(body))

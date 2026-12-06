@@ -2073,7 +2073,7 @@ comparison code, `state` or message content.
 | `oauth_deny` | the owner denies a request from the tailnet | `client_id`, `client_name`, `redirect_uri` |
 | `oauth_exchange` | an authorization code is exchanged for tokens | `client_id`, `client_name`, `redirect_uri` |
 | `oauth_refresh` | a refresh token is exchanged | `client_id`, `client_name` |
-| `oauth_token_refused` | the token endpoint refuses a request | `reason`; `client_id` and `client_name` of the client a refused refresh authenticated, with `client_name` left out for a client paired before client listing; otherwise `client_id` and `client_name` when the form's single `client_id` and the Basic header name exactly one pending or paired client between them, even when the request is malformed, and neither when they name two; and the grant's `redirect_uri` when a code, its client and its verifier matched, whatever redirect or resource the request sent |
+| `oauth_token_refused` | the token endpoint refuses a request | `reason`; `client_id` and `client_name` of the client a refused refresh authenticated, a public client counting as authenticated only when it sent a refresh token of its own pairing, with `client_name` left out for a client paired before client listing; otherwise `client_id` and `client_name` when the form's single `client_id` and the Basic header name exactly one pending or paired client between them, even when the request is malformed or has another content type or a query string, and from the fields read in full when its body is over 64 KiB, and neither when they name two; and the grant's `redirect_uri` when a code, its client and its verifier matched, whatever redirect or resource the request sent |
 | `oauth_unpair` | `croton-mcp unpair` removes a client from the running server | `client_id`, `client_name` |
 
 A rejected registration's `reason` is `body` for a request body that is not
@@ -2094,8 +2094,12 @@ resource, `redirect` for a redirect URI the client did not register,
 requested where only the tailnet can approve. A refused token request's
 `reason` is the error code the endpoint answered: `invalid_request`,
 `invalid_client`, `invalid_grant`, `invalid_scope`, `server_error`, or
-`too_large` for a body over 64 KiB. An `unpair` run while the server is stopped writes no
-line.
+`too_large` for a body over 64 KiB. Behind the public listener, a
+registration, authorization or token request that the public rate limit
+refuses with HTTP 429 writes its `oauth_register`, `oauth_authorize` or
+`oauth_token_refused` line with `reason` `rate_limit` and no client fields,
+since the limit reads nothing of the request. An `unpair` run while the
+server is stopped writes no line.
 
 Every Bridge operation takes the adapter's one-slot operation gate, so reads
 queue behind writes. With audit on, each operation also writes one line with

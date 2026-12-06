@@ -131,6 +131,7 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	}
 	oversized = append(oversized[:len(oversized)-1], `,"jwks":"`+strings.Repeat("k", 64<<10)+`"}`...)
 	send("POST", "/register", "application/json", string(oversized), nil, http.StatusRequestEntityTooLarge)
+	send("POST", "/register?tenant=mail.test", "application/json", string(duplicate[:len(duplicate)-len(`,"extension.test":1,"extension.test":2}`)])+"}", nil, http.StatusBadRequest)
 
 	var display bytes.Buffer
 	if err := owneroauth.Terminal(t.Context(), dir, "pair", &display); err != nil {
@@ -268,6 +269,23 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	send("POST", "/token", form, stale.Encode(), http.Header{"Authorization": {"Basic " + basic}}, http.StatusBadRequest)
 	repeated := url.Values{"grant_type": {"refresh_token"}, "client_id": {registered.ID}, "client_secret": {registered.Secret}, "refresh_token": {second.Refresh}, "scope": {"mail.read", "mail.read"}}
 	send("POST", "/token", form, repeated.Encode(), nil, http.StatusBadRequest)
+	// An oversized form still names the client its complete fields name.
+	send("POST", "/token", form, "grant_type=refresh_token&client_id="+url.QueryEscape(registered.ID)+"&refresh_token="+strings.Repeat("r", 64<<10), nil, http.StatusRequestEntityTooLarge)
+	// A client ID cut short at the limit names no client, even when the
+	// request is also refused for its query string.
+	fields := "&grant_type=refresh_token&client_id=" + registered.ID
+	cut := strings.Repeat("p", 64<<10-len(fields)) + fields + "extra"
+	send("POST", "/token?tenant=mail.test", form, cut, nil, http.StatusBadRequest)
+
+	// A public client paired before client listing is named by its own
+	// refresh token alone, not by its ID beside another pairing's token.
+	public, publicPair := owneroauth.PairFixture(t, a, owneroauth.ScopeRead)
+	owneroauth.WithoutClientName(t, a, public, func() {
+		foreign := url.Values{"grant_type": {"refresh_token"}, "client_id": {public}, "refresh_token": {second.Refresh}}
+		send("POST", "/token", form, foreign.Encode(), nil, http.StatusBadRequest)
+		own := url.Values{"grant_type": {"refresh_token"}, "client_id": {public}, "refresh_token": {publicPair.Refresh}, "scope": {"mail.organize"}}
+		send("POST", "/token", form, own.Encode(), nil, http.StatusBadRequest)
+	})
 
 	if err := owneroauth.Admin(t.Context(), dir, "unpair", registered.ID, io.Discard); err != nil {
 		t.Fatal(err)
@@ -282,7 +300,7 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	}
 
 	for _, secret := range []string{
-		registered.Secret, first.Access, first.Refresh, second.Access, second.Refresh, code, verifier, challenge,
+		registered.Secret, first.Access, first.Refresh, second.Access, second.Refresh, publicPair.Access, publicPair.Refresh, code, verifier, challenge,
 		comparison[1], link.Fragment, proof[1], request[1], cookies[0].Value,
 		"secret.test", "callback-credential.test", "path-credential.test", "userinfo-credential.test", "other-credential.test", "dropped-credential.test",
 	} {
@@ -296,6 +314,7 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 		{"event": "oauth_register", "outcome": "rejected", "reason": "no_window", "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "body"},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "body", "client_name": name},
+		{"event": "oauth_register", "outcome": "rejected", "reason": "body", "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "body", "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "body", "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "body", "client_name": name, "redirect_uri": logged},
@@ -329,6 +348,15 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 		{"event": "oauth_token_refused", "reason": "invalid_request", "client_id": id, "client_name": name},
 		{"event": "oauth_token_refused", "reason": "invalid_request", "client_id": id, "client_name": name},
 		{"event": "oauth_token_refused", "reason": "invalid_request", "client_id": id, "client_name": name},
+		{"event": "oauth_token_refused", "reason": "too_large", "client_id": id, "client_name": name},
+		{"event": "oauth_token_refused", "reason": "invalid_request"},
+		{"event": "oauth_pairing_window"},
+		{"event": "oauth_register", "outcome": "accepted", "client_id": public, "redirect_uri": "http://127.0.0.1"},
+		{"event": "oauth_authorize", "outcome": "accepted", "client_id": public, "redirect_uri": "http://127.0.0.1"},
+		{"event": "oauth_approve", "client_id": public, "redirect_uri": "http://127.0.0.1"},
+		{"event": "oauth_exchange", "client_id": public, "redirect_uri": "http://127.0.0.1"},
+		{"event": "oauth_token_refused", "reason": "invalid_grant"},
+		{"event": "oauth_token_refused", "reason": "invalid_scope", "client_id": public},
 		{"event": "oauth_unpair", "client_id": id, "client_name": name},
 	}
 	var got []map[string]any

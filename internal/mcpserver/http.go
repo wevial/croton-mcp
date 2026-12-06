@@ -173,6 +173,9 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 
 		w.Header().Set("Cache-Control", "no-store")
 		if public && !limits.allow(client) {
+			if !mcpRequest {
+				auditLimited(audit, settings.BasePath, r)
+			}
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
@@ -217,6 +220,24 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 
 		sdk.ServeHTTP(w, r.WithContext(context.WithValue(stream, httpContextKey{}, httpDispatch{parent: ctx, token: token, access: access})))
 	}), nil
+}
+
+// auditLimited records a registration, authorization or token request that
+// the public rate limit refused. The limit reads nothing of the request, so
+// the line names no client.
+func auditLimited(audit *Auditor, base string, r *http.Request) {
+	event := owneroauth.AuditEvent{Outcome: "rejected", Reason: "rate_limit"}
+	switch r.Method + " " + r.URL.EscapedPath() {
+	case "POST " + base + "/register":
+		event.Event = "oauth_register"
+	case "GET " + base + "/authorize":
+		event.Event = "oauth_authorize"
+	case "POST " + base + "/token":
+		event = owneroauth.AuditEvent{Event: "oauth_token_refused", Reason: "rate_limit"}
+	default:
+		return
+	}
+	audit.OAuth(event)
 }
 
 // All paired clients of this account share one write slot.
