@@ -177,7 +177,7 @@ func (a *Authority) deny(id string) (bool, error) {
 	defer a.lane.Unlock()
 
 	a.pruneRequests()
-	if r := a.requests[id]; r != nil && matches(r.requestID, id) {
+	if r := a.requests[id]; r != nil {
 		a.audit(AuditEvent{Event: "oauth_deny", ClientID: r.Client, ClientName: r.name, Redirect: r.Redirect})
 		closed := a.openWindow() && a.window.id == r.window
 		if closed {

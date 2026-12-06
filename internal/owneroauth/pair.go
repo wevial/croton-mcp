@@ -353,7 +353,7 @@ func (a *Authority) signin(browser, id string) (review, string, error) {
 	defer a.mu.Unlock()
 
 	a.pruneRequests()
-	if r := a.requests[id]; r != nil && matches(r.requestID, id) && matches(r.browser, browser) {
+	if r := a.requests[id]; r != nil && matches(r.browser, browser) {
 		return r.details(), r.owner, nil
 	}
 	return review{}, "", errDenied
