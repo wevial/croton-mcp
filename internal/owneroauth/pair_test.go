@@ -282,19 +282,22 @@ func TestPairWithoutBrowserLink(t *testing.T) {
 
 	// With 8 requests pending, a ninth is refused and creates nothing, and
 	// the 8 stay approvable. The stale client is still registered.
+	// Below the limit, a registration's new sign-in replaces its pending
+	// request, keeping one approvable request per registration.
+	replaced := start(stale.client, 5)
+	pending := []signin{start(stale.client, 14)}
 	spare := register(4, http.StatusCreated)
-	pending := []signin{start(stale.client, 5)}
 	for n := 5; n < 12; n++ {
 		pending = append(pending, start(register(n, http.StatusCreated), n+1))
 	}
-	refused := send("GET", authorizePath(attempt(spare, 13)), "", "", nil, http.StatusServiceUnavailable)
-	if !strings.Contains(refused.Body.String(), `"temporarily_unavailable"`) || len(refused.Result().Cookies()) != 0 {
-		t.Fatal("ninth request was not refused as temporarily unavailable")
+	// At the limit, a ninth sign-in is refused and creates nothing, even a
+	// retry from a registration whose request is pending.
+	for _, ninth := range []signin{attempt(spare, 13), attempt(stale.client, 15)} {
+		refused := send("GET", authorizePath(ninth), "", "", nil, http.StatusServiceUnavailable)
+		if !strings.Contains(refused.Body.String(), `"temporarily_unavailable"`) || len(refused.Result().Cookies()) != 0 {
+			t.Fatal("ninth request was not refused as temporarily unavailable")
+		}
 	}
-	// A registration's new sign-in replaces its pending request, keeping
-	// one approvable request per registration.
-	replaced := pending[0]
-	pending[0] = start(stale.client, 14)
 	if shown, err := approve(replaced.code + "\n"); err == nil || listed(shown, replaced) {
 		t.Fatal("a replaced request stayed approvable")
 	}

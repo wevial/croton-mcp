@@ -315,11 +315,12 @@ Opening a pairing window replaces any pending window. Each window holds at
 most eight pending registrations and stays open after an approval, so several
 requests can be approved one after another. Each registration completes one
 approval, which frees its slot; the client must register again to pair again.
-A new sign-in from a registration replaces its pending request. Each
-authorization request stays pending for three minutes from its start, and
-stays approvable until then even after the window closes. At most eight
-requests are pending at once; a sign-in from another registration then
-returns `503 temporarily_unavailable`. An approved code awaiting collection does not
+Each authorization request stays pending for three minutes from its start,
+and stays approvable until then even after the window closes. At most eight
+requests are pending at once; any further sign-in, including a retry from a
+registration whose request is pending, returns `503 temporarily_unavailable`.
+With fewer pending, a new sign-in from a registration replaces its pending
+request. An approved code awaiting collection does not
 block `pair`.
 The optional `serve` flags `--pairing-window`, `--code-lifetime` and
 `--access-lifetime` take Go durations. `--pending-limit` sets the pending

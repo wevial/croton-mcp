@@ -315,13 +315,14 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	}
 	// A new sign-in replaces its registration's pending request, so each
 	// pending request completes a different registration and stays approvable.
+	// At the limit nothing is replaced, so all pending requests stay approvable.
 	var replaced string
 	for id, r := range a.requests {
 		if r.Client == clientID {
 			replaced = id
 		}
 	}
-	if ok && replaced == "" && len(a.requests) >= requestLimit {
+	if ok && len(a.requests) >= requestLimit {
 		return reject("pending_limit", errBusy)
 	}
 
