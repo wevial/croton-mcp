@@ -2065,7 +2065,7 @@ comparison code, `state` or message content.
 
 | `event` | Written when | Fields |
 | --- | --- | --- |
-| `oauth_register` | a registration is accepted (`outcome` `accepted`) or rejected (`rejected`) | `client_id` once accepted, `client_name`, `reason` once rejected, and `redirect_uri` when the request names exactly one readable redirect URI, or, once accepted, when exactly one redirect was kept; a rejected body is read leniently for these up to its first malformed member, keeping a field named once there |
+| `oauth_register` | a registration is accepted (`outcome` `accepted`) or rejected (`rejected`) | `client_id` once accepted, `client_name`, `reason` once rejected, and `redirect_uri` when the request names exactly one readable redirect URI, or, once accepted, when exactly one redirect was kept; a rejected body is read leniently for these up to its first malformed member, and a body over 64 KiB up to that limit, keeping a field named once there |
 | `oauth_redirect_dropped` | a registration dropped a redirect URI, one line per dropped redirect after its `oauth_register` line, whether accepted or rejected | `client_id` once accepted, `client_name`, `redirect_uri` |
 | `oauth_pairing_window` | `croton-mcp pair` opens a pairing window | none |
 | `oauth_authorize` | an authorization request is accepted for sign-in (`accepted`) or refused before review (`rejected`) | `reason` once rejected, and `client_id`, `client_name` and the requested `redirect_uri` when the query names the client once and it holds a pending registration or is paired; a malformed query names the redirect only when it appears once, and its refusal never waits for a mail write |

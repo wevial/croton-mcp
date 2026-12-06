@@ -161,11 +161,11 @@ func readForm(w http.ResponseWriter, r *http.Request) (url.Values, error) {
 }
 
 // readRegistration returns, with a rejection, any body it read, for the audit
-// line alone.
+// line alone: an oversized body's first 64 KiB.
 func readRegistration(w http.ResponseWriter, r *http.Request) (registration, []byte, error) {
 	body, err := readBody(w, r, "application/json")
 	if err != nil {
-		return registration{}, nil, err
+		return registration{}, body, err
 	}
 
 	var metadata map[string]json.RawMessage

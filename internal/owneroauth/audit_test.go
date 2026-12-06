@@ -125,6 +125,12 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	}
 	duplicate = append(duplicate[:len(duplicate)-1], `,"extension.test":1,"extension.test":2}`...)
 	send("POST", "/register", "application/json", string(duplicate), nil, http.StatusBadRequest)
+	oversized, err := json.Marshal(valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oversized = append(oversized[:len(oversized)-1], `,"jwks":"`+strings.Repeat("k", 64<<10)+`"}`...)
+	send("POST", "/register", "application/json", string(oversized), nil, http.StatusRequestEntityTooLarge)
 
 	var display bytes.Buffer
 	if err := owneroauth.Terminal(t.Context(), dir, "pair", &display); err != nil {
@@ -290,6 +296,7 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 		{"event": "oauth_register", "outcome": "rejected", "reason": "no_window", "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "body"},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "body", "client_name": name},
+		{"event": "oauth_register", "outcome": "rejected", "reason": "body", "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "body", "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "body", "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_pairing_window"},
