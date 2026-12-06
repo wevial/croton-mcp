@@ -306,7 +306,9 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 		forward = &cfg.Forward
 	}
 	exportDir := settings.SetExport(cfg.Attachments)
-	settings.Audit = auditor.OAuth
+	if auditor != nil {
+		settings.Audit = auditor.OAuth
+	}
 	authority, err := owneroauth.Open(dir, origin, settings)
 	if err != nil {
 		return err

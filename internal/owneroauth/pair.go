@@ -278,11 +278,14 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	if u != nil {
 		client = u.registration
 	}
-	// A refusal names the client only when it holds a pending registration.
+	// A refusal names the client only when it is pending or paired.
 	reject := func(reason string, err error) (*authorization, error) {
+		if a.settings.Audit == nil {
+			return nil, err
+		}
 		event := AuditEvent{Event: "oauth_authorize", Outcome: "rejected", Reason: reason}
-		if ok || u != nil {
-			event.ClientID, event.ClientName, event.Redirect = clientID, client.Name, raw
+		if name, known := a.knownName(clientID); known {
+			event.ClientID, event.ClientName, event.Redirect = clientID, name, raw
 		}
 		a.audit(event)
 		return nil, err

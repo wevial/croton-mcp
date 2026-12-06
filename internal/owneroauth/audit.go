@@ -2,6 +2,7 @@ package owneroauth
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -48,7 +49,7 @@ func callback(raw string) string {
 
 // refuseMalformed records an authorization refused for a malformed query. It
 // names the client, and the redirect, only when the query names each once and
-// the client holds a pending registration.
+// the client is pending or paired.
 func (a *Authority) refuseMalformed(q url.Values) {
 	if a.settings.Audit == nil {
 		return
@@ -56,24 +57,71 @@ func (a *Authority) refuseMalformed(q url.Values) {
 
 	event := AuditEvent{Event: "oauth_authorize", Outcome: "rejected", Reason: "request"}
 	if ids := q["client_id"]; len(ids) == 1 {
-		a.mu.Lock()
-		a.lane.Lock()
-		a.openWindow()
-		a.pruneUnattended()
-		client, ok := a.window.clients[ids[0]]
-		if u := a.unattended[ids[0]]; u != nil {
-			client, ok = u.registration, true
-		}
-		a.lane.Unlock()
-		a.mu.Unlock()
-		if ok {
-			event.ClientID, event.ClientName = ids[0], client.Name
+		if name, known := a.lookupName(ids[0]); known {
+			event.ClientID, event.ClientName = ids[0], name
 			if redirects := q["redirect_uri"]; len(redirects) == 1 {
 				event.Redirect = redirects[0]
 			}
 		}
 	}
 	a.audit(event)
+}
+
+// knownName returns the name of a client with a pending registration or a
+// paired record. Caller holds mu and lane, with the window and the
+// unattended lane already pruned.
+func (a *Authority) knownName(id string) (string, bool) {
+	if client, ok := a.window.clients[id]; ok {
+		return client.Name, true
+	}
+	if u := a.unattended[id]; u != nil {
+		return u.Name, true
+	}
+	return a.pairedName(id)
+}
+
+// lookupName is knownName for a caller holding neither lock. It reads a
+// paired record first and waits for the locks only to find a pending one,
+// which a mail write in flight can delay.
+func (a *Authority) lookupName(id string) (string, bool) {
+	if !validClientID(id) {
+		return "", false
+	}
+	if name, paired := a.pairedName(id); paired {
+		return name, true
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.lane.Lock()
+	defer a.lane.Unlock()
+
+	a.openWindow()
+	a.pruneUnattended()
+	return a.knownName(id)
+}
+
+// verifiedRedirect returns, for the audit line of a code exchange refused
+// before its grant was read, the grant's redirect once the code, client
+// and verifier match. It never changes the refusal.
+func (a *Authority) verifiedRedirect(code, client, verifier string, presented credentials) string {
+	if a.settings.Audit == nil {
+		return ""
+	}
+
+	var redirect string
+	_ = a.db.View(func(tx *bolt.Tx) error {
+		var g grant
+		codes := tx.Bucket([]byte("codes"))
+		if codes == nil || json.Unmarshal(codes.Get(digest(code)), &g) != nil {
+			return nil
+		}
+		if g.Client == client && presented.authenticate(g.Auth, g.Secret) == nil && oauth2.IsPKCECodeVerifierMatch("S256", g.Challenge, verifier) {
+			redirect = g.Redirect
+		}
+		return nil
+	})
+	return redirect
 }
 
 // pairedName returns the recorded name of a paired client.
@@ -92,9 +140,10 @@ func (a *Authority) pairedName(id string) (string, bool) {
 	return string(name), name != nil
 }
 
-// auditToken records one token request's outcome. A refusal names the first
-// paired client among the form's single client_id and the Basic header's, and
-// the stored grant's redirect once the code, client and verifier matched.
+// auditToken records one token request's outcome. A refusal names the client
+// when the form's single client_id and the Basic header's name exactly one
+// pending or paired client between them, and the stored grant's redirect once
+// the code, client and verifier matched.
 func (a *Authority) auditToken(r *http.Request, form url.Values, pair tokenPair, err error) {
 	if a.settings.Audit == nil {
 		return
@@ -121,10 +170,16 @@ func (a *Authority) auditToken(r *http.Request, form url.Values, pair tokenPair,
 		}
 	}
 	event := AuditEvent{Event: "oauth_token_refused", Reason: tokenError(err)}
+	known := map[string]string{}
 	for _, id := range candidates {
-		if name, paired := a.pairedName(id); paired {
+		if name, ok := a.lookupName(id); ok {
+			known[id] = name
+		}
+	}
+	// Two different known clients leave the refusal unattributed.
+	if len(known) == 1 {
+		for id, name := range known {
 			event.ClientID, event.ClientName, event.Redirect = id, name, pair.redirect
-			break
 		}
 	}
 	a.audit(event)

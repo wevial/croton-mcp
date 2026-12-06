@@ -62,7 +62,9 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	var log bytes.Buffer
 	auditor := mcpserver.NewAuditor(bridge.AuditConfig{Enabled: enabled}, &log)
 	settings := owneroauth.Defaults()
-	settings.Audit = auditor.OAuth
+	if auditor != nil {
+		settings.Audit = auditor.OAuth
+	}
 	a, err := owneroauth.Open(dir, origin, settings)
 	if err != nil {
 		t.Fatal(err)
@@ -116,6 +118,12 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	send("POST", "/register", "application/json", `{"redirect_uris":`, nil, http.StatusBadRequest)
 	register(with("redirect_uris", redirect), http.StatusBadRequest)
 	register(with("token_endpoint_auth_method", ""), http.StatusBadRequest)
+	duplicate, err := json.Marshal(valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	duplicate = append(duplicate[:len(duplicate)-1], `,"extension.test":1,"extension.test":2}`...)
+	send("POST", "/register", "application/json", string(duplicate), nil, http.StatusBadRequest)
 
 	var display bytes.Buffer
 	if err := owneroauth.Terminal(t.Context(), dir, "pair", &display); err != nil {
@@ -143,6 +151,19 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	if json.Unmarshal(register(valid, http.StatusCreated).Body.Bytes(), &registered) != nil || registered.ID == "" || registered.Secret == "" {
 		t.Fatal("registration response")
 	}
+	// A refresh before approval names the pending client.
+	pending := url.Values{"grant_type": {"refresh_token"}, "client_id": {registered.ID}, "client_secret": {registered.Secret}, "refresh_token": {"pending-refresh.test"}}
+	send("POST", "/token", form, pending.Encode(), nil, http.StatusBadRequest)
+	// A form ID and Basic credentials naming two known clients name neither.
+	var other struct {
+		ID string `json:"client_id"`
+	}
+	if json.Unmarshal(register(map[string]any{"client_name": "Other.test", "redirect_uris": []string{redirect}, "token_endpoint_auth_method": "none"}, http.StatusCreated).Body.Bytes(), &other) != nil || other.ID == "" {
+		t.Fatal("second registration response")
+	}
+	conflict := url.Values{"grant_type": {"refresh_token"}, "client_id": {registered.ID}, "refresh_token": {"pending-refresh.test"}}
+	otherBasic := base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(other.ID) + ":secret.test"))
+	send("POST", "/token", form, conflict.Encode(), http.Header{"Authorization": {"Basic " + otherBasic}}, http.StatusBadRequest)
 	challenge := oauth2.S256ChallengeFromVerifier(verifier)
 	query := url.Values{
 		"client_id": {registered.ID}, "redirect_uri": {redirect}, "response_type": {"code"},
@@ -174,6 +195,8 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	if err != nil || code == "" {
 		t.Fatal("missing authorization code")
 	}
+	// Revisiting the authorization URL after approval names the paired client.
+	send("GET", "/authorize?"+query.Encode(), "", "", nil, http.StatusForbidden)
 
 	type tokenPair struct {
 		Access  string `json:"access_token"`
@@ -194,6 +217,9 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	for key, values := range exchange {
 		unapproved[key] = values
 	}
+	unapproved.Set("resource", origin)
+	send("POST", "/token", form, unapproved.Encode(), nil, http.StatusBadRequest)
+	unapproved.Set("resource", origin+"/mcp")
 	unapproved.Set("redirect_uri", "https://client.test/wrong-callback")
 	send("POST", "/token", form, unapproved.Encode(), nil, http.StatusBadRequest)
 	unapproved.Set("redirect_uri", redirect)
@@ -233,7 +259,7 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	for _, secret := range []string{
 		registered.Secret, first.Access, first.Refresh, second.Access, second.Refresh, code, verifier, challenge,
 		comparison[1], link.Fragment, proof[1], request[1], cookies[0].Value,
-		"callback-credential.test", "path-credential.test", "userinfo-credential.test", "other-credential.test",
+		"secret.test", "callback-credential.test", "path-credential.test", "userinfo-credential.test", "other-credential.test",
 	} {
 		if strings.Contains(log.String(), secret) {
 			t.Fatalf("audit leaked a secret: %s", log.String())
@@ -246,15 +272,21 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 		{"event": "oauth_register", "outcome": "rejected", "reason": "body"},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "body", "client_name": name},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "body", "client_name": name, "redirect_uri": logged},
+		{"event": "oauth_register", "outcome": "rejected", "reason": "body", "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_pairing_window"},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "redirect", "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "auth_method", "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "grant_types", "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_register", "outcome": "accepted", "client_id": id, "client_name": name, "redirect_uri": logged},
+		{"event": "oauth_token_refused", "reason": "invalid_grant", "client_id": id, "client_name": name},
+		{"event": "oauth_register", "outcome": "accepted", "client_id": other.ID, "client_name": "Other.test", "redirect_uri": logged},
+		{"event": "oauth_token_refused", "reason": "invalid_request"},
 		{"event": "oauth_authorize", "outcome": "rejected", "reason": "redirect", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_authorize", "outcome": "rejected", "reason": "request", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_authorize", "outcome": "accepted", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_approve", "client_id": id, "client_name": name, "redirect_uri": logged},
+		{"event": "oauth_authorize", "outcome": "rejected", "reason": "client", "client_id": id, "client_name": name, "redirect_uri": logged},
+		{"event": "oauth_token_refused", "reason": "invalid_grant", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_token_refused", "reason": "invalid_grant", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_token_refused", "reason": "invalid_scope", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_exchange", "client_id": id, "client_name": name, "redirect_uri": logged},

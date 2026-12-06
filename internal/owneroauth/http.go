@@ -1,6 +1,7 @@
 package owneroauth
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -159,28 +160,17 @@ func readForm(w http.ResponseWriter, r *http.Request) (url.Values, error) {
 	return parseValues(string(body))
 }
 
-func readRegistration(w http.ResponseWriter, r *http.Request) (registration, error) {
+// readRegistration returns, with a rejection, any body it read, for the audit
+// line alone.
+func readRegistration(w http.ResponseWriter, r *http.Request) (registration, []byte, error) {
 	body, err := readBody(w, r, "application/json")
 	if err != nil {
-		return registration{}, err
+		return registration{}, nil, err
 	}
 
 	var metadata map[string]json.RawMessage
 	if !strictjson.DecodeValue(body, stdioframe.MaxFrameBytes, &metadata) {
-		return registration{}, errInvalid
-	}
-	// A rejected registration keeps the name and redirects it reported, for its audit line.
-	reported := func() registration {
-		var c registration
-		for key, value := range metadata {
-			switch {
-			case strings.EqualFold(key, "client_name"):
-				_ = json.Unmarshal(value, &c.Name)
-			case strings.EqualFold(key, "redirect_uris"):
-				_ = json.Unmarshal(value, &c.Redirects)
-			}
-		}
-		return c
+		return registration{}, body, errInvalid
 	}
 
 	// RFC 7591 defaults an omitted method to client_secret_basic.
@@ -205,15 +195,48 @@ func readRegistration(w http.ResponseWriter, r *http.Request) (registration, err
 		}
 
 		if string(value) == "null" || json.Unmarshal(value, field) != nil {
-			return reported(), errInvalid
+			return registration{}, body, errInvalid
 		}
 	}
 	// Only an explicit empty method leaves Auth empty; a public client names "none".
 	if c.Auth == "" {
-		return reported(), errInvalid
+		return registration{}, body, errInvalid
 	}
 
-	return c, nil
+	return c, nil, nil
+}
+
+// reportedRegistration reads a rejected registration's name and redirects
+// for its audit line alone. It reads top-level fields leniently, up to the
+// first malformed one, and keeps a field only when it is named once.
+func reportedRegistration(body []byte) registration {
+	var c registration
+	var names, redirects []json.RawMessage
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return c
+	}
+	for decoder.More() {
+		token, err := decoder.Token()
+		key, ok := token.(string)
+		var value json.RawMessage
+		if err != nil || !ok || decoder.Decode(&value) != nil {
+			break
+		}
+		switch {
+		case strings.EqualFold(key, "client_name"):
+			names = append(names, value)
+		case strings.EqualFold(key, "redirect_uris"):
+			redirects = append(redirects, value)
+		}
+	}
+	if len(names) == 1 && json.Unmarshal(names[0], &c.Name) != nil {
+		c.Name = ""
+	}
+	if len(redirects) == 1 && json.Unmarshal(redirects[0], &c.Redirects) != nil {
+		c.Redirects = nil
+	}
+	return c
 }
 
 func (a *Authority) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -288,9 +311,12 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 			},
 		})
 	case "POST " + base + "/register":
-		c, err := readRegistration(w, r)
+		c, body, err := readRegistration(w, r)
 		if err != nil {
-			a.audit(AuditEvent{Event: "oauth_register", Outcome: "rejected", Reason: "body", ClientName: c.Name, Redirect: c.callback()})
+			if a.settings.Audit != nil {
+				reported := reportedRegistration(body)
+				a.audit(AuditEvent{Event: "oauth_register", Outcome: "rejected", Reason: "body", ClientName: reported.Name, Redirect: reported.callback()})
+			}
 			return err
 		}
 		// Only the hash is kept; the secret never expires.

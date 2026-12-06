@@ -2061,14 +2061,14 @@ comparison code, `state` or message content.
 
 | `event` | Written when | Fields |
 | --- | --- | --- |
-| `oauth_register` | a registration is accepted (`outcome` `accepted`) or rejected (`rejected`) | `client_id` once accepted, `client_name`, `reason` once rejected, and `redirect_uri` when the request names exactly one readable redirect URI |
+| `oauth_register` | a registration is accepted (`outcome` `accepted`) or rejected (`rejected`) | `client_id` once accepted, `client_name`, `reason` once rejected, and `redirect_uri` when the request names exactly one readable redirect URI; a rejected body is read leniently for these up to its first malformed member, keeping a field named once there |
 | `oauth_pairing_window` | `croton-mcp pair` opens a pairing window | none |
-| `oauth_authorize` | an authorization request is accepted for sign-in (`accepted`) or refused before review (`rejected`) | `reason` once rejected, and `client_id`, `client_name` and the requested `redirect_uri` when the query names the client once and it holds a pending registration; a malformed query names the redirect only when it appears once |
+| `oauth_authorize` | an authorization request is accepted for sign-in (`accepted`) or refused before review (`rejected`) | `reason` once rejected, and `client_id`, `client_name` and the requested `redirect_uri` when the query names the client once and it holds a pending registration or is paired; a malformed query names the redirect only when it appears once |
 | `oauth_approve` | the owner approves a request in the terminal or from the tailnet | `client_id`, `client_name`, `redirect_uri` |
 | `oauth_deny` | the owner denies a request from the tailnet | `client_id`, `client_name`, `redirect_uri` |
 | `oauth_exchange` | an authorization code is exchanged for tokens | `client_id`, `client_name`, `redirect_uri` |
 | `oauth_refresh` | a refresh token is exchanged | `client_id`, `client_name` |
-| `oauth_token_refused` | the token endpoint refuses a request | `reason`; `client_id` and `client_name` of the first paired client named by the form's single `client_id` or the Basic header, even when the request is malformed; and the grant's `redirect_uri` when a code, its client and its verifier matched, whatever redirect the request sent |
+| `oauth_token_refused` | the token endpoint refuses a request | `reason`; `client_id` and `client_name` when the form's single `client_id` and the Basic header name exactly one pending or paired client between them, even when the request is malformed, and neither when they name two; and the grant's `redirect_uri` when a code, its client and its verifier matched, whatever redirect or resource the request sent |
 | `oauth_unpair` | `croton-mcp unpair` removes a client from the running server | `client_id`, `client_name` |
 
 A rejected registration's `reason` is `body` for a request body that is not

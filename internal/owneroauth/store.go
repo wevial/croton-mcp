@@ -302,7 +302,7 @@ func (a *Authority) redeem(form url.Values, presented credentials) (tokenPair, e
 	redirect, resource, verifier := form.Get("redirect_uri"), form.Get("resource"), form.Get("code_verifier")
 
 	if !validVerifier.MatchString(verifier) || resource != a.issuer+"/mcp" {
-		return tokenPair{}, errDenied
+		return tokenPair{redirect: a.verifiedRedirect(code, client, verifier, presented)}, errDenied
 	}
 
 	pair := tokenPair{Access: secret()}
