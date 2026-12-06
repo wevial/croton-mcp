@@ -349,7 +349,9 @@ absolute and falls back to `~/.local/state/croton-mcp` otherwise. macOS uses
 commands communicate over a Unix socket that checks the peer UID at both ends.
 Unapproved requests expire on restart. After approval, the browser that started sign-in can select **Continue**
 even if the listener restarts with the same issuer URL. Collection succeeds once,
-within the original expiry. Codes, access tokens and refresh tokens are stored by
+within the original expiry. Upgrading from a release that paired through a
+browser link is the exception: an approval not yet collected at the upgrade
+cannot be collected, so register the client again and pair it afresh. Codes, access tokens and refresh tokens are stored by
 hash and survive restart at the same resource URL. The database retains one
 hash per consumed refresh token, so history grows with each rotation.
 Revocation clears it immediately. After idle expiry, the family's next refresh

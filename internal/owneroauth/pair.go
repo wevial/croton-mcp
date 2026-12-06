@@ -135,6 +135,12 @@ func (a *Authority) openWindow() bool {
 	return true
 }
 
+// admitting reports whether the window that admitted a terminal request is
+// still open. Only then may the tailnet page act on it. Caller holds mu.
+func (a *Authority) admitting(r *authorization) bool {
+	return a.openWindow() && a.window.id == r.window
+}
+
 // Caller holds mu. Expired requests free their slots without displacing live ones.
 func (a *Authority) pruneRequests() {
 	now := a.settings.Now()
@@ -420,7 +426,8 @@ func (r *authorization) details() review {
 
 // approve takes the terminal request whose comparison code matches and whose
 // listing handle is in shown, the requests the owner's terminal displayed, or
-// from the tailnet the signed-in request with id when its code matches. It
+// from the tailnet the signed-in request with id, while its window is open,
+// when its code matches. It
 // commits nothing once ctx ends, because a caller that stopped waiting while a
 // write submission or another store write held a lock reports the approval as
 // refused.
@@ -434,7 +441,7 @@ func (a *Authority) approve(ctx context.Context, id, comparison string, shown []
 	a.pruneRequests()
 	var r *authorization
 	for _, req := range a.requests {
-		listed := tailnet && matches(req.requestID, id) && req.signed || !tailnet && slices.Contains(shown, req.listing)
+		listed := tailnet && matches(req.requestID, id) && req.signed && a.admitting(req) || !tailnet && slices.Contains(shown, req.listing)
 		if matches(req.comparison, comparison) && listed {
 			r = req
 		}

@@ -153,7 +153,7 @@ func (a *Authority) tailnetReviews() []review {
 	var reviews []review
 	a.pruneRequests()
 	for _, r := range a.requests {
-		if r.signed && slices.Equal(r.Scopes, oauth2.Arguments{ScopeRead}) {
+		if r.signed && a.admitting(r) && slices.Equal(r.Scopes, oauth2.Arguments{ScopeRead}) {
 			reviews = append(reviews, r.details())
 		}
 	}
@@ -166,10 +166,9 @@ func (a *Authority) tailnetReviews() []review {
 	return reviews
 }
 
-// deny closes the window that admitted the request and drops that window's
-// pending requests, or drops the unattended registration, so the waiting
-// browser cannot collect a code. A window opened since is left alone. It
-// reports whether it closed the pairing window.
+// deny closes the open window that admitted the request and drops its pending
+// requests, or drops the unattended registration, so the waiting browser
+// cannot collect a code. It reports whether it closed the pairing window.
 func (a *Authority) deny(id string) (bool, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -177,15 +176,12 @@ func (a *Authority) deny(id string) (bool, error) {
 	defer a.lane.Unlock()
 
 	a.pruneRequests()
-	if r := a.requests[id]; r != nil && r.signed {
+	if r := a.requests[id]; r != nil && r.signed && a.admitting(r) {
 		a.audit(AuditEvent{Event: "oauth_deny", ClientID: r.Client, ClientName: r.name, Redirect: r.Redirect})
-		closed := a.openWindow() && a.window.id == r.window
-		if closed {
-			a.window = window{}
-			a.forgetWindow()
-		}
+		a.window = window{}
+		a.forgetWindow()
 		maps.DeleteFunc(a.requests, func(_ string, other *authorization) bool { return other.window == r.window })
-		return closed, nil
+		return true, nil
 	}
 	u := a.unattendedRequest(id)
 	if u == nil {

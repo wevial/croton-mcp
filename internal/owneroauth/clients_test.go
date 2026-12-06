@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	bolt "go.etcd.io/bbolt"
 )
@@ -52,7 +54,10 @@ func TestListClientsReleasesTransactionBeforeOutput(t *testing.T) {
 
 func TestUnpairRevokesPendingRegistration(t *testing.T) {
 	dir := privateDir(t)
-	a := openTest(t, dir, Defaults())
+	var offset atomic.Int64
+	settings := Defaults()
+	settings.Now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	a := openTest(t, dir, settings)
 	stop, err := a.ListenOwner(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -76,5 +81,15 @@ func TestUnpairRevokesPendingRegistration(t *testing.T) {
 	}
 	if err := Admin(t.Context(), dir, "unpair", id, &bytes.Buffer{}); !errors.Is(err, errUnknownClient) {
 		t.Fatalf("unpairing a revoked registration again returned %v", err)
+	}
+
+	// Once its window and request have expired, nothing is left to revoke.
+	expired := registerClient(t, a, registration{Redirects: []string{nativeRedirect}})
+	if _, err := a.authorize(authorizationQuery(expired, nativeRedirect)); err != nil {
+		t.Fatal(err)
+	}
+	offset.Add(int64(settings.PairingWindow))
+	if err := Admin(t.Context(), dir, "unpair", expired, &bytes.Buffer{}); !errors.Is(err, errUnknownClient) {
+		t.Fatalf("unpairing an expired registration returned %v", err)
 	}
 }

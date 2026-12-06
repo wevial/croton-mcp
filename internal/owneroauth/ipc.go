@@ -118,6 +118,8 @@ func (a *Authority) handleOwner(conn *net.UnixConn) {
 	case command == "unpair" && validClientID(arg):
 		a.mu.Lock()
 		a.openWindow()
+		// Only a live request counts as revoked.
+		a.pruneRequests()
 		// A pending registration has no paired record to name it.
 		name, paired := a.pairedName(arg)
 		if !paired {
