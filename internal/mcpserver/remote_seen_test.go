@@ -307,9 +307,9 @@ func TestRemoteSeen(t *testing.T) {
 			t.Fatal("revoked client reached Bridge")
 		}
 
-		const events = `{"event":"tool_call","tool":"mark_unread","outcome":"error","code":"busy","client_id":"o"}
-{"event":"tool_call","tool":"mark_read","outcome":"error","code":"access_denied","client_id":"b"}
-{"event":"tool_call","tool":"mark_read","outcome":"error","code":"access_denied"}
+		const events = `{"event":"tool_call","tool":"mark_unread","outcome":"error","code":"busy","client_id":"o","client_name":""}
+{"event":"tool_call","tool":"mark_read","outcome":"error","code":"access_denied","client_id":"b","client_name":""}
+{"event":"tool_call","tool":"mark_read","outcome":"error","code":"access_denied","client_id":"o","client_name":""}
 `
 		if audit.String() != events {
 			t.Fatal("unexpected audit fields or codes")
@@ -335,7 +335,7 @@ func TestRemoteSeen(t *testing.T) {
 				"applied", "not_attempted:access_denied", "not_attempted")
 			requireWrites(t, server, "UID STORE", `UID STORE 101 +FLAGS.SILENT (\Seen)`)
 			requireState(t, server, wantSeen(before, true, 101))
-			if audit.String() != `{"event":"tool_call","tool":"mark_read","outcome":"ok","client_id":"o"}`+"\n" {
+			if audit.String() != `{"event":"tool_call","tool":"mark_read","outcome":"ok","client_id":"o","client_name":""}`+"\n" {
 				t.Fatal("unexpected batch audit event")
 			}
 		})
@@ -563,7 +563,7 @@ func TestGroupedMailPolicy(t *testing.T) {
 			t.Fatal("refused call reached Bridge or SMTP")
 		}
 		// A writer the configuration leaves out is denied and audited.
-		if !strings.Contains(audit.String(), `{"event":"tool_call","tool":"archive_mail","outcome":"error","code":"access_denied","client_id":"a"}`) {
+		if !strings.Contains(audit.String(), `{"event":"tool_call","tool":"archive_mail","outcome":"error","code":"access_denied","client_id":"a","client_name":""}`) {
 			t.Fatal("a cached archive_mail denial was not audited")
 		}
 

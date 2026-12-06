@@ -28,6 +28,7 @@ const responseGrace = 2 * time.Second
 type httpDispatch struct {
 	parent context.Context
 	token  string
+	access owneroauth.BearerAccess // the caller admitted at HTTP, for its audit lines
 }
 
 // NewHTTP mounts a scoped SDK server and the owner's OAuth endpoints on
@@ -157,12 +158,12 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 
 		mcpRequest := r.URL.EscapedPath() == mcpPath
 		var client, token string
+		var access owneroauth.BearerAccess
 		var valid bool
 		if mcpRequest || public {
 			var scheme string
 			scheme, token, _ = strings.Cut(r.Header.Get("Authorization"), " ")
 			if len(r.Header.Values("Authorization")) == 1 && strings.EqualFold(scheme, "Bearer") && token != "" {
-				var access owneroauth.BearerAccess
 				access, valid = authorize(token)
 				if valid {
 					client = access.Client
@@ -214,7 +215,7 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 			r.Body = io.NopCloser(bytes.NewReader(body))
 		}
 
-		sdk.ServeHTTP(w, r.WithContext(context.WithValue(stream, httpContextKey{}, httpDispatch{parent: ctx, token: token})))
+		sdk.ServeHTTP(w, r.WithContext(context.WithValue(stream, httpContextKey{}, httpDispatch{parent: ctx, token: token, access: access})))
 	}), nil
 }
 
@@ -253,9 +254,8 @@ func scopedTools(dispatchWrite func(group, token string, send func()) bool, offe
 				return list, nil
 			}
 
-			if valid {
-				ctx = context.WithValue(ctx, clientContextKey{}, access)
-			}
+			// The line names the caller admitted at HTTP even once its bearer lapses.
+			ctx = context.WithValue(ctx, clientContextKey{}, dispatch.access)
 			name := req.(*mcp.CallToolRequest).Params.Name
 			if group, write := mailGroups[name]; write {
 				if !allowed(name) {

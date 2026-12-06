@@ -1993,9 +1993,12 @@ endpoint or mailbox data reaches the client.
 
 With `"audit": {"enabled": true}`, each tool call writes one stderr line with
 only `event` (`tool_call`), `tool`, `outcome`, `code` and `truncated`, and,
-over HTTP, the caller's `client_id` and its self-reported `client_name` when
-it registered one. Arguments, mailbox names, message IDs, subjects, addresses
-and error text never appear. `outcome` is `ok` or `error`, except for sends and drafts. A triage
+over HTTP, `client_id` and `client_name`: the ID and self-reported name of the
+client whose bearer HTTP admitted, even when the bearer lapses before
+dispatch. Each is empty when the client registered no name or the bearer
+predates client IDs. Arguments, mailbox names, message IDs, subjects,
+addresses and error text never appear. `outcome` is `ok` or `error`, except
+for sends and drafts. A triage
 call that returns per-UID rows logs `ok`; its UIDs and row outcomes are not
 logged.
 
@@ -2049,39 +2052,47 @@ or `unknown` for a send, and `accepted`, `not_saved` or `unknown` for
 HTTP also writes one line per OAuth step, with only `event`, `outcome`,
 `reason`, `client_id`, `client_name` and `redirect_uri`, each present only
 where it applies. `client_name` is the self-reported name, left out when the
-client registered none. No line holds a client secret, access or refresh
-token, authorization code, PKCE verifier or challenge, pairing handoff or
-proof, comparison code, `state` or message content.
+client reported none. `redirect_uri` is cut to its scheme, host and path:
+its user information, query and fragment, which can carry credentials, never
+appear, and it is left out when the URI does not parse, has no host or
+exceeds 2,048 bytes. No line holds a client secret, access or refresh token,
+authorization code, PKCE verifier or challenge, pairing handoff or proof,
+comparison code, `state` or message content.
 
 | `event` | Written when | Fields |
 | --- | --- | --- |
-| `oauth_register` | a registration is accepted (`outcome` `accepted`) or rejected (`rejected`) | `client_id` once accepted, `client_name`, and `reason` once rejected |
+| `oauth_register` | a registration is accepted (`outcome` `accepted`) or rejected (`rejected`) | `client_id` once accepted, `client_name`, `reason` once rejected, and `redirect_uri` when a request read past its body names exactly one redirect URI |
 | `oauth_pairing_window` | `croton-mcp pair` opens a pairing window | none |
-| `oauth_authorize` | an authorization request is accepted for sign-in | `client_id`, `client_name`, `redirect_uri` |
+| `oauth_authorize` | an authorization request is accepted for sign-in (`accepted`) or refused before review (`rejected`) | `reason` once rejected, and `client_id`, `client_name` and the requested `redirect_uri` when the client holds a pending registration |
 | `oauth_approve` | the owner approves a request in the terminal or from the tailnet | `client_id`, `client_name`, `redirect_uri` |
 | `oauth_deny` | the owner denies a request from the tailnet | `client_id`, `client_name`, `redirect_uri` |
 | `oauth_exchange` | an authorization code is exchanged for tokens | `client_id`, `client_name`, `redirect_uri` |
 | `oauth_refresh` | a refresh token is exchanged | `client_id`, `client_name` |
-| `oauth_token_refused` | the token endpoint refuses a request | `reason`, and `client_id` and `client_name` when the request names a paired client |
+| `oauth_token_refused` | the token endpoint refuses a request | `reason`; `client_id` and `client_name` when the form or Basic header names a paired client; and the grant's `redirect_uri` when a code, its client and its verifier matched |
 | `oauth_unpair` | `croton-mcp unpair` removes a client from the running server | `client_id`, `client_name` |
 
 A rejected registration's `reason` is `body` for a request body that is not
 JSON of the supported field types, is over 64 KiB or names an empty
 `token_endpoint_auth_method`, or a request with another content type or a
-query string, `no_window` when no
-pairing window is open and tailnet approval is off, `pending_limit` when the
-window or the tailnet lane already holds its pending registrations,
-`redirect` for a missing, excess or invalid redirect URI, `client_name` for a
-name over 256 bytes, `auth_method`, `application_type`, `grant_types` or
-`response_types` for an unsupported value of that field. A rejected
-registration's redirect URIs are never logged, since an invalid one can carry
-credentials, and a `client_name` over 256 bytes is left out. A
-refused token request's `reason` is the error code the endpoint answered:
-`invalid_request`, `invalid_client`, `invalid_grant`, `invalid_scope`,
-`server_error`, or `too_large` for a body over 64 KiB. Registration rejects
-an invalid redirect URI along with the whole request and never drops one, so
-no line reports a dropped redirect. An `unpair` run while the server is
-stopped writes no line.
+query string, with the `client_name` when it is a readable string,
+`no_window` when no pairing window is open and tailnet approval is off,
+`pending_limit` when the window or the tailnet lane already holds its
+pending registrations, `redirect` for a missing, excess or invalid redirect
+URI, `client_name` for a name over 256 bytes, `auth_method`,
+`application_type`, `grant_types` or `response_types` for an unsupported
+value of that field. A `client_name` over 256 bytes is left out of any line.
+A refused authorization's `reason` is `client` for a client without a
+pending registration or with a request already pending, `request` for
+malformed parameters, a wrong PKCE method or challenge, response type or
+resource, `redirect` for a redirect URI the client did not register,
+`scope` for an unsupported scope and `tailnet_scope` for a write scope
+requested where only the tailnet can approve. A refused token request's
+`reason` is the error code the endpoint answered: `invalid_request`,
+`invalid_client`, `invalid_grant`, `invalid_scope`, `server_error`, or
+`too_large` for a body over 64 KiB. Registration rejects an invalid redirect
+URI along with the whole request and never drops one, so no line reports a
+dropped redirect. An `unpair` run while the server is stopped writes no
+line.
 
 Every Bridge operation takes the adapter's one-slot operation gate, so reads
 queue behind writes. With audit on, each operation also writes one line with

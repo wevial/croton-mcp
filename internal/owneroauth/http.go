@@ -190,15 +190,27 @@ func readRegistration(w http.ResponseWriter, r *http.Request) (registration, err
 		}
 
 		if string(value) == "null" || json.Unmarshal(value, field) != nil {
-			return registration{}, errInvalid
+			return registration{Name: reportedName(metadata)}, errInvalid
 		}
 	}
 	// Only an explicit empty method leaves Auth empty; a public client names "none".
 	if c.Auth == "" {
-		return registration{}, errInvalid
+		return registration{Name: c.Name}, errInvalid
 	}
 
 	return c, nil
+}
+
+// reportedName is the client_name of a rejected registration, for its audit
+// line, or empty when it is not a string.
+func reportedName(metadata map[string]json.RawMessage) string {
+	for key, value := range metadata {
+		var name string
+		if strings.EqualFold(key, "client_name") && json.Unmarshal(value, &name) == nil {
+			return name
+		}
+	}
+	return ""
 }
 
 func (a *Authority) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -275,7 +287,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 	case "POST " + base + "/register":
 		c, err := readRegistration(w, r)
 		if err != nil {
-			a.audit(AuditEvent{Event: "oauth_register", Outcome: "rejected", Reason: "body"})
+			a.audit(AuditEvent{Event: "oauth_register", Outcome: "rejected", Reason: "body", ClientName: c.Name})
 			return err
 		}
 		// Only the hash is kept; the secret never expires.
@@ -304,6 +316,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 	case "GET " + base + "/authorize":
 		q, err := parseValues(r.URL.RawQuery)
 		if err != nil {
+			a.audit(AuditEvent{Event: "oauth_authorize", Outcome: "rejected", Reason: "request"})
 			return err
 		}
 		req, err := a.authorize(q)
@@ -367,7 +380,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 		}
 	case "POST " + base + "/token":
 		form, pair, err := a.token(w, r)
-		a.auditToken(form, err)
+		a.auditToken(r, form, pair, err)
 		if err != nil {
 			return err
 		}
@@ -407,7 +420,7 @@ func (a *Authority) token(w http.ResponseWriter, r *http.Request) (url.Values, t
 	if errors.Is(err, errDenied) && presented == (credentials{method: "client_secret_basic"}) {
 		// An empty Basic password authenticates no confidential client,
 		// so this is a public client probing Basic, refused as before.
-		return form, tokenPair{}, errInvalid
+		return form, pair, errInvalid
 	}
 	return form, pair, err
 }

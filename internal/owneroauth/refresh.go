@@ -20,6 +20,7 @@ type tokenPair struct {
 	Refresh   string `json:"refresh_token,omitempty"`
 	Type      string `json:"token_type"`
 	ExpiresIn int64  `json:"expires_in"`
+	redirect  string // a redeemed grant's redirect, for the audit line
 }
 
 // Each approval gets a fresh client ID whose bucket holds the current pair's

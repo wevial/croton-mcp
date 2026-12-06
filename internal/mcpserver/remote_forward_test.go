@@ -320,7 +320,7 @@ func TestRemoteForward(t *testing.T) {
 		if err != nil || string(body) != preview.Body {
 			t.Fatal("SMTP payload differs from the complete inline rendering")
 		}
-		const event = `{"event":"tool_call","tool":"send_forward","outcome":"accepted","client_id":"s"}` + "\n"
+		const event = `{"event":"tool_call","tool":"send_forward","outcome":"accepted","client_id":"s","client_name":""}` + "\n"
 		if audit.String() != event {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}

@@ -237,7 +237,7 @@ func TestEditDraft(t *testing.T) {
 		if p.connections.Load() != 0 {
 			t.Fatal("edit_draft reached SMTP")
 		}
-		const event = `{"event":"tool_call","tool":"edit_draft","outcome":"accepted","client_id":"o"}` + "\n"
+		const event = `{"event":"tool_call","tool":"edit_draft","outcome":"accepted","client_id":"o","client_name":""}` + "\n"
 		if audit.String() != strings.Repeat(event, 2) {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}

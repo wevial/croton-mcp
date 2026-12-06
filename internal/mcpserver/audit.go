@@ -45,13 +45,18 @@ func NewAuditor(audit bridge.AuditConfig, writer io.Writer) *Auditor {
 // metadata; no tool argument, mailbox data, or wrapped error detail may reach
 // it.
 type auditEvent struct {
-	Event      string `json:"event"`
-	Tool       string `json:"tool"`
-	Outcome    string `json:"outcome"`
-	Code       string `json:"code,omitempty"`
-	Truncated  bool   `json:"truncated,omitempty"`
-	ClientID   string `json:"client_id,omitempty"`
-	ClientName string `json:"client_name,omitempty"`
+	Event     string `json:"event"`
+	Tool      string `json:"tool"`
+	Outcome   string `json:"outcome"`
+	Code      string `json:"code,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+	*auditClient
+}
+
+// auditClient names an HTTP caller, both fields present even when empty.
+type auditClient struct {
+	ClientID   string `json:"client_id"`
+	ClientName string `json:"client_name"`
 }
 
 // clientContextKey carries the HTTP caller's owneroauth.BearerAccess.
@@ -67,15 +72,15 @@ func (auditor *Auditor) ToolCall(ctx context.Context, tool, outcome, code string
 		return
 	}
 
-	client, _ := ctx.Value(clientContextKey{}).(owneroauth.BearerAccess)
 	event := auditEvent{
-		Event:      "tool_call",
-		Tool:       tool,
-		Outcome:    outcome,
-		Code:       code,
-		Truncated:  truncated,
-		ClientID:   client.Client,
-		ClientName: client.Name,
+		Event:     "tool_call",
+		Tool:      tool,
+		Outcome:   outcome,
+		Code:      code,
+		Truncated: truncated,
+	}
+	if client, ok := ctx.Value(clientContextKey{}).(owneroauth.BearerAccess); ok {
+		event.auditClient = &auditClient{ClientID: client.Client, ClientName: client.Name}
 	}
 
 	auditor.queueMu.Lock()

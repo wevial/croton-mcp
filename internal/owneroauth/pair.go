@@ -184,9 +184,13 @@ func (a *Authority) register(c registration) (string, error) {
 	a.lane.Lock()
 	defer a.lane.Unlock()
 
-	// A rejected redirect can carry credentials, so the line leaves it out.
+	// A line names the callback of a client that registers exactly one.
+	var redirect string
+	if len(c.Redirects) == 1 {
+		redirect = c.Redirects[0]
+	}
 	reject := func(reason string, err error) (string, error) {
-		a.audit(AuditEvent{Event: "oauth_register", Outcome: "rejected", Reason: reason, ClientName: c.Name})
+		a.audit(AuditEvent{Event: "oauth_register", Outcome: "rejected", Reason: reason, ClientName: c.Name, Redirect: redirect})
 		return "", err
 	}
 
@@ -227,7 +231,7 @@ func (a *Authority) register(c registration) (string, error) {
 	} else {
 		a.unattended[id] = &unattended{registration: c, expires: a.settings.Now().Add(unattendedLifetime)}
 	}
-	a.audit(AuditEvent{Event: "oauth_register", Outcome: "accepted", ClientID: id, ClientName: c.Name})
+	a.audit(AuditEvent{Event: "oauth_register", Outcome: "accepted", ClientID: id, ClientName: c.Name, Redirect: redirect})
 	return id, nil
 }
 
@@ -267,33 +271,44 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	clientID, raw := q.Get("client_id"), q.Get("redirect_uri")
 	client, ok := a.window.clients[clientID]
 	u := a.unattended[clientID]
+	if u != nil {
+		client = u.registration
+	}
+	// A refusal names the client only when it holds a pending registration.
+	reject := func(reason string, err error) (*authorization, error) {
+		event := AuditEvent{Event: "oauth_authorize", Outcome: "rejected", Reason: reason}
+		if ok || u != nil {
+			event.ClientID, event.ClientName, event.Redirect = clientID, client.Name, raw
+		}
+		a.audit(event)
+		return nil, err
+	}
 	switch {
 	case ok && a.window.requests[clientID] == nil:
 	case u != nil && u.request == nil:
-		client = u.registration
 	default:
-		return nil, errDenied
+		return reject("client", errDenied)
 	}
 
 	challenge := q.Get("code_challenge")
 	decoded, err := base64.RawURLEncoding.Strict().DecodeString(challenge)
 	if err != nil || len(challenge) != 43 || len(decoded) != 32 || q.Get("code_challenge_method") != "S256" || q.Get("response_type") != "code" || q.Get("resource") != a.issuer+"/mcp" {
-		return nil, errInvalid
+		return reject("request", errInvalid)
 	}
 	if !validRedirect(raw) || !client.matchesRedirect(raw) {
-		return nil, errInvalid
+		return reject("redirect", errInvalid)
 	}
 
 	scopes := oauth2.Arguments{ScopeRead}
 	if q.Has("scope") {
 		scopes, err = requestedScopes(q.Get("scope"), a.settings.Scopes())
 		if err != nil {
-			return nil, err
+			return reject("scope", err)
 		}
 	}
 	// Only a read grant can be approved from the tailnet.
 	if u != nil && !slices.Equal(scopes, oauth2.Arguments{ScopeRead}) {
-		return nil, errDenied
+		return reject("tailnet_scope", errDenied)
 	}
 
 	request := &authorization{
@@ -313,7 +328,7 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	} else {
 		a.window.requests[clientID] = request
 	}
-	a.audit(AuditEvent{Event: "oauth_authorize", ClientID: clientID, ClientName: client.Name, Redirect: raw})
+	a.audit(AuditEvent{Event: "oauth_authorize", Outcome: "accepted", ClientID: clientID, ClientName: client.Name, Redirect: raw})
 	return request, nil
 }
 

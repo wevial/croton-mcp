@@ -23,7 +23,7 @@ type AuditEvent struct {
 }
 
 // audit records one event when the owner enabled audit. A name past its
-// registration bound is left out.
+// registration bound is left out, and a redirect is cut to its callback.
 func (a *Authority) audit(event AuditEvent) {
 	if a.settings.Audit == nil {
 		return
@@ -31,7 +31,19 @@ func (a *Authority) audit(event AuditEvent) {
 	if len(event.ClientName) > maxClientNameBytes {
 		event.ClientName = ""
 	}
+	event.Redirect = callback(event.Redirect)
 	a.settings.Audit(event)
+}
+
+// callback returns a redirect URI's scheme, host and path. Its user
+// information, query and fragment can carry credentials and never reach a
+// line, nor does a URI that does not parse or exceeds the registration bound.
+func callback(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || len(raw) > 2048 || u.Host == "" {
+		return ""
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}).String()
 }
 
 // pairedName returns the recorded name of a paired client.
@@ -50,24 +62,28 @@ func (a *Authority) pairedName(id string) (string, bool) {
 	return string(name), name != nil
 }
 
-// auditToken records one token request's outcome. A refusal names the client
-// only when the presented ID is a paired client's.
-func (a *Authority) auditToken(form url.Values, err error) {
+// auditToken records one token request's outcome. The client is the form's
+// or, failing that, the Basic header's, and a refusal names it only when it is
+// a paired client. The redirect is the stored grant's once the code matched.
+func (a *Authority) auditToken(r *http.Request, form url.Values, pair tokenPair, err error) {
 	if a.settings.Audit == nil {
 		return
 	}
 
 	id := form.Get("client_id")
+	if user, _, ok := r.BasicAuth(); ok && id == "" {
+		id, _ = url.QueryUnescape(user)
+	}
 	name, paired := a.pairedName(id)
 	event := AuditEvent{Event: "oauth_refresh", ClientID: id, ClientName: name}
 	switch {
 	case err != nil:
 		event = AuditEvent{Event: "oauth_token_refused", Reason: tokenError(err)}
 		if paired {
-			event.ClientID, event.ClientName = id, name
+			event.ClientID, event.ClientName, event.Redirect = id, name, pair.redirect
 		}
 	case form.Get("grant_type") == "authorization_code":
-		event.Event, event.Redirect = "oauth_exchange", form.Get("redirect_uri")
+		event.Event, event.Redirect = "oauth_exchange", pair.redirect
 	}
 	a.audit(event)
 }
