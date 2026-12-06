@@ -189,8 +189,8 @@ func (a *Authority) deny(id string) (bool, error) {
 	if r := a.requests[id]; r != nil && r.signed && a.admitting(r) {
 		a.audit(AuditEvent{Event: "oauth_deny", ClientID: r.Client, ClientName: r.name, Redirect: r.Redirect})
 		a.window = window{}
-		a.forgetWindow()
 		maps.DeleteFunc(a.requests, func(_ string, other *authorization) bool { return other.window == r.window })
+		a.forgetWindow()
 		return true, nil
 	}
 	u := a.unattendedRequest(id)

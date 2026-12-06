@@ -1010,3 +1010,77 @@ func TestTailnetApprovalClosesAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPendingRequestsStayAttributable(t *testing.T) {
+	var offset atomic.Int64
+	var mu sync.Mutex
+	var events []AuditEvent
+	settings := Defaults()
+	settings.Now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	settings.Audit = func(e AuditEvent) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, e)
+	}
+	last := func() AuditEvent {
+		mu.Lock()
+		defer mu.Unlock()
+		return events[len(events)-1]
+	}
+	a := openTest(t, privateDir(t), settings)
+	start := func(name string) *authorization {
+		t.Helper()
+		req, err := a.authorize(authorizationQuery(registerClient(t, a, registration{Name: name, Redirects: []string{nativeRedirect}}), nativeRedirect))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return req
+	}
+	// named reports whether a refused retry and a refused token request both
+	// name the request's client.
+	named := func(req *authorization, name string) bool {
+		t.Helper()
+		if _, err := a.authorize(authorizationQuery(req.Client, nativeRedirect)); err == nil {
+			t.Fatal("authorized a retry")
+		}
+		retry := last()
+		PostToken(a, codeForm("unknown.test", req))
+		refused := last()
+		return retry.Event == "oauth_authorize" && retry.ClientID == req.Client && retry.ClientName == name &&
+			refused.Event == "oauth_token_refused" && refused.ClientID == req.Client && refused.ClientName == name
+	}
+
+	// A private approval closes the window; the other pending request's
+	// client stays named.
+	a.start()
+	approved, pending := start("Approved.test"), start("Pending.test")
+	if _, _, err := a.signin(approved.browser, approved.requestID); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.approve(t.Context(), approved.requestID, approved.comparison, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if !named(pending, "Pending.test") {
+		t.Fatal("a pending request's client went unnamed after a private approval")
+	}
+
+	// Replacing the window keeps it named too.
+	a.start()
+	if !named(pending, "Pending.test") {
+		t.Fatal("a pending request's client went unnamed after pair replaced the window")
+	}
+
+	// A request started near the window's close stays named after the
+	// window expires, until its own three minutes end.
+	offset.Add(int64(settings.PairingWindow - time.Minute))
+	late := start("Late.test")
+	offset.Add(int64(2 * time.Minute))
+	if !named(late, "Late.test") {
+		t.Fatal("a pending request's client went unnamed after its window expired")
+	}
+	offset.Add(int64(time.Minute))
+	PostToken(a, codeForm("unknown.test", late))
+	if refused := last(); refused.ClientID != "" {
+		t.Fatal("a client was named after its request expired")
+	}
+}

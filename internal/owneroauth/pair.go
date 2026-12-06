@@ -96,6 +96,13 @@ type delivery struct {
 	BrowserHash []byte
 }
 
+func later(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
 func matches(a, b string) bool {
 	return a != "" && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
@@ -351,6 +358,8 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 		request.window = a.window.id
 		request.listing = secret()[:16]
 		a.requests[request.requestID] = request
+		// The request can outlive its window, and its client stays named as long.
+		a.notePending(clientID, pendingClient{name: client.Name, expires: later(a.window.expires, request.expires), terminal: true})
 	}
 	a.audit(AuditEvent{Event: "oauth_authorize", Outcome: "accepted", ClientID: clientID, ClientName: client.Name, Redirect: raw})
 	return request, nil
@@ -493,15 +502,9 @@ func (a *Authority) approve(ctx context.Context, id, comparison string, shown []
 	a.retire(r.Client)
 	if tailnet {
 		// As in the base, a private approval closes the window to new
-		// registrations and requests. Pending requests keep their deadlines,
-		// and so do their clients' audit names.
-		for id := range a.window.clients {
-			a.forgetPending(id)
-		}
-		for _, p := range a.requests {
-			a.notePending(p.Client, pendingClient{name: p.name, expires: p.expires, terminal: true})
-		}
+		// registrations and requests. Pending requests keep their deadlines.
 		a.window = window{}
+		a.forgetWindow()
 	}
 	return nil
 }
