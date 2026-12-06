@@ -240,8 +240,10 @@ URL. Find the request with the
 client, redirect, resource and scopes you expect. Enter the code and select
 **Approve read access**, or **Deny** to drop the request. The page shows,
 approves and denies a request made in a terminal window only while that
-window is open and no newer `pair` has replaced it; denying one closes the
-window and drops every pending request it admitted. Then select
+window is open and no newer `pair` has replaced it. Approving one closes the
+window to new registrations and sign-ins, and requests already pending stay
+approvable with `croton-mcp approve`; denying one closes the window and drops
+every pending request it admitted. Then select
 **Continue after approval** in the public browser within `--code-lifetime` of approving (one minute by default).
 A request made without a terminal window must also continue before its three
 minutes end. Croton records such a client only when that browser continues.

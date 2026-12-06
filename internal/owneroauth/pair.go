@@ -491,6 +491,16 @@ func (a *Authority) approve(ctx context.Context, id, comparison string, shown []
 
 	a.audit(AuditEvent{Event: "oauth_approve", ClientID: r.Client, ClientName: r.name, Redirect: r.Redirect})
 	a.retire(r.Client)
+	if tailnet {
+		// As in the base, a private approval closes the window to new
+		// registrations and requests. Pending requests keep their deadlines.
+		for id := range a.window.clients {
+			if !slices.ContainsFunc(slices.Collect(maps.Values(a.requests)), func(p *authorization) bool { return p.Client == id }) {
+				a.forgetPending(id)
+			}
+		}
+		a.window = window{}
+	}
 	return nil
 }
 

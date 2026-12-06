@@ -959,3 +959,37 @@ func TestDenyLeavesReplacementWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTailnetApprovalClosesAdmission(t *testing.T) {
+	a := openTest(t, privateDir(t), Defaults())
+	a.start()
+	query := func(id string) url.Values { return authorizationQuery(id, nativeRedirect) }
+	approved, err := a.authorize(query(registerClient(t, a, registration{Redirects: []string{nativeRedirect}})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := a.authorize(query(registerClient(t, a, registration{Redirects: []string{nativeRedirect}})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	idle := registerClient(t, a, registration{Redirects: []string{nativeRedirect}})
+	if _, _, err := a.signin(approved.browser, approved.requestID); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.approve(t.Context(), approved.requestID, approved.comparison, nil, true); err != nil {
+		t.Fatal(err)
+	}
+
+	// The private approval closes the window: a registered client starts no
+	// request and no new client registers, but the pending request stays
+	// approvable from the terminal.
+	if _, err := a.authorize(query(idle)); err == nil {
+		t.Fatal("authorized a request after a private approval")
+	}
+	if _, err := a.register(&registration{Redirects: []string{nativeRedirect}}); err == nil {
+		t.Fatal("registered a client after a private approval")
+	}
+	if err := a.approve(t.Context(), "", pending.comparison, []string{pending.listing}, false); err != nil {
+		t.Fatal(err)
+	}
+}
