@@ -35,7 +35,6 @@ type Settings struct {
 	BasePath           string // validated serve prefix, empty at the host root
 	BehindHTTPSProxy   bool   // owner configured an HTTPS origin for the loopback listener
 	PairingWindow      time.Duration
-	HandoffLifetime    time.Duration
 	CodeLifetime       time.Duration
 	AccessLifetime     time.Duration
 	RefreshIdleTimeout time.Duration
@@ -47,8 +46,7 @@ type Settings struct {
 
 func Defaults() Settings {
 	return Settings{
-		PairingWindow:      3 * time.Minute,
-		HandoffLifetime:    2 * time.Minute,
+		PairingWindow:      10 * time.Minute,
 		CodeLifetime:       time.Minute,
 		AccessLifetime:     10 * time.Minute,
 		RefreshIdleTimeout: 30 * 24 * time.Hour,
@@ -63,10 +61,11 @@ type Authority struct {
 	settings       Settings
 	db             *bolt.DB
 	window         window
-	lane           sync.Mutex             // guards unattended; taken after mu, never mu after it
-	unattended     map[string]*unattended // tailnet lane, keyed by client ID
-	lookups        chan struct{}          // serializes tailnet peer checks
-	names          sync.Mutex             // guards pending; taken last, around no I/O
+	requests       map[string]*authorization // pending terminal requests by request ID, guarded by mu
+	lane           sync.Mutex                // guards unattended; taken after mu, never mu after it
+	unattended     map[string]*unattended    // tailnet lane, keyed by client ID
+	lookups        chan struct{}             // serializes tailnet peer checks
+	names          sync.Mutex                // guards pending; taken last, around no I/O
 	pending        map[string]pendingClient
 }
 
@@ -98,7 +97,7 @@ func Open(dir, origin string, settings Settings) (*Authority, error) {
 		settings.RefreshIdleTimeout = idle
 	}
 
-	if settings.Now == nil || settings.PendingLimit < 1 || settings.PairingWindow <= 0 || settings.HandoffLifetime <= 0 || settings.CodeLifetime <= 0 || settings.AccessLifetime < time.Second || settings.RefreshIdleTimeout <= 0 {
+	if settings.Now == nil || settings.PendingLimit < 1 || settings.PairingWindow <= 0 || settings.CodeLifetime <= 0 || settings.AccessLifetime < time.Second || settings.RefreshIdleTimeout <= 0 {
 		return nil, errState
 	}
 
@@ -119,7 +118,7 @@ func Open(dir, origin string, settings Settings) (*Authority, error) {
 		db.Close()
 		return nil, errState
 	}
-	return &Authority{origin: origin, issuer: origin + settings.BasePath, settings: settings, db: db, unattended: make(map[string]*unattended), lookups: make(chan struct{}, 1), pending: make(map[string]pendingClient)}, nil
+	return &Authority{origin: origin, issuer: origin + settings.BasePath, settings: settings, db: db, requests: make(map[string]*authorization), unattended: make(map[string]*unattended), lookups: make(chan struct{}, 1), pending: make(map[string]pendingClient)}, nil
 }
 
 func openStore(dir string, create bool) (*bolt.DB, error) {

@@ -44,26 +44,28 @@ port 443 for HTTPS in the endpoint URL, Host and Origin. Include any other
 port. For an IPv4-mapped IPv6 bind such as `[::ffff:127.0.0.1]:8787`, use
 the browser spelling `[::ffff:7f00:1]:8787` in the URL, Host and Origin.
 Each authorization request uses its own Secure, HttpOnly cookie. Its lifetime
-covers the pairing window plus the code lifetime, rounded up to a whole second.
+covers the three-minute request lifetime plus the code lifetime, rounded up to
+a whole second.
 If your browser rejects it over HTTP, use HTTPS.
 For HTTPS, supply both `--tls-cert` and `--tls-key` and use `https://` in the
 endpoint. Your browser and client must trust the certificate for the listener
 IP. The Bridge connection uses the TLS pin or anchor in the Croton configuration.
 
-1. Run `croton-mcp pair` in a local terminal. Open the displayed link in the
-   browser your MCP client uses and select **Pair this browser**. The fragment
-   contains a single-use secret valid for two minutes. The pairing page saves
-   a browser proof in local storage for the exact listener origin, including
-   its port. Allow JavaScript and local storage in the pairing browser.
-2. Start authorization in the MCP client. Its client registration and
-   authorization request must arrive during the three-minute pairing window.
-   The browser shows the self-reported client name, full redirect URI and
-   comparison code. Select **Copy code**. If clipboard access is unavailable,
-   copy the selected code manually.
-3. Run `croton-mcp approve` in the terminal. Check the self-reported client
-   name, client ID, full redirect URI, S256 challenge, exact resource, requested
-   scopes and browser code. Enter the matching code to approve that request.
-4. Select **Continue after approval** in the approved request’s browser tab.
+1. Run `croton-mcp pair` in a local terminal. It opens a ten-minute pairing
+   window and prints no link, only the time the window closes.
+2. Start authorization in the MCP client, from any browser or in-app view
+   with JavaScript enabled. Its client registration and authorization request
+   must arrive while the window is open. The sign-in page shows the
+   self-reported client name, full redirect URI and comparison code. Select
+   **Copy code**. If clipboard access is unavailable, copy the selected code
+   manually.
+3. Run `croton-mcp approve` in the terminal. It lists each pending request's
+   self-reported client name, client ID, full redirect URI, exact resource,
+   requested scopes and S256 challenge, and waits for one if none is pending.
+   Check them, then enter the code shown in the browser to approve that request.
+   A request that starts after the list is shown is not approved; run
+   `croton-mcp approve` again to see it.
+4. Select **Continue after approval** in that browser.
    The client receives the code and issuer at its redirect URI. It has 60 seconds
    from terminal approval to collect and exchange the code with the original redirect,
    resource and PKCE verifier. If the exchange returns `500 server_error`, the
@@ -282,8 +284,8 @@ The result's `outcome` is `accepted`, `not_submitted` or `unknown`, as for
 stdio. Croton never resends after `unknown`. For setup, see
 [Forward from a remote connector](INSTALL.md#forward-from-a-remote-connector).
 
-If sign-in was refused and an approval is pending, wait for its code to expire
-before pairing again. To retry, run `croton-mcp pair` and open the new link.
+If sign-in was refused, run `croton-mcp pair` and start sign-in again from
+the client.
 
 After bearer expiry, the client can POST a URL-encoded form to the advertised HTTPS
 token endpoint with the pairing window closed. Send `grant_type=refresh_token`,
@@ -309,11 +311,15 @@ Each rotation restarts the 30-day idle timeout. To change it, set
 listener. An actively refreshed grant has no absolute lifetime.
 
 Opening a pairing window replaces any pending window. Each window admits
-eight registrations and closes on its first approval. After approval, `pair`
-refuses a new window until the browser collects the redirect or the code expires.
-The optional `serve` flags `--pairing-window`, `--handoff-lifetime`,
-`--code-lifetime` and `--access-lifetime` take Go durations. `--pending-limit`
-sets the registration limit.
+eight registrations and stays open after an approval, so several requests can
+be approved one after another. Each authorization request stays pending for
+three minutes from its start, and stays approvable until then even after the
+window closes. At most eight requests are pending at once; a ninth returns
+`503 temporarily_unavailable`. An approved code awaiting collection does not
+block `pair`.
+The optional `serve` flags `--pairing-window`, `--code-lifetime` and
+`--access-lifetime` take Go durations. `--pending-limit` sets the
+registration limit.
 
 Run `croton-mcp clients` in the owner terminal to see each approved client’s
 stable registration ID and quoted, self-reported name. Run
@@ -333,7 +339,7 @@ absolute and falls back to `~/.local/state/croton-mcp` otherwise. macOS uses
 `~/Library/Application Support/croton-mcp`. The owner directory is mode
 `0700` and the bbolt database is mode `0600`. With the server running, terminal
 commands communicate over a Unix socket that checks the peer UID at both ends.
-Unapproved requests expire on restart. After approval, the same browser can select **Continue**
+Unapproved requests expire on restart. After approval, the browser that started sign-in can select **Continue**
 even if the listener restarts with the same issuer URL. Collection succeeds once,
 within the original expiry. Codes, access tokens and refresh tokens are stored by
 hash and survive restart at the same resource URL. The database retains one
@@ -2060,7 +2066,7 @@ client reported none. `redirect_uri` is cut to its scheme and host: its user
 information, path, query and fragment, which can carry credentials, never
 appear, and it is left out when the URI does not parse, has no host or
 exceeds 2,048 bytes. No line holds a client secret, access or refresh token,
-authorization code, PKCE verifier or challenge, pairing handoff or proof,
+authorization code, PKCE verifier or challenge, finish proof,
 comparison code, `state` or message content.
 
 | `event` | Written when | Fields |
@@ -2087,7 +2093,9 @@ when no redirect remains after the invalid ones are dropped, `client_name` for a
 `application_type`, `grant_types` or `response_types` for an unsupported
 value of that field. A `client_name` over 256 bytes is left out of any line.
 A refused authorization's `reason` is `client` for a client without a
-pending registration or with a request already pending, `request` for
+pending registration or, for a registration made without a terminal window,
+with a request already pending, `pending_limit` when eight authorization
+requests are already pending, `request` for
 a malformed or repeated parameter, a wrong PKCE method or challenge, response type or
 resource, `redirect` for a redirect URI the client did not register,
 `scope` for an unsupported scope and `tailnet_scope` for a write scope
@@ -2134,7 +2142,7 @@ Start the loopback backend with an explicit external origin. For example, run
 `croton-mcp serve --authorizer owner --public-url https://mail.example.test --config /absolute/path/to/croton.json`.
 Configure the proxy to terminate HTTPS on port 443 and forward all paths to
 the loopback listener with `Host: mail.example.test`. Preserve the browser's
-Origin header. The issuer and pairing links use the external origin, and the
+Origin header. The issuer uses the external origin, and the
 default client endpoint is `https://mail.example.test/mcp`. Use `--base-path`
 to set the path separately from `--public-url`. Croton omits an explicit
 port 443 from these URLs and the expected Host. Croton decodes percent-encoded

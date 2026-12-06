@@ -45,10 +45,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	settings.SetWrites(bridge.WritesConfig{})
 	settings.RemoteForward = true
 	a = reopenTest(t, a, dir, settings)
-	owner, err := a.claim(startWindow(t, a).Fragment)
-	if err != nil {
-		t.Fatal(err)
-	}
+	startWindow(t, a)
 	id = registerClient(t, a, registration{Redirects: []string{nativeRedirect}, Grants: []string{"authorization_code", "refresh_token"}})
 	query = authorizationQuery(id, nativeRedirect)
 	// Per-tool scopes are retired; mail.send is now the whole send group.
@@ -61,7 +58,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	details, err := a.signin(owner, req.browser, req.requestID)
+	details, owner, err := a.signin(req.browser, req.requestID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,10 +257,7 @@ func testSendOnlyGrant(t *testing.T) {
 // returns its tokens, its client ID and what the terminal approval showed.
 func terminalPair(t *testing.T, a *Authority, dir, scope string) (tokenPair, string, string) {
 	t.Helper()
-	owner, err := a.claim(startWindow(t, a).Fragment)
-	if err != nil {
-		t.Fatal(err)
-	}
+	startWindow(t, a)
 	id := registerClient(t, a, registration{Redirects: []string{nativeRedirect}, Grants: []string{"authorization_code", "refresh_token"}})
 	query := authorizationQuery(id, nativeRedirect)
 	query.Set("scope", scope)
@@ -271,7 +265,7 @@ func terminalPair(t *testing.T, a *Authority, dir, scope string) (tokenPair, str
 	if err != nil {
 		t.Fatal(err)
 	}
-	details, err := a.signin(owner, req.browser, req.requestID)
+	details, owner, err := a.signin(req.browser, req.requestID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +357,7 @@ func testApproveDuringDispatch(t *testing.T) {
 	}
 	defer stop()
 
-	// The code arrives without its newline once the terminal has inspected
+	// The code arrives without its newline once the terminal has listed
 	// the request, so the approval is sent only while the submission runs.
 	typed, typing := io.Pipe()
 	approved := make(chan error, 1)
@@ -397,8 +391,8 @@ func testApproveDuringDispatch(t *testing.T) {
 		t.Fatal("valid write dispatch refused")
 	}
 
-	// The listener is serial, so this inspection follows the late approval.
-	if _, err := ownerRequest(t.Context(), dir, "inspect"); err != nil {
+	// The listener is serial, so this listing follows the late approval.
+	if reviews, err := pendingRequests(t.Context(), dir); err != nil || len(reviews) != 1 {
 		t.Fatal("approval committed after the terminal reported it refused")
 	}
 }
@@ -422,10 +416,10 @@ func testApproveDuringStoreWrite(t *testing.T) {
 	defer cancel()
 	time.AfterFunc(300*time.Millisecond, func() { close(release) })
 
-	if err := a.approve(ctx, details.RequestID, details.Code, false); !errors.Is(err, errDenied) {
+	if err := a.approve(ctx, "", details.Code, time.Time{}, false); !errors.Is(err, errDenied) {
 		t.Fatalf("approval waiting on the store past its cutoff returned %v", err)
 	}
-	if _, err := a.inspect(); err != nil {
+	if reviews, err := a.reviews(); err != nil || len(reviews) != 1 {
 		t.Fatal("approval committed after its cutoff")
 	}
 }
@@ -455,15 +449,12 @@ func testApproveWithoutStore(t *testing.T) {
 
 func reviewedRequest(t *testing.T, a *Authority) review {
 	t.Helper()
-	owner, err := a.claim(startWindow(t, a).Fragment)
-	if err != nil {
-		t.Fatal(err)
-	}
+	startWindow(t, a)
 	req, err := a.authorize(authorizationQuery(registerClient(t, a, registration{Redirects: []string{nativeRedirect}}), nativeRedirect))
 	if err != nil {
 		t.Fatal(err)
 	}
-	details, err := a.signin(owner, req.browser, req.requestID)
+	details, _, err := a.signin(req.browser, req.requestID)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 const socketName = "owner.sock"
@@ -38,7 +40,7 @@ func sameUser(c *net.UnixConn) bool {
 
 type reply struct {
 	OK            bool
-	Handoff       string        `json:",omitempty"`
+	Closes        time.Time     `json:",omitzero"` // when the pairing window closes
 	Review        *review       `json:",omitempty"`
 	Client        *pairedClient `json:",omitempty"`
 	UnknownClient bool          `json:",omitempty"`
@@ -100,18 +102,27 @@ func (a *Authority) handleOwner(conn *net.UnixConn) {
 	var out reply
 	switch {
 	case command == "pair" && arg == "":
-		handoff, err := a.start()
-		out = reply{OK: err == nil, Handoff: handoff}
-	case command == "inspect" && arg == "":
-		if details, err := a.inspect(); err == nil {
-			out = reply{OK: true, Review: &details}
+		out = reply{OK: true, Closes: a.start()}
+	case command == "pending" && arg == "":
+		reviews, err := a.reviews()
+		if err != nil {
+			break
 		}
+		for _, details := range reviews {
+			if encoder.Encode(reply{OK: true, Review: &details}) != nil {
+				return
+			}
+		}
+		out.OK = true
 	case command == "clients" && arg == "":
 		out.OK = listClients(a.db, func(client pairedClient) error {
 			return encoder.Encode(reply{OK: true, Client: &client})
 		}) == nil
 	case command == "unpair" && validClientID(arg):
 		a.mu.Lock()
+		// The window stays open after an approval, so drop the client from it too.
+		delete(a.window.clients, arg)
+		maps.DeleteFunc(a.requests, func(_ string, r *authorization) bool { return r.Client == arg })
 		name, _ := a.pairedName(arg)
 		err := unpair(a.db, arg)
 		a.mu.Unlock()
@@ -130,6 +141,10 @@ func (a *Authority) handleOwner(conn *net.UnixConn) {
 		if len(fields) != 3 {
 			break
 		}
+		shown, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil {
+			break
+		}
 		cutoff, err := strconv.ParseInt(fields[2], 10, 64)
 		if err != nil {
 			break
@@ -137,7 +152,7 @@ func (a *Authority) handleOwner(conn *net.UnixConn) {
 		// The terminal stops waiting a second after its cutoff, so an approval
 		// still waiting on a write submission at the cutoff commits nothing.
 		ctx, cancel := context.WithDeadline(context.Background(), time.UnixMilli(cutoff))
-		err = a.approve(ctx, fields[0], fields[1], false)
+		err = a.approve(ctx, "", fields[0], time.Unix(0, shown), false)
 		cancel()
 		out.OK = err == nil
 		out.Unknown = errors.Is(err, errState)
@@ -203,37 +218,93 @@ func ownerRequest(ctx context.Context, dir, command string) (reply, error) {
 	return out, nil
 }
 
-// Terminal writes the secret handoff and untrusted client details only to the controlling terminal.
+// pendingRequests reads one bounded JSON line per pending request, followed
+// by the final status.
+func pendingRequests(ctx context.Context, dir string) ([]review, error) {
+	conn, err := sendOwnerRequest(ctx, dir, "pending")
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+
+	var reviews []review
+	rows := bufio.NewScanner(conn)
+	rows.Buffer(nil, maxOwnerReplyBytes)
+	for rows.Scan() {
+		var out reply
+		if json.Unmarshal(rows.Bytes(), &out) != nil || !out.OK {
+			return nil, errDenied
+		}
+		if out.Review == nil {
+			return reviews, nil
+		}
+		if len(reviews) == requestLimit {
+			return nil, errState
+		}
+		reviews = append(reviews, *out.Review)
+	}
+	return nil, errDenied
+}
+
+// Terminal writes untrusted client details only to the controlling terminal.
+// The owner approves by entering the comparison code that only the browser
+// that started sign-in shows.
 func Terminal(ctx context.Context, dir, command string, tty io.ReadWriter) error {
 	if command == "pair" {
 		out, err := ownerRequest(ctx, dir, "pair")
 		if err != nil {
 			return err
 		}
-		_, err = fmt.Fprintln(tty, out.Handoff)
+		_, err = fmt.Fprintf(tty, "Pairing window open until %s. Connect your client, then run croton-mcp approve.\n", out.Closes.Local().Format("15:04:05"))
 		return err
 	}
 	if command != "approve" {
 		return errDenied
 	}
 
-	out, err := ownerRequest(ctx, dir, "inspect")
-	if err != nil || out.Review == nil {
-		return errDenied
+	reviews, err := pendingRequests(ctx, dir)
+	for waited := false; err == nil && len(reviews) == 0; waited = true {
+		if !waited {
+			if _, err := fmt.Fprintln(tty, "Waiting for a client to start sign-in..."); err != nil {
+				return errDenied
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+		reviews, err = pendingRequests(ctx, dir)
 	}
-	r := out.Review
-	_, err = fmt.Fprintf(tty, "Self-reported client name: %+q\nClient ID: %+q\nFull redirect: %+q\nResource: %+q\nRequested scopes: %s\nS256 challenge: %+q\nComparison code: %s\nEnter the matching browser code to approve: ", r.Name, r.Client, r.Redirect, r.Resource, r.Scopes, r.Challenge, r.Code)
 	if err != nil {
+		return err
+	}
+	// Only a listed request can be approved: none that started after it.
+	var shown time.Time
+	for _, r := range reviews {
+		if r.Expires.IsZero() {
+			return errState
+		}
+		if r.Expires.After(shown) {
+			shown = r.Expires
+		}
+		_, err = fmt.Fprintf(tty, "Self-reported client name: %+q\nClient ID: %+q\nFull redirect: %+q\nResource: %+q\nRequested scopes: %s\nS256 challenge: %+q\n\n", r.Name, r.Client, r.Redirect, r.Resource, r.Scopes, r.Challenge)
+		if err != nil {
+			return errDenied
+		}
+	}
+	if _, err := fmt.Fprint(tty, "Enter the comparison code shown in the browser that started sign-in: "); err != nil {
 		return errDenied
 	}
 	line, err := bufio.NewReader(io.LimitReader(tty, 128)).ReadString('\n')
-	if err != nil || !matches(r.Code, strings.TrimSpace(line)) {
+	code := strings.ToUpper(strings.TrimSpace(line))
+	if err != nil || code == "" || len(code) > 32 || strings.ContainsFunc(code, unicode.IsSpace) {
 		return errDenied
 	}
 
 	// The owner socket waits two seconds from after this point.
 	cutoff := time.Now().Add(time.Second).UnixMilli()
-	conn, err := sendOwnerRequest(ctx, dir, "approve "+r.RequestID+" "+r.Code+" "+strconv.FormatInt(cutoff, 10))
+	conn, err := sendOwnerRequest(ctx, dir, "approve "+code+" "+strconv.FormatInt(shown.UnixNano(), 10)+" "+strconv.FormatInt(cutoff, 10))
 	if err != nil {
 		return err
 	}

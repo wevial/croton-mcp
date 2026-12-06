@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	bolt "go.etcd.io/bbolt"
 )
@@ -49,21 +50,17 @@ func registerHTTP(t *testing.T, a *Authority, metadata map[string]any) registere
 // pairHTTPClient registers over HTTP during a fresh window and collects an approved code.
 func pairHTTPClient(t *testing.T, a *Authority, metadata map[string]any) (registeredClient, string, *authorization) {
 	t.Helper()
-	link := startWindow(t, a)
-	owner, err := a.claim(link.Fragment)
-	if err != nil {
-		t.Fatal(err)
-	}
+	startWindow(t, a)
 	c := registerHTTP(t, a, metadata)
 	req, err := a.authorize(authorizationQuery(c.ID, nativeRedirect))
 	if err != nil {
 		t.Fatal(err)
 	}
-	details, err := a.signin(owner, req.browser, req.requestID)
+	details, owner, err := a.signin(req.browser, req.requestID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.approve(t.Context(), req.requestID, details.Code, false); err != nil {
+	if err := a.approve(t.Context(), "", details.Code, time.Time{}, false); err != nil {
 		t.Fatal(err)
 	}
 	return c, collectGrant(t, a, owner, req), req

@@ -143,15 +143,6 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	if err := owneroauth.Terminal(t.Context(), dir, "pair", &display); err != nil {
 		t.Fatal(err)
 	}
-	link, err := url.Parse(strings.TrimSpace(display.String()))
-	if err != nil || link.Fragment == "" {
-		t.Fatal("missing owner handoff")
-	}
-	paired := send("POST", "/owner/pair", form, url.Values{"handoff": {link.Fragment}}.Encode(), nil, http.StatusOK)
-	proof := regexp.MustCompile(`data-owner="([A-Za-z0-9_-]+)"`).FindStringSubmatch(paired.Body.String())
-	if proof == nil {
-		t.Fatal("missing pairing proof")
-	}
 
 	register(with("redirect_uris", []string{"https://user.test:userinfo-credential.test@client.test/callback"}), http.StatusBadRequest)
 	register(with("redirect_uris", []string{"http://localhost:8787/dropped-credential.test", "http://example.test/dropped-credential.test"}), http.StatusBadRequest)
@@ -207,12 +198,13 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 		t.Fatal("missing sign-in request")
 	}
 	cookie := http.Header{"Cookie": {cookies[0].Name + "=" + cookies[0].Value}}
-	owner := url.Values{"request": {request[1]}, "owner": {proof[1]}}.Encode()
-	signin := send("POST", "/owner/signin", form, owner, cookie, http.StatusOK)
+	signin := send("POST", "/owner/signin", form, url.Values{"request": {request[1]}}.Encode(), cookie, http.StatusOK)
 	comparison := regexp.MustCompile(`<strong>([A-Z0-9_-]+)</strong>`).FindStringSubmatch(signin.Body.String())
-	if comparison == nil {
-		t.Fatal("missing comparison code")
+	proof := regexp.MustCompile(`name="owner" value="([A-Za-z0-9_-]+)"`).FindStringSubmatch(signin.Body.String())
+	if comparison == nil || proof == nil {
+		t.Fatal("missing comparison code or finish proof")
 	}
+	owner := url.Values{"request": {request[1]}, "owner": {proof[1]}}.Encode()
 	if err := owneroauth.Terminal(t.Context(), dir, "approve", terminal{strings.NewReader(comparison[1] + "\n"), io.Discard}); err != nil {
 		t.Fatal(err)
 	}
@@ -222,9 +214,6 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	if err != nil || code == "" {
 		t.Fatal("missing authorization code")
 	}
-	// Revisiting the authorization URL after approval names the paired client.
-	send("GET", "/authorize?"+query.Encode(), "", "", nil, http.StatusForbidden)
-
 	type tokenPair struct {
 		Access  string `json:"access_token"`
 		Refresh string `json:"refresh_token"`
@@ -291,6 +280,8 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	// A public client paired before client listing is named by its own
 	// refresh token alone, not by its ID beside another pairing's token.
 	public, publicPair := owneroauth.PairFixture(t, a, owneroauth.ScopeRead)
+	// Revisiting the authorization URL in a later window names the paired client.
+	send("GET", "/authorize?"+query.Encode(), "", "", nil, http.StatusForbidden)
 	owneroauth.WithoutClientName(t, a, public, func() {
 		foreign := url.Values{"grant_type": {"refresh_token"}, "client_id": {public}, "refresh_token": {second.Refresh}}
 		send("POST", "/token", form, foreign.Encode(), nil, http.StatusBadRequest)
@@ -316,7 +307,7 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 
 	for _, secret := range []string{
 		registered.Secret, first.Access, first.Refresh, second.Access, second.Refresh, publicPair.Access, publicPair.Refresh, code, verifier, challenge,
-		comparison[1], link.Fragment, proof[1], request[1], cookies[0].Value,
+		comparison[1], proof[1], request[1], cookies[0].Value,
 		tailnet[0].Comparison, tailnet[0].Request, tailnet[1].Comparison, tailnet[1].Request,
 		tailnet[2].Comparison, tailnet[2].Request, tailnet[3].Comparison, tailnet[3].Request,
 		"secret.test", "callback-credential.test", "path-credential.test", "userinfo-credential.test", "other-credential.test", "dropped-credential.test",
@@ -355,7 +346,6 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 		{"event": "oauth_authorize", "outcome": "rejected", "reason": "request", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_authorize", "outcome": "accepted", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_approve", "client_id": id, "client_name": name, "redirect_uri": logged},
-		{"event": "oauth_authorize", "outcome": "rejected", "reason": "client", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_token_refused", "reason": "invalid_grant", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_token_refused", "reason": "invalid_grant", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_token_refused", "reason": "invalid_grant", "redirect_uri": logged},
@@ -374,6 +364,7 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 		{"event": "oauth_authorize", "outcome": "accepted", "client_id": public, "redirect_uri": "http://127.0.0.1"},
 		{"event": "oauth_approve", "client_id": public, "redirect_uri": "http://127.0.0.1"},
 		{"event": "oauth_exchange", "client_id": public, "redirect_uri": "http://127.0.0.1"},
+		{"event": "oauth_authorize", "outcome": "rejected", "reason": "client", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_token_refused", "reason": "invalid_grant"},
 		{"event": "oauth_token_refused", "reason": "invalid_scope", "client_id": public},
 		{"event": "oauth_unpair", "client_id": id, "client_name": name},

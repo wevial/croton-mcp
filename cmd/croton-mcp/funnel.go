@@ -450,7 +450,7 @@ func confirmFunnel(ctx context.Context, f tailscaleFunnel) error {
 
 func readFunnelApproval(ctx context.Context, r io.Reader, w io.Writer, f tailscaleFunnel) error {
 	routes := []string{f.basePath + "/mcp", owneroauth.ResourceMetadataPath(f.basePath), owneroauth.AuthorizationMetadataPath(f.basePath)}
-	for _, path := range []string{"/register", "/authorize", "/token", "/owner/pair", "/owner/signin", "/owner/finish"} {
+	for _, path := range []string{"/register", "/authorize", "/token", "/owner/signin", "/owner/finish"} {
 		routes = append(routes, f.basePath+path)
 	}
 

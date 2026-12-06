@@ -98,16 +98,15 @@ Bridge with only synthetic mail and `"writes": {"enabled": false}`, then:
    "$HOME/.local/state/croton-synthetic"`. Type `yes` only if you approve
    publishing every path on that host's port 443, and leave it running.
 2. In a second terminal, run `~/bin/croton-mcp pair --state-dir
-   "$HOME/.local/state/croton-synthetic"`, open its single-use link in the
-   browser you use for claude.ai and select **Pair this browser**.
-3. In Claude's Connectors settings in the paired browser, add a custom
-   connector with the HTTPS origin plus `/mcp`. Choose **Sign in now** and
-   **Register automatically** while the pairing window is open (three minutes
-   from `pair` by default).
-4. When the browser shows a comparison code, run `~/bin/croton-mcp approve
-   --state-dir "$HOME/.local/state/croton-synthetic"`, check the client,
-   redirect URI, resource and groups, enter the code and select **Continue
-   after approval**.
+   "$HOME/.local/state/croton-synthetic"`. It prints no link, only the time the
+   pairing window closes (ten minutes from `pair` by default).
+3. In Claude's Connectors settings, in any browser, add a custom connector
+   with the HTTPS origin plus `/mcp`. Choose **Sign in now** and **Register
+   automatically** while the pairing window is open.
+4. When the sign-in page shows a comparison code, run `~/bin/croton-mcp
+   approve --state-dir "$HOME/.local/state/croton-synthetic"`, check the
+   client, redirect URI, resource and groups it lists, enter the code shown in
+   the browser and select **Continue after approval** in that browser.
 5. Enable the connector in a chat and ask it to list your folders.
 
 [docs/INSTALL.md](docs/INSTALL.md#remote-connector-on-claudeai-read-only)

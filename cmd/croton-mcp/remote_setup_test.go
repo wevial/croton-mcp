@@ -127,19 +127,7 @@ func TestRemoteConnectorSetup(t *testing.T) {
 		t.Fatal("invalid authorization server metadata")
 	}
 
-	link, err := url.Parse(terminal("pair", ""))
-	if err != nil || link.Scheme+"://"+link.Host != p.origin || link.Fragment == "" {
-		t.Fatal("invalid terminal handoff")
-	}
-	browserURL := link.String()
-	link.Fragment = ""
-	headers, body = p.request(t, "GET", path(link.String()), "", "", http.StatusOK)
-	page := setupDocument(t, body)
-	pairURL, pair := setupPostForm(t, link.String(), page, "Pair this browser")
-	pair = browser.runScripts(t, browserURL, page, headers, pair, false)
-
-	headers, body = p.request(t, "POST", path(pairURL), clientForm, pair.Encode(), http.StatusOK)
-	browser.runScripts(t, pairURL, setupDocument(t, body), headers, nil, false)
+	terminal("pair", "")
 
 	_, body = p.request(t, "POST", path(metadata.Register), "application/json",
 		`{"client_name":"setup.test","redirect_uris":["`+clientRedirect+`"],"grant_types":["authorization_code","refresh_token"],"token_endpoint_auth_method":"none"}`, http.StatusCreated)
@@ -155,9 +143,9 @@ func TestRemoteConnectorSetup(t *testing.T) {
 	}
 	authorizeURL := metadata.Authorize + "?" + authorize.Encode()
 	headers, body = p.request(t, "GET", path(authorizeURL), "", "", http.StatusOK)
-	page = setupDocument(t, body)
+	page := setupDocument(t, body)
 	signinURL, signin := setupPostForm(t, authorizeURL, page, "")
-	signin = browser.runScripts(t, authorizeURL, page, headers, signin, true)
+	signin = browser.runScripts(t, page, headers, signin)
 	_, body = p.request(t, "POST", path(signinURL), clientForm, signin.Encode(), http.StatusOK)
 	terminal("approve", field(body, `<strong>([^<]+)</strong>`)+"\n")
 
@@ -224,19 +212,16 @@ func setupDocument(t *testing.T, body []byte) *html.Node {
 }
 
 type setupBrowser struct {
-	node    string
-	storage map[string]string
+	node string
 }
 
-// Run the served inline scripts with the form controls and local storage of the synthetic browser.
-func (b *setupBrowser) runScripts(t *testing.T, pageURL string, doc *html.Node, headers http.Header, fields url.Values, wantSubmit bool) url.Values {
+// Run the served inline scripts with the form controls of the synthetic browser.
+func (b *setupBrowser) runScripts(t *testing.T, doc *html.Node, headers http.Header, fields url.Values) url.Values {
 	t.Helper()
 	page := struct {
-		URL, Owner string
-		Scripts    []string
-		Fields     url.Values
-		Storage    map[string]string
-	}{URL: pageURL, Fields: fields, Storage: b.storage}
+		Scripts []string
+		Fields  url.Values
+	}{Fields: fields}
 
 	var scriptSources []string
 	for directive := range strings.SplitSeq(headers.Get("Content-Security-Policy"), ";") {
@@ -247,18 +232,12 @@ func (b *setupBrowser) runScripts(t *testing.T, pageURL string, doc *html.Node, 
 	}
 
 	for node := range doc.Descendants() {
-		switch node.DataAtom {
-		case atom.Body:
-			for _, attr := range node.Attr {
-				if attr.Key == "data-owner" {
-					page.Owner = attr.Val
-				}
-			}
-		case atom.Script:
-			for _, attr := range node.Attr {
-				if attr.Key == "nonce" && slices.Contains(scriptSources, "'nonce-"+attr.Val+"'") && node.FirstChild != nil {
-					page.Scripts = append(page.Scripts, node.FirstChild.Data)
-				}
+		if node.DataAtom != atom.Script {
+			continue
+		}
+		for _, attr := range node.Attr {
+			if attr.Key == "nonce" && slices.Contains(scriptSources, "'nonce-"+attr.Val+"'") && node.FirstChild != nil {
+				page.Scripts = append(page.Scripts, node.FirstChild.Data)
 			}
 		}
 	}
@@ -266,25 +245,16 @@ func (b *setupBrowser) runScripts(t *testing.T, pageURL string, doc *html.Node, 
 	const driver = `
 const page = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
 const vm = require("node:vm");
-const location = new URL(page.URL);
-const store = new Map(Object.entries(page.Storage || {}));
-const localStorage = {
-    getItem: key => store.get(key) ?? null,
-    setItem: (key, value) => store.set(key, String(value)),
-};
-const elements = Object.fromEntries(Object.entries(page.Fields || {}).map(
+const elements = Object.fromEntries(Object.entries(page.Fields).map(
     ([name, [value]]) => [name, {value}]));
 const values = () => Object.fromEntries(Object.entries(elements).map(
     ([name, control]) => [name, [control.value]]));
 let submission;
 const form = {...elements, elements, submit() { submission = values(); }};
-const document = {forms: page.Fields ? [form] : [], body: {dataset: {owner: page.Owner}}};
-const history = {replaceState(_, title, url) { location.href = new URL(url, location).href; }};
-const context = vm.createContext({document, history, localStorage, location});
-for (const script of page.Scripts || []) vm.runInContext(script, context, {timeout: 1000});
-process.stdout.write(JSON.stringify({
-    fields: submission ?? values(), submitted: !!submission, storage: Object.fromEntries(store)
-}));
+const document = {forms: [form]};
+const context = vm.createContext({document});
+for (const script of page.Scripts ?? []) vm.runInContext(script, context, {timeout: 1000});
+process.stdout.write(JSON.stringify({fields: submission ?? values(), submitted: !!submission}));
 `
 	input, err := json.Marshal(page)
 	if err != nil {
@@ -295,18 +265,15 @@ process.stdout.write(JSON.stringify({
 
 	output, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("could not execute browser handoff scripts: %v", err)
+		t.Fatalf("could not execute browser sign-in scripts: %v", err)
 	}
 	var result struct {
 		Fields    url.Values
 		Submitted bool
-		Storage   map[string]string
 	}
-	if json.Unmarshal(output, &result) != nil || result.Submitted != wantSubmit {
-		t.Fatal("unexpected browser handoff form submission")
+	if json.Unmarshal(output, &result) != nil || !result.Submitted {
+		t.Fatal("unexpected browser sign-in form submission")
 	}
-
-	b.storage = result.Storage
 	return result.Fields
 }
 

@@ -126,7 +126,7 @@ func (a *Authority) routePrivate(w http.ResponseWriter, r *http.Request) error {
 	}
 	switch form.Get("decision") {
 	case "approve":
-		if err := a.approve(r.Context(), form.Get("request"), form.Get("code"), true); err != nil {
+		if err := a.approve(r.Context(), form.Get("request"), form.Get("code"), time.Time{}, true); err != nil {
 			return err
 		}
 		renderPage(w, http.StatusOK, privateApprovedPage, pageData{})
@@ -150,8 +150,11 @@ func (a *Authority) tailnetReviews() []review {
 	defer a.lane.Unlock()
 
 	var reviews []review
-	if a.openWindow() && a.window.review != nil && slices.Equal(a.window.review.Scopes, oauth2.Arguments{ScopeRead}) {
-		reviews = append(reviews, a.window.details())
+	a.pruneRequests()
+	for _, r := range a.requests {
+		if slices.Equal(r.Scopes, oauth2.Arguments{ScopeRead}) {
+			reviews = append(reviews, r.details(r.name))
+		}
 	}
 	a.pruneUnattended()
 	for _, u := range a.unattended {
@@ -162,19 +165,20 @@ func (a *Authority) tailnetReviews() []review {
 	return reviews
 }
 
-// deny closes the window or drops the unattended registration, so the
-// waiting browser cannot collect a code. It reports whether the request was
-// unattended.
+// deny closes the window and drops its pending requests, or drops the
+// unattended registration, so the waiting browser cannot collect a code. It
+// reports whether the request was unattended.
 func (a *Authority) deny(id string) (bool, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.lane.Lock()
 	defer a.lane.Unlock()
 
-	if a.openWindow() && a.window.review != nil && matches(a.window.review.requestID, id) {
-		r := a.window.review
-		a.audit(AuditEvent{Event: "oauth_deny", ClientID: r.Client, ClientName: a.window.clients[r.Client].Name, Redirect: r.Redirect})
+	a.pruneRequests()
+	if r := a.requests[id]; r != nil && matches(r.requestID, id) {
+		a.audit(AuditEvent{Event: "oauth_deny", ClientID: r.Client, ClientName: r.name, Redirect: r.Redirect})
 		a.window = window{}
+		clear(a.requests)
 		a.forgetWindow()
 		return false, nil
 	}

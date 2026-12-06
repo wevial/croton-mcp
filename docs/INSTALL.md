@@ -172,27 +172,29 @@ forward all paths intact, including discovery under `/.well-known/`.
 With either proxy, add `--base-path /croton` to serve MCP at `/croton/mcp`
 on the published origin. Funnel still proxies the host root.
 
-**Pair the browser and sign in.**
+**Pair and sign in.**
 
 1. In a second terminal on the same host, under the same user, run
    `~/bin/croton-mcp pair --state-dir "$HOME/.local/state/croton-synthetic"`.
-   Open its single-use link in the browser profile you use for claude.ai and
-   select **Pair this browser**. Keep this link private. The browser needs
-   JavaScript and local storage.
+   It opens a ten-minute pairing window and prints no link, only the time the
+   window closes.
 2. In Claude's Connectors settings, add a custom web connector with the
    full HTTPS MCP URL, including any configured base path. Choose **Sign in now**
    and **Register automatically** (dynamic client registration). Leave client
    credentials and request headers empty. With terminal pairing, start
-   sign-in in the paired browser while the window is open. With tailnet
-   approval and no window open, start it in any browser you control.
+   sign-in from any browser or in-app view while the window is open. It needs
+   JavaScript. With tailnet approval and no window open, start it in any
+   browser you control.
    [Claude custom connector instructions](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
-3. When the browser shows a comparison code, run
+3. When the sign-in page shows a comparison code, run
    `~/bin/croton-mcp approve --state-dir "$HOME/.local/state/croton-synthetic"`.
+   It lists each pending request and waits for one if none is pending. Each
+   request stays pending for three minutes, even after the window closes.
    Review the client ID and self-reported name. Check the full redirect URI
    (`https://claude.ai/api/mcp/auth_callback` for Claude), your exact HTTPS
-   MCP resource URL, the S256 challenge and the comparison code. Enter the
-   matching browser code, then select **Continue after approval** in that
-   tab to return to Claude.
+   MCP resource URL, the scopes and the S256 challenge. Enter the code shown
+   in the browser, then select **Continue after approval** in that browser
+   to return to Claude.
 4. Enable the connector in a chat and request `list_folders`. Check for the
    expected synthetic folder. A client that registers for both
    `authorization_code` and `refresh_token` can renew access after expiry
@@ -231,8 +233,10 @@ whoever sends them, as without these flags. If others fill the window or the
 queue before your registration, wait for theirs to expire or run
 `croton-mcp pair` again, then retry. When the public browser shows the
 comparison code, open the displayed private URL. Find the request with the
-client, redirect, resource and scopes you expect. Enter the code and select **Approve read access**, or **Deny** to drop the request (or
-close the terminal window). Then select **Continue after approval** in the
+client, redirect, resource and scopes you expect. Enter the code and select
+**Approve read access**, or **Deny** to drop the request. Denying a request
+made in a terminal window also closes the window and drops every pending
+terminal request. Then select **Continue after approval** in the
 public browser within `--code-lifetime` of approving (one minute by default).
 A request made without a terminal window must also continue before its three
 minutes end. Croton records such a client only when that browser continues.
@@ -253,8 +257,7 @@ commands on `owner.sock`. Without the flag, Linux uses
 
 | Setting on the serving process | Default | What it controls |
 | --- | --- | --- |
-| `--pairing-window` | `3m` | Time to register and approve a client |
-| `--handoff-lifetime` | `2m` | Time to claim the terminal link |
+| `--pairing-window` | `10m` | Time to register a client and start sign-in |
 | `--pending-limit` | `8` | Registrations per pairing window |
 | `--code-lifetime` | `1m` | Time after approval to finish and exchange the code |
 | `--access-lifetime` | `10m` | Access token lifetime |
@@ -290,7 +293,7 @@ Disconnect the connector in Claude, then follow the steps for your HTTPS setup.
 
 **Verify from the repository root.** The test uses fake mail, a fake Tailscale
 CLI, Python 3.9 or later to drive the terminal, and Node.js to run the
-browser handoff scripts.
+browser scripts.
 
 ```sh
 go test -race -count=1 -timeout=180s ./cmd/croton-mcp -run '^TestRemoteConnectorSetup$'
