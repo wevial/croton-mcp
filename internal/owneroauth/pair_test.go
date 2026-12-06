@@ -280,19 +280,19 @@ func TestPairWithoutBrowserLink(t *testing.T) {
 	}
 	finish(live, http.StatusSeeOther)
 
-	// With 8 requests pending, a ninth is refused and creates nothing, and
-	// the 8 stay approvable. The stale client is still registered.
+	// With 5 requests pending, a sixth is refused and creates nothing, and
+	// the 5 stay approvable. The stale client is still registered.
 	// A registration's retry is refused while its request is pending, so
 	// the code its first browser shows stays approvable.
 	pending := []signin{start(stale.client, 5)}
 	send("GET", authorizePath(attempt(stale.client, 14)), "", "", nil, http.StatusForbidden)
 	spare := register(4, http.StatusCreated)
-	for n := 5; n < 12; n++ {
+	for n := 5; n < 9; n++ {
 		pending = append(pending, start(register(n, http.StatusCreated), n+1))
 	}
 	refused := send("GET", authorizePath(attempt(spare, 13)), "", "", nil, http.StatusServiceUnavailable)
 	if !strings.Contains(refused.Body.String(), `"temporarily_unavailable"`) || len(refused.Result().Cookies()) != 0 {
-		t.Fatal("ninth request was not refused as temporarily unavailable")
+		t.Fatal("sixth request was not refused as temporarily unavailable")
 	}
 	for n, s := range pending {
 		shown, err := approve(s.code + "\n")
@@ -312,10 +312,10 @@ func TestPairWithoutBrowserLink(t *testing.T) {
 
 	// Once the window closes, authorization and registration are refused
 	// again, and approve keeps waiting until the owner stops it.
-	late := attempt(register(12, http.StatusCreated), 15)
+	late := attempt(register(9, http.StatusCreated), 15)
 	advance(settings.PairingWindow)
 	send("GET", authorizePath(late), "", "", nil, http.StatusForbidden)
-	register(13, http.StatusForbidden)
+	register(10, http.StatusForbidden)
 	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 	defer cancel()
 	var waiting bytes.Buffer

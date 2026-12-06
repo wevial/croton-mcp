@@ -286,7 +286,7 @@ stdio. Croton never resends after `unknown`. For setup, see
 [Forward from a remote connector](INSTALL.md#forward-from-a-remote-connector).
 
 If sign-in was refused, run `croton-mcp pair` and start sign-in again from
-the client. After `503 temporarily_unavailable`, eight requests are already
+the client. After `503 temporarily_unavailable`, five requests are already
 pending: wait until one is approved or reaches its three minutes, then retry.
 Running `croton-mcp pair` again frees no request slot.
 
@@ -318,7 +318,7 @@ most eight pending registrations and stays open after an approval, so several
 requests can be approved one after another. Each registration completes one
 approval, which frees its slot; the client must register again to pair again.
 Each authorization request stays pending for three minutes from its start,
-and stays approvable until then even after the window closes. At most eight
+and stays approvable until then even after the window closes. At most five
 requests are pending at once; a further sign-in returns
 `503 temporarily_unavailable`. A registration has one pending request at a
 time: a retry is refused until that request is approved or expires, so the
@@ -2102,7 +2102,7 @@ when no redirect remains after the invalid ones are dropped, `client_name` for a
 value of that field. A `client_name` over 256 bytes is left out of any line.
 A refused authorization's `reason` is `client` for a client without a
 pending registration or with a request already pending, `pending_limit` when
-eight authorization requests are already pending, `request` for
+five authorization requests are already pending, `request` for
 a malformed or repeated parameter, a wrong PKCE method or challenge, response type or
 resource, `redirect` for a redirect URI the client did not register,
 `scope` for an unsupported scope and `tailnet_scope` for a write scope

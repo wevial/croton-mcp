@@ -772,14 +772,15 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		}
 
 		// flood registers anonymous clients until the window refuses one,
-		// starting an authorization request for each when asked.
+		// starting authorization requests for them, when asked, until the
+		// pending requests are full.
 		flood := func(authorize bool) int {
 			for n := range settings.PendingLimit + 1 {
 				status, id := publicRegister(f.a)
 				if status == http.StatusForbidden {
 					return n
 				}
-				if !authorize {
+				if !authorize || len(f.a.requests) == requestLimit {
 					continue
 				}
 				if w := publicRequest(f.a, "GET", "/authorize?"+authorizationQuery(id, nativeRedirect).Encode(), nil, nil, nil); w.Code != http.StatusOK {

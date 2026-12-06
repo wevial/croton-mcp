@@ -232,7 +232,7 @@ terminal window is open, registrations use its `--pending-limit` slots,
 whoever sends them, as without these flags. If others fill the window's
 registrations before yours, run `croton-mcp pair` again, then retry. If
 others fill the unattended queue, wait for their registrations to expire.
-If eight sign-ins are already pending in a terminal window, authorization
+If five sign-ins are already pending in a terminal window, authorization
 returns `temporarily_unavailable` until one is approved or reaches its three
 minutes. Reopening the window does not free them, so wait, then retry.
 When the public browser shows the comparison code, open the displayed private

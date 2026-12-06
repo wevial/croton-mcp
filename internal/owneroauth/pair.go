@@ -61,9 +61,11 @@ type authorization struct {
 	window                                string    // ID of the window that admitted a terminal request
 }
 
-// Pending requests have fixed bounds, independent of the terminal settings.
+// Pending requests and unattended registrations have fixed bounds,
+// independent of the terminal settings.
 const (
-	requestLimit    = 8
+	requestLimit    = 5
+	unattendedLimit = 8
 	requestLifetime = 3 * time.Minute
 )
 
@@ -178,7 +180,7 @@ func (a *Authority) register(c *registration) (string, error) {
 	switch {
 	case !terminal && a.settings.Tailnet.Origin == "":
 		return reject("no_window", errDenied)
-	case terminal && len(a.window.clients) >= a.settings.PendingLimit, !terminal && len(a.unattended) >= requestLimit:
+	case terminal && len(a.window.clients) >= a.settings.PendingLimit, !terminal && len(a.unattended) >= unattendedLimit:
 		return reject("pending_limit", errDenied)
 	}
 	switch {
