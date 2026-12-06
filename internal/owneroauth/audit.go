@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"time"
 
 	"authelia.com/provider/oauth2"
 	bolt "go.etcd.io/bbolt"
@@ -80,27 +81,68 @@ func (a *Authority) knownName(id string) (string, bool) {
 	return a.pairedName(id)
 }
 
-// lookupName is knownName for a caller holding neither lock. It reads a
-// paired record first, and finds a pending one only when the authority lock
-// is free: a mail write in flight holds it, and a refusal never waits for it.
+// pendingClient mirrors, for audit lines alone, a pending registration's name
+// and the deadline its window or unattended slot gives it. The mirror is
+// guarded by names alone, so an audit lookup never waits for mu, which a mail
+// write in flight holds, or for lane.
+type pendingClient struct {
+	name     string
+	expires  time.Time
+	terminal bool // registered in the pairing window
+}
+
+// notePending mirrors a registration made or kept pending until its deadline,
+// dropping expired entries. Caller holds mu and lane.
+func (a *Authority) notePending(id string, client pendingClient) {
+	if a.settings.Audit == nil {
+		return
+	}
+
+	a.names.Lock()
+	defer a.names.Unlock()
+	now := a.settings.Now()
+	for other, c := range a.pending {
+		if !now.Before(c.expires) {
+			delete(a.pending, other)
+		}
+	}
+	a.pending[id] = client
+}
+
+// forgetPending drops the mirror of a registration that is no longer pending.
+func (a *Authority) forgetPending(id string) {
+	a.names.Lock()
+	defer a.names.Unlock()
+	delete(a.pending, id)
+}
+
+// forgetWindow drops the mirror of every registration in a closed pairing window.
+func (a *Authority) forgetWindow() {
+	a.names.Lock()
+	defer a.names.Unlock()
+	for id, c := range a.pending {
+		if c.terminal {
+			delete(a.pending, id)
+		}
+	}
+}
+
+// lookupName is knownName for a caller holding neither lock, and never waits
+// for mu or lane. It reads the pending mirror before the paired record: a
+// client is recorded as paired before its mirror entry is dropped, so it is
+// found in one or the other.
 func (a *Authority) lookupName(id string) (string, bool) {
 	if !validClientID(id) {
 		return "", false
 	}
-	if name, paired := a.pairedName(id); paired {
-		return name, true
-	}
 
-	if !a.mu.TryLock() {
-		return "", false
+	a.names.Lock()
+	c, pending := a.pending[id]
+	a.names.Unlock()
+	if pending && a.settings.Now().Before(c.expires) {
+		return c.name, true
 	}
-	defer a.mu.Unlock()
-	a.lane.Lock()
-	defer a.lane.Unlock()
-
-	a.openWindow()
-	a.pruneUnattended()
-	return a.knownName(id)
+	return a.pairedName(id)
 }
 
 // verifiedRedirect returns, for the audit line of a code exchange refused

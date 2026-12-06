@@ -66,6 +66,8 @@ type Authority struct {
 	lane           sync.Mutex             // guards unattended; taken after mu, never mu after it
 	unattended     map[string]*unattended // tailnet lane, keyed by client ID
 	lookups        chan struct{}          // serializes tailnet peer checks
+	names          sync.Mutex             // guards pending; taken last, around no I/O
+	pending        map[string]pendingClient
 }
 
 func DefaultDir() (string, error) {
@@ -117,7 +119,7 @@ func Open(dir, origin string, settings Settings) (*Authority, error) {
 		db.Close()
 		return nil, errState
 	}
-	return &Authority{origin: origin, issuer: origin + settings.BasePath, settings: settings, db: db, unattended: make(map[string]*unattended), lookups: make(chan struct{}, 1)}, nil
+	return &Authority{origin: origin, issuer: origin + settings.BasePath, settings: settings, db: db, unattended: make(map[string]*unattended), lookups: make(chan struct{}, 1), pending: make(map[string]pendingClient)}, nil
 }
 
 func openStore(dir string, create bool) (*bolt.DB, error) {

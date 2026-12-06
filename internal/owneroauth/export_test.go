@@ -8,10 +8,14 @@ import (
 )
 
 // HoldAuthority takes the authority lock, as a mail write in flight does,
-// until release.
+// and the lane lock, as an unattended finish does, until release.
 func HoldAuthority(a *Authority) (release func()) {
 	a.mu.Lock()
-	return a.mu.Unlock
+	a.lane.Lock()
+	return func() {
+		a.lane.Unlock()
+		a.mu.Unlock()
+	}
 }
 
 // WithoutClientName runs f while id has no name record, as for a client

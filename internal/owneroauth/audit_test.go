@@ -168,11 +168,11 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	conflict := url.Values{"grant_type": {"refresh_token"}, "client_id": {registered.ID}, "refresh_token": {"pending-refresh.test"}}
 	otherBasic := base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(other.ID) + ":secret.test"))
 	send("POST", "/token", form, conflict.Encode(), http.Header{"Authorization": {"Basic " + otherBasic}}, http.StatusBadRequest)
-	// A refusal naming a pending client never waits for a mail write holding
-	// the authority; it names no client instead.
+	// A refusal naming a pending client still names it, without waiting for
+	// a mail write holding the authority.
 	release := owneroauth.HoldAuthority(a)
 	held := time.AfterFunc(5*time.Second, release)
-	send("GET", "/authorize?client_id="+url.QueryEscape(other.ID)+"&scope=mail.read&scope=mail.read", "", "", nil, http.StatusBadRequest)
+	send("GET", "/authorize?client_id="+url.QueryEscape(other.ID)+"&redirect_uri="+url.QueryEscape(redirect)+"&scope=mail.read&scope=mail.read", "", "", nil, http.StatusBadRequest)
 	send("POST", "/token", form, "grant_type=refresh_token&client_id="+url.QueryEscape(other.ID)+"&refresh_token=held.test&refresh_token=held.test", nil, http.StatusBadRequest)
 	if !held.Stop() {
 		t.Fatal("refusal waited for the authority lock")
@@ -305,8 +305,8 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 		{"event": "oauth_token_refused", "reason": "invalid_grant", "client_id": id, "client_name": name},
 		{"event": "oauth_register", "outcome": "accepted", "client_id": other.ID, "client_name": "Other.test", "redirect_uri": logged},
 		{"event": "oauth_token_refused", "reason": "invalid_request"},
-		{"event": "oauth_authorize", "outcome": "rejected", "reason": "request"},
-		{"event": "oauth_token_refused", "reason": "invalid_request"},
+		{"event": "oauth_authorize", "outcome": "rejected", "reason": "request", "client_id": other.ID, "client_name": "Other.test", "redirect_uri": logged},
+		{"event": "oauth_token_refused", "reason": "invalid_request", "client_id": other.ID, "client_name": "Other.test"},
 		{"event": "oauth_authorize", "outcome": "rejected", "reason": "redirect", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_authorize", "outcome": "rejected", "reason": "request", "client_id": id, "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_authorize", "outcome": "accepted", "client_id": id, "client_name": name, "redirect_uri": logged},

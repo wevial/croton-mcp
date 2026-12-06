@@ -116,6 +116,7 @@ func (a *Authority) start() (string, error) {
 		return "", err
 	}
 
+	a.forgetWindow()
 	a.window = window{
 		expires:        now.Add(a.settings.PairingWindow),
 		handoffExpires: now.Add(a.settings.HandoffLifetime),
@@ -235,8 +236,10 @@ func (a *Authority) register(c *registration) (string, error) {
 	id := secret()
 	if terminal {
 		a.window.clients[id] = *c
+		a.notePending(id, pendingClient{name: c.Name, expires: a.window.expires, terminal: true})
 	} else {
 		a.unattended[id] = &unattended{registration: *c, expires: a.settings.Now().Add(unattendedLifetime)}
+		a.notePending(id, pendingClient{name: c.Name, expires: a.unattended[id].expires})
 	}
 	a.audit(AuditEvent{Event: "oauth_register", Outcome: "accepted", ClientID: id, ClientName: c.Name, Redirect: c.callback()})
 	dropped(id)
@@ -437,6 +440,7 @@ func (a *Authority) approve(ctx context.Context, id, comparison string, tailnet 
 		if deadline := now.Add(a.settings.CodeLifetime); deadline.Before(u.expires) {
 			u.expires = deadline
 		}
+		a.notePending(u.request.Client, pendingClient{name: u.Name, expires: u.expires})
 		a.audit(AuditEvent{Event: "oauth_approve", ClientID: u.request.Client, ClientName: u.Name, Redirect: u.request.Redirect})
 		return nil
 	}
@@ -474,6 +478,7 @@ func (a *Authority) approve(ctx context.Context, id, comparison string, tailnet 
 
 	a.audit(AuditEvent{Event: "oauth_approve", ClientID: r.Client, ClientName: a.window.clients[r.Client].Name, Redirect: r.Redirect})
 	a.window = window{}
+	a.forgetWindow()
 	return nil
 }
 
@@ -579,6 +584,7 @@ func (a *Authority) finishUnattended(owner, browser string) (delivery, string, e
 	})
 	if err == nil {
 		delete(a.unattended, u.request.Client)
+		a.forgetPending(u.request.Client)
 	}
 	return d, code, err
 }
