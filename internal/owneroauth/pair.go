@@ -217,7 +217,8 @@ func (a *Authority) register(c *registration) (string, error) {
 	if c.Responses != nil && !slices.Equal(c.Responses, []string{"code"}) {
 		return reject("response_types", errInvalid)
 	}
-	c.Redirects = slices.DeleteFunc(slices.Clone(c.Redirects), func(raw string) bool { return !validRedirect(raw) })
+	requested := c.Redirects
+	c.Redirects = slices.DeleteFunc(slices.Clone(requested), func(raw string) bool { return !validRedirect(raw) })
 	if len(c.Redirects) == 0 {
 		return reject("redirect", errInvalid)
 	}
@@ -228,7 +229,12 @@ func (a *Authority) register(c *registration) (string, error) {
 	} else {
 		a.unattended[id] = &unattended{registration: *c, expires: a.settings.Now().Add(unattendedLifetime)}
 	}
-	a.audit(AuditEvent{Event: "oauth_register", Outcome: "accepted", ClientID: id, ClientName: c.Name, Redirect: redirect})
+	a.audit(AuditEvent{Event: "oauth_register", Outcome: "accepted", ClientID: id, ClientName: c.Name, Redirect: c.callback()})
+	for _, raw := range requested {
+		if !validRedirect(raw) {
+			a.audit(AuditEvent{Event: "oauth_redirect_dropped", ClientID: id, ClientName: c.Name, Redirect: raw})
+		}
+	}
 	return id, nil
 }
 

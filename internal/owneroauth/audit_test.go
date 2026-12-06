@@ -148,7 +148,9 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 		ID     string `json:"client_id"`
 		Secret string `json:"client_secret"`
 	}
-	if json.Unmarshal(register(valid, http.StatusCreated).Body.Bytes(), &registered) != nil || registered.ID == "" || registered.Secret == "" {
+	// Registration drops the unusable loopback-name redirect and keeps the client.
+	usable := with("redirect_uris", []string{redirect, "http://localhost:8787/dropped-credential.test"})
+	if json.Unmarshal(register(usable, http.StatusCreated).Body.Bytes(), &registered) != nil || registered.ID == "" || registered.Secret == "" {
 		t.Fatal("registration response")
 	}
 	// A refresh before approval names the pending client.
@@ -259,7 +261,7 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 	for _, secret := range []string{
 		registered.Secret, first.Access, first.Refresh, second.Access, second.Refresh, code, verifier, challenge,
 		comparison[1], link.Fragment, proof[1], request[1], cookies[0].Value,
-		"secret.test", "callback-credential.test", "path-credential.test", "userinfo-credential.test", "other-credential.test",
+		"secret.test", "callback-credential.test", "path-credential.test", "userinfo-credential.test", "other-credential.test", "dropped-credential.test",
 	} {
 		if strings.Contains(log.String(), secret) {
 			t.Fatalf("audit leaked a secret: %s", log.String())
@@ -278,6 +280,7 @@ func testOAuthAudit(t *testing.T, enabled bool) {
 		{"event": "oauth_register", "outcome": "rejected", "reason": "auth_method", "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_register", "outcome": "rejected", "reason": "grant_types", "client_name": name, "redirect_uri": logged},
 		{"event": "oauth_register", "outcome": "accepted", "client_id": id, "client_name": name, "redirect_uri": logged},
+		{"event": "oauth_redirect_dropped", "client_id": id, "client_name": name, "redirect_uri": "http://localhost:8787"},
 		{"event": "oauth_token_refused", "reason": "invalid_grant", "client_id": id, "client_name": name},
 		{"event": "oauth_register", "outcome": "accepted", "client_id": other.ID, "client_name": "Other.test", "redirect_uri": logged},
 		{"event": "oauth_token_refused", "reason": "invalid_request"},

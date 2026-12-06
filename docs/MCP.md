@@ -2065,7 +2065,8 @@ comparison code, `state` or message content.
 
 | `event` | Written when | Fields |
 | --- | --- | --- |
-| `oauth_register` | a registration is accepted (`outcome` `accepted`) or rejected (`rejected`) | `client_id` once accepted, `client_name`, `reason` once rejected, and `redirect_uri` when the request names exactly one readable redirect URI; a rejected body is read leniently for these up to its first malformed member, keeping a field named once there |
+| `oauth_register` | a registration is accepted (`outcome` `accepted`) or rejected (`rejected`) | `client_id` once accepted, `client_name`, `reason` once rejected, and `redirect_uri` when the request names exactly one readable redirect URI, or, once accepted, when exactly one redirect was kept; a rejected body is read leniently for these up to its first malformed member, keeping a field named once there |
+| `oauth_redirect_dropped` | an accepted registration dropped a redirect URI, one line per dropped redirect after its `oauth_register` line | `client_id`, `client_name`, `redirect_uri` |
 | `oauth_pairing_window` | `croton-mcp pair` opens a pairing window | none |
 | `oauth_authorize` | an authorization request is accepted for sign-in (`accepted`) or refused before review (`rejected`) | `reason` once rejected, and `client_id`, `client_name` and the requested `redirect_uri` when the query names the client once and it holds a pending registration or is paired; a malformed query names the redirect only when it appears once |
 | `oauth_approve` | the owner approves a request in the terminal or from the tailnet | `client_id`, `client_name`, `redirect_uri` |
@@ -2081,8 +2082,8 @@ JSON of the supported field types, is over 64 KiB or names an empty
 query string, with the `client_name` and redirect when readable,
 `no_window` when no pairing window is open and tailnet approval is off,
 `pending_limit` when the window or the tailnet lane already holds its
-pending registrations, `redirect` for a missing, excess or invalid redirect
-URI, `client_name` for a name over 256 bytes, `auth_method`,
+pending registrations, `redirect` for a missing or excess redirect URI or
+when no redirect remains after the invalid ones are dropped, `client_name` for a name over 256 bytes, `auth_method`,
 `application_type`, `grant_types` or `response_types` for an unsupported
 value of that field. A `client_name` over 256 bytes is left out of any line.
 A refused authorization's `reason` is `client` for a client without a
@@ -2093,9 +2094,8 @@ resource, `redirect` for a redirect URI the client did not register,
 requested where only the tailnet can approve. A refused token request's
 `reason` is the error code the endpoint answered: `invalid_request`,
 `invalid_client`, `invalid_grant`, `invalid_scope`, `server_error`, or
-`too_large` for a body over 64 KiB. Registration rejects an invalid redirect
-URI along with the whole request and never drops one, so no line reports a
-dropped redirect. An `unpair` run while the server is stopped writes no
+`too_large` for a body over 64 KiB. A rejected registration writes no
+`oauth_redirect_dropped` line. An `unpair` run while the server is stopped writes no
 line.
 
 Every Bridge operation takes the adapter's one-slot operation gate, so reads
