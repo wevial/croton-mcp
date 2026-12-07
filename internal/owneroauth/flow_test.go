@@ -197,6 +197,25 @@ func TestOwnerOAuthCodeWindow(t *testing.T) {
 	}
 }
 
+func TestPairingWindowFiveMinutes(t *testing.T) {
+	settings := Defaults()
+	now := time.Now()
+	settings.Now = func() time.Time { return now }
+	a := openTest(t, privateDir(t), settings)
+	c := registration{Redirects: []string{nativeRedirect}}
+	opened := now
+	a.start()
+
+	now = opened.Add(5*time.Minute - time.Nanosecond)
+	if _, err := a.register(&c); err != nil {
+		t.Fatalf("registration just under five minutes after pair returned %v", err)
+	}
+	now = opened.Add(5 * time.Minute)
+	if _, err := a.register(&c); err == nil {
+		t.Fatal("registration five minutes after pair succeeded")
+	}
+}
+
 func TestOwnerOAuthCodeRegistrationMetadata(t *testing.T) {
 	a := openTest(t, privateDir(t), Defaults())
 	a.start()

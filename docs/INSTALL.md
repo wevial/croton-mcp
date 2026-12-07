@@ -176,7 +176,7 @@ on the published origin. Funnel still proxies the host root.
 
 1. In a second terminal on the same host, under the same user, run
    `~/bin/croton-mcp pair --state-dir "$HOME/.local/state/croton-synthetic"`.
-   It opens a ten-minute pairing window and prints no link, only the time the
+   It opens a five-minute pairing window and prints no link, only the time the
    window closes.
 2. In Claude's Connectors settings, add a custom web connector with the
    full HTTPS MCP URL, including any configured base path. Choose **Sign in now**
@@ -264,7 +264,7 @@ commands on `owner.sock`. Without the flag, Linux uses
 
 | Setting on the serving process | Default | What it controls |
 | --- | --- | --- |
-| `--pairing-window` | `10m` | Time to register a client and start sign-in |
+| `--pairing-window` | `5m` | Time to register a client and start sign-in |
 | `--pending-limit` | `8` | Pending registrations per pairing window |
 | `--code-lifetime` | `1m` | Time after approval to finish and exchange the code |
 | `--access-lifetime` | `10m` | Access token lifetime |
