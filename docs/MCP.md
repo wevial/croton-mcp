@@ -51,7 +51,7 @@ For HTTPS, supply both `--tls-cert` and `--tls-key` and use `https://` in the
 endpoint. Your browser and client must trust the certificate for the listener
 IP. The Bridge connection uses the TLS pin or anchor in the Croton configuration.
 
-1. Run `croton-mcp pair` in a local terminal. It opens a ten-minute pairing
+1. Run `croton-mcp pair` in a local terminal. It opens a five-minute pairing
    window and prints no link, only the time the window closes.
 2. Start authorization in the MCP client, from any browser or in-app view
    with JavaScript enabled. Its client registration and authorization request

@@ -46,7 +46,7 @@ type Settings struct {
 
 func Defaults() Settings {
 	return Settings{
-		PairingWindow:      10 * time.Minute,
+		PairingWindow:      5 * time.Minute,
 		CodeLifetime:       time.Minute,
 		AccessLifetime:     10 * time.Minute,
 		RefreshIdleTimeout: 30 * 24 * time.Hour,

@@ -99,7 +99,7 @@ Bridge with only synthetic mail and `"writes": {"enabled": false}`, then:
    publishing every path on that host's port 443, and leave it running.
 2. In a second terminal, run `~/bin/croton-mcp pair --state-dir
    "$HOME/.local/state/croton-synthetic"`. It prints no link, only the time the
-   pairing window closes (ten minutes from `pair` by default).
+   pairing window closes (five minutes from `pair` by default).
 3. In Claude's Connectors settings, in any browser, add a custom connector
    with the HTTPS origin plus `/mcp`. Choose **Sign in now** and **Register
    automatically** while the pairing window is open.
