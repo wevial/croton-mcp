@@ -222,18 +222,19 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 	}
 
 	page, err := deps.Mail.SearchMailPage(ctx, bridge.SearchQuery{
-		Mailbox:        input.Mailbox,
-		Since:          since,
-		Before:         before,
-		Sender:         input.Sender,
-		Subject:        input.Subject,
-		Text:           text,
-		To:             to,
-		Cc:             cc,
-		Unread:         input.UnreadOnly,
-		HasAttachments: input.HasAttachments,
-		Attachments:    true,
-		Cursor:         input.Cursor,
+		Mailbox:          input.Mailbox,
+		Since:            since,
+		Before:           before,
+		Sender:           input.Sender,
+		Subject:          input.Subject,
+		Text:             text,
+		To:               to,
+		Cc:               cc,
+		Unread:           input.UnreadOnly,
+		HasAttachments:   input.HasAttachments,
+		Attachments:      true,
+		Cursor:           input.Cursor,
+		SkipEmptyMailbox: true,
 	})
 	if err != nil {
 		return nil, mapAdapterError(err)
