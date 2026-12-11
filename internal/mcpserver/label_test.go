@@ -1020,8 +1020,9 @@ func TestApplyLabelBatch(t *testing.T) {
 		requireCopies(t, server, mark)
 	})
 
-	// Every message's flags are checked, so a keyword on INBOX 101, which
-	// Labels/Travel already holds, refuses the whole batch with no COPY.
+	// Only the flags of messages left to copy are checked, so INBOX 101,
+	// which Labels/Travel already holds, is already_labelled despite its
+	// keyword, and 102 is still copied.
 	t.Run("KeywordOnLabelled", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
 		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
@@ -1031,9 +1032,10 @@ func TestApplyLabelBatch(t *testing.T) {
 		}
 		before := server.Snapshot()
 
-		requireToolError(t, callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Travel", 101, 102)), errUnsupported)
-		requireCopies(t, server, 0)
-		requireState(t, server, before)
+		result := callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Travel", 101, 102))
+		requireLabelRows(t, result, ids, []uint32{101, 102}, "already_labelled", "applied")
+		requireCopies(t, server, 0, `UID COPY 102 "Labels/Travel"`)
+		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Travel", 102))
 	})
 
 	// The listed schema takes label and exactly one of messageId and

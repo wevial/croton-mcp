@@ -151,12 +151,6 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 			return 0, abandon(errorCode(CodeIMAPProtocol))
 		}
 	}
-	// A batch refuses every member, even one the scan then finds already
-	// labelled, when any carries a flag Bridge's reset would change, so the
-	// call writes nothing. One messageId keeps its already_labelled outcome.
-	if batch && slices.ContainsFunc(metadata, func(item MessageMetadata) bool { return !item.labelSyncKeepsFlags }) {
-		return 0, errorCode(CodeUnsupported)
-	}
 	next := 0
 	for index := range messages {
 		if messages[index].outcome != "" {
@@ -235,8 +229,10 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 		return 0, err
 	}
 	// Once the label's event syncs, Bridge resets each message's flags to the
-	// ones it rebuilds from Proton, so the flags are read last before the
-	// SELECT and must be ones that reset keeps.
+	// ones it rebuilds from Proton, so the flags of each message still to be
+	// copied are read last before the SELECT and must be ones that reset
+	// keeps. A message the scan settled is not copied, and its flags are not
+	// checked.
 	if metadata, err = fetchPending(); err != nil {
 		return 0, err
 	}

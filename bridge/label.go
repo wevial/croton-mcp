@@ -50,16 +50,16 @@ const importantAttribute = `\Important`
 // source's UIDVALIDITY and login and each ID's UID, one fresh LIST must show
 // a role-free INBOX or ordinary Folders/ source and an exact selectable,
 // role-free Labels/ entry, and the label view's messages of each source
-// message's exact size are checked for its Proton ID. Bridge resets a
-// message's flags from Proton when the label syncs, so a source message with
-// a flag that reset would change fails the call as CodeUnsupported. Bridge
-// re-adds a label it already holds by first removing it through Proton, so a
-// held label is reported as OutcomeAlreadyLabelled without a COPY, and a
-// label the bounded check cannot settle as OutcomeLabelStateUnknown without
-// one. Only then, once the source's generation and UIDs are rechecked
-// read-only, and for a remote call only while its bearer is authorized, is
-// the source selected read-write, as Bridge requires for COPY, which clears
-// its \Recent flags. A UID gone from its source, including from a source
+// message's exact size are checked for its Proton ID. Bridge re-adds a label
+// it already holds by first removing it through Proton, so a held label is
+// reported as OutcomeAlreadyLabelled without a COPY, and a label the bounded
+// check cannot settle as OutcomeLabelStateUnknown without one. Bridge resets
+// a message's flags from Proton when the label syncs, so a message still to
+// be copied with a flag that reset would change then fails the call as
+// CodeUnsupported. Only then, once the source's generation and UIDs are
+// rechecked read-only, and for a remote call only while its bearer is
+// authorized, is the source selected read-write, as Bridge requires for COPY,
+// which clears its \Recent flags. A UID gone from its source, including from a source
 // that emptied or changed generation, or from a source the session no longer
 // logs in to, is reported as OutcomeStaleID without a COPY. Any other
 // mismatch fails as CodeUnsupported, with nothing written. Each check phase has one command
@@ -75,10 +75,8 @@ const importantAttribute = `\Important`
 //
 // A batch call, made with messageIds, also reports each UID as OutcomeStaleID
 // when a listing confirms its source is gone, and recovers from a FETCH that
-// a move left without a UID's row. It also checks the flags of every message
-// before the label scan, so one the label already holds still fails the call
-// as CodeUnsupported. A call made with one messageId keeps the error either
-// fails with, and its OutcomeAlreadyLabelled.
+// a move left without a UID's row. A call made with one messageId keeps the
+// error either fails with.
 func (adapter *Adapter) ApplyLabel(ctx context.Context, identifiers []string, label string, batch bool) ([]TriageResult, error) {
 	source, messages, err := adapter.decodeLabelSource(identifiers)
 	if err != nil {

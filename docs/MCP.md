@@ -1755,10 +1755,6 @@ On one session, under the shared write slot, every check is read-only:
    result is `{"outcome": "already_labelled"}`, and otherwise it is
    `{"outcome": "label_state_unknown"}` with no COPY. Such an
    `X-Pm-Internal-Id` on the message itself fails with `unsupported`.
-   For `messageIds`, the `FLAGS` read with each size are checked as step 5
-   describes before the label is searched, so a message carrying a flag
-   step 5 refuses fails the whole call with `unsupported` and no COPY, even
-   when the label already holds it.
    Messages of `messageIds` that share a size share one search, whose
    same-size messages are read until each of them is found. A read over its
    bound ends the session, so every message not yet settled is then
@@ -1780,14 +1776,14 @@ On one session, under the shared write slot, every check is read-only:
    `\Answered` from Proton's reply metadata. So Croton then reads the
    message's `FLAGS`, and one that also carries a keyword, `\Draft` or only
    one of the forwarded pair, which Bridge may hold only locally and would
-   clear or complete, fails the whole call with `unsupported`. `\Answered`, `\Deleted` and
+   clear or complete, fails the whole call with `unsupported` and no COPY. `\Answered`, `\Deleted` and
    `\Recent` are allowed. Proton does not hold an `\Answered` that an IMAP
    client stored or removed: Bridge keeps that change only locally, and IMAP
    shows it the same as one that matches Proton's reply metadata. When the
    label syncs, Bridge sets `\Answered` from that metadata again, so a stored
    one on a message without a Proton reply is cleared and a removed one on a
-   replied message returns. For `messageId`, a result from step 4 itself is
-   returned without these checks.
+   replied message returns. A message step 4 settled skips these checks and
+   keeps its outcome whatever flags it carries.
 6. Only then is the source selected read-write, which Bridge requires for
    COPY and which clears Bridge's `\Recent` flags in that mailbox. A remote
    call submits that `SELECT` through the same authorization check as the
