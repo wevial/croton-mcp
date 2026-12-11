@@ -922,6 +922,22 @@ func TestApplyLabelBatch(t *testing.T) {
 		})
 	}
 
+	// Every message's flags are checked, so a keyword on INBOX 101, which
+	// Labels/Travel already holds, refuses the whole batch with no COPY.
+	t.Run("KeywordOnLabelled", func(t *testing.T) {
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		ids := labelIDs(t, adapter, "INBOX")
+		if err := server.SetMessageFlag("INBOX", 101, "$Synthetic", true); err != nil {
+			t.Fatal(err)
+		}
+		before := server.Snapshot()
+
+		requireToolError(t, callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Travel", 101, 102)), errUnsupported)
+		requireCopies(t, server, 0)
+		requireState(t, server, before)
+	})
+
 	// The listed schema takes label and exactly one of messageId and
 	// messageIds.
 	t.Run("Schema", func(t *testing.T) {
@@ -1208,11 +1224,15 @@ func TestApplyLabelBatch(t *testing.T) {
 	}
 
 	// A single messageId keeps its own result, exactly, with no row or
-	// messageId field.
+	// messageId field: INBOX 101, which Labels/Travel holds, is still
+	// already_labelled with a keyword, as the flag check follows the scan.
 	t.Run("Single", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
 		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
 		ids := labelIDs(t, adapter, "INBOX")
+		if err := server.SetMessageFlag("INBOX", 101, "$Synthetic", true); err != nil {
+			t.Fatal(err)
+		}
 		before := server.Snapshot()
 
 		for _, tc := range []struct {
@@ -1227,6 +1247,39 @@ func TestApplyLabelBatch(t *testing.T) {
 			if result.IsError || resultText(t, result) != tc.want {
 				t.Fatalf("apply_label %d to %s = %s, want %s", tc.uid, tc.label, resultText(t, result), tc.want)
 			}
+		}
+		requireCopies(t, server, 0, `UID COPY 102 "Labels/Work"`)
+		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 102))
+
+		// It also keeps the 24 KiB argument and 64 KiB frame limits: padded
+		// arguments are invalid_argument, and a padded request is refused
+		// before dispatch, with no COPY.
+		bounded := seenEndpoint(t, adapter, true, nil, authorizeGroupToken)
+		for _, tc := range []struct {
+			marker  string
+			padding int
+		}{
+			{`"arguments":{`, maxToolArgumentsBytes},
+			{`{`, stdioframe.MaxFrameBytes},
+		} {
+			padded := &oauth2.Transport{Base: paddedLabelBody{bounded.Client().Transport, tc.marker, tc.padding}, Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "organize.test"})}
+			client := mcp.NewClient(&mcp.Implementation{Name: "client.test", Version: "1"}, nil)
+			remote, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: bounded.URL + "/mcp", HTTPClient: &http.Client{Transport: padded}, DisableStandaloneSSE: true}, &mcp.ClientSessionOptions{ProtocolVersion: "2026-07-28"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { remote.Close() })
+			result, err := remote.CallTool(t.Context(), &mcp.CallToolParams{Name: applyLabelTool, Arguments: labelArgs(ids[103], "Labels/Work")})
+			if tc.marker == `{` {
+				if err == nil {
+					t.Fatalf("request padded past %d bytes = %+v, want refused", stdioframe.MaxFrameBytes, result)
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireToolError(t, result, errInvalidArgument)
 		}
 		requireCopies(t, server, 0, `UID COPY 102 "Labels/Work"`)
 		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 102))
@@ -1267,6 +1320,29 @@ func (s slowLabelBody) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	}
 	return s.base.RoundTrip(r)
+}
+
+// paddedLabelBody inserts padding spaces after the first marker in the body
+// of each apply_label request it sends.
+type paddedLabelBody struct {
+	base    http.RoundTripper
+	marker  string
+	padding int
+}
+
+func (p paddedLabelBody) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Body != nil {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		if bytes.Contains(body, []byte(applyLabelTool)) {
+			body = bytes.Replace(body, []byte(p.marker), []byte(p.marker+strings.Repeat(" ", p.padding)), 1)
+		}
+		r = r.Clone(r.Context())
+		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+	}
+	return p.base.RoundTrip(r)
 }
 
 // delayedReader sleeps for its duration on its first read, then ends.

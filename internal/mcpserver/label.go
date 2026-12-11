@@ -90,6 +90,10 @@ func runApplyLabel(ctx context.Context, deps Options, arguments json.RawMessage)
 	identifiers := input.MessageIDs
 	switch {
 	case input.MessageID != nil && identifiers == nil:
+		// A single messageId keeps the shared argument cap.
+		if len(arguments) > maxToolArgumentsBytes {
+			return nil, errInvalidArgument
+		}
 		identifiers = []string{*input.MessageID}
 	case input.MessageID != nil || identifiers == nil:
 		return nil, errInvalidArgument

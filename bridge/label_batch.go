@@ -92,7 +92,7 @@ func (deadline *labelDeadline) end() {
 // generation and UIDs before and after selecting it read-write, so the COPY
 // that follows has the same source and label, and returns the verified label
 // generation the COPY's completion must name.
-func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSession, source messageIDPayload, messages labelMessages, label string) (uint32, error) {
+func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSession, source messageIDPayload, messages labelMessages, label string, batch bool) (uint32, error) {
 	deadline := adapter.labelDeadline(ctx, messages)
 	defer deadline.end()
 	abandon := func(err error) error {
@@ -150,6 +150,12 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 		if item.Size < 1 {
 			return 0, abandon(errorCode(CodeIMAPProtocol))
 		}
+	}
+	// A batch refuses every member, even one the scan then finds already
+	// labelled, when any carries a flag Bridge's reset would change, so the
+	// call writes nothing. One messageId keeps its already_labelled outcome.
+	if batch && slices.ContainsFunc(metadata, func(item MessageMetadata) bool { return !item.labelSyncKeepsFlags }) {
+		return 0, errorCode(CodeUnsupported)
 	}
 	next := 0
 	for index := range messages {

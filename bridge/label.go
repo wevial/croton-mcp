@@ -72,8 +72,10 @@ const importantAttribute = `\Important`
 //
 // A batch call, made with messageIds, also reports each UID as OutcomeStaleID
 // when a listing confirms its source is gone, and recovers from a FETCH that
-// a move left without a UID's row. A call made with one messageId keeps the
-// error either fails with.
+// a move left without a UID's row. It also checks the flags of every message
+// before the label scan, so one the label already holds still fails the call
+// as CodeUnsupported. A call made with one messageId keeps the error either
+// fails with, and its OutcomeAlreadyLabelled.
 func (adapter *Adapter) ApplyLabel(ctx context.Context, identifiers []string, label string, batch bool) ([]TriageResult, error) {
 	source, messages, err := adapter.decodeLabelSource(identifiers)
 	if err != nil {
@@ -170,7 +172,7 @@ func (adapter *Adapter) checkLabelCopy(ctx context.Context, source messageIDPayl
 	if err != nil || target == "" {
 		return nil, "", 0, err
 	}
-	generation, err := adapter.prepareLabelCopy(ctx, session, source, messages, target)
+	generation, err := adapter.prepareLabelCopy(ctx, session, source, messages, target, batch)
 	return session, target, generation, err
 }
 

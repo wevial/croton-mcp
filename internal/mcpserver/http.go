@@ -206,10 +206,10 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 		started := time.Now()
 		work := timeout
 		if r.Method == http.MethodPost || r.ContentLength != 0 {
-			// Only an apply_label call may pass MaxFrameBytes.
+			// Only an apply_label call with messageIds may pass MaxFrameBytes.
 			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, stdioframe.MaxLabelFrameBytes))
 			var limit *http.MaxBytesError
-			if errors.As(err, &limit) || err == nil && len(body) > stdioframe.MaxFrameBytes && !stdioframe.IsApplyLabelCall(body) {
+			if errors.As(err, &limit) || err == nil && len(body) > stdioframe.MaxFrameBytes && !stdioframe.IsLabelBatchCall(body) {
 				w.WriteHeader(http.StatusRequestEntityTooLarge)
 				return
 			}
@@ -246,7 +246,7 @@ func labelBatchSize(body []byte) int {
 		} `json:"params"`
 	}
 	var input applyLabelInput
-	if !stdioframe.IsApplyLabelCall(body) || json.Unmarshal(body, &call) != nil ||
+	if !stdioframe.IsLabelBatchCall(body) || json.Unmarshal(body, &call) != nil ||
 		!strictjson.DecodeObject(call.Params.Arguments, stdioframe.MaxLabelFrameBytes, &input) {
 		return 0
 	}

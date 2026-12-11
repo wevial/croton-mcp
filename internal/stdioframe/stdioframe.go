@@ -35,8 +35,8 @@ import (
 // including its terminating newline.
 const MaxFrameBytes = 64 * 1024
 
-// MaxLabelFrameBytes is the ceiling on one apply_label call, which alone may
-// pass MaxFrameBytes: compactly encoded, it holds 51 message IDs of the
+// MaxLabelFrameBytes is the ceiling on one apply_label call with messageIds,
+// which alone may pass MaxFrameBytes: compactly encoded, it holds 51 message IDs of the
 // longest kind Croton issues, so the tool itself refuses an oversize batch.
 const MaxLabelFrameBytes = MaxFrameBytes + MaxFrameBytes/4
 
@@ -55,7 +55,7 @@ var (
 // NewTransport creates Croton's bounded newline-delimited stdio transport.
 // Each complete input frame is admitted only after a bounded reader has
 // proven it is one unambiguous JSON object within the ceiling, or within
-// MaxLabelFrameBytes for an apply_label call; oversize or
+// MaxLabelFrameBytes for an apply_label call with messageIds; oversize or
 // ambiguous frame fragments never reach the SDK. Standard output is kept
 // exclusively for SDK JSON-RPC frames and is never closed by the SDK.
 func NewTransport(stdin io.ReadCloser, stdout io.Writer) mcp.Transport {
@@ -194,7 +194,7 @@ func (reader *boundedFrameReader) Read(destination []byte) (int, error) {
 		}
 
 		frame, err := reader.reader.ReadSlice('\n')
-		if errors.Is(err, bufio.ErrBufferFull) || len(frame) > reader.allowance || len(frame) > reader.maximum && !IsApplyLabelCall(frame) {
+		if errors.Is(err, bufio.ErrBufferFull) || len(frame) > reader.allowance || len(frame) > reader.maximum && !IsLabelBatchCall(frame) {
 			reader.terminalErr = errStdioFrameTooLarge
 			return 0, reader.terminalErr
 		}
@@ -222,16 +222,27 @@ func (reader *boundedFrameReader) Read(destination []byte) (int, error) {
 	return count, nil
 }
 
-// IsApplyLabelCall reports whether message is a tools/call of apply_label,
-// the one call that may use MaxLabelFrameBytes.
-func IsApplyLabelCall(message []byte) bool {
+// IsLabelBatchCall reports whether message is a tools/call of apply_label
+// with a messageIds argument, the one call that may use MaxLabelFrameBytes.
+// The tool takes its arguments' keys in any case, so this does too; a call
+// with one messageId keeps MaxFrameBytes.
+func IsLabelBatchCall(message []byte) bool {
 	var call struct {
 		Method string `json:"method"`
 		Params struct {
-			Name string `json:"name"`
+			Name      string                    `json:"name"`
+			Arguments map[string]jsontext.Value `json:"arguments"`
 		} `json:"params"`
 	}
-	return json.Unmarshal(message, &call, jsontext.AllowInvalidUTF8(true)) == nil && call.Method == "tools/call" && call.Params.Name == "apply_label"
+	if json.Unmarshal(message, &call, jsontext.AllowInvalidUTF8(true)) != nil || call.Method != "tools/call" || call.Params.Name != "apply_label" {
+		return false
+	}
+	for key := range call.Params.Arguments {
+		if strings.EqualFold(key, "messageIds") {
+			return true
+		}
+	}
+	return false
 }
 
 // Check the wire token here, before the SDK decodes escapes and strips the ID

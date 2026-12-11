@@ -94,6 +94,29 @@ func TestBoundedFrameReaderRejectsOversizeFrameBeforeDelivery(t *testing.T) {
 	}
 }
 
+func TestBoundedFrameReaderAdmitsOnlyLabelBatchesPastMaxFrameBytes(t *testing.T) {
+	t.Parallel()
+
+	padding := strings.Repeat(" ", MaxFrameBytes)
+	for _, tc := range []struct {
+		arguments string
+		admitted  bool
+	}{
+		{`{"messageId":"a","label":"Labels/Work"}`, false},
+		{`{"messageIds":["a"],"label":"Labels/Work"}`, true},
+		{`{"MessageIds":["a"],"label":"Labels/Work"}`, true},
+	} {
+		frame := `{"jsonrpc":"2.0","id":1,` + padding + `"method":"tools/call","params":{"name":"apply_label","arguments":` + tc.arguments + "}}\n"
+		encoded, err := io.ReadAll(newBoundedFrameReader(strings.NewReader(frame), MaxFrameBytes))
+		if tc.admitted && (err != nil || string(encoded) != frame) {
+			t.Fatalf("%s: frame refused: %v", tc.arguments, err)
+		}
+		if !tc.admitted && (!errors.Is(err, errStdioFrameTooLarge) || len(encoded) != 0) {
+			t.Fatalf("%s: error = %v with %d bytes delivered, want %v", tc.arguments, err, len(encoded), errStdioFrameTooLarge)
+		}
+	}
+}
+
 func TestBoundedFrameReaderRejectsAmbiguousJSONBeforeDelivery(t *testing.T) {
 	t.Parallel()
 

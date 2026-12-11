@@ -13,13 +13,13 @@ registration steps are in [INSTALL.md](INSTALL.md).
   `progress` notifications. Everything else is `method not supported`.
 - No resources, prompts, Roots, Sampling or MCP Logging.
 - Each inbound frame must be one strictly decoded JSON object of at most
-  64 KiB before the SDK sees it. A `tools/call` of `apply_label` alone may
-  use 80 KiB, so a compactly encoded batch of 51 of the longest message IDs
+  64 KiB before the SDK sees it. A `tools/call` of `apply_label` with
+  `messageIds` alone may use 80 KiB, so a compactly encoded batch of 51 of the longest message IDs
   reaches the tool, which refuses it. The limit counts bytes before JSON
   decoding, so the same IDs with enough escaped characters are refused as an
   oversize frame first. The same bounds apply to an HTTP request body.
-- Tool arguments are capped at 24 KiB except for `apply_label`, which may use
-  its 80 KiB frame, and `prepare_forward`,
+- Tool arguments are capped at 24 KiB except for `apply_label` with
+  `messageIds`, which may use its 80 KiB frame, and `prepare_forward`,
   `send_forward`, `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail`, `send_draft`, `create_draft` and `edit_draft`, which may use the space
   available in the 64 KiB stdio request frame or HTTP request body.
   Every tool requires one strictly decoded arguments object with no unknown,
@@ -392,7 +392,7 @@ must remain, or registration fails with `invalid_request`. Authorization with a
 dropped redirect is refused like any unregistered redirect.
 A native client may select its loopback port at authorization. The server checks
 Host, any Origin header, bearer, and the 64 KiB JSON frame, or 80 KiB for an
-`apply_label` call, before MCP dispatch.
+`apply_label` call with `messageIds`, before MCP dispatch.
 Tool calls share the configured IMAP command timeout across queuing and execution,
 except an `apply_label` call with `messageIds`, which shares more; see
 [`apply_label`](#apply_label).
@@ -1701,10 +1701,11 @@ exactly one of `messageId` and `messageIds`.
 A missing, empty or unknown argument, both `messageId` and `messageIds` or
 neither, more than 50 `messageIds`, a repeated ID, IDs from more than one
 mailbox or generation, or a label over 512 bytes or with a control
-character, fails with `invalid_argument` before any IMAP command. The
-call may use an 80 KiB stdio frame or HTTP request body, which, compactly
-encoded, holds 51 IDs of the longest kind Croton issues, so an oversize
-batch still reaches the tool and is refused there. The limit counts bytes
+character, fails with `invalid_argument` before any IMAP command. A
+`messageId` call keeps the 64 KiB frame and 24 KiB argument limits of other
+tools. A `messageIds` call may use an 80 KiB stdio frame or HTTP request
+body, which, compactly encoded, holds 51 IDs of the longest kind Croton
+issues, so an oversize batch still reaches the tool and is refused there. The limit counts bytes
 before JSON decoding, so a batch whose IDs escape enough characters is
 refused by the transport as an oversize frame first. Croton never
 takes a message or the label from a sender name, subject or other mail
@@ -1754,6 +1755,10 @@ On one session, under the shared write slot, every check is read-only:
    result is `{"outcome": "already_labelled"}`, and otherwise it is
    `{"outcome": "label_state_unknown"}` with no COPY. Such an
    `X-Pm-Internal-Id` on the message itself fails with `unsupported`.
+   For `messageIds`, the `FLAGS` read with each size are checked as step 5
+   describes before the label is searched, so a message carrying a flag
+   step 5 refuses fails the whole call with `unsupported` and no COPY, even
+   when the label already holds it.
    Messages of `messageIds` that share a size share one search, whose
    same-size messages are read until each of them is found. A read over its
    bound ends the session, so every message not yet settled is then
@@ -1778,8 +1783,8 @@ On one session, under the shared write slot, every check is read-only:
    shows it the same as one that matches Proton's reply metadata. When the
    label syncs, Bridge sets `\Answered` from that metadata again, so a stored
    one on a message without a Proton reply is cleared and a removed one on a
-   replied message returns. A result from step 4 itself is returned without
-   these checks.
+   replied message returns. For `messageId`, a result from step 4 itself is
+   returned without these checks.
 6. Only then is the source selected read-write, which Bridge requires for
    COPY and which clears Bridge's `\Recent` flags in that mailbox. A remote
    call submits that `SELECT` through the same authorization check as the
