@@ -201,6 +201,9 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 			}
 		}
 
+		// The deadline counts the body read, as it did before batches; only
+		// the allowance waits for the decoded body.
+		started := time.Now()
 		work := timeout
 		if r.Method == http.MethodPost || r.ContentLength != 0 {
 			// Only an apply_label call may pass MaxFrameBytes.
@@ -219,33 +222,35 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 				// A messageIds call gets its checks' per-message budgets, and
 				// its response outlives the listener's write timeout to match.
 				work = timeout * time.Duration(bridge.LabelBatchTimeouts(messages))
-				_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(work + responseGrace))
+				_ = http.NewResponseController(w).SetWriteDeadline(started.Add(work + responseGrace))
 			}
 		}
 
 		// Bridge work ends at ctx's deadline; the stream outlives it by responseGrace.
-		stream, cancelStream := context.WithTimeout(r.Context(), work+responseGrace)
+		stream, cancelStream := context.WithDeadline(r.Context(), started.Add(work+responseGrace))
 		defer cancelStream()
-		ctx, cancel := context.WithTimeout(stream, work)
+		ctx, cancel := context.WithDeadline(stream, started.Add(work))
 		defer cancel()
 		sdk.ServeHTTP(w, r.WithContext(context.WithValue(stream, httpContextKey{}, httpDispatch{parent: ctx, token: token, access: access})))
 	}), nil
 }
 
 // labelBatchSize is the number of messageIds, up to MaxTriageUIDs, an
-// apply_label call carries, or zero for any other request.
+// apply_label call carries, or zero for any other request. The SDK matches
+// the envelope's keys exactly, and runApplyLabel decodes the arguments, so
+// both are matched here as they are at dispatch.
 func labelBatchSize(body []byte) int {
 	var call struct {
 		Params struct {
-			Arguments struct {
-				MessageIDs []jsontext.Value `json:"messageIds"`
-			} `json:"arguments"`
+			Arguments jsontext.Value `json:"arguments"`
 		} `json:"params"`
 	}
-	if !stdioframe.IsApplyLabelCall(body) || json.Unmarshal(body, &call) != nil {
+	var input applyLabelInput
+	if !stdioframe.IsApplyLabelCall(body) || json.Unmarshal(body, &call) != nil ||
+		!strictjson.DecodeObject(call.Params.Arguments, stdioframe.MaxLabelFrameBytes, &input) {
 		return 0
 	}
-	return min(len(call.Params.Arguments.MessageIDs), bridge.MaxTriageUIDs)
+	return min(len(input.MessageIDs), bridge.MaxTriageUIDs)
 }
 
 // auditLimited records a registration, authorization or token request that

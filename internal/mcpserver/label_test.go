@@ -1,8 +1,10 @@
 package mcpserver
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -17,6 +19,7 @@ import (
 	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"github.com/wevial/croton-mcp/internal/stdioframe"
 	"github.com/wevial/croton-mcp/internal/testkit"
+	"golang.org/x/oauth2"
 )
 
 // labelSeeds is triageSeeds with Proton-style label views beside lookalikes:
@@ -1041,30 +1044,40 @@ func TestApplyLabelBatch(t *testing.T) {
 	// timeout a single call shares, within their per-message budgets.
 	t.Run("RemoteBudget", func(t *testing.T) {
 		const timeout = 400 * time.Millisecond
-		var armed atomic.Bool
-		seeds := labelSeeds()
-		// Each UID SEARCH and FETCH answers well within its own timeout.
-		seeds.BeforeUIDSearch = func() {
-			if armed.Load() {
-				time.Sleep(timeout / 8)
-			}
-		}
-		seeds.BeforeUIDFetch = seeds.BeforeUIDSearch
-		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
-		ids := labelIDs(t, adapter, "INBOX")
-		armed.Store(true)
-		session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeGroupToken, timeout), "organize.test", "2026-07-28")
-		before := server.Snapshot()
-		mark := len(server.Commands())
+		// The tool takes its arguments' keys in any case, so the budget does too.
+		for _, key := range []string{"messageIds", "MessageIds"} {
+			t.Run(key, func(t *testing.T) {
+				var armed atomic.Bool
+				seeds := labelSeeds()
+				// Each UID SEARCH and FETCH answers well within its own timeout.
+				seeds.BeforeUIDSearch = func() {
+					if armed.Load() {
+						time.Sleep(timeout / 8)
+					}
+				}
+				seeds.BeforeUIDFetch = seeds.BeforeUIDSearch
+				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+				ids := labelIDs(t, adapter, "INBOX")
+				armed.Store(true)
+				session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeGroupToken, timeout), "organize.test", "2026-07-28")
+				before := server.Snapshot()
+				mark := len(server.Commands())
 
-		started := time.Now()
-		result := callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Travel", 102, 101, 103))
-		if elapsed := time.Since(started); elapsed <= timeout {
-			t.Fatalf("batch took %v, want over one command timeout %v", elapsed, timeout)
+				args := labelBatchArgs(ids, "Labels/Travel", 102, 101, 103)
+				args[key] = args["messageIds"]
+				if key != "messageIds" {
+					delete(args, "messageIds")
+				}
+				started := time.Now()
+				result := callTool(t, session, applyLabelTool, args)
+				if elapsed := time.Since(started); elapsed <= timeout {
+					t.Fatalf("batch took %v, want over one command timeout %v", elapsed, timeout)
+				}
+				requireLabelRows(t, result, ids, []uint32{102, 101, 103}, "applied", "already_labelled", "applied")
+				requireCopies(t, server, mark, `UID COPY 102:103 "Labels/Travel"`)
+				requireState(t, server, wantLabeled(before, "INBOX", "Labels/Travel", 102, 103))
+			})
 		}
-		requireLabelRows(t, result, ids, []uint32{102, 101, 103}, "applied", "already_labelled", "applied")
-		requireCopies(t, server, mark, `UID COPY 102:103 "Labels/Travel"`)
-		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Travel", 102, 103))
 	})
 
 	// IDs issued for INBOX under either case name the same source.
@@ -1217,7 +1230,51 @@ func TestApplyLabelBatch(t *testing.T) {
 		}
 		requireCopies(t, server, 0, `UID COPY 102 "Labels/Work"`)
 		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 102))
+
+		// Over HTTP, a single call's one timeout still counts its body read.
+		const timeout = 400 * time.Millisecond
+		endpoint := timedEndpoint(t, adapter, true, nil, nil, authorizeGroupToken, timeout)
+		slow := &oauth2.Transport{Base: slowLabelBody{endpoint.Client().Transport, timeout + timeout/2}, Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "organize.test"})}
+		client := mcp.NewClient(&mcp.Implementation{Name: "client.test", Version: "1"}, nil)
+		remote, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: endpoint.URL + "/mcp", HTTPClient: &http.Client{Transport: slow}, DisableStandaloneSSE: true}, &mcp.ClientSessionOptions{ProtocolVersion: "2026-07-28"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { remote.Close() })
+		mark := len(server.Commands())
+		requireToolError(t, callTool(t, remote, applyLabelTool, labelArgs(ids[103], "Labels/Work")), errTimedOut)
+		requireCopies(t, server, mark)
+		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 102))
 	})
+}
+
+// slowLabelBody delays the body of each apply_label request it sends.
+type slowLabelBody struct {
+	base  http.RoundTripper
+	delay time.Duration
+}
+
+func (s slowLabelBody) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Body != nil {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		r = r.Clone(r.Context())
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if bytes.Contains(body, []byte(applyLabelTool)) {
+			r.Body = io.NopCloser(io.MultiReader(delayedReader(s.delay), bytes.NewReader(body)))
+		}
+	}
+	return s.base.RoundTrip(r)
+}
+
+// delayedReader sleeps for its duration on its first read, then ends.
+type delayedReader time.Duration
+
+func (d delayedReader) Read([]byte) (int, error) {
+	time.Sleep(time.Duration(d))
+	return 0, io.EOF
 }
 
 // unlabelSeeds is labelSeeds on a server that advertises UIDPLUS, with label
