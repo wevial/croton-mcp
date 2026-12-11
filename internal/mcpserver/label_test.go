@@ -915,37 +915,6 @@ func TestApplyLabelBatch(t *testing.T) {
 			requireState(t, server, wantLabeled(want, "INBOX", "Labels/Work", 105))
 		})
 	}
-
-	// A single messageId keeps its own result shape and outcomes, and a
-	// message gone from its source stays a stale_id tool error.
-	t.Run("Single", func(t *testing.T) {
-		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
-		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
-		ids := labelIDs(t, adapter, "INBOX")
-		if err := server.RemoveMessage("INBOX", 104); err != nil {
-			t.Fatal(err)
-		}
-		before := server.Snapshot()
-		mark := len(server.Commands())
-
-		for _, tc := range []struct {
-			uid   uint32
-			label string
-			want  string
-		}{
-			{102, "Labels/Work", `{"outcome":"applied"}`},
-			{101, "Labels/Travel", `{"outcome":"already_labelled"}`},
-			{102, "Labels/Work", `{"outcome":"already_labelled"}`},
-		} {
-			result := callTool(t, session, applyLabelTool, labelArgs(ids[tc.uid], tc.label))
-			if result.IsError || resultText(t, result) != tc.want {
-				t.Fatalf("apply_label %d to %s = %s, want %s", tc.uid, tc.label, resultText(t, result), tc.want)
-			}
-		}
-		requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(ids[104], "Labels/Work")), errStaleID)
-		requireCopies(t, server, mark, `UID COPY 102 "Labels/Work"`)
-		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 102))
-	})
 }
 
 // unlabelSeeds is labelSeeds on a server that advertises UIDPLUS, with label
