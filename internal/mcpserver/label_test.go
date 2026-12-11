@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -762,6 +761,43 @@ func TestApplyMailLabel(t *testing.T) {
 	})
 }
 
+// startTimedLabelAdapter starts the fixture and an adapter whose IMAP
+// command timeout is timeout.
+func startTimedLabelAdapter(t *testing.T, seeds *testkit.StatefulOptions, timeout time.Duration) (*testkit.Server, *bridge.Adapter) {
+	t.Helper()
+
+	server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: seeds})
+	if err != nil {
+		t.Fatalf("start fake server: %v", err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	host, port, err := net.SplitHostPort(server.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	portNumber, err := strconv.Atoi(port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// echo answers faster than a race-built test binary, so a short command
+	// timeout still covers each login.
+	adapter, err := bridge.NewAdapter(bridge.Config{IMAP: bridge.IMAPConfig{
+		Host:              host,
+		Port:              portNumber,
+		TLSMode:           bridge.TLSModeImplicit,
+		CredentialCommand: []string{"/bin/echo", `{"username":"fixture-user","password":"fixture-password"}`},
+		TLS:               bridge.TLSConfig{SPKISHA256: server.SPKISHA256()},
+		ConnectTimeoutMs:  2000,
+		CommandTimeoutMs:  int(timeout / time.Millisecond),
+	}})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+	t.Cleanup(func() { _ = adapter.Close() })
+
+	return server, adapter
+}
+
 // labelBatchArgs names messages by their IDs in ids, in order.
 func labelBatchArgs(ids map[uint32]string, label string, uids ...uint32) map[string]any {
 	messageIDs := make([]string, 0, len(uids))
@@ -925,6 +961,65 @@ func TestApplyLabelBatch(t *testing.T) {
 		})
 	}
 
+	// Every recovery pass shares the batch's one check budget. Each FETCH here
+	// takes half a command timeout, and pass after pass another client moves
+	// the last message left before its header FETCH, so passes that each had
+	// fresh per-message budgets would hold the slot for quadratically many
+	// timeouts. The call instead fails within the 2n + 2 its size counts,
+	// with no COPY.
+	t.Run("RecoveryBudget", func(t *testing.T) {
+		const timeout = 150 * time.Millisecond
+		const count = 12
+		var armed atomic.Bool
+		var left, fetches atomic.Uint32
+		left.Store(count)
+		var server *testkit.Server
+		seeds := labelSeeds()
+		bulk := testkit.MailboxSeed{Name: "Folders/Bulk", UIDValidity: 9033}
+		uids := make([]uint32, 0, count)
+		for uid := uint32(1); uid <= count; uid++ {
+			bulk.Messages = append(bulk.Messages, testkit.MessageSeed{UID: uid, Flags: []string{`\Seen`}, Body: fmt.Sprintf("X-Pm-Internal-Id: bulk-%d==\r\nSubject: bulk\r\n\r\nsynthetic\r\n", uid)})
+			uids = append(uids, uid)
+		}
+		seeds.Mailboxes = append(seeds.Mailboxes, bulk)
+		// A pass with m messages left FETCHes their metadata, then each
+		// header in request order, so its (m+1)th FETCH reads message m's.
+		seeds.BeforeUIDFetch = func() {
+			if !armed.Load() {
+				return
+			}
+			time.Sleep(timeout / 2)
+			if last := left.Load(); fetches.Add(1) == last+1 && last > 1 {
+				if err := server.RemoveMessage("Folders/Bulk", last); err != nil {
+					t.Error(err)
+				}
+				left.Store(last - 1)
+				fetches.Store(0)
+			}
+		}
+		server, adapter := startTimedLabelAdapter(t, seeds, timeout)
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		ids := labelIDs(t, adapter, "Folders/Bulk")
+		mark := len(server.Commands())
+		armed.Store(true)
+
+		start := time.Now()
+		result := callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Work", uids...))
+		elapsed := time.Since(start)
+		armed.Store(false)
+		// The budget ends whichever step is running, so the error varies.
+		if !result.IsError {
+			t.Fatalf("result = %s, want a tool error", resultText(t, result))
+		}
+		if budget := timeout * time.Duration(bridge.LabelBatchTimeouts(count)+2); elapsed > budget {
+			t.Fatalf("apply_label held the slot %v, want at most %v", elapsed, budget)
+		}
+		if left.Load() == count {
+			t.Fatal("no message was moved during the checks")
+		}
+		requireCopies(t, server, mark)
+	})
+
 	// Every message's flags are checked, so a keyword on INBOX 101, which
 	// Labels/Travel already holds, refuses the whole batch with no COPY.
 	t.Run("KeywordOnLabelled", func(t *testing.T) {
@@ -1076,36 +1171,7 @@ func TestApplyLabelBatch(t *testing.T) {
 				<-release
 			}
 		}
-		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: seeds})
-		if err != nil {
-			t.Fatalf("start fake server: %v", err)
-		}
-		t.Cleanup(func() { _ = server.Close() })
-		host, port, err := net.SplitHostPort(server.Addr())
-		if err != nil {
-			t.Fatal(err)
-		}
-		portNumber, err := strconv.Atoi(port)
-		if err != nil {
-			t.Fatal(err)
-		}
-		executable, err := os.Executable()
-		if err != nil {
-			t.Fatal(err)
-		}
-		adapter, err := bridge.NewAdapter(bridge.Config{IMAP: bridge.IMAPConfig{
-			Host:              host,
-			Port:              portNumber,
-			TLSMode:           bridge.TLSModeImplicit,
-			CredentialCommand: []string{executable, "-test.run=TestMCPCredentialHelperProcess", "--", "valid"},
-			TLS:               bridge.TLSConfig{SPKISHA256: server.SPKISHA256()},
-			ConnectTimeoutMs:  2000,
-			CommandTimeoutMs:  int(timeout / time.Millisecond),
-		}})
-		if err != nil {
-			t.Fatalf("NewAdapter: %v", err)
-		}
-		t.Cleanup(func() { _ = adapter.Close() })
+		server, adapter := startTimedLabelAdapter(t, seeds, timeout)
 		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
 		ids := labelIDs(t, adapter, "Folders/Pair")
 		mark := len(server.Commands())
@@ -1196,7 +1262,7 @@ func TestApplyLabelBatch(t *testing.T) {
 	// Over HTTP, a batch's checks and COPY may outlast the one command
 	// timeout a single call shares, within their per-message budgets.
 	t.Run("RemoteBudget", func(t *testing.T) {
-		const timeout = 400 * time.Millisecond
+		const timeout = 150 * time.Millisecond
 		// The tool takes its arguments' keys in any case, so the budget does too.
 		for _, key := range []string{"messageIds", "MessageIds"} {
 			t.Run(key, func(t *testing.T) {
@@ -1422,7 +1488,7 @@ func TestApplyLabelBatch(t *testing.T) {
 		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 102))
 
 		// Over HTTP, a single call's one timeout still counts its body read.
-		const timeout = 400 * time.Millisecond
+		const timeout = 150 * time.Millisecond
 		endpoint := timedEndpoint(t, adapter, true, nil, nil, authorizeGroupToken, timeout)
 		slow := &oauth2.Transport{Base: slowLabelBody{endpoint.Client().Transport, timeout + timeout/2}, Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "organize.test"})}
 		client := mcp.NewClient(&mcp.Implementation{Name: "client.test", Version: "1"}, nil)

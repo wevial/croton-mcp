@@ -1825,7 +1825,10 @@ checked at dispatch, as the read-write `SELECT` is submitted and again as
 the COPY is submitted; a denial is `access_denied` with no COPY sent. Each
 step's IMAP commands share one `imap.commandTimeoutMs` for each requested
 message, and each command, or UID check, still has one
-`imap.commandTimeoutMs` of its own. Over HTTP, a `messageIds` call of n
+`imap.commandTimeoutMs` of its own. Every pass of a `messageIds` call,
+including the passes that run the steps again after a missing `FETCH` row,
+shares one budget of 2n + 1 times `imap.commandTimeoutMs` for n IDs; checks
+that outlast it fail the call, with no COPY sent. Over HTTP, a `messageIds` call of n
 IDs shares 2n + 2 times `imap.commandTimeoutMs` across reading the
 request, queuing and execution: one to open the source, one for each requested message in
 steps 1 to 3 and again in steps 4 to 6, and one for the COPY. Its response may take that long plus two

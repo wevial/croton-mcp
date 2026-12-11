@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -62,7 +63,9 @@ const importantAttribute = `\Important`
 // that emptied or changed generation, or from a source the session no longer
 // logs in to, is reported as OutcomeStaleID without a COPY. Any other
 // mismatch fails as CodeUnsupported, with nothing written. Each check phase has one command
-// timeout for each message, and each IMAP step in it one command timeout. A sent COPY is
+// timeout for each message, and each IMAP step in it one command timeout; a
+// batch's checks, every recovery pass included, share all but the COPY's one
+// of the LabelBatchTimeouts its size counts. A sent COPY is
 // reported, never replayed: each message is applied when the OK's COPYUID
 // names its source UID and the label generation the checks verified, and
 // otherwise unknown, because Bridge applies the label through Proton before
@@ -95,13 +98,21 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifiers []string, la
 	// fails as CodeIMAPProtocol and closes the connection. Each UID is then
 	// confirmed on a fresh session, and the checks run again, before any
 	// write, for the UIDs left only when one was found gone, so every pass
-	// settles at least one more UID.
-	session, target, generation, err := adapter.checkLabelCopy(ctx, source, messages, label, batch)
-	for batch && CodeOf(err) == CodeIMAPProtocol && adapter.settleGoneLabelUIDs(ctx, source, messages) {
+	// settles at least one more UID. Every pass shares the batch's one check
+	// budget, so the slot is held no longer than LabelBatchTimeouts counts.
+	checks := ctx
+	if batch {
+		timeout := time.Duration(adapter.config.IMAP.CommandTimeoutMs) * time.Millisecond
+		var stop context.CancelFunc
+		checks, stop = context.WithTimeout(ctx, timeout*time.Duration(LabelBatchTimeouts(len(messages))-1))
+		defer stop()
+	}
+	session, target, generation, err := adapter.checkLabelCopy(checks, source, messages, label, batch)
+	for batch && CodeOf(err) == CodeIMAPProtocol && adapter.settleGoneLabelUIDs(checks, source, messages) {
 		if len(messages.pending()) == 0 {
 			return messages.results(), nil
 		}
-		session, target, generation, err = adapter.checkLabelCopy(ctx, source, messages, label, batch)
+		session, target, generation, err = adapter.checkLabelCopy(checks, source, messages, label, batch)
 	}
 	if err != nil {
 		return nil, err
