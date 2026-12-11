@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1036,6 +1039,90 @@ func TestApplyLabelBatch(t *testing.T) {
 			requireState(t, server, want)
 		})
 	}
+
+	// The LIST that shows a source refused on the recheck is gone is one more
+	// step of its check phase, which two IDs bound by two command timeouts.
+	// Each FETCH before the scan spends 0.6 of one, so a LIST that does not
+	// answer ends with the phase, not one command timeout after the refused
+	// EXAMINE, and the batch keeps that EXAMINE's error with no COPY. The
+	// first call's credential command needs the longer timeout under -race.
+	t.Run("SourceGoneListBounded", func(t *testing.T) {
+		const timeout = 2 * time.Second
+		var armed, removed, slowList atomic.Bool
+		var searches atomic.Int32
+		var server *testkit.Server
+		seeds := labelSeeds()
+		seeds.Mailboxes = append(seeds.Mailboxes, testkit.MailboxSeed{Name: "Folders/Pair", UIDValidity: 9031, Messages: []testkit.MessageSeed{
+			{UID: 1, Body: "X-Pm-Internal-Id: pair-1==\r\nSubject: pair\r\n\r\nsynthetic\r\n"},
+			{UID: 2, Body: "X-Pm-Internal-Id: pair-2==\r\nSubject: pair\r\n\r\nsynthetic\r\n"},
+		}})
+		seeds.BeforeUIDFetch = func() {
+			if armed.Load() && !removed.Load() {
+				time.Sleep(timeout * 6 / 10)
+			}
+		}
+		seeds.BeforeUIDSearch = func() {
+			if armed.Load() && searches.Add(1) == 3 {
+				if err := server.RemoveMailbox("Folders/Pair"); err != nil {
+					t.Error(err)
+				}
+				removed.Store(true)
+				slowList.Store(true)
+			}
+		}
+		release := make(chan struct{})
+		seeds.BeforeList = func() {
+			if slowList.Swap(false) {
+				<-release
+			}
+		}
+		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: seeds})
+		if err != nil {
+			t.Fatalf("start fake server: %v", err)
+		}
+		t.Cleanup(func() { _ = server.Close() })
+		host, port, err := net.SplitHostPort(server.Addr())
+		if err != nil {
+			t.Fatal(err)
+		}
+		portNumber, err := strconv.Atoi(port)
+		if err != nil {
+			t.Fatal(err)
+		}
+		executable, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		adapter, err := bridge.NewAdapter(bridge.Config{IMAP: bridge.IMAPConfig{
+			Host:              host,
+			Port:              portNumber,
+			TLSMode:           bridge.TLSModeImplicit,
+			CredentialCommand: []string{executable, "-test.run=TestMCPCredentialHelperProcess", "--", "valid"},
+			TLS:               bridge.TLSConfig{SPKISHA256: server.SPKISHA256()},
+			ConnectTimeoutMs:  2000,
+			CommandTimeoutMs:  int(timeout / time.Millisecond),
+		}})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		t.Cleanup(func() { _ = adapter.Close() })
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		ids := labelIDs(t, adapter, "Folders/Pair")
+		mark := len(server.Commands())
+		armed.Store(true)
+
+		start := time.Now()
+		result := callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Travel", 2, 1))
+		close(release)
+		requireToolError(t, result, errUnavailable)
+		if elapsed := time.Since(start); elapsed > timeout*24/10 {
+			t.Fatalf("apply_label took %v, want the phase's two command timeouts", elapsed)
+		}
+		if !removed.Load() || slowList.Load() {
+			t.Fatal("the source was not removed and listed during the label scan")
+		}
+		requireCopies(t, server, mark)
+	})
 
 	// The FETCH recovery serves messageIds alone, even with one entry: one
 	// messageId whose message leaves before its metadata FETCH keeps the

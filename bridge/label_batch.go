@@ -203,18 +203,20 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 	// read-only first. The SELECT is sent only through a remote call's write
 	// dispatch, and the COPY dispatch checks again. As on the first open, a
 	// batch's source that the server refuses and a listing shows is gone
-	// leaves every UID stale.
+	// leaves every UID stale. That listing is one more step of this phase.
 	recheck := func(open func(context.Context, string) (mailboxSnapshot, error)) error {
 		snapshot, err := open(deadline.next(), source.Mailbox)
 		if CodeOf(err) == CodeAccessDenied {
 			return err
 		}
-		if batch && CodeOf(mapIMAPError(deadline.step, err)) == CodeIMAPCommand && adapter.sourceAbsent(ctx, source.Mailbox) {
-			messages.settle(OutcomeStaleID, "")
-			return nil
-		}
 		if err != nil {
-			return abandon(err)
+			refused := mapIMAPError(deadline.step, err)
+			if batch && CodeOf(refused) == CodeIMAPCommand && adapter.sourceAbsent(deadline.next(), source.Mailbox) {
+				messages.settle(OutcomeStaleID, "")
+				return nil
+			}
+			adapter.invalidate(session)
+			return refused
 		}
 		// Bridge answers NO to a UID SEARCH in an empty mailbox, so every UID
 		// of an emptied source, like one of a changed generation, is stale
