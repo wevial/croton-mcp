@@ -3,22 +3,26 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"slices"
 
 	"github.com/wevial/croton-mcp/bridge"
 )
 
 const applyLabelTool = "apply_label"
 
-// Labeler adds one exact existing Labels/ label to the message an opaque ID
-// selects, with one UID COPY. The message keeps its folder, UID, persistent
-// flags and other labels.
+// Labeler adds one exact existing Labels/ label to the 1 to 50 messages that
+// opaque IDs of one source mailbox generation select, with one UID COPY. Each
+// message keeps its folder, UID, persistent flags and other labels.
 type Labeler interface {
-	ApplyLabel(ctx context.Context, identifier, label string) (bridge.TriageResult, error)
+	ApplyLabel(ctx context.Context, identifiers []string, label string) ([]bridge.TriageResult, error)
 }
 
+// applyLabelInput takes exactly one of messageId and messageIds. Neither may
+// be null, so each is present exactly when it is non-nil.
 type applyLabelInput struct {
-	MessageID string `json:"messageId"`
-	Label     string `json:"label"`
+	MessageID  *string  `json:"messageId"`
+	MessageIDs []string `json:"messageIds"`
+	Label      string   `json:"label"`
 }
 
 // labelResult reports the label write Croton sent: apply_label's one COPY,
@@ -31,16 +35,29 @@ type labelResult struct {
 	Code    string `json:"code,omitempty"`
 }
 
+// labelBatchRow is one messageIds entry's outcome. stale_id reports a message
+// gone from its source, with no COPY sent for it.
+type labelBatchRow struct {
+	MessageID string `json:"messageId"`
+	Outcome   string `json:"outcome"`
+	Code      string `json:"code,omitempty"`
+}
+
+type labelBatchResult struct {
+	Results []labelBatchRow `json:"results"`
+}
+
 // applyLabelToolDefinition is apply_label on both transports.
 func applyLabelToolDefinition() triageTool {
 	return triageTool{
 		toolDefinition: toolDefinition{
 			name:        applyLabelTool,
-			description: "Add one exact existing label, a Labels/ mailbox name from list_folders, to the one message an opaque messageId from INBOX or a Folders/ folder selects. Sends one UID COPY to that label only, or none and reports already_labelled when the message already carries it or label_state_unknown when that cannot be checked; the message keeps its folder, UID, persistent flags and other labels, though the read-write SELECT the COPY needs can clear \\Recent in its source. Never creates or removes a label. Call only for an exact payload the user approved.",
+			description: "Add one exact existing label, a Labels/ mailbox name from list_folders, to the message an opaque messageId from INBOX or a Folders/ folder selects, or instead to the 1 to 50 distinct messages that messageIds from one such mailbox select; give exactly one of messageId and messageIds. Sends one UID COPY to that label only, of every message not already carrying it, or none for a message reported already_labelled, label_state_unknown when that cannot be checked or, in messageIds results, stale_id when it is gone; the message keeps its folder, UID, persistent flags and other labels, though the read-write SELECT the COPY needs can clear \\Recent in its source. Never creates or removes a label. Call only for an exact payload the user approved.",
 			schema: objectSchema(map[string]json.RawMessage{
-				"messageId": stringSchema(maxMessageIDArgumentBytes),
-				"label":     stringSchema(maxMailboxArgumentBytes),
-			}, []string{"messageId", "label"}),
+				"messageId":  stringSchema(maxMessageIDArgumentBytes),
+				"messageIds": json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(bridge.MaxTriageUIDs) + `,"uniqueItems":true,"items":` + string(stringSchema(maxMessageIDArgumentBytes)) + `}`),
+				"label":      stringSchema(maxMailboxArgumentBytes),
+			}, []string{"label"}),
 			run: runApplyLabel,
 		},
 	}
@@ -48,27 +65,72 @@ func applyLabelToolDefinition() triageTool {
 
 func runApplyLabel(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input applyLabelInput
-	if !decodeArguments(arguments, &input) || !validMessageIdentifier(input.MessageID) || !validMailboxArgument(input.Label) {
+	if !decodeArguments(arguments, &input) || !validMailboxArgument(input.Label) {
+		return nil, errInvalidArgument
+	}
+	identifiers := input.MessageIDs
+	switch {
+	case input.MessageID != nil && identifiers == nil:
+		identifiers = []string{*input.MessageID}
+	case input.MessageID != nil || identifiers == nil:
+		return nil, errInvalidArgument
+	}
+	if !validLabelIdentifiers(identifiers) {
 		return nil, errInvalidArgument
 	}
 	if deps.labeler == nil {
 		return nil, errUnavailable
 	}
 
-	outcome, err := deps.labeler.ApplyLabel(ctx, input.MessageID, input.Label)
+	outcomes, err := deps.labeler.ApplyLabel(ctx, identifiers, input.Label)
 	if err != nil {
 		return nil, mapAdapterError(err)
 	}
+	if len(outcomes) != len(identifiers) {
+		return nil, errInternal
+	}
 
+	if input.MessageID != nil {
+		// A single messageId keeps its own result, and a message gone from
+		// its source stays a stale_id tool error.
+		if outcomes[0].Outcome == bridge.OutcomeStaleID {
+			return nil, errStaleID
+		}
+		result := labelOutcome(outcomes[0])
+		return &result, ""
+	}
+	result := labelBatchResult{Results: make([]labelBatchRow, 0, len(outcomes))}
+	for index, outcome := range outcomes {
+		row := labelOutcome(outcome)
+		result.Results = append(result.Results, labelBatchRow{MessageID: identifiers[index], Outcome: row.Outcome, Code: row.Code})
+	}
+	return &result, ""
+}
+
+// labelOutcome reduces one apply_label outcome to the tool vocabulary.
+func labelOutcome(outcome bridge.TriageResult) labelResult {
 	switch outcome.Outcome {
-	case bridge.OutcomeAlreadyLabelled, bridge.OutcomeLabelStateUnknown:
-		return &labelResult{Outcome: outcome.Outcome}, ""
+	case bridge.OutcomeAlreadyLabelled, bridge.OutcomeLabelStateUnknown, bridge.OutcomeStaleID:
+		return labelResult{Outcome: outcome.Outcome}
 	}
 	result := labelResult{Outcome: sanitizeTriageOutcome(outcome.Outcome)}
 	if outcome.Code != "" {
 		result.Code = mapAdapterError(&bridge.Error{Code: outcome.Code})
 	}
-	return &result, ""
+	return result
+}
+
+// validLabelIdentifiers accepts 1 to 50 distinct message IDs of a valid size.
+func validLabelIdentifiers(identifiers []string) bool {
+	if len(identifiers) == 0 || len(identifiers) > bridge.MaxTriageUIDs {
+		return false
+	}
+	for index, identifier := range identifiers {
+		if !validMessageIdentifier(identifier) || slices.Contains(identifiers[:index], identifier) {
+			return false
+		}
+	}
+	return true
 }
 
 const removeLabelTool = "remove_label"

@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -20,6 +21,10 @@ const OutcomeAlreadyLabelled = "already_labelled"
 // the label's name during it, so no COPY was sent.
 const OutcomeLabelStateUnknown = "label_state_unknown"
 
+// OutcomeStaleID reports that the message's UID was gone from its source at
+// check time, so no COPY was sent for it.
+const OutcomeStaleID = "stale_id"
+
 // protonIDHeader carries the Proton message ID. Bridge sets it on every IMAP
 // literal, replacing any sender-supplied field, so every label view of one
 // message carries the same value.
@@ -31,118 +36,159 @@ var protonMessageID = regexp.MustCompile(`^[A-Za-z0-9_=-]{1,256}$`)
 // as no move is authorized by it. Neither end of a label COPY may carry it.
 const importantAttribute = `\Important`
 
-// ApplyLabel adds one exact existing label to the message an opaque ID
-// selects, with one UID COPY into that label's Labels/ view. It never sends a
-// MOVE, STORE or EXPUNGE, and never copies to a folder, so the message keeps
-// its folder, UID, flags and other labels.
+// ApplyLabel adds one exact existing label to the 1 to MaxTriageUIDs
+// messages that opaque IDs of one source mailbox generation select, with one
+// UID COPY of their UID set into that label's Labels/ view, and reports an
+// outcome for each ID in request order. It never sends a MOVE, STORE or
+// EXPUNGE, and never copies to a folder, so each message keeps its folder,
+// UID, flags and other labels. IDs from more than one source generation or
+// selecting one UID twice fail as CodeInvalidRequest with nothing sent.
 //
 // Every check runs read-only on the writing session: EXAMINE confirms the
-// ID's UIDVALIDITY, login and UID, one fresh LIST must show a role-free INBOX
-// or ordinary Folders/ source and an exact selectable, role-free Labels/
-// entry, and the
-// label view's messages of the source's exact size are checked for its
-// Proton ID. Bridge resets the message's flags from Proton when the label
-// syncs, so a source with a flag that reset would change is refused as
-// CodeUnsupported. Bridge re-adds a label
-// it already holds by first removing it through Proton, so a held label is
-// reported as OutcomeAlreadyLabelled without a COPY, and a label the bounded
-// check cannot settle as OutcomeLabelStateUnknown without one. Only then, once
-// the source's generation and UID are rechecked read-only, and for a remote
-// call only while its bearer is authorized, is the source selected
-// read-write, as Bridge requires for COPY, which clears its \Recent flags.
-// A stale ID, including one whose source emptied after it was opened, fails
-// as CodeStaleMessageID and any other mismatch as CodeUnsupported, with
-// nothing written. A sent COPY is reported, never replayed: applied on an OK
-// whose COPYUID names the source UID and the label generation the checks
-// verified, otherwise unknown, because Bridge applies the label through
-// Proton before it can still answer NO, an OK without that COPYUID may have
-// copied nothing, and one naming another generation went to whichever
-// mailbox took the label's name after the last check.
-func (adapter *Adapter) ApplyLabel(ctx context.Context, identifier, label string) (TriageResult, error) {
-	id, err := adapter.decodeMessageID(identifier)
+// source's UIDVALIDITY and login and each ID's UID, one fresh LIST must show
+// a role-free INBOX or ordinary Folders/ source and an exact selectable,
+// role-free Labels/ entry, and the label view's messages of each source
+// message's exact size are checked for its Proton ID. Bridge resets a
+// message's flags from Proton when the label syncs, so a source message with
+// a flag that reset would change fails the call as CodeUnsupported. Bridge
+// re-adds a label it already holds by first removing it through Proton, so a
+// held label is reported as OutcomeAlreadyLabelled without a COPY, and a
+// label the bounded check cannot settle as OutcomeLabelStateUnknown without
+// one. Only then, once the source's generation and UIDs are rechecked
+// read-only, and for a remote call only while its bearer is authorized, is
+// the source selected read-write, as Bridge requires for COPY, which clears
+// its \Recent flags. A UID gone from its source is reported as
+// OutcomeStaleID without a COPY. Any other stale selection, including a
+// source that emptied after it was opened, fails as CodeStaleMessageID and
+// any other mismatch as CodeUnsupported, with nothing written. A sent COPY is
+// reported, never replayed: each message is applied when the OK's COPYUID
+// names its source UID and the label generation the checks verified, and
+// otherwise unknown, because Bridge applies the label through Proton before
+// it can still answer NO, an OK without that COPYUID may have copied
+// nothing, and one naming another generation went to whichever mailbox took
+// the label's name after the last check.
+func (adapter *Adapter) ApplyLabel(ctx context.Context, identifiers []string, label string) ([]TriageResult, error) {
+	source, messages, err := adapter.decodeLabelSource(identifiers)
 	if err != nil {
-		return TriageResult{}, err
+		return nil, err
 	}
 	if err := validateLabel(label); err != nil {
-		return TriageResult{}, err
+		return nil, err
 	}
 
 	release, err := adapter.acquire(ctx, "apply_label")
 	if err != nil {
-		return TriageResult{}, err
+		return nil, err
 	}
 	defer release()
 
-	session, snapshot, err := adapter.openSource(ctx, id.Mailbox, id.UIDValidity, bridgeSession.Examine)
+	session, snapshot, err := adapter.openSource(ctx, source.Mailbox, source.UIDValidity, bridgeSession.Examine)
 	if err != nil {
-		return TriageResult{}, err
+		return nil, err
 	}
-	// This session may have reopened as another login since the ID was issued.
-	// Bridge answers NO to a UID SEARCH in an empty mailbox, so an emptied
-	// source is stale without one.
-	if id.Account != adapter.account || snapshot.Messages == 0 {
-		return TriageResult{}, errorCode(CodeStaleMessageID)
+	// This session may have reopened as another login since the IDs were
+	// issued. Bridge answers NO to a UID SEARCH in an empty mailbox, so an
+	// emptied source is stale without one.
+	if source.Account != adapter.account || snapshot.Messages == 0 {
+		return nil, errorCode(CodeStaleMessageID)
 	}
 
-	target, err := adapter.resolveLabelTarget(ctx, session, id, label)
+	target, err := adapter.resolveLabelTarget(ctx, session, source, messages, label)
 	if err != nil {
-		return TriageResult{}, err
+		return nil, err
 	}
-	membership, generation, err := adapter.prepareLabelCopy(ctx, session, id, target)
-	if err != nil {
-		return TriageResult{}, err
+	var generation uint32
+	if target != "" {
+		if generation, err = adapter.prepareLabelCopy(ctx, session, source, messages, target); err != nil {
+			return nil, err
+		}
 	}
-	if membership != "" {
-		return TriageResult{UID: id.UID, Outcome: membership}, nil
+	uids := messages.pending()
+	if len(uids) == 0 {
+		return messages.results(), nil
 	}
 
 	operationContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
 
-	err = session.CopyUID(operationContext, id.UID, target, generation)
+	copied, err := session.CopyUIDs(operationContext, uids, target, generation)
 	if err == nil {
-		return TriageResult{UID: id.UID, Outcome: OutcomeApplied}, nil
+		for index := range messages {
+			if slices.Contains(copied, messages[index].uid) {
+				messages[index].outcome = OutcomeApplied
+			}
+		}
+		if len(copied) == len(uids) {
+			return messages.results(), nil
+		}
+		// The OK's COPYUID left out a UID that may or may not have copied.
+		adapter.invalidate(session)
+		messages.settle(OutcomeUnknown, CodeIMAPProtocol)
+		return messages.results(), nil
 	}
 
 	// Nothing is sent when the write dispatch or the guard refuses, so either
 	// is a request error.
 	if CodeOf(err) == CodeAccessDenied {
-		return TriageResult{}, err
+		return nil, err
 	}
 	err = mapIMAPError(operationContext, err)
 	adapter.invalidate(session)
 	if CodeOf(err) == CodeUnsupported {
 		// The guard refused the write and closed the connection.
-		return TriageResult{}, err
+		return nil, err
 	}
 
 	// The COPY may or may not have applied, even after a tagged NO or an OK
-	// without the source UID's COPYUID into the verified generation. Drop the
-	// session so the in-flight command cannot complete later, and never
-	// replay it.
-	return TriageResult{UID: id.UID, Outcome: OutcomeUnknown, Code: CodeOf(err)}, nil
+	// without a COPYUID naming the source UIDs in the verified generation.
+	// Drop the session so the in-flight command cannot complete later, and
+	// never replay it.
+	messages.settle(OutcomeUnknown, CodeOf(err))
+	return messages.results(), nil
 }
 
-// resolveLabelTarget confirms the ID's UID in its source, then resolves the
-// exact label from one fresh LIST that also shows an ordinary source.
-func (adapter *Adapter) resolveLabelTarget(ctx context.Context, session bridgeSession, id messageIDPayload, label string) (string, error) {
-	operationContext, cancel := adapter.operationContext(ctx)
+// decodeLabelSource decodes 1 to MaxTriageUIDs IDs that select distinct UIDs
+// of one source generation under one login.
+func (adapter *Adapter) decodeLabelSource(identifiers []string) (messageIDPayload, labelMessages, error) {
+	if len(identifiers) == 0 || len(identifiers) > MaxTriageUIDs {
+		return messageIDPayload{}, nil, errorCode(CodeInvalidRequest)
+	}
+	var source messageIDPayload
+	messages := make(labelMessages, len(identifiers))
+	for index, identifier := range identifiers {
+		id, err := adapter.decodeMessageID(identifier)
+		if err != nil {
+			return messageIDPayload{}, nil, err
+		}
+		if index == 0 {
+			source = id
+		}
+		if id.Mailbox != source.Mailbox || id.UIDValidity != source.UIDValidity || id.Account != source.Account ||
+			slices.ContainsFunc(messages[:index], func(message labelMessage) bool { return message.uid == id.UID }) {
+			return messageIDPayload{}, nil, errorCode(CodeInvalidRequest)
+		}
+		messages[index].uid = id.UID
+	}
+	return source, messages, nil
+}
+
+// resolveLabelTarget confirms each UID in its source, then, unless none is
+// left, resolves the exact label from one fresh LIST that also shows an
+// ordinary source.
+func (adapter *Adapter) resolveLabelTarget(ctx context.Context, session bridgeSession, source messageIDPayload, messages labelMessages, label string) (string, error) {
+	operationContext, cancel := adapter.labelContext(ctx, messages)
 	defer cancel()
 
-	if err := requireSourceUID(operationContext, session, id); err != nil {
-		if CodeOf(err) == CodeStaleMessageID {
-			return "", err
-		}
-		adapter.invalidate(session)
-		return "", mapIMAPError(operationContext, err)
+	if err := adapter.confirmSourceUIDs(operationContext, session, source, messages); err != nil || len(messages.pending()) == 0 {
+		return "", err
 	}
 	listing, err := session.ListMailboxes(operationContext, adapter.config.Bounds.MaxFolderResults)
 	if err != nil {
 		adapter.invalidate(session)
 		return "", mapIMAPError(operationContext, err)
 	}
-	if _, ok := resolveOrdinaryDestination(listing, id.Mailbox); !ok ||
-		hasAttribute(selectableDestination(listing, id.Mailbox).Attributes, []string{importantAttribute}) {
+	if _, ok := resolveOrdinaryDestination(listing, source.Mailbox); !ok ||
+		hasAttribute(selectableDestination(listing, source.Mailbox).Attributes, []string{importantAttribute}) {
 		return "", errorCode(CodeUnsupported)
 	}
 	target, ok := resolveLabel(listing, label)
@@ -150,6 +196,29 @@ func (adapter *Adapter) resolveLabelTarget(ctx context.Context, session bridgeSe
 		return "", errorCode(CodeUnsupported)
 	}
 	return target, nil
+}
+
+// confirmSourceUIDs confirms each pending UID in the open source, in request
+// order, and reports one that is gone as OutcomeStaleID. Any other failure
+// drops the session.
+func (adapter *Adapter) confirmSourceUIDs(ctx context.Context, session bridgeSession, source messageIDPayload, messages labelMessages) error {
+	for index := range messages {
+		if messages[index].outcome != "" {
+			continue
+		}
+		id := source
+		id.UID = messages[index].uid
+		err := requireSourceUID(ctx, session, id)
+		if CodeOf(err) == CodeStaleMessageID {
+			messages[index].outcome = OutcomeStaleID
+			continue
+		}
+		if err != nil {
+			adapter.invalidate(session)
+			return mapIMAPError(ctx, err)
+		}
+	}
+	return nil
 }
 
 // requireSourceUID confirms the ID's UID in the open source. Bridge answers NO
@@ -167,160 +236,6 @@ func requireSourceUID(ctx context.Context, session bridgeSession, id messageIDPa
 		return errorCode(CodeStaleMessageID)
 	}
 	return err
-}
-
-// prepareLabelCopy returns the membership outcome ApplyLabel reports without a
-// COPY. Otherwise it rechecks the label's generation, and the source's
-// generation and UID before and after selecting it read-write, so the COPY
-// that follows has the same source and label, and returns the verified label
-// generation the COPY's completion must name.
-func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSession, id messageIDPayload, label string) (string, uint32, error) {
-	operationContext, cancel := adapter.operationContext(ctx)
-	defer cancel()
-	abandon := func(err error) error {
-		adapter.invalidate(session)
-		return mapIMAPError(operationContext, err)
-	}
-	protonIDOf := func(uid uint32) (string, error) {
-		raw, err := session.fetchMIMEHeader(operationContext, uid, nil, adapter.config.Bounds.MaxHeaderBytes)
-		if err != nil {
-			return "", abandon(err)
-		}
-		if headerTerminatorEnd(raw) != len(raw) {
-			return "", abandon(errorCode(CodeIMAPProtocol))
-		}
-		values := rawHeaderFields(raw, protonIDHeader)
-		if len(values) != 1 {
-			return "", errorCode(CodeUnsupported)
-		}
-		value := strings.Trim(values[0], " \t")
-		if !protonMessageID.MatchString(value) {
-			return "", errorCode(CodeUnsupported)
-		}
-		return value, nil
-	}
-
-	metadata, err := session.UIDFetchMetadata(operationContext, id.Mailbox, []uint32{id.UID}, adapter.config.Bounds.MaxHeaderBytes)
-	if err != nil {
-		return "", 0, abandon(err)
-	}
-	if len(metadata) != 1 || metadata[0].Size < 1 {
-		return "", 0, abandon(errorCode(CodeIMAPProtocol))
-	}
-	protonID, err := protonIDOf(id.UID)
-	if err != nil {
-		return "", 0, err
-	}
-
-	view, err := session.Examine(operationContext, label)
-	if err != nil {
-		return "", 0, abandon(err)
-	}
-	if view.Messages > 0 {
-		// Bridge reads the full literal of every message a HEADER search
-		// covers, so the label is narrowed by exact size, which Bridge answers
-		// from stored sizes, and only the first headers of that size, up to
-		// the search bound, are read. Any further candidate leaves the label's
-		// state unknown.
-		candidates, more, err := session.UIDSearchSize(operationContext, metadata[0].Size, adapter.config.Bounds.MaxSearchResults)
-		if CodeOf(err) == CodeBoundsExceeded {
-			// The SEARCH response outgrew its bound mid-read.
-			adapter.invalidate(session)
-			return OutcomeLabelStateUnknown, 0, nil
-		}
-		if err != nil {
-			return "", 0, abandon(err)
-		}
-		unidentified := false
-		for _, uid := range candidates {
-			candidate, err := protonIDOf(uid)
-			if CodeOf(err) == CodeUnsupported {
-				// A candidate without one valid Proton ID cannot be ruled
-				// out, but a later one may still match.
-				unidentified = true
-				continue
-			}
-			if CodeOf(err) == CodeBoundsExceeded {
-				// A candidate header over its bound cannot be ruled out,
-				// and the session reading it is dropped.
-				return OutcomeLabelStateUnknown, 0, nil
-			}
-			if err != nil {
-				return "", 0, err
-			}
-			if candidate == protonID {
-				return OutcomeAlreadyLabelled, 0, nil
-			}
-		}
-		if more || unidentified {
-			return OutcomeLabelStateUnknown, 0, nil
-		}
-	}
-
-	// Another mailbox may take the label's name during these checks, and COPY
-	// resolves the name again, so the label's generation is compared before
-	// the read-write SELECT, which clears \Recent, and again last, just
-	// before the COPY. A changed generation leaves the named label unchecked.
-	// One taking the name after the last STATUS can still receive the COPY,
-	// so its COPYUID must name this generation.
-	recheckLabel := func() (string, error) {
-		status, err := session.Status(operationContext, label)
-		if err != nil {
-			return "", abandon(err)
-		}
-		if status.UIDValidity != view.UIDValidity {
-			return OutcomeLabelStateUnknown, nil
-		}
-		return "", nil
-	}
-	// The source may have changed during the scan, and the read-write SELECT
-	// clears its \Recent flags even for a stale ID, so it is rechecked
-	// read-only first. The SELECT is sent only through a remote call's write
-	// dispatch, and the COPY dispatch checks again.
-	recheck := func(open func(context.Context, string) (mailboxSnapshot, error)) error {
-		snapshot, err := open(operationContext, id.Mailbox)
-		if CodeOf(err) == CodeAccessDenied {
-			return err
-		}
-		if err != nil {
-			return abandon(err)
-		}
-		if snapshot.UIDValidity != id.UIDValidity || snapshot.Messages == 0 {
-			return errorCode(CodeStaleMessageID)
-		}
-		if err := requireSourceUID(operationContext, session, id); err != nil {
-			if CodeOf(err) == CodeStaleMessageID {
-				return err
-			}
-			return abandon(err)
-		}
-		return nil
-	}
-
-	if outcome, err := recheckLabel(); outcome != "" || err != nil {
-		return outcome, 0, err
-	}
-	if err := recheck(session.Examine); err != nil {
-		return "", 0, err
-	}
-	// Once the label's event syncs, Bridge resets the message's flags to the
-	// ones it rebuilds from Proton, so the flags are read last before the
-	// SELECT and must be ones that reset keeps.
-	metadata, err = session.UIDFetchMetadata(operationContext, id.Mailbox, []uint32{id.UID}, adapter.config.Bounds.MaxHeaderBytes)
-	if err != nil {
-		return "", 0, abandon(err)
-	}
-	if len(metadata) != 1 {
-		return "", 0, abandon(errorCode(CodeIMAPProtocol))
-	}
-	if !metadata[0].labelSyncKeepsFlags {
-		return "", 0, errorCode(CodeUnsupported)
-	}
-	if err := recheck(session.SelectSource); err != nil {
-		return "", 0, err
-	}
-	outcome, err := recheckLabel()
-	return outcome, view.UIDValidity, err
 }
 
 // validateLabel bounds the decoded name. Unlike a move destination, '*' and

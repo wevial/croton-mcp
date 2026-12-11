@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -745,6 +746,213 @@ func TestApplyMailLabel(t *testing.T) {
 			requireCopies(t, server, 0, `UID COPY 104 "Labels/Work"`)
 			requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 104))
 		})
+	})
+}
+
+// labelBatchArgs names messages by their IDs in ids, in order.
+func labelBatchArgs(ids map[uint32]string, label string, uids ...uint32) map[string]any {
+	messageIDs := make([]string, 0, len(uids))
+	for _, uid := range uids {
+		messageIDs = append(messageIDs, ids[uid])
+	}
+	return map[string]any{"messageIds": messageIDs, "label": label}
+}
+
+// requireLabelRows checks a messageIds result: one row for each requested ID,
+// in request order, each outcome written "outcome" or "outcome:code".
+func requireLabelRows(t *testing.T, result *mcp.CallToolResult, ids map[uint32]string, uids []uint32, outcomes ...string) {
+	t.Helper()
+	var got labelBatchResult
+	decodeResult(t, result, &got)
+	want := labelBatchResult{Results: []labelBatchRow{}}
+	for index, uid := range uids {
+		outcome, code, _ := strings.Cut(outcomes[index], ":")
+		want.Results = append(want.Results, labelBatchRow{MessageID: ids[uid], Outcome: outcome, Code: code})
+	}
+	if !slices.Equal(got.Results, want.Results) {
+		t.Fatalf("results = %+v, want %+v", got.Results, want.Results)
+	}
+}
+
+func TestApplyLabelBatch(t *testing.T) {
+	// One UID COPY of the set labels every message not already carrying the
+	// label: INBOX 101 is already in Labels/Travel, so only 102 and 103 are
+	// copied, and every ID is reported in request order.
+	t.Run("Applied", func(t *testing.T) {
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		ids := labelIDs(t, adapter, "INBOX")
+		before := server.Snapshot()
+
+		result := callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Travel", 102, 101, 103))
+		requireLabelRows(t, result, ids, []uint32{102, 101, 103}, "applied", "already_labelled", "applied")
+		requireCopies(t, server, 0, `UID COPY 102:103 "Labels/Travel"`)
+		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Travel", 102, 103))
+	})
+
+	// A UID gone from its source is stale_id with no COPY, and the rest are
+	// still copied.
+	t.Run("Stale", func(t *testing.T) {
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		ids := labelIDs(t, adapter, "INBOX")
+		if err := server.RemoveMessage("INBOX", 104); err != nil {
+			t.Fatal(err)
+		}
+		before := server.Snapshot()
+		mark := len(server.Commands())
+
+		result := callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Work", 104, 102))
+		requireLabelRows(t, result, ids, []uint32{104, 102}, "stale_id", "applied")
+		requireCopies(t, server, mark, `UID COPY 102 "Labels/Work"`)
+		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 102))
+	})
+
+	// Up to 50 messages go in one COPY. 51, a repeated ID, IDs of two
+	// mailboxes, both messageId and messageIds, or neither, are refused
+	// before any write.
+	t.Run("Refused", func(t *testing.T) {
+		seeds := labelSeeds()
+		bulk := testkit.MailboxSeed{Name: "Folders/Bulk", UIDValidity: 9030}
+		for uid := uint32(1); uid <= bridge.MaxTriageUIDs+1; uid++ {
+			bulk.Messages = append(bulk.Messages, testkit.MessageSeed{UID: uid, Flags: []string{`\Seen`}, Body: fmt.Sprintf("X-Pm-Internal-Id: bulk-%d==\r\nSubject: bulk\r\n\r\nsynthetic\r\n", uid)})
+		}
+		seeds.Mailboxes = append(seeds.Mailboxes, bulk)
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		inbox := labelIDs(t, adapter, "INBOX")
+		existing := labelIDs(t, adapter, "Folders/Existing")
+		bulkIDs := map[uint32]string{}
+		for query := (bridge.SearchQuery{Mailbox: "Folders/Bulk"}); ; {
+			page, err := adapter.SearchMailPage(t.Context(), query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, message := range page.Messages {
+				bulkIDs[message.UID] = message.ID
+			}
+			if page.NextCursor == "" {
+				break
+			}
+			query.Cursor = page.NextCursor
+		}
+		all := make([]uint32, 0, len(bulkIDs))
+		for uid := uint32(1); uid <= bridge.MaxTriageUIDs+1; uid++ {
+			all = append(all, uid)
+		}
+		if len(bulkIDs) != len(all) {
+			t.Fatalf("issued %d Folders/Bulk IDs, want %d", len(bulkIDs), len(all))
+		}
+		before := server.Snapshot()
+		mark := len(server.Commands())
+
+		for _, args := range []map[string]any{
+			labelBatchArgs(bulkIDs, "Labels/Work", all...),
+			labelBatchArgs(inbox, "Labels/Work", 102, 103, 102),
+			{"messageIds": []string{inbox[102], existing[501]}, "label": "Labels/Work"},
+			{"messageId": inbox[102], "messageIds": []string{inbox[103]}, "label": "Labels/Work"},
+			{"messageIds": []string{}, "label": "Labels/Work"},
+			{"label": "Labels/Work"},
+		} {
+			requireToolError(t, callTool(t, session, applyLabelTool, args), errInvalidArgument)
+		}
+		requireCopies(t, server, mark)
+		requireState(t, server, before)
+
+		result := callTool(t, session, applyLabelTool, labelBatchArgs(bulkIDs, "Labels/Work", all[:bridge.MaxTriageUIDs]...))
+		requireLabelRows(t, result, bulkIDs, all[:bridge.MaxTriageUIDs], slices.Repeat([]string{"applied"}, bridge.MaxTriageUIDs)...)
+		requireCopies(t, server, mark, `UID COPY 1:50 "Labels/Work"`)
+		requireState(t, server, wantLabeled(before, "Folders/Bulk", "Labels/Work", all[:bridge.MaxTriageUIDs]...))
+	})
+
+	// Another client moves messages out after the last UID check, so the
+	// COPY's OK names only the UIDs Bridge copied, or carries no COPYUID. A
+	// UID it leaves out is unknown, and the COPY is never replayed: the next
+	// call logs in again and copies only its own message.
+	for _, tc := range []struct {
+		name     string
+		removed  []uint32
+		outcomes []string
+	}{
+		{"PartialCopyUID", []uint32{103}, []string{"applied", "unknown:unavailable"}},
+		{"NoCopyUID", []uint32{102, 103}, []string{"unknown:unavailable", "unknown:unavailable"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var server *testkit.Server
+			var want []testkit.MailboxState
+			var once sync.Once
+			removed := make(chan struct{})
+			seeds := labelSeeds()
+			seeds.BeforeUIDCopy = func() {
+				once.Do(func() {
+					for _, uid := range tc.removed {
+						if err := server.RemoveMessage("INBOX", uid); err != nil {
+							t.Error(err)
+						}
+					}
+					want = server.Snapshot()
+					close(removed)
+				})
+			}
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+			session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+			ids := labelIDs(t, adapter, "INBOX")
+			logins := func() (count int) {
+				for _, recorded := range server.Commands() {
+					if testkit.ParseTranscriptCommand(recorded).Verb == "LOGIN" {
+						count++
+					}
+				}
+				return count
+			}
+
+			result := callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Work", 102, 103))
+			requireLabelRows(t, result, ids, []uint32{102, 103}, tc.outcomes...)
+			<-removed
+			if !slices.Contains(tc.removed, 102) {
+				want = wantLabeled(want, "INBOX", "Labels/Work", 102)
+			}
+			requireState(t, server, want)
+
+			first := logins()
+			requireLabelRows(t, callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Work", 105)), ids, []uint32{105}, "applied")
+			if logins() != first+1 {
+				t.Fatal("the session whose COPYUID left out a UID was reused")
+			}
+			requireCopies(t, server, 0, `UID COPY 102:103 "Labels/Work"`, `UID COPY 105 "Labels/Work"`)
+			requireState(t, server, wantLabeled(want, "INBOX", "Labels/Work", 105))
+		})
+	}
+
+	// A single messageId keeps its own result shape and outcomes, and a
+	// message gone from its source stays a stale_id tool error.
+	t.Run("Single", func(t *testing.T) {
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		ids := labelIDs(t, adapter, "INBOX")
+		if err := server.RemoveMessage("INBOX", 104); err != nil {
+			t.Fatal(err)
+		}
+		before := server.Snapshot()
+		mark := len(server.Commands())
+
+		for _, tc := range []struct {
+			uid   uint32
+			label string
+			want  string
+		}{
+			{102, "Labels/Work", `{"outcome":"applied"}`},
+			{101, "Labels/Travel", `{"outcome":"already_labelled"}`},
+			{102, "Labels/Work", `{"outcome":"already_labelled"}`},
+		} {
+			result := callTool(t, session, applyLabelTool, labelArgs(ids[tc.uid], tc.label))
+			if result.IsError || resultText(t, result) != tc.want {
+				t.Fatalf("apply_label %d to %s = %s, want %s", tc.uid, tc.label, resultText(t, result), tc.want)
+			}
+		}
+		requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(ids[104], "Labels/Work")), errStaleID)
+		requireCopies(t, server, mark, `UID COPY 102 "Labels/Work"`)
+		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 102))
 	})
 }
 
