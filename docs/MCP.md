@@ -1769,8 +1769,11 @@ On one session, under the shared write slot, every check is read-only:
    `{"outcome": "label_state_unknown"}` for every message left, with no COPY.
    The source is then `EXAMINE`d again. If that succeeds, a changed
    generation, a UID no longer present or a source emptied before the UID
-   search, which Bridge answers with NO, is `stale_id` as in step 1; a
-   source that can no longer be opened fails with its error code. Bridge resets a message's flags to the
+   search, which Bridge answers with NO, is `stale_id` as in step 1. A
+   source this `EXAMINE` refuses is, for `messageIds`, `stale_id` for every
+   message left when one complete `LIST "" "*"` then does not show it, as
+   for step 1 below; otherwise, and always for `messageId`, the call fails
+   with the refusal's error code. Bridge resets a message's flags to the
    ones it rebuilds from Proton once a label change syncs, and Proton holds
    only what Bridge writes through: `\Seen`, `\Flagged` and the
    `$Forwarded` and `Forwarded` pair, always set together. Bridge rebuilds

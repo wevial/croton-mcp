@@ -201,11 +201,17 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 	// The source may have changed during the scan, and the read-write SELECT
 	// clears its \Recent flags even for a stale ID, so it is rechecked
 	// read-only first. The SELECT is sent only through a remote call's write
-	// dispatch, and the COPY dispatch checks again.
+	// dispatch, and the COPY dispatch checks again. As on the first open, a
+	// batch's source that the server refuses and a listing shows is gone
+	// leaves every UID stale.
 	recheck := func(open func(context.Context, string) (mailboxSnapshot, error)) error {
 		snapshot, err := open(deadline.next(), source.Mailbox)
 		if CodeOf(err) == CodeAccessDenied {
 			return err
+		}
+		if batch && CodeOf(mapIMAPError(deadline.step, err)) == CodeIMAPCommand && adapter.sourceAbsent(ctx, source.Mailbox) {
+			messages.settle(OutcomeStaleID, "")
+			return nil
 		}
 		if err != nil {
 			return abandon(err)

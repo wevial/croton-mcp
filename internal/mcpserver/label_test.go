@@ -987,6 +987,56 @@ func TestApplyLabelBatch(t *testing.T) {
 		requireState(t, server, before)
 	})
 
+	// A source another client removes during the label scan, here before its
+	// same-size search in Labels/Travel, the UID SEARCH after one for each
+	// UID, is refused by the recheck's EXAMINE. A complete LIST then no
+	// longer shows it, so every pending messageIds entry is stale_id, while
+	// one messageId keeps the refused EXAMINE's error. Neither sends a COPY.
+	for _, tc := range []struct {
+		name  string
+		uids  []uint32
+		batch bool
+	}{
+		{"SourceGoneDuringScan", []uint32{2, 1}, true},
+		{"SingleSourceGoneDuringScan", []uint32{1}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var armed atomic.Bool
+			var searches atomic.Int32
+			var server *testkit.Server
+			var want []testkit.MailboxState
+			seeds := labelSeeds()
+			seeds.Mailboxes = append(seeds.Mailboxes, testkit.MailboxSeed{Name: "Folders/Pair", UIDValidity: 9031, Messages: []testkit.MessageSeed{
+				{UID: 1, Body: "X-Pm-Internal-Id: pair-1==\r\nSubject: pair\r\n\r\nsynthetic\r\n"},
+				{UID: 2, Body: "X-Pm-Internal-Id: pair-2==\r\nSubject: pair\r\n\r\nsynthetic\r\n"},
+			}})
+			seeds.BeforeUIDSearch = func() {
+				if armed.Load() && searches.Add(1) == int32(len(tc.uids))+1 {
+					if err := server.RemoveMailbox("Folders/Pair"); err != nil {
+						t.Error(err)
+					}
+					want = server.Snapshot()
+				}
+			}
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+			session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+			ids := labelIDs(t, adapter, "Folders/Pair")
+			mark := len(server.Commands())
+			armed.Store(true)
+
+			if tc.batch {
+				requireLabelRows(t, callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Travel", tc.uids...)), ids, tc.uids, "stale_id", "stale_id")
+			} else {
+				requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(ids[tc.uids[0]], "Labels/Travel")), errUnavailable)
+			}
+			if want == nil {
+				t.Fatal("the source was not removed during the label scan")
+			}
+			requireCopies(t, server, mark)
+			requireState(t, server, want)
+		})
+	}
+
 	// The FETCH recovery serves messageIds alone, even with one entry: one
 	// messageId whose message leaves before its metadata FETCH keeps the
 	// unavailable error, while a one-entry messageIds reports stale_id.
