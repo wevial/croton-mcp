@@ -1690,8 +1690,10 @@ characters, and exactly one of:
 A missing, empty or unknown argument, both `messageId` and `messageIds` or
 neither, more than 50 `messageIds`, a repeated ID, IDs from more than one
 mailbox or generation, or a label over 512 bytes or with a control
-character, fails with `invalid_argument` before any IMAP command. Croton
-never takes a message or the label from a sender name, subject or other mail
+character, fails with `invalid_argument` before any IMAP command. The
+arguments stay under the 24 KiB tool argument cap, and each ID carries its
+mailbox name, so a long folder name fits fewer than 50 IDs. Croton never
+takes a message or the label from a sender name, subject or other mail
 content, and never creates or removes a label.
 
 The steps below run once for the source and the label, and steps 1, 4 and 5
@@ -1769,7 +1771,7 @@ On one session, under the shared write slot, every check is read-only:
    call submits that `SELECT` through the same authorization check as the
    COPY, so it is sent only while the bearer is authorized; a call that ends
    in steps 1 to 5 or is denied here leaves them. The generation and UIDs are checked
-   again, and a last `STATUS` of the label must still show the UIDVALIDITY
+   again, as in step 5, and a last `STATUS` of the label must still show the UIDVALIDITY
    step 4 examined, or the result is `{"outcome": "label_state_unknown"}`
    for every message left, with no COPY. Then one `UID COPY <uids> <label>`
    of the UID set of every message left is sent through the same
@@ -1780,7 +1782,8 @@ On one session, under the shared write slot, every check is read-only:
    syncs, except an `\Answered` that differs from Proton's reply metadata,
    as step 5 describes.
 
-Every failure above is a tool error for the whole call and sends no COPY.
+Every failure above, other than a `stale_id` reported for one message of
+`messageIds`, is a tool error for the whole call and sends no COPY.
 One that follows the
 read-write `SELECT`, such as a source changed in between or a timeout during
 the last UID check, may already have cleared `\Recent` in the source. A remote bearer is
