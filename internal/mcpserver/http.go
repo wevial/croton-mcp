@@ -3,6 +3,8 @@ package mcpserver
 import (
 	"bytes"
 	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
@@ -142,7 +144,7 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 		DisableLocalhostProtection:   public,
 		Stateless:                    true,
 		JSONResponse:                 true,
-		MaxRequestBodyBytes:          stdioframe.MaxFrameBytes,
+		MaxRequestBodyBytes:          stdioframe.MaxLabelFrameBytes,
 		PropagateRequestCancellation: true,
 	})
 
@@ -199,27 +201,56 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 			}
 		}
 
-		// Bridge work ends at ctx's deadline; the stream outlives it by responseGrace.
-		stream, cancelStream := context.WithTimeout(r.Context(), timeout+responseGrace)
-		defer cancelStream()
-		ctx, cancel := context.WithTimeout(stream, timeout)
-		defer cancel()
+		// The deadline counts the body read, as it did before batches; only
+		// the allowance waits for the decoded body.
+		started := time.Now()
+		work := timeout
 		if r.Method == http.MethodPost || r.ContentLength != 0 {
-			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, stdioframe.MaxFrameBytes))
+			// Only an apply_label call with messageIds may pass MaxFrameBytes.
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, stdioframe.MaxLabelFrameBytes))
 			var limit *http.MaxBytesError
-			if errors.As(err, &limit) {
+			if errors.As(err, &limit) || err == nil && len(body) > stdioframe.MaxFrameBytes && !stdioframe.IsLabelBatchCall(body) {
 				w.WriteHeader(http.StatusRequestEntityTooLarge)
 				return
 			}
-			if err != nil || (r.Method == http.MethodPost && !strictjson.ValidateObject(body, stdioframe.MaxFrameBytes)) {
+			if err != nil || (r.Method == http.MethodPost && !strictjson.ValidateObject(body, stdioframe.MaxLabelFrameBytes)) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
+			if messages := labelBatchSize(body); messages > 0 {
+				// A messageIds call gets its checks' per-message budgets, and
+				// its response outlives the listener's write timeout to match.
+				work = timeout * time.Duration(bridge.LabelBatchTimeouts(messages))
+				_ = http.NewResponseController(w).SetWriteDeadline(started.Add(work + responseGrace))
+			}
 		}
 
+		// Bridge work ends at ctx's deadline; the stream outlives it by responseGrace.
+		stream, cancelStream := context.WithDeadline(r.Context(), started.Add(work+responseGrace))
+		defer cancelStream()
+		ctx, cancel := context.WithDeadline(stream, started.Add(work))
+		defer cancel()
 		sdk.ServeHTTP(w, r.WithContext(context.WithValue(stream, httpContextKey{}, httpDispatch{parent: ctx, token: token, access: access})))
 	}), nil
+}
+
+// labelBatchSize is the number of messageIds, up to MaxTriageUIDs, an
+// apply_label call carries, or zero for any other request. The SDK matches
+// the envelope's keys exactly, and runApplyLabel decodes the arguments, so
+// both are matched here as they are at dispatch.
+func labelBatchSize(body []byte) int {
+	var call struct {
+		Params struct {
+			Arguments jsontext.Value `json:"arguments"`
+		} `json:"params"`
+	}
+	var input applyLabelInput
+	if !stdioframe.IsLabelBatchCall(body) || json.Unmarshal(body, &call) != nil ||
+		!strictjson.DecodeObject(call.Params.Arguments, stdioframe.MaxLabelFrameBytes, &input) {
+		return 0
+	}
+	return min(len(input.MessageIDs), bridge.MaxTriageUIDs)
 }
 
 // auditLimited records a registration, authorization or token request that
