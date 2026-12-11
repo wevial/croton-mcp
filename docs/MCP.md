@@ -14,8 +14,10 @@ registration steps are in [INSTALL.md](INSTALL.md).
 - No resources, prompts, Roots, Sampling or MCP Logging.
 - Each inbound frame must be one strictly decoded JSON object of at most
   64 KiB before the SDK sees it. A `tools/call` of `apply_label` alone may
-  use 80 KiB, so a batch of 51 of the longest message IDs reaches the tool,
-  which refuses it. The same bounds apply to an HTTP request body.
+  use 80 KiB, so a compactly encoded batch of 51 of the longest message IDs
+  reaches the tool, which refuses it. The limit counts bytes before JSON
+  decoding, so the same IDs with enough escaped characters are refused as an
+  oversize frame first. The same bounds apply to an HTTP request body.
 - Tool arguments are capped at 24 KiB except for `apply_label`, which may use
   its 80 KiB frame, and `prepare_forward`,
   `send_forward`, `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail`, `send_draft`, `create_draft` and `edit_draft`, which may use the space
@@ -1700,9 +1702,11 @@ A missing, empty or unknown argument, both `messageId` and `messageIds` or
 neither, more than 50 `messageIds`, a repeated ID, IDs from more than one
 mailbox or generation, or a label over 512 bytes or with a control
 character, fails with `invalid_argument` before any IMAP command. The
-call may use an 80 KiB stdio frame or HTTP request body, which holds 51 IDs
-of the longest kind Croton issues, so an oversize batch still reaches the
-tool and is refused there. Croton never
+call may use an 80 KiB stdio frame or HTTP request body, which, compactly
+encoded, holds 51 IDs of the longest kind Croton issues, so an oversize
+batch still reaches the tool and is refused there. The limit counts bytes
+before JSON decoding, so a batch whose IDs escape enough characters is
+refused by the transport as an oversize frame first. Croton never
 takes a message or the label from a sender name, subject or other mail
 content, and never creates or removes a label.
 
@@ -1802,9 +1806,11 @@ complete `LIST "" "*"` then does not show, as after another client renamed
 or deleted it, is `stale_id` for every entry; otherwise the call fails with
 the `EXAMINE` error. For `messageId`, both fail with `unavailable`.
 
-Every failure above, other than a `stale_id` reported for one message of
-`messageIds`, is a tool error for the whole call and sends no COPY.
-One that follows the
+The `already_labelled` and `label_state_unknown` outcomes above, including
+the `label_state_unknown` of every message a bounded scan leaves unsettled,
+and a `stale_id` reported for one message of `messageIds`, are results, not
+errors: the call succeeds, so read each message's row. Every other failure
+above is a tool error for the whole call and sends no COPY. One that follows the
 read-write `SELECT`, such as a source changed in between or a timeout during
 the last UID check, may already have cleared `\Recent` in the source. A remote bearer is
 checked at dispatch, as the read-write `SELECT` is submitted and again as
