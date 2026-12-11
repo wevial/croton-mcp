@@ -481,10 +481,12 @@ the same meaning (`FROM`, `SUBJECT`, `TO`, `CC`, `BODY`). Bridge decides how a
 term matches. An empty `text`, `to` or `cc` fails with `invalid_argument`.
 
 Results are in strictly descending UID order, not date order. A search walks
-at most 8 windows of 100 UIDs, newest first. A raw SEARCH response is capped
-at 4096 bytes; an oversize response or a zero, out-of-window or repeated UID
-fails the whole call. `truncated` is set when matches were dropped or an older
-UID range was not examined.
+at most 8 windows of 100 UIDs, newest first. A mailbox that `EXAMINE` reports
+as holding no messages is not searched: the result is empty, with no
+`nextCursor`. A raw SEARCH response is capped at 4096 bytes; an oversize
+response or a zero, out-of-window or repeated UID fails the whole call.
+`truncated` is set when matches were dropped or an older UID range was not
+examined.
 
 `nextCursor` is present exactly when `truncated` is. Pass it back as `cursor`
 with the same `mailbox`, `since`, `before`, `sender`, `subject`, `text`,
