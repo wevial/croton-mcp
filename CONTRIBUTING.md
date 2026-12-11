@@ -2,7 +2,7 @@
 
 ## Checks
 
-Use Go 1.27.5 (`toolchain go1.27.5` in `go.mod`). CI runs these on Linux and
+Use Go 1.27.4 (`toolchain go1.27.4` in `go.mod`). CI runs these on Linux and
 macOS; run them locally before opening a pull request:
 
 ```sh

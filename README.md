@@ -62,7 +62,7 @@ gh release download "$RELEASE_TAG" --repo wevial/croton-mcp --pattern "$ASSET" -
 ```
 
 The binary is installed only if the download and checksum check succeed. To
-build a release tag from source with Go 1.27.5 instead, see
+build a release tag from source with Go 1.27.4 instead, see
 [docs/INSTALL.md](docs/INSTALL.md#1-get-the-binary).
 
 ## Connect a local client (stdio)
