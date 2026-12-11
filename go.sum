@@ -1,7 +1,7 @@
 authelia.com/provider/jose v0.2.1 h1:qL9ySHYQbxUwxzur0ISuNzzdWoCzhHi8NqCyE2YpxM4=
 authelia.com/provider/jose v0.2.1/go.mod h1:xDYHQF6hQu15fpyl2BoPpOtjiBOoVJSwErjd5Rdqi1g=
-authelia.com/provider/oauth2 v0.4.7 h1:Zv0K4SgagWOR2gnDUp+y5hiHUCpcL5ep9qggD+IdJo0=
-authelia.com/provider/oauth2 v0.4.7/go.mod h1:n2QbKZ8PlcAfnaBd4UvR2guwFaLSVY1gAO9fnESGWhI=
+authelia.com/provider/oauth2 v0.4.3 h1:iuD0z/rKGUfQTz4V8PBOBUqAKGOPF2ltxUFXFQmn2vI=
+authelia.com/provider/oauth2 v0.4.3/go.mod h1:ZSH9T7vuJmjlyYDHL8m9c5Rtp9skAv2d4vcPLjZfFMA=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
 github.com/cespare/xxhash/v2 v2.3.0/go.mod h1:VGX0DQ3Q6kWi7AoAeZDth3/j3BFtOZR5XLFGgcrjCOs=
 github.com/dgraph-io/ristretto/v2 v2.4.2 h1:x0cvjmUKxt764Yxdk2nr94we1AvPPAMh1rh5TQ+Jo80=
