@@ -15,6 +15,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"github.com/wevial/croton-mcp/internal/stdioframe"
 	"github.com/wevial/croton-mcp/internal/testkit"
 )
 
@@ -943,6 +944,99 @@ func TestApplyLabelBatch(t *testing.T) {
 		}
 	})
 
+	// A source a complete LIST no longer shows, as after another client
+	// renamed or deleted it, leaves every messageIds entry stale_id. One
+	// messageId keeps the error the refused EXAMINE gives.
+	t.Run("SourceGone", func(t *testing.T) {
+		seeds := labelSeeds()
+		seeds.Mailboxes = append(seeds.Mailboxes, testkit.MailboxSeed{Name: "Folders/Pair", UIDValidity: 9031, Messages: []testkit.MessageSeed{
+			{UID: 1, Body: "X-Pm-Internal-Id: pair-1==\r\nSubject: pair\r\n\r\nsynthetic\r\n"},
+			{UID: 2, Body: "X-Pm-Internal-Id: pair-2==\r\nSubject: pair\r\n\r\nsynthetic\r\n"},
+		}})
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		ids := labelIDs(t, adapter, "Folders/Pair")
+		if err := server.RemoveMailbox("Folders/Pair"); err != nil {
+			t.Fatal(err)
+		}
+		before := server.Snapshot()
+		mark := len(server.Commands())
+
+		requireLabelRows(t, callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Work", 2, 1)), ids, []uint32{2, 1}, "stale_id", "stale_id")
+		requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(ids[1], "Labels/Work")), errUnavailable)
+		requireCopies(t, server, mark)
+		requireState(t, server, before)
+	})
+
+	// The FETCH recovery serves messageIds alone, even with one entry: one
+	// messageId whose message leaves before its metadata FETCH keeps the
+	// unavailable error, while a one-entry messageIds reports stale_id.
+	// Neither sends a COPY.
+	t.Run("SingleGoneBeforeMetadataFetch", func(t *testing.T) {
+		var removing atomic.Uint32
+		var server *testkit.Server
+		seeds := labelSeeds()
+		seeds.BeforeUIDFetch = func() {
+			if uid := removing.Swap(0); uid != 0 {
+				if err := server.RemoveMessage("INBOX", uid); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		ids := labelIDs(t, adapter, "INBOX")
+		mark := len(server.Commands())
+
+		removing.Store(102)
+		requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(ids[102], "Labels/Work")), errUnavailable)
+		removing.Store(103)
+		requireLabelRows(t, callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Work", 103)), ids, []uint32{103}, "stale_id")
+		requireCopies(t, server, mark)
+	})
+
+	// Fifty IDs of a long folder name with many JSON-escaped characters pass
+	// MaxFrameBytes, yet go in one COPY over framed stdio and HTTP, and 51
+	// reach the tool, which refuses them as invalid_argument.
+	t.Run("Transports", func(t *testing.T) {
+		name := "Folders/" + strings.Repeat("&", 110) + strings.Repeat("b", 282)
+		for _, transport := range []string{"stdio", "http"} {
+			t.Run(transport, func(t *testing.T) {
+				seeds := labelSeeds()
+				long := testkit.MailboxSeed{Name: strings.ReplaceAll(name, "&", "&-"), UIDValidity: 9032}
+				for uid := uint32(1); uid <= bridge.MaxTriageUIDs+1; uid++ {
+					long.Messages = append(long.Messages, testkit.MessageSeed{UID: uid, Flags: []string{`\Seen`}, Body: fmt.Sprintf("X-Pm-Internal-Id: long-%d==\r\nSubject: long\r\n\r\nsynthetic\r\n", uid)})
+				}
+				seeds.Mailboxes = append(seeds.Mailboxes, long)
+				// Search pages of IDs this long fit the output bound 20 at a time.
+				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds}, bridge.BoundsPatch{MaxSearchResults: bridge.Int(20)})
+				session := connectFramedStdio(t, adapter, `{"groups":["mail.organize"]}`)
+				if transport == "http" {
+					session = seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2026-07-28")
+				}
+				ids := labelIDs(t, adapter, name)
+				all := make([]uint32, 0, bridge.MaxTriageUIDs+1)
+				for uid := uint32(1); uid <= bridge.MaxTriageUIDs+1; uid++ {
+					all = append(all, uid)
+				}
+				if len(ids) != len(all) {
+					t.Fatalf("issued %d long IDs, want %d", len(ids), len(all))
+				}
+				if encoded, err := json.Marshal(labelBatchArgs(ids, "Labels/Work", all[:bridge.MaxTriageUIDs]...)); err != nil || len(encoded) <= stdioframe.MaxFrameBytes {
+					t.Fatalf("50 long IDs take %d argument bytes, want over %d (%v)", len(encoded), stdioframe.MaxFrameBytes, err)
+				}
+				before := server.Snapshot()
+				mark := len(server.Commands())
+
+				requireToolError(t, callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Work", all...)), errInvalidArgument)
+				result := callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Work", all[:bridge.MaxTriageUIDs]...))
+				requireLabelRows(t, result, ids, all[:bridge.MaxTriageUIDs], slices.Repeat([]string{"applied"}, bridge.MaxTriageUIDs)...)
+				requireCopies(t, server, mark, `UID COPY 1:50 "Labels/Work"`)
+				requireState(t, server, wantLabeled(before, long.Name, "Labels/Work", all[:bridge.MaxTriageUIDs]...))
+			})
+		}
+	})
+
 	// IDs issued for INBOX under either case name the same source.
 	t.Run("InboxCase", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
@@ -971,11 +1065,13 @@ func TestApplyLabelBatch(t *testing.T) {
 		for uid := uint32(1); uid <= bridge.MaxTriageUIDs+1; uid++ {
 			bulk.Messages = append(bulk.Messages, testkit.MessageSeed{UID: uid, Flags: []string{`\Seen`}, Body: fmt.Sprintf("X-Pm-Internal-Id: bulk-%d==\r\nSubject: bulk\r\n\r\nsynthetic\r\n", uid)})
 		}
-		seeds.Mailboxes = append(seeds.Mailboxes, bulk)
+		// Folders/Twin shares INBOX's generation, so only the mailbox differs.
+		twin := testkit.MailboxSeed{Name: "Folders/Twin", UIDValidity: 7001, Messages: []testkit.MessageSeed{{UID: 201, Body: "X-Pm-Internal-Id: twin-201==\r\nSubject: twin\r\n\r\nsynthetic\r\n"}}}
+		seeds.Mailboxes = append(seeds.Mailboxes, bulk, twin)
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
 		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
 		inbox := labelIDs(t, adapter, "INBOX")
-		existing := labelIDs(t, adapter, "Folders/Existing")
+		twinIDs := labelIDs(t, adapter, "Folders/Twin")
 		bulkIDs := labelIDs(t, adapter, bulkName)
 		all := make([]uint32, 0, len(bulkIDs))
 		for uid := uint32(1); uid <= bridge.MaxTriageUIDs+1; uid++ {
@@ -993,7 +1089,7 @@ func TestApplyLabelBatch(t *testing.T) {
 		for _, args := range []map[string]any{
 			labelBatchArgs(bulkIDs, "Labels/Work", all...),
 			labelBatchArgs(inbox, "Labels/Work", 102, 103, 102),
-			{"messageIds": []string{inbox[102], existing[501]}, "label": "Labels/Work"},
+			{"messageIds": []string{inbox[102], twinIDs[201]}, "label": "Labels/Work"},
 			{"messageId": inbox[102], "messageIds": []string{inbox[103]}, "label": "Labels/Work"},
 			{"messageIds": []string{}, "label": "Labels/Work"},
 			{"label": "Labels/Work"},

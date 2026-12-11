@@ -16,7 +16,7 @@ const applyLabelTool = "apply_label"
 // opaque IDs of one source mailbox generation select, with one UID COPY. Each
 // message keeps its folder, UID, persistent flags and other labels.
 type Labeler interface {
-	ApplyLabel(ctx context.Context, identifiers []string, label string) ([]bridge.TriageResult, error)
+	ApplyLabel(ctx context.Context, identifiers []string, label string, batch bool) ([]bridge.TriageResult, error)
 }
 
 // applyLabelInput takes exactly one of messageId and messageIds. Neither may
@@ -81,10 +81,10 @@ func applyLabelSchema() json.RawMessage {
 }
 
 func runApplyLabel(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
-	// Fifty IDs of a long folder name outgrow the shared argument cap, so
-	// apply_label may use the space in the request frame.
+	// Fifty IDs of a long folder name outgrow the shared argument cap and the
+	// request frame, so apply_label has its own larger frame.
 	var input applyLabelInput
-	if !strictjson.DecodeObject(arguments, stdioframe.MaxFrameBytes, &input) || !validMailboxArgument(input.Label) {
+	if !strictjson.DecodeObject(arguments, stdioframe.MaxLabelFrameBytes, &input) || !validMailboxArgument(input.Label) {
 		return nil, errInvalidArgument
 	}
 	identifiers := input.MessageIDs
@@ -101,7 +101,7 @@ func runApplyLabel(ctx context.Context, deps Options, arguments json.RawMessage)
 		return nil, errUnavailable
 	}
 
-	outcomes, err := deps.labeler.ApplyLabel(ctx, identifiers, input.Label)
+	outcomes, err := deps.labeler.ApplyLabel(ctx, identifiers, input.Label, input.MessageID == nil)
 	if err != nil {
 		return nil, mapAdapterError(err)
 	}

@@ -35,6 +35,11 @@ import (
 // including its terminating newline.
 const MaxFrameBytes = 64 * 1024
 
+// MaxLabelFrameBytes is the ceiling on one apply_label call, which alone may
+// pass MaxFrameBytes: compactly encoded, it holds 51 message IDs of the
+// longest kind Croton issues, so the tool itself refuses an oversize batch.
+const MaxLabelFrameBytes = MaxFrameBytes + MaxFrameBytes/4
+
 // MaxForwardIDBytes accommodates a quoted UUID on both send_forward calls.
 const MaxForwardIDBytes = 38
 
@@ -49,7 +54,8 @@ var (
 
 // NewTransport creates Croton's bounded newline-delimited stdio transport.
 // Each complete input frame is admitted only after a bounded reader has
-// proven it is one unambiguous JSON object within the ceiling; oversize or
+// proven it is one unambiguous JSON object within the ceiling, or within
+// MaxLabelFrameBytes for an apply_label call; oversize or
 // ambiguous frame fragments never reach the SDK. Standard output is kept
 // exclusively for SDK JSON-RPC frames and is never closed by the SDK.
 func NewTransport(stdin io.ReadCloser, stdout io.Writer) mcp.Transport {
@@ -157,8 +163,10 @@ type nopWriteCloser struct {
 func (nopWriteCloser) Close() error { return nil }
 
 type boundedFrameReader struct {
-	reader      *bufio.Reader
-	maximum     int
+	reader  *bufio.Reader
+	maximum int
+	// allowance is the larger ceiling an apply_label call alone may use.
+	allowance   int
 	pending     []byte
 	terminalErr error
 }
@@ -168,9 +176,11 @@ func newBoundedFrameReader(reader io.Reader, maximum int) io.Reader {
 		return &boundedFrameReader{terminalErr: errStdioFrameTooLarge}
 	}
 
+	allowance := maximum + maximum/4
 	return &boundedFrameReader{
-		reader:  bufio.NewReaderSize(reader, maximum+1),
-		maximum: maximum,
+		reader:    bufio.NewReaderSize(reader, allowance+1),
+		maximum:   maximum,
+		allowance: allowance,
 	}
 }
 
@@ -184,7 +194,7 @@ func (reader *boundedFrameReader) Read(destination []byte) (int, error) {
 		}
 
 		frame, err := reader.reader.ReadSlice('\n')
-		if errors.Is(err, bufio.ErrBufferFull) || len(frame) > reader.maximum {
+		if errors.Is(err, bufio.ErrBufferFull) || len(frame) > reader.allowance || len(frame) > reader.maximum && !IsApplyLabelCall(frame) {
 			reader.terminalErr = errStdioFrameTooLarge
 			return 0, reader.terminalErr
 		}
@@ -196,7 +206,7 @@ func (reader *boundedFrameReader) Read(destination []byte) (int, error) {
 			reader.terminalErr = err
 			return 0, err
 		}
-		if !strictjson.ValidateObject(frame, reader.maximum) || oversizedForwardID(frame) {
+		if !strictjson.ValidateObject(frame, reader.allowance) || oversizedForwardID(frame) {
 			reader.terminalErr = errStdioFrameInvalid
 			return 0, reader.terminalErr
 		}
@@ -210,6 +220,18 @@ func (reader *boundedFrameReader) Read(destination []byte) (int, error) {
 	count := copy(destination, reader.pending)
 	reader.pending = reader.pending[count:]
 	return count, nil
+}
+
+// IsApplyLabelCall reports whether message is a tools/call of apply_label,
+// the one call that may use MaxLabelFrameBytes.
+func IsApplyLabelCall(message []byte) bool {
+	var call struct {
+		Method string `json:"method"`
+		Params struct {
+			Name string `json:"name"`
+		} `json:"params"`
+	}
+	return json.Unmarshal(message, &call, jsontext.AllowInvalidUTF8(true)) == nil && call.Method == "tools/call" && call.Params.Name == "apply_label"
 }
 
 // Check the wire token here, before the SDK decodes escapes and strips the ID

@@ -142,7 +142,7 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 		DisableLocalhostProtection:   public,
 		Stateless:                    true,
 		JSONResponse:                 true,
-		MaxRequestBodyBytes:          stdioframe.MaxFrameBytes,
+		MaxRequestBodyBytes:          stdioframe.MaxLabelFrameBytes,
 		PropagateRequestCancellation: true,
 	})
 
@@ -205,13 +205,14 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 		ctx, cancel := context.WithTimeout(stream, timeout)
 		defer cancel()
 		if r.Method == http.MethodPost || r.ContentLength != 0 {
-			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, stdioframe.MaxFrameBytes))
+			// Only an apply_label call may pass MaxFrameBytes.
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, stdioframe.MaxLabelFrameBytes))
 			var limit *http.MaxBytesError
-			if errors.As(err, &limit) {
+			if errors.As(err, &limit) || err == nil && len(body) > stdioframe.MaxFrameBytes && !stdioframe.IsApplyLabelCall(body) {
 				w.WriteHeader(http.StatusRequestEntityTooLarge)
 				return
 			}
-			if err != nil || (r.Method == http.MethodPost && !strictjson.ValidateObject(body, stdioframe.MaxFrameBytes)) {
+			if err != nil || (r.Method == http.MethodPost && !strictjson.ValidateObject(body, stdioframe.MaxLabelFrameBytes)) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}

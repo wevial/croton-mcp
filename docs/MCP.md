@@ -13,8 +13,11 @@ registration steps are in [INSTALL.md](INSTALL.md).
   `progress` notifications. Everything else is `method not supported`.
 - No resources, prompts, Roots, Sampling or MCP Logging.
 - Each inbound frame must be one strictly decoded JSON object of at most
-  64 KiB before the SDK sees it.
-- Tool arguments are capped at 24 KiB except for `apply_label`, `prepare_forward`,
+  64 KiB before the SDK sees it. A `tools/call` of `apply_label` alone may
+  use 80 KiB, so a batch of 51 of the longest message IDs reaches the tool,
+  which refuses it. The same bounds apply to an HTTP request body.
+- Tool arguments are capped at 24 KiB except for `apply_label`, which may use
+  its 80 KiB frame, and `prepare_forward`,
   `send_forward`, `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail`, `send_draft`, `create_draft` and `edit_draft`, which may use the space
   available in the 64 KiB stdio request frame or HTTP request body.
   Every tool requires one strictly decoded arguments object with no unknown,
@@ -386,7 +389,8 @@ response's `redirect_uris` lists only the redirects kept. At least one redirect
 must remain, or registration fails with `invalid_request`. Authorization with a
 dropped redirect is refused like any unregistered redirect.
 A native client may select its loopback port at authorization. The server checks
-Host, any Origin header, bearer, and the 64 KiB JSON frame before MCP dispatch.
+Host, any Origin header, bearer, and the 64 KiB JSON frame, or 80 KiB for an
+`apply_label` call, before MCP dispatch.
 Tool calls share the configured IMAP command timeout across queuing and execution.
 On shutdown, the listener
 cancels tool calls and allows one second for HTTP connections to drain
@@ -1694,10 +1698,9 @@ A missing, empty or unknown argument, both `messageId` and `messageIds` or
 neither, more than 50 `messageIds`, a repeated ID, IDs from more than one
 mailbox or generation, or a label over 512 bytes or with a control
 character, fails with `invalid_argument` before any IMAP command. The
-arguments may use the space in the 64 KiB stdio request frame or HTTP
-request body, which holds 50 IDs unless they come near the 1366-byte ID
-limit, as for a folder name of several hundred bytes with many escaped
-characters. Croton never
+call may use an 80 KiB stdio frame or HTTP request body, which holds 51 IDs
+of the longest kind Croton issues, so an oversize batch still reaches the
+tool and is refused there. Croton never
 takes a message or the label from a sender name, subject or other mail
 content, and never creates or removes a label.
 
@@ -1787,11 +1790,15 @@ On one session, under the shared write slot, every check is read-only:
    syncs, except an `\Answered` that differs from Proton's reply metadata,
    as step 5 describes.
 
-A `FETCH` in steps 4 or 5 that completes without a requested message's row,
-as when another client moved it after its UID check, ends the session.
-Croton then confirms each UID on a fresh session, reports one that is gone
-as `stale_id`, and runs the steps again for the rest before any COPY; if
-none is gone, the call fails with `unavailable`.
+For `messageIds`, even with one entry, a `FETCH` in steps 4 or 5 that
+completes without a requested message's row, as when another client moved
+it after its UID check, ends the session. Croton then confirms each UID on a
+fresh session, reports one that is gone as `stale_id`, and runs the steps
+again for the rest before any COPY; if none is gone, the call fails with
+`unavailable`. A source that step 1's `EXAMINE` refuses, and that one
+complete `LIST "" "*"` then does not show, as after another client renamed
+or deleted it, is `stale_id` for every entry; otherwise the call fails with
+the `EXAMINE` error. For `messageId`, both fail with `unavailable`.
 
 Every failure above, other than a `stale_id` reported for one message of
 `messageIds`, is a tool error for the whole call and sends no COPY.

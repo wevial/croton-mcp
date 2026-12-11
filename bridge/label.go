@@ -69,7 +69,12 @@ const importantAttribute = `\Important`
 // it can still answer NO, an OK without that COPYUID may have copied
 // nothing, and one naming another generation went to whichever mailbox took
 // the label's name after the last check.
-func (adapter *Adapter) ApplyLabel(ctx context.Context, identifiers []string, label string) ([]TriageResult, error) {
+//
+// A batch call, made with messageIds, also reports each UID as OutcomeStaleID
+// when a listing confirms its source is gone, and recovers from a FETCH that
+// a move left without a UID's row. A call made with one messageId keeps the
+// error either fails with.
+func (adapter *Adapter) ApplyLabel(ctx context.Context, identifiers []string, label string, batch bool) ([]TriageResult, error) {
 	source, messages, err := adapter.decodeLabelSource(identifiers)
 	if err != nil {
 		return nil, err
@@ -89,12 +94,12 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifiers []string, la
 	// confirmed on a fresh session, and the checks run again, before any
 	// write, for the UIDs left only when one was found gone, so every pass
 	// settles at least one more UID.
-	session, target, generation, err := adapter.checkLabelCopy(ctx, source, messages, label)
-	for CodeOf(err) == CodeIMAPProtocol && adapter.settleGoneLabelUIDs(ctx, source, messages) {
+	session, target, generation, err := adapter.checkLabelCopy(ctx, source, messages, label, batch)
+	for batch && CodeOf(err) == CodeIMAPProtocol && adapter.settleGoneLabelUIDs(ctx, source, messages) {
 		if len(messages.pending()) == 0 {
 			return messages.results(), nil
 		}
-		session, target, generation, err = adapter.checkLabelCopy(ctx, source, messages, label)
+		session, target, generation, err = adapter.checkLabelCopy(ctx, source, messages, label, batch)
 	}
 	if err != nil {
 		return nil, err
@@ -146,12 +151,14 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifiers []string, la
 // checkLabelCopy opens the source and runs every check before the COPY,
 // settling each message ApplyLabel reports without one. It returns the
 // session, the exact label and its verified generation for the rest.
-func (adapter *Adapter) checkLabelCopy(ctx context.Context, source messageIDPayload, messages labelMessages, label string) (bridgeSession, string, uint32, error) {
+func (adapter *Adapter) checkLabelCopy(ctx context.Context, source messageIDPayload, messages labelMessages, label string, batch bool) (bridgeSession, string, uint32, error) {
 	// A changed generation, a session reopened as another login since the
 	// IDs were issued, and an emptied source, where Bridge answers NO to a UID
-	// SEARCH, each leave every requested UID stale.
+	// SEARCH, each leave every requested UID stale, as does, for a batch, a
+	// source that EXAMINE refuses and a listing shows is gone.
 	session, snapshot, err := adapter.openSource(ctx, source.Mailbox, source.UIDValidity, bridgeSession.Examine)
-	if CodeOf(err) == CodeStaleMessageID || err == nil && (source.Account != adapter.account || snapshot.Messages == 0) {
+	if CodeOf(err) == CodeStaleMessageID || err == nil && (source.Account != adapter.account || snapshot.Messages == 0) ||
+		batch && CodeOf(err) == CodeIMAPCommand && adapter.sourceAbsent(ctx, source.Mailbox) {
 		messages.settle(OutcomeStaleID, "")
 		return nil, "", 0, nil
 	}
@@ -174,7 +181,8 @@ func (adapter *Adapter) settleGoneLabelUIDs(ctx context.Context, source messageI
 	pending := len(messages.pending())
 	session, snapshot, err := adapter.openSource(ctx, source.Mailbox, source.UIDValidity, bridgeSession.Examine)
 	switch {
-	case CodeOf(err) == CodeStaleMessageID || err == nil && (source.Account != adapter.account || snapshot.Messages == 0):
+	case CodeOf(err) == CodeStaleMessageID || err == nil && (source.Account != adapter.account || snapshot.Messages == 0) ||
+		CodeOf(err) == CodeIMAPCommand && adapter.sourceAbsent(ctx, source.Mailbox):
 		messages.settle(OutcomeStaleID, "")
 	case err == nil:
 		deadline := adapter.labelDeadline(ctx, messages)
@@ -184,6 +192,25 @@ func (adapter *Adapter) settleGoneLabelUIDs(ctx context.Context, source messageI
 		}
 	}
 	return len(messages.pending()) < pending
+}
+
+// sourceAbsent reports whether one complete, bounded LIST shows no mailbox
+// named mailbox, as when it was renamed or deleted. A listing that fails or
+// outgrows its bound shows nothing.
+func (adapter *Adapter) sourceAbsent(ctx context.Context, mailbox string) bool {
+	operationContext, cancel := adapter.operationContext(ctx)
+	defer cancel()
+
+	session, err := adapter.sessionForOperation(operationContext)
+	if err != nil {
+		return false
+	}
+	listing, err := session.ListMailboxes(operationContext, adapter.config.Bounds.MaxFolderResults)
+	if err != nil {
+		adapter.invalidate(session)
+		return false
+	}
+	return !slices.ContainsFunc(listing, func(entry listedMailbox) bool { return mailboxIdentityMatches(mailbox, entry.Name) })
 }
 
 // decodeLabelSource decodes 1 to MaxTriageUIDs IDs that select distinct UIDs
