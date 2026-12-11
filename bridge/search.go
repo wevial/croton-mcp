@@ -209,6 +209,11 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 		}
 
 		remaining := snapshot.UIDNext
+		if snapshot.Messages == 0 {
+			// Bridge answers NO to a UID SEARCH in an empty mailbox, so
+			// none is sent.
+			remaining = 1
+		}
 		if query.Cursor != "" && cursor.UID < remaining {
 			remaining = cursor.UID
 		}

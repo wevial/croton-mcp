@@ -107,7 +107,7 @@ func TestEncodeMessageIDRejectsSemanticallyInvalidPayload(t *testing.T) {
 func TestSearchMailEmptyResultsRespectExactOutputBudget(t *testing.T) {
 	for _, maxOutputBytes := range []int{2, 3} {
 		t.Run(string(rune('0'+maxOutputBytes)), func(t *testing.T) {
-			adapter := newBoundedSearchAdapter(&boundedSearchSession{snapshot: mailboxSnapshot{UIDNext: 2, UIDValidity: 9001}}, maxOutputBytes)
+			adapter := newBoundedSearchAdapter(&boundedSearchSession{snapshot: mailboxSnapshot{UIDNext: 2, UIDValidity: 9001, Messages: 1}}, maxOutputBytes)
 			page, err := adapter.SearchMailPage(context.Background(), SearchQuery{Mailbox: "INBOX"})
 			if err != nil {
 				t.Fatalf("SearchMailPage: %v", err)
@@ -126,7 +126,7 @@ func TestSearchMailEmptyResultsRespectExactOutputBudget(t *testing.T) {
 
 func TestSearchMailRejectsAggregateOutputBeyondConfiguredBudget(t *testing.T) {
 	session := &boundedSearchSession{
-		snapshot: mailboxSnapshot{UIDNext: 2, UIDValidity: 9001},
+		snapshot: mailboxSnapshot{UIDNext: 2, UIDValidity: 9001, Messages: 1},
 		uids:     []uint32{1},
 		metadata: []MessageMetadata{{Subject: strings.Repeat("s", 64), uid: 1}},
 	}

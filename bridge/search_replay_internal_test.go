@@ -47,7 +47,7 @@ func (session *replaySearchSession) Abort() error {
 
 func TestSearchMailDiscardsPartialResultsBeforeTransportReplay(t *testing.T) {
 	first := &replaySearchSession{
-		snapshot:      mailboxSnapshot{UIDNext: 201, UIDValidity: 9001},
+		snapshot:      mailboxSnapshot{UIDNext: 201, UIDValidity: 9001, Messages: 2},
 		searchResults: [][]uint32{{101}, {1}},
 		metadataResults: []replaySearchResponse{
 			{metadata: []MessageMetadata{{uid: 101}}},
@@ -55,7 +55,7 @@ func TestSearchMailDiscardsPartialResultsBeforeTransportReplay(t *testing.T) {
 		},
 	}
 	second := &replaySearchSession{
-		snapshot:        mailboxSnapshot{UIDNext: 101, UIDValidity: 9002},
+		snapshot:        mailboxSnapshot{UIDNext: 101, UIDValidity: 9002, Messages: 1},
 		searchResults:   [][]uint32{{2}},
 		metadataResults: []replaySearchResponse{{metadata: []MessageMetadata{{uid: 2}}}},
 	}
