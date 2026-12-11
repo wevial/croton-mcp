@@ -75,15 +75,20 @@ func labelSeeds() *testkit.StatefulOptions {
 // labelIDs returns the opaque message IDs search_mail would issue for mailbox.
 func labelIDs(t *testing.T, adapter *bridge.Adapter, mailbox string) map[uint32]string {
 	t.Helper()
-	page, err := adapter.SearchMailPage(t.Context(), bridge.SearchQuery{Mailbox: mailbox})
-	if err != nil {
-		t.Fatal(err)
+	ids := map[uint32]string{}
+	for query := (bridge.SearchQuery{Mailbox: mailbox}); ; {
+		page, err := adapter.SearchMailPage(t.Context(), query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, message := range page.Messages {
+			ids[message.UID] = message.ID
+		}
+		if page.NextCursor == "" {
+			return ids
+		}
+		query.Cursor = page.NextCursor
 	}
-	ids := make(map[uint32]string, len(page.Messages))
-	for _, message := range page.Messages {
-		ids[message.UID] = message.ID
-	}
-	return ids
 }
 
 func labelArgs(id, label string) map[string]any {
@@ -767,7 +772,7 @@ func requireLabelRows(t *testing.T, result *mcp.CallToolResult, ids map[uint32]s
 	want := labelBatchResult{Results: []labelBatchRow{}}
 	for index, uid := range uids {
 		outcome, code, _ := strings.Cut(outcomes[index], ":")
-		want.Results = append(want.Results, labelBatchRow{MessageID: ids[uid], Outcome: outcome, Code: code})
+		want.Results = append(want.Results, labelBatchRow{MessageID: ids[uid], labelResult: labelResult{Outcome: outcome, Code: code}})
 	}
 	if !slices.Equal(got.Results, want.Results) {
 		t.Fatalf("results = %+v, want %+v", got.Results, want.Results)
@@ -822,20 +827,7 @@ func TestApplyLabelBatch(t *testing.T) {
 		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
 		inbox := labelIDs(t, adapter, "INBOX")
 		existing := labelIDs(t, adapter, "Folders/Existing")
-		bulkIDs := map[uint32]string{}
-		for query := (bridge.SearchQuery{Mailbox: "Folders/Bulk"}); ; {
-			page, err := adapter.SearchMailPage(t.Context(), query)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, message := range page.Messages {
-				bulkIDs[message.UID] = message.ID
-			}
-			if page.NextCursor == "" {
-				break
-			}
-			query.Cursor = page.NextCursor
-		}
+		bulkIDs := labelIDs(t, adapter, "Folders/Bulk")
 		all := make([]uint32, 0, len(bulkIDs))
 		for uid := uint32(1); uid <= bridge.MaxTriageUIDs+1; uid++ {
 			all = append(all, uid)

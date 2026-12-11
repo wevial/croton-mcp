@@ -39,8 +39,7 @@ type labelResult struct {
 // gone from its source, with no COPY sent for it.
 type labelBatchRow struct {
 	MessageID string `json:"messageId"`
-	Outcome   string `json:"outcome"`
-	Code      string `json:"code,omitempty"`
+	labelResult
 }
 
 type labelBatchResult struct {
@@ -101,8 +100,7 @@ func runApplyLabel(ctx context.Context, deps Options, arguments json.RawMessage)
 	}
 	result := labelBatchResult{Results: make([]labelBatchRow, 0, len(outcomes))}
 	for index, outcome := range outcomes {
-		row := labelOutcome(outcome)
-		result.Results = append(result.Results, labelBatchRow{MessageID: identifiers[index], Outcome: row.Outcome, Code: row.Code})
+		result.Results = append(result.Results, labelBatchRow{MessageID: identifiers[index], labelResult: labelOutcome(outcome)})
 	}
 	return &result, ""
 }

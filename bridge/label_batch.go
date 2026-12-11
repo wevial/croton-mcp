@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 )
@@ -210,14 +211,6 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 // unknown. When a read over its bound drops the session, every message that
 // may still be copied is settled as OutcomeLabelStateUnknown.
 func (adapter *Adapter) scanLabel(ctx context.Context, session bridgeSession, messages labelMessages, protonIDOf func(uint32) (string, error)) error {
-	unsettled := func(size int64) bool {
-		for _, message := range messages {
-			if message.outcome == "" && message.size == size {
-				return true
-			}
-		}
-		return false
-	}
 	searched := make(map[int64]bool)
 	for index := range messages {
 		size := messages[index].size
@@ -225,6 +218,7 @@ func (adapter *Adapter) scanLabel(ctx context.Context, session bridgeSession, me
 			continue
 		}
 		searched[size] = true
+		pendingOfSize := func(message labelMessage) bool { return message.outcome == "" && message.size == size }
 
 		candidates, more, err := session.UIDSearchSize(ctx, size, adapter.config.Bounds.MaxSearchResults)
 		if CodeOf(err) == CodeBoundsExceeded {
@@ -239,7 +233,7 @@ func (adapter *Adapter) scanLabel(ctx context.Context, session bridgeSession, me
 		}
 		unidentified := false
 		for _, uid := range candidates {
-			if !unsettled(size) {
+			if !slices.ContainsFunc(messages, pendingOfSize) {
 				break
 			}
 			candidate, err := protonIDOf(uid)
@@ -259,14 +253,14 @@ func (adapter *Adapter) scanLabel(ctx context.Context, session bridgeSession, me
 				return err
 			}
 			for held := range messages {
-				if messages[held].outcome == "" && messages[held].size == size && messages[held].protonID == candidate {
+				if pendingOfSize(messages[held]) && messages[held].protonID == candidate {
 					messages[held].outcome = OutcomeAlreadyLabelled
 				}
 			}
 		}
 		if more || unidentified {
 			for unknown := range messages {
-				if messages[unknown].outcome == "" && messages[unknown].size == size {
+				if pendingOfSize(messages[unknown]) {
 					messages[unknown].outcome = OutcomeLabelStateUnknown
 				}
 			}
