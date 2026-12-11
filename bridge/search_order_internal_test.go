@@ -91,7 +91,7 @@ func TestSearchOrderAdapter(t *testing.T) {
 	t.Run("dense_window", func(t *testing.T) {
 		for _, budget := range []int{1, 50} {
 			t.Run(fmt.Sprintf("budget_%d", budget), func(t *testing.T) {
-				adapter, session := newOrderedSearchAdapter(mailboxSnapshot{UIDNext: 101, UIDValidity: 9001, Messages: 100}, uidRange(1, 100), budget)
+				adapter, session := newOrderedSearchAdapter(mailboxSnapshot{UIDNext: 101, UIDValidity: 9001}, uidRange(1, 100), budget)
 
 				page, err := adapter.SearchMailPage(context.Background(), SearchQuery{Mailbox: "INBOX"})
 				if err != nil {
@@ -121,7 +121,7 @@ func TestSearchOrderAdapter(t *testing.T) {
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				members := []uint32{3, 7, 40, 93, 101, 110, 150, 199, 200}
-				adapter, session := newOrderedSearchAdapter(mailboxSnapshot{UIDNext: 201, UIDValidity: 7007, Messages: uint32(len(members))}, members, 20)
+				adapter, session := newOrderedSearchAdapter(mailboxSnapshot{UIDNext: 201, UIDValidity: 7007}, members, 20)
 				session.ascending = test.ascending
 
 				page, err := adapter.SearchMailPage(context.Background(), SearchQuery{Mailbox: "INBOX"})
@@ -163,7 +163,7 @@ func TestSearchOrderAdapter(t *testing.T) {
 			{name: "dense_hard_budget", uidNext: 1001, members: uidRange(1, 1000), budget: hardMaxSearchResults, wantCount: hardMaxSearchResults, wantTruncated: true, wantSearches: 3},
 		} {
 			t.Run(test.name, func(t *testing.T) {
-				adapter, session := newOrderedSearchAdapter(mailboxSnapshot{UIDNext: test.uidNext, UIDValidity: 9001, Messages: test.uidNext - 1}, test.members, test.budget)
+				adapter, session := newOrderedSearchAdapter(mailboxSnapshot{UIDNext: test.uidNext, UIDValidity: 9001}, test.members, test.budget)
 
 				page, err := adapter.SearchMailPage(context.Background(), SearchQuery{Mailbox: "INBOX"})
 				if err != nil {
@@ -201,7 +201,7 @@ func TestSearchOrderAdapter(t *testing.T) {
 			{name: "zero_uid", members: []uint32{0, 100}, want: CodeIMAPProtocol},
 		} {
 			t.Run(test.name, func(t *testing.T) {
-				session := &boundedSearchSession{snapshot: mailboxSnapshot{UIDNext: 101, UIDValidity: 9001, Messages: 2}, uids: test.members}
+				session := &boundedSearchSession{snapshot: mailboxSnapshot{UIDNext: 101, UIDValidity: 9001}, uids: test.members}
 				adapter := newBoundedSearchAdapter(session, defaultMaxOutputBytes)
 
 				page, err := adapter.SearchMailPage(context.Background(), SearchQuery{Mailbox: "INBOX"})

@@ -21,7 +21,7 @@ func (session *searchPageSession) UIDSearchWindow(context.Context, SearchQuery, 
 
 func TestSearchMailPageReportsUnsearchedMailboxRange(t *testing.T) {
 	session := &searchPageSession{
-		snapshot: mailboxSnapshot{UIDNext: searchWindowWidth + 2, UIDValidity: 9001, Messages: 1},
+		snapshot: mailboxSnapshot{UIDNext: searchWindowWidth + 2, UIDValidity: 9001},
 		uids:     []uint32{2},
 	}
 	session.metadata = []MessageMetadata{{Subject: "match", uid: 2}}
@@ -38,7 +38,7 @@ func TestSearchMailPageReportsUnsearchedMailboxRange(t *testing.T) {
 
 func TestSearchMailPageReportsCompleteMailboxScan(t *testing.T) {
 	session := &searchPageSession{
-		snapshot: mailboxSnapshot{UIDNext: 2, UIDValidity: 9001, Messages: 1},
+		snapshot: mailboxSnapshot{UIDNext: 2, UIDValidity: 9001},
 		uids:     []uint32{1},
 	}
 	session.metadata = []MessageMetadata{{Subject: "match", uid: 1}}

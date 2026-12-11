@@ -102,6 +102,10 @@ type SearchQuery struct {
 	HasAttachments *bool
 	Attachments    bool
 	Cursor         string
+	// SkipEmptyMailbox returns an empty page, sending no UID SEARCH, when
+	// EXAMINE reports no messages, since Bridge refuses a UID SEARCH in an
+	// empty mailbox. Only search_mail sets it.
+	SkipEmptyMailbox bool
 	// messageID narrows a session search to a Message-ID header that
 	// contains it. Only EditDraft sets it.
 	messageID string
@@ -209,9 +213,7 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 		}
 
 		remaining := snapshot.UIDNext
-		if snapshot.Messages == 0 {
-			// Bridge answers NO to a UID SEARCH in an empty mailbox, so
-			// none is sent.
+		if query.SkipEmptyMailbox && snapshot.Messages == 0 {
 			remaining = 1
 		}
 		if query.Cursor != "" && cursor.UID < remaining {

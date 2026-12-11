@@ -136,7 +136,7 @@ func TestPublicReadIdentityAdapter(t *testing.T) {
 			t.Run(fixture.name, func(t *testing.T) {
 				// UIDNEXT is one past the largest fixture UID; it never wraps.
 				session := &publicIdentitySession{
-					snapshot: mailboxSnapshot{UIDValidity: fixture.uidValidity, UIDNext: fixture.members[len(fixture.members)-1] + 1, Messages: uint32(len(fixture.members))},
+					snapshot: mailboxSnapshot{UIDValidity: fixture.uidValidity, UIDNext: fixture.members[len(fixture.members)-1] + 1},
 					members:  fixture.members,
 				}
 				adapter := newPublicIdentityAdapter(session, session)
@@ -194,12 +194,12 @@ func TestPublicReadIdentityAdapter(t *testing.T) {
 		}{
 			{
 				name:    "zero UIDVALIDITY",
-				session: &publicIdentitySession{snapshot: mailboxSnapshot{UIDNext: 3, Messages: 2}, members: []uint32{1, 2}},
+				session: &publicIdentitySession{snapshot: mailboxSnapshot{UIDNext: 3}, members: []uint32{1, 2}},
 			},
 			{
 				name: "zero fetched UID after a valid UID",
 				session: &publicIdentitySession{
-					snapshot: mailboxSnapshot{UIDValidity: 9001, UIDNext: 3, Messages: 2},
+					snapshot: mailboxSnapshot{UIDValidity: 9001, UIDNext: 3},
 					members:  []uint32{1, 2},
 					fetched:  []MessageMetadata{{Subject: "valid", uid: 1}, {Subject: "zero", uid: 0}},
 				},
@@ -282,7 +282,7 @@ func TestPublicReadIdentityAdapter(t *testing.T) {
 
 	t.Run("retry_isolation", func(t *testing.T) {
 		first := &replaySearchSession{
-			snapshot:      mailboxSnapshot{UIDNext: 201, UIDValidity: 7001, Messages: 2},
+			snapshot:      mailboxSnapshot{UIDNext: 201, UIDValidity: 7001},
 			searchResults: [][]uint32{{150}, {1}},
 			metadataResults: []replaySearchResponse{
 				{metadata: []MessageMetadata{{Subject: "first attempt", uid: 150}}},
@@ -290,7 +290,7 @@ func TestPublicReadIdentityAdapter(t *testing.T) {
 			},
 		}
 		second := &replaySearchSession{
-			snapshot:        mailboxSnapshot{UIDNext: 101, UIDValidity: 7002, Messages: 1},
+			snapshot:        mailboxSnapshot{UIDNext: 101, UIDValidity: 7002},
 			searchResults:   [][]uint32{{2}},
 			metadataResults: []replaySearchResponse{{metadata: []MessageMetadata{{Subject: "replacement", uid: 2}}}},
 		}

@@ -93,7 +93,7 @@ type scriptedMetadataSession struct {
 }
 
 func (session *scriptedMetadataSession) Examine(context.Context, string) (mailboxSnapshot, error) {
-	return mailboxSnapshot{UIDValidity: 9001, UIDNext: scriptedUID + 1, Messages: 1}, nil
+	return mailboxSnapshot{UIDValidity: 9001, UIDNext: scriptedUID + 1}, nil
 }
 
 func (session *scriptedMetadataSession) UIDSearchWindow(_ context.Context, _ SearchQuery, window uidWindow, _ int) ([]uint32, error) {

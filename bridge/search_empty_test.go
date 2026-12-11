@@ -10,8 +10,9 @@ import (
 	"github.com/wevial/croton-mcp/internal/testkit"
 )
 
-// TestSearchEmptyMailbox checks that a search of an existing mailbox with no
-// messages is an empty page, though Bridge answers NO to a UID SEARCH there.
+// TestSearchEmptyMailbox checks that a search_mail search of an existing
+// mailbox with no messages is an empty page, though Bridge answers NO to a
+// UID SEARCH there.
 func TestSearchEmptyMailbox(t *testing.T) {
 	t.Parallel()
 
@@ -34,8 +35,8 @@ func TestSearchEmptyMailbox(t *testing.T) {
 	t.Cleanup(func() { _ = adapter.Close() })
 
 	without := false
-	queries := []bridge.SearchQuery{{Mailbox: emptied.Name}, {
-		Mailbox: emptied.Name, Since: time.Date(2025, time.December, 1, 0, 0, 0, 0, time.UTC), Before: time.Date(2026, time.February, 1, 0, 0, 0, 0, time.UTC),
+	queries := []bridge.SearchQuery{{Mailbox: emptied.Name, SkipEmptyMailbox: true}, {
+		Mailbox: emptied.Name, SkipEmptyMailbox: true, Since: time.Date(2025, time.December, 1, 0, 0, 0, 0, time.UTC), Before: time.Date(2026, time.February, 1, 0, 0, 0, 0, time.UTC),
 		Sender: "alice", Subject: "Synthetic", Text: "budget", To: "bob", Cc: "carol", Unread: true, HasAttachments: &without,
 	}}
 	resumes := make([]string, len(queries))
@@ -68,14 +69,20 @@ func TestSearchEmptyMailbox(t *testing.T) {
 		}
 	}
 
+	// Only search_mail skips an empty mailbox; other searches still meet
+	// Bridge's refusal.
+	if _, err := adapter.SearchMailPage(context.Background(), bridge.SearchQuery{Mailbox: emptied.Name}); bridge.CodeOf(err) != bridge.CodeIMAPCommand {
+		t.Fatalf("search %q without SkipEmptyMailbox: %v; want %q", emptied.Name, err, bridge.CodeIMAPCommand)
+	}
+
 	if err := server.ReplaceUIDValidity(emptied.Name, emptied.UIDValidity+1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := adapter.SearchMailPage(context.Background(), bridge.SearchQuery{Mailbox: emptied.Name, Cursor: resumes[0]}); bridge.CodeOf(err) != bridge.CodeStaleMessageID {
+	if _, err := adapter.SearchMailPage(context.Background(), bridge.SearchQuery{Mailbox: emptied.Name, SkipEmptyMailbox: true, Cursor: resumes[0]}); bridge.CodeOf(err) != bridge.CodeStaleMessageID {
 		t.Fatalf("search %q with a cursor of the last generation: %v; want %q", emptied.Name, err, bridge.CodeStaleMessageID)
 	}
 
-	if _, err := adapter.SearchMailPage(context.Background(), bridge.SearchQuery{Mailbox: "Folders/Missing"}); bridge.CodeOf(err) != bridge.CodeIMAPCommand {
+	if _, err := adapter.SearchMailPage(context.Background(), bridge.SearchQuery{Mailbox: "Folders/Missing", SkipEmptyMailbox: true}); bridge.CodeOf(err) != bridge.CodeIMAPCommand {
 		t.Fatalf("search a missing mailbox: %v; want %q", err, bridge.CodeIMAPCommand)
 	}
 }
