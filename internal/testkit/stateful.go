@@ -34,6 +34,8 @@ type StatefulOptions struct {
 	IMAP4rev2 bool
 	// BeforeUIDSearch runs before the fixture answers an authenticated UID SEARCH.
 	BeforeUIDSearch func()
+	// BeforeUIDFetch runs before the fixture answers an authenticated UID FETCH.
+	BeforeUIDFetch func()
 	// BeforeList runs before the fixture answers an authenticated LIST.
 	BeforeList func()
 	// BeforeUIDCopy runs before the fixture answers an authenticated UID COPY.
@@ -807,7 +809,11 @@ func (server *Server) statefulUID(session *statefulSession, tag string, argument
 		if before := server.options.Stateful.BeforeUIDCopy; before != nil {
 			before()
 		}
-	case "FETCH", "STORE":
+	case "FETCH":
+		if before := server.options.Stateful.BeforeUIDFetch; before != nil {
+			before()
+		}
+	case "STORE":
 	case "MOVE":
 		if !server.stateful.move {
 			return []string{tagged(tag, "BAD MOVE is not enabled")}

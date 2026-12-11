@@ -54,14 +54,30 @@ func applyLabelToolDefinition() triageTool {
 		toolDefinition: toolDefinition{
 			name:        applyLabelTool,
 			description: "Add one exact existing label, a Labels/ mailbox name from list_folders, to the message an opaque messageId from INBOX or a Folders/ folder selects, or instead to the 1 to 50 distinct messages that messageIds from one such mailbox select; give exactly one of messageId and messageIds. Sends one UID COPY to that label only, of every message not already carrying it, or none for a message reported already_labelled, label_state_unknown when that cannot be checked or, in messageIds results, stale_id when it is gone; the message keeps its folder, UID, persistent flags and other labels, though the read-write SELECT the COPY needs can clear \\Recent in its source. Never creates or removes a label. Call only for an exact payload the user approved.",
-			schema: objectSchema(map[string]json.RawMessage{
-				"messageId":  stringSchema(maxMessageIDArgumentBytes),
-				"messageIds": json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(bridge.MaxTriageUIDs) + `,"uniqueItems":true,"items":` + string(stringSchema(maxMessageIDArgumentBytes)) + `}`),
-				"label":      stringSchema(maxMailboxArgumentBytes),
-			}, []string{"label"}),
-			run: runApplyLabel,
+			schema:      applyLabelSchema(),
+			run:         runApplyLabel,
 		},
 	}
+}
+
+// applyLabelSchema is a closed object that requires label and allows only
+// messageId and messageIds besides it, so exactly two properties are exactly
+// one selector, without a composition keyword some clients refuse.
+func applyLabelSchema() json.RawMessage {
+	var schema map[string]any
+	if err := json.Unmarshal(objectSchema(map[string]json.RawMessage{
+		"messageId":  stringSchema(maxMessageIDArgumentBytes),
+		"messageIds": json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(bridge.MaxTriageUIDs) + `,"uniqueItems":true,"items":` + string(stringSchema(maxMessageIDArgumentBytes)) + `}`),
+		"label":      stringSchema(maxMailboxArgumentBytes),
+	}, []string{"label"}), &schema); err != nil {
+		panic("mcpserver: static schema must unmarshal: " + err.Error())
+	}
+	schema["minProperties"], schema["maxProperties"] = 2, 2
+	encoded, err := json.Marshal(schema)
+	if err != nil {
+		panic("mcpserver: static schema must marshal: " + err.Error())
+	}
+	return encoded
 }
 
 func runApplyLabel(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {

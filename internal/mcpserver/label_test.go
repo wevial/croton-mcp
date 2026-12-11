@@ -880,6 +880,69 @@ func TestApplyLabelBatch(t *testing.T) {
 		})
 	}
 
+	// A FETCH that another client's move leaves without a requested UID's row
+	// closes the connection. Each UID is confirmed on a fresh session, the
+	// one gone is stale_id, and the rest are checked again and copied: here
+	// INBOX 102 leaves before the metadata FETCH, the first, or before its
+	// header FETCH, the third.
+	for _, tc := range []struct {
+		name  string
+		fetch int32
+	}{
+		{"GoneBeforeMetadataFetch", 1},
+		{"GoneBeforeHeaderFetch", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var armed atomic.Bool
+			var fetches atomic.Int32
+			var server *testkit.Server
+			var want []testkit.MailboxState
+			seeds := labelSeeds()
+			seeds.BeforeUIDFetch = func() {
+				if armed.Load() && fetches.Add(1) == tc.fetch {
+					if err := server.RemoveMessage("INBOX", 102); err != nil {
+						t.Error(err)
+					}
+					want = server.Snapshot()
+				}
+			}
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+			session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+			ids := labelIDs(t, adapter, "INBOX")
+			mark := len(server.Commands())
+			armed.Store(true)
+
+			requireLabelRows(t, callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Work", 103, 102)), ids, []uint32{103, 102}, "applied", "stale_id")
+			requireCopies(t, server, mark, `UID COPY 103 "Labels/Work"`)
+			requireState(t, server, wantLabeled(want, "INBOX", "Labels/Work", 103))
+		})
+	}
+
+	// The listed schema takes label and exactly one of messageId and
+	// messageIds.
+	t.Run("Schema", func(t *testing.T) {
+		_, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		encoded, err := json.Marshal(listedTool(t, session, applyLabelTool).InputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var schema struct {
+			AdditionalProperties *bool          `json:"additionalProperties"`
+			Properties           map[string]any `json:"properties"`
+			Required             []string       `json:"required"`
+			MinProperties        int            `json:"minProperties"`
+			MaxProperties        int            `json:"maxProperties"`
+		}
+		if err := json.Unmarshal(encoded, &schema); err != nil {
+			t.Fatal(err)
+		}
+		if schema.AdditionalProperties == nil || *schema.AdditionalProperties || len(schema.Properties) != 3 || schema.Properties["messageId"] == nil || schema.Properties["messageIds"] == nil ||
+			!slices.Equal(schema.Required, []string{"label"}) || schema.MinProperties != 2 || schema.MaxProperties != 2 {
+			t.Fatalf("apply_label schema = %s", encoded)
+		}
+	})
+
 	// IDs issued for INBOX under either case name the same source.
 	t.Run("InboxCase", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})

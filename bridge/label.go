@@ -84,27 +84,20 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifiers []string, la
 	}
 	defer release()
 
-	// A changed generation, a session reopened as another login since the
-	// IDs were issued, and an emptied source, where Bridge answers NO to a UID
-	// SEARCH, each leave every requested UID stale.
-	session, snapshot, err := adapter.openSource(ctx, source.Mailbox, source.UIDValidity, bridgeSession.Examine)
-	if CodeOf(err) == CodeStaleMessageID || err == nil && (source.Account != adapter.account || snapshot.Messages == 0) {
-		messages.settle(OutcomeStaleID, "")
-		return messages.results(), nil
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	target, err := adapter.resolveLabelTarget(ctx, session, source, messages, label)
-	if err != nil {
-		return nil, err
-	}
-	var generation uint32
-	if target != "" {
-		if generation, err = adapter.prepareLabelCopy(ctx, session, source, messages, target); err != nil {
-			return nil, err
+	// A FETCH that another client's move leaves without a requested UID's row
+	// fails as CodeIMAPProtocol and closes the connection. Each UID is then
+	// confirmed on a fresh session, and the checks run again, before any
+	// write, for the UIDs left only when one was found gone, so every pass
+	// settles at least one more UID.
+	session, target, generation, err := adapter.checkLabelCopy(ctx, source, messages, label)
+	for CodeOf(err) == CodeIMAPProtocol && adapter.settleGoneLabelUIDs(ctx, source, messages) {
+		if len(messages.pending()) == 0 {
+			return messages.results(), nil
 		}
+		session, target, generation, err = adapter.checkLabelCopy(ctx, source, messages, label)
+	}
+	if err != nil {
+		return nil, err
 	}
 	uids := messages.pending()
 	if len(uids) == 0 {
@@ -148,6 +141,49 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifiers []string, la
 	// never replay it.
 	messages.settle(OutcomeUnknown, CodeOf(err))
 	return messages.results(), nil
+}
+
+// checkLabelCopy opens the source and runs every check before the COPY,
+// settling each message ApplyLabel reports without one. It returns the
+// session, the exact label and its verified generation for the rest.
+func (adapter *Adapter) checkLabelCopy(ctx context.Context, source messageIDPayload, messages labelMessages, label string) (bridgeSession, string, uint32, error) {
+	// A changed generation, a session reopened as another login since the
+	// IDs were issued, and an emptied source, where Bridge answers NO to a UID
+	// SEARCH, each leave every requested UID stale.
+	session, snapshot, err := adapter.openSource(ctx, source.Mailbox, source.UIDValidity, bridgeSession.Examine)
+	if CodeOf(err) == CodeStaleMessageID || err == nil && (source.Account != adapter.account || snapshot.Messages == 0) {
+		messages.settle(OutcomeStaleID, "")
+		return nil, "", 0, nil
+	}
+	if err != nil {
+		return nil, "", 0, err
+	}
+
+	target, err := adapter.resolveLabelTarget(ctx, session, source, messages, label)
+	if err != nil || target == "" {
+		return nil, "", 0, err
+	}
+	generation, err := adapter.prepareLabelCopy(ctx, session, source, messages, target)
+	return session, target, generation, err
+}
+
+// settleGoneLabelUIDs confirms each UID that may still be copied on a fresh
+// session, settles one that is gone as OutcomeStaleID, and reports whether it
+// settled any.
+func (adapter *Adapter) settleGoneLabelUIDs(ctx context.Context, source messageIDPayload, messages labelMessages) bool {
+	pending := len(messages.pending())
+	session, snapshot, err := adapter.openSource(ctx, source.Mailbox, source.UIDValidity, bridgeSession.Examine)
+	switch {
+	case CodeOf(err) == CodeStaleMessageID || err == nil && (source.Account != adapter.account || snapshot.Messages == 0):
+		messages.settle(OutcomeStaleID, "")
+	case err == nil:
+		deadline := adapter.labelDeadline(ctx, messages)
+		defer deadline.end()
+		if adapter.confirmSourceUIDs(deadline, session, source, messages) != nil {
+			return false
+		}
+	}
+	return len(messages.pending()) < pending
 }
 
 // decodeLabelSource decodes 1 to MaxTriageUIDs IDs that select distinct UIDs

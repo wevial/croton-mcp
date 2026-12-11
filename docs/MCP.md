@@ -1687,6 +1687,9 @@ characters, and exactly one of:
 - `messageIds`, 1 to 50 distinct such IDs, all issued for the same INBOX or
   `Folders/` mailbox in the same UIDVALIDITY. INBOX matches in any case.
 
+The input schema requires `label` and exactly two properties, so it admits
+exactly one of `messageId` and `messageIds`.
+
 A missing, empty or unknown argument, both `messageId` and `messageIds` or
 neither, more than 50 `messageIds`, a repeated ID, IDs from more than one
 mailbox or generation, or a label over 512 bytes or with a control
@@ -1783,6 +1786,12 @@ On one session, under the shared write slot, every check is read-only:
    other labels, including after Bridge resets its flags as the label
    syncs, except an `\Answered` that differs from Proton's reply metadata,
    as step 5 describes.
+
+A `FETCH` in steps 4 or 5 that completes without a requested message's row,
+as when another client moved it after its UID check, ends the session.
+Croton then confirms each UID on a fresh session, reports one that is gone
+as `stale_id`, and runs the steps again for the rest before any COPY; if
+none is gone, the call fails with `unavailable`.
 
 Every failure above, other than a `stale_id` reported for one message of
 `messageIds`, is a tool error for the whole call and sends no COPY.
