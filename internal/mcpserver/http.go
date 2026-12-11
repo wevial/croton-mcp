@@ -3,6 +3,8 @@ package mcpserver
 import (
 	"bytes"
 	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
@@ -199,11 +201,7 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 			}
 		}
 
-		// Bridge work ends at ctx's deadline; the stream outlives it by responseGrace.
-		stream, cancelStream := context.WithTimeout(r.Context(), timeout+responseGrace)
-		defer cancelStream()
-		ctx, cancel := context.WithTimeout(stream, timeout)
-		defer cancel()
+		work := timeout
 		if r.Method == http.MethodPost || r.ContentLength != 0 {
 			// Only an apply_label call may pass MaxFrameBytes.
 			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, stdioframe.MaxLabelFrameBytes))
@@ -217,10 +215,37 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
+			if messages := labelBatchSize(body); messages > 0 {
+				// A messageIds call gets its checks' per-message budgets, and
+				// its response outlives the listener's write timeout to match.
+				work = timeout * time.Duration(bridge.LabelBatchTimeouts(messages))
+				_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(work + responseGrace))
+			}
 		}
 
+		// Bridge work ends at ctx's deadline; the stream outlives it by responseGrace.
+		stream, cancelStream := context.WithTimeout(r.Context(), work+responseGrace)
+		defer cancelStream()
+		ctx, cancel := context.WithTimeout(stream, work)
+		defer cancel()
 		sdk.ServeHTTP(w, r.WithContext(context.WithValue(stream, httpContextKey{}, httpDispatch{parent: ctx, token: token, access: access})))
 	}), nil
+}
+
+// labelBatchSize is the number of messageIds, up to MaxTriageUIDs, an
+// apply_label call carries, or zero for any other request.
+func labelBatchSize(body []byte) int {
+	var call struct {
+		Params struct {
+			Arguments struct {
+				MessageIDs []jsontext.Value `json:"messageIds"`
+			} `json:"arguments"`
+		} `json:"params"`
+	}
+	if !stdioframe.IsApplyLabelCall(body) || json.Unmarshal(body, &call) != nil {
+		return 0
+	}
+	return min(len(call.Params.Arguments.MessageIDs), bridge.MaxTriageUIDs)
 }
 
 // auditLimited records a registration, authorization or token request that

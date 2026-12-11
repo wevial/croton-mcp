@@ -67,6 +67,13 @@ func (adapter *Adapter) labelDeadline(ctx context.Context, messages labelMessage
 	return &labelDeadline{budget: budget, stop: stop, timeout: timeout, step: budget, cancel: func() {}}
 }
 
+// LabelBatchTimeouts is the number of command timeouts a messageIds call of
+// messages IDs may spend: one to open its source, one for each message in
+// each of its two check phases, and one for the COPY.
+func LabelBatchTimeouts(messages int) int {
+	return 2*messages + 2
+}
+
 // next starts one IMAP step.
 func (deadline *labelDeadline) next() context.Context {
 	deadline.cancel()

@@ -1037,6 +1037,36 @@ func TestApplyLabelBatch(t *testing.T) {
 		}
 	})
 
+	// Over HTTP, a batch's checks and COPY may outlast the one command
+	// timeout a single call shares, within their per-message budgets.
+	t.Run("RemoteBudget", func(t *testing.T) {
+		const timeout = 400 * time.Millisecond
+		var armed atomic.Bool
+		seeds := labelSeeds()
+		// Each UID SEARCH and FETCH answers well within its own timeout.
+		seeds.BeforeUIDSearch = func() {
+			if armed.Load() {
+				time.Sleep(timeout / 8)
+			}
+		}
+		seeds.BeforeUIDFetch = seeds.BeforeUIDSearch
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+		ids := labelIDs(t, adapter, "INBOX")
+		armed.Store(true)
+		session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeGroupToken, timeout), "organize.test", "2026-07-28")
+		before := server.Snapshot()
+		mark := len(server.Commands())
+
+		started := time.Now()
+		result := callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Travel", 102, 101, 103))
+		if elapsed := time.Since(started); elapsed <= timeout {
+			t.Fatalf("batch took %v, want over one command timeout %v", elapsed, timeout)
+		}
+		requireLabelRows(t, result, ids, []uint32{102, 101, 103}, "applied", "already_labelled", "applied")
+		requireCopies(t, server, mark, `UID COPY 102:103 "Labels/Travel"`)
+		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Travel", 102, 103))
+	})
+
 	// IDs issued for INBOX under either case name the same source.
 	t.Run("InboxCase", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})

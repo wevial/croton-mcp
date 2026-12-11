@@ -391,7 +391,9 @@ dropped redirect is refused like any unregistered redirect.
 A native client may select its loopback port at authorization. The server checks
 Host, any Origin header, bearer, and the 64 KiB JSON frame, or 80 KiB for an
 `apply_label` call, before MCP dispatch.
-Tool calls share the configured IMAP command timeout across queuing and execution.
+Tool calls share the configured IMAP command timeout across queuing and execution,
+except an `apply_label` call with `messageIds`, which shares more; see
+[`apply_label`](#apply_label).
 On shutdown, the listener
 cancels tool calls and allows one second for HTTP connections to drain
 before closing any remaining sockets. It then waits up to one second for owner
@@ -1809,7 +1811,12 @@ checked at dispatch, as the read-write `SELECT` is submitted and again as
 the COPY is submitted; a denial is `access_denied` with no COPY sent. Each
 step's IMAP commands share one `imap.commandTimeoutMs` for each requested
 message, and each command, or UID check, still has one
-`imap.commandTimeoutMs` of its own.
+`imap.commandTimeoutMs` of its own. Over HTTP, a `messageIds` call of n
+IDs shares 2n + 2 times `imap.commandTimeoutMs` across queuing and
+execution: one to open the source, one for each requested message in
+steps 1 to 3 and again in steps 4 to 6, and one for the COPY. Its response may take that long plus two
+seconds. A `messageId` call keeps the one `imap.commandTimeoutMs` every
+remote tool call shares.
 
 For `messageId`, the result is `{"outcome": ..., "code": ...}`. For
 `messageIds`, it is `{"results": [{"messageId": ..., "outcome": ...,
