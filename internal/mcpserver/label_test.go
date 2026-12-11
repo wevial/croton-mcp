@@ -838,6 +838,48 @@ func TestApplyLabelBatch(t *testing.T) {
 		requireState(t, server, before)
 	})
 
+	// Every UID of a source whose generation changed is stale_id, with no
+	// SELECT or COPY: before the call, and during its UID checks, which the
+	// read-only recheck finds.
+	for _, tc := range []struct {
+		name   string
+		search int32
+	}{
+		{"GenerationChanged", 0},
+		{"GenerationChangedDuringChecks", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var armed atomic.Bool
+			var searches atomic.Int32
+			var server *testkit.Server
+			var want []testkit.MailboxState
+			replace := func() {
+				if err := server.ReplaceUIDValidity("INBOX", 7099); err != nil {
+					t.Error(err)
+				}
+				want = server.Snapshot()
+			}
+			seeds := labelSeeds()
+			seeds.BeforeUIDSearch = func() {
+				if armed.Load() && searches.Add(1) == tc.search {
+					replace()
+				}
+			}
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+			session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+			ids := labelIDs(t, adapter, "INBOX")
+			if tc.search == 0 {
+				replace()
+			}
+			mark := len(server.Commands())
+			armed.Store(true)
+
+			requireLabelRows(t, callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Work", 103, 102)), ids, []uint32{103, 102}, "stale_id", "stale_id")
+			requireCopies(t, server, mark)
+			requireState(t, server, want)
+		})
+	}
+
 	// IDs issued for INBOX under either case name the same source.
 	t.Run("InboxCase", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})

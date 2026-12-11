@@ -197,12 +197,10 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 		if err != nil {
 			return abandon(err)
 		}
-		if snapshot.UIDValidity != source.UIDValidity {
-			return errorCode(CodeStaleMessageID)
-		}
 		// Bridge answers NO to a UID SEARCH in an empty mailbox, so every UID
-		// of an emptied source is stale without one.
-		if snapshot.Messages == 0 {
+		// of an emptied source, like one of a changed generation, is stale
+		// without one.
+		if snapshot.UIDValidity != source.UIDValidity || snapshot.Messages == 0 {
 			messages.settle(OutcomeStaleID, "")
 			return nil
 		}

@@ -1705,12 +1705,13 @@ COPY, and the rest go in one COPY.
 On one session, under the shared write slot, every check is read-only:
 
 1. The IDs' source is opened with `EXAMINE` and its fresh UIDVALIDITY
-   compared. An ID this process did not issue, one whose account is not the
-   account that issued it, or a changed generation fails with `stale_id`. A
-   UID no longer present, including in an emptied source or one emptied
-   before the UID search, which Bridge answers with NO and a read-only
-   `STATUS` then shows empty, fails with `stale_id` for `messageId` and is
-   reported as `{"outcome": "stale_id"}` for that message of `messageIds`.
+   compared. An ID this process did not issue fails with `stale_id`. A UID
+   whose account is not the account that issued it, whose source changed
+   generation or emptied, or that is no longer present, including in a
+   source emptied before the UID search, which Bridge answers with NO and a
+   read-only `STATUS` then shows empty, fails with `stale_id` for
+   `messageId` and is reported as `{"outcome": "stale_id"}` for that message
+   of `messageIds`.
 2. One fresh `LIST "" "*"` must show the source is exactly INBOX or a
    `Folders/` folder without `\Sent`, `\Drafts`, `\Junk`, `\Archive`,
    `\Trash` or `\Important`. A label view, `All Mail`, Trash and every other source fail
@@ -1750,10 +1751,9 @@ On one session, under the shared write slot, every check is read-only:
    the label's name during step 4, the result is
    `{"outcome": "label_state_unknown"}` for every message left, with no COPY.
    The source is then `EXAMINE`d again. If that succeeds, a changed
-   generation fails with `stale_id`, and a UID no longer present or a source
-   emptied before the UID search, which Bridge answers with NO, is `stale_id`
-   as in step 1; a source that can no longer be opened fails with its error
-   code. Bridge resets a message's flags to the
+   generation, a UID no longer present or a source emptied before the UID
+   search, which Bridge answers with NO, is `stale_id` as in step 1; a
+   source that can no longer be opened fails with its error code. Bridge resets a message's flags to the
    ones it rebuilds from Proton once a label change syncs, and Proton holds
    only what Bridge writes through: `\Seen`, `\Flagged` and the
    `$Forwarded` and `Forwarded` pair, always set together. Bridge rebuilds

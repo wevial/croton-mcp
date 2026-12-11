@@ -59,9 +59,9 @@ const importantAttribute = `\Important`
 // read-only, and for a remote call only while its bearer is authorized, is
 // the source selected read-write, as Bridge requires for COPY, which clears
 // its \Recent flags. A UID gone from its source, including from a source
-// that emptied, is reported as OutcomeStaleID without a COPY. Any other stale
-// selection fails as CodeStaleMessageID and any other mismatch as
-// CodeUnsupported, with nothing written. Each check phase has one command
+// that emptied or changed generation, or from a source the session no longer
+// logs in to, is reported as OutcomeStaleID without a COPY. Any other
+// mismatch fails as CodeUnsupported, with nothing written. Each check phase has one command
 // timeout for each message, and each IMAP step in it one command timeout. A sent COPY is
 // reported, never replayed: each message is applied when the OK's COPYUID
 // names its source UID and the label generation the checks verified, and
@@ -84,19 +84,16 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifiers []string, la
 	}
 	defer release()
 
+	// A changed generation, a session reopened as another login since the
+	// IDs were issued, and an emptied source, where Bridge answers NO to a UID
+	// SEARCH, each leave every requested UID stale.
 	session, snapshot, err := adapter.openSource(ctx, source.Mailbox, source.UIDValidity, bridgeSession.Examine)
-	if err != nil {
-		return nil, err
-	}
-	// This session may have reopened as another login since the IDs were
-	// issued. Bridge answers NO to a UID SEARCH in an empty mailbox, so every
-	// UID of an emptied source is stale without one.
-	if source.Account != adapter.account {
-		return nil, errorCode(CodeStaleMessageID)
-	}
-	if snapshot.Messages == 0 {
+	if CodeOf(err) == CodeStaleMessageID || err == nil && (source.Account != adapter.account || snapshot.Messages == 0) {
 		messages.settle(OutcomeStaleID, "")
 		return messages.results(), nil
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	target, err := adapter.resolveLabelTarget(ctx, session, source, messages, label)
