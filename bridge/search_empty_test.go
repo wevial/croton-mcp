@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/testkit"
@@ -14,7 +15,7 @@ import (
 func TestSearchEmptyMailbox(t *testing.T) {
 	t.Parallel()
 
-	body := "From: alice@croton.test\r\nSubject: Synthetic\r\n\r\nBudget.\r\n"
+	body := "From: alice@croton.test\r\nTo: bob@croton.test\r\nCc: carol@croton.test\r\nSubject: Synthetic\r\n\r\nBudget.\r\n"
 	emptied := testkit.MailboxSeed{Name: "Folders/Emptied", UIDValidity: 7202, Messages: []testkit.MessageSeed{{UID: 61, Body: body}, {UID: 62, Body: body}}}
 	server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{
 		Mailboxes:            []testkit.MailboxSeed{emptied},
@@ -32,26 +33,37 @@ func TestSearchEmptyMailbox(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = adapter.Close() })
 
-	page, err := adapter.SearchMailPage(context.Background(), bridge.SearchQuery{Mailbox: emptied.Name})
-	if err != nil || page.NextCursor == "" {
-		t.Fatalf("search %q before emptying: cursor %q, %v; want a cursor", emptied.Name, page.NextCursor, err)
+	without := false
+	queries := []bridge.SearchQuery{{Mailbox: emptied.Name}, {
+		Mailbox: emptied.Name, Since: time.Date(2025, time.December, 1, 0, 0, 0, 0, time.UTC), Before: time.Date(2026, time.February, 1, 0, 0, 0, 0, time.UTC),
+		Sender: "alice", Subject: "Synthetic", Text: "budget", To: "bob", Cc: "carol", Unread: true, HasAttachments: &without,
+	}}
+	resumes := make([]string, len(queries))
+	for index, query := range queries {
+		page, err := adapter.SearchMailPage(context.Background(), query)
+		if err != nil || len(page.Messages) != 1 || page.Messages[0].UID != 62 || page.NextCursor == "" {
+			t.Fatalf("search %q filter %d before emptying: %d messages, cursor %q, %v; want UID 62 and a cursor", emptied.Name, index, len(page.Messages), page.NextCursor, err)
+		}
+		resumes[index] = page.NextCursor
 	}
-	resume := page.NextCursor
 	for _, message := range emptied.Messages {
 		if err := server.RemoveMessage(emptied.Name, message.UID); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	for _, cursor := range []string{"", resume} {
-		before := len(server.Commands())
-		page, err := adapter.SearchMailPage(context.Background(), bridge.SearchQuery{Mailbox: emptied.Name, Cursor: cursor})
-		if err != nil || len(page.Messages) != 0 || page.Truncated || page.NextCursor != "" {
-			t.Fatalf("search %q cursor %v: %d messages, cursor %q, %v; want an empty page", emptied.Name, cursor != "", len(page.Messages), page.NextCursor, err)
-		}
-		for _, command := range server.Commands()[before:] {
-			if strings.Contains(strings.ToUpper(command.Raw), "UID SEARCH") {
-				t.Fatalf("search %q sent %q to an empty mailbox", emptied.Name, command.Raw)
+	for index, query := range queries {
+		for _, cursor := range []string{"", resumes[index]} {
+			query.Cursor = cursor
+			before := len(server.Commands())
+			page, err := adapter.SearchMailPage(context.Background(), query)
+			if err != nil || len(page.Messages) != 0 || page.Truncated || page.NextCursor != "" {
+				t.Fatalf("search %q filter %d cursor %v: %d messages, cursor %q, %v; want an empty page", emptied.Name, index, cursor != "", len(page.Messages), page.NextCursor, err)
+			}
+			for _, command := range server.Commands()[before:] {
+				if strings.Contains(strings.ToUpper(command.Raw), "UID SEARCH") {
+					t.Fatalf("search %q sent %q to an empty mailbox", emptied.Name, command.Raw)
+				}
 			}
 		}
 	}
@@ -59,7 +71,7 @@ func TestSearchEmptyMailbox(t *testing.T) {
 	if err := server.ReplaceUIDValidity(emptied.Name, emptied.UIDValidity+1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := adapter.SearchMailPage(context.Background(), bridge.SearchQuery{Mailbox: emptied.Name, Cursor: resume}); bridge.CodeOf(err) != bridge.CodeStaleMessageID {
+	if _, err := adapter.SearchMailPage(context.Background(), bridge.SearchQuery{Mailbox: emptied.Name, Cursor: resumes[0]}); bridge.CodeOf(err) != bridge.CodeStaleMessageID {
 		t.Fatalf("search %q with a cursor of the last generation: %v; want %q", emptied.Name, err, bridge.CodeStaleMessageID)
 	}
 
