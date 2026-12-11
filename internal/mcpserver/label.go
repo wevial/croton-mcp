@@ -6,6 +6,8 @@ import (
 	"slices"
 
 	"github.com/wevial/croton-mcp/bridge"
+	"github.com/wevial/croton-mcp/internal/stdioframe"
+	"github.com/wevial/croton-mcp/internal/strictjson"
 )
 
 const applyLabelTool = "apply_label"
@@ -63,8 +65,10 @@ func applyLabelToolDefinition() triageTool {
 }
 
 func runApplyLabel(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
+	// Fifty IDs of a long folder name outgrow the shared argument cap, so
+	// apply_label may use the space in the request frame.
 	var input applyLabelInput
-	if !decodeArguments(arguments, &input) || !validMailboxArgument(input.Label) {
+	if !strictjson.DecodeObject(arguments, stdioframe.MaxFrameBytes, &input) || !validMailboxArgument(input.Label) {
 		return nil, errInvalidArgument
 	}
 	identifiers := input.MessageIDs

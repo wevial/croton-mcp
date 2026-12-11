@@ -14,7 +14,7 @@ registration steps are in [INSTALL.md](INSTALL.md).
 - No resources, prompts, Roots, Sampling or MCP Logging.
 - Each inbound frame must be one strictly decoded JSON object of at most
   64 KiB before the SDK sees it.
-- Tool arguments are capped at 24 KiB except for `prepare_forward`,
+- Tool arguments are capped at 24 KiB except for `apply_label`, `prepare_forward`,
   `send_forward`, `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail`, `send_draft`, `create_draft` and `edit_draft`, which may use the space
   available in the 64 KiB stdio request frame or HTTP request body.
   Every tool requires one strictly decoded arguments object with no unknown,
@@ -1685,14 +1685,16 @@ characters, and exactly one of:
 
 - `messageId`, an opaque ID from `search_mail` or another read, or
 - `messageIds`, 1 to 50 distinct such IDs, all issued for the same INBOX or
-  `Folders/` mailbox in the same UIDVALIDITY.
+  `Folders/` mailbox in the same UIDVALIDITY. INBOX matches in any case.
 
 A missing, empty or unknown argument, both `messageId` and `messageIds` or
 neither, more than 50 `messageIds`, a repeated ID, IDs from more than one
 mailbox or generation, or a label over 512 bytes or with a control
 character, fails with `invalid_argument` before any IMAP command. The
-arguments stay under the 24 KiB tool argument cap, and each ID carries its
-mailbox name, so a long folder name fits fewer than 50 IDs. Croton never
+arguments may use the space in the 64 KiB stdio request frame or HTTP
+request body, which holds 50 IDs unless they come near the 1366-byte ID
+limit, as for a folder name of several hundred bytes with many escaped
+characters. Croton never
 takes a message or the label from a sender name, subject or other mail
 content, and never creates or removes a label.
 
@@ -1704,8 +1706,8 @@ On one session, under the shared write slot, every check is read-only:
 
 1. The IDs' source is opened with `EXAMINE` and its fresh UIDVALIDITY
    compared. An ID this process did not issue, one whose account is not the
-   account that issued it, a changed generation or an emptied source fails
-   with `stale_id`. A UID no longer present, including in a source emptied
+   account that issued it, or a changed generation fails with `stale_id`. A
+   UID no longer present, including in an emptied source or one emptied
    before the UID search, which Bridge answers with NO and a read-only
    `STATUS` then shows empty, fails with `stale_id` for `messageId` and is
    reported as `{"outcome": "stale_id"}` for that message of `messageIds`.
@@ -1790,7 +1792,8 @@ the last UID check, may already have cleared `\Recent` in the source. A remote b
 checked at dispatch, as the read-write `SELECT` is submitted and again as
 the COPY is submitted; a denial is `access_denied` with no COPY sent. Each
 step's IMAP commands share one `imap.commandTimeoutMs` for each requested
-message.
+message, and each command, or UID check, still has one
+`imap.commandTimeoutMs` of its own.
 
 For `messageId`, the result is `{"outcome": ..., "code": ...}`. For
 `messageIds`, it is `{"results": [{"messageId": ..., "outcome": ...,

@@ -42,7 +42,8 @@ const importantAttribute = `\Important`
 // outcome for each ID in request order. It never sends a MOVE, STORE or
 // EXPUNGE, and never copies to a folder, so each message keeps its folder,
 // UID, flags and other labels. IDs from more than one source generation or
-// selecting one UID twice fail as CodeInvalidRequest with nothing sent.
+// selecting one UID twice fail as CodeInvalidRequest with nothing sent; INBOX
+// matches case-insensitively.
 //
 // Every check runs read-only on the writing session: EXAMINE confirms the
 // source's UIDVALIDITY and login and each ID's UID, one fresh LIST must show
@@ -57,10 +58,11 @@ const importantAttribute = `\Important`
 // one. Only then, once the source's generation and UIDs are rechecked
 // read-only, and for a remote call only while its bearer is authorized, is
 // the source selected read-write, as Bridge requires for COPY, which clears
-// its \Recent flags. A UID gone from its source is reported as
-// OutcomeStaleID without a COPY. Any other stale selection, including a
-// source that emptied after it was opened, fails as CodeStaleMessageID and
-// any other mismatch as CodeUnsupported, with nothing written. A sent COPY is
+// its \Recent flags. A UID gone from its source, including from a source
+// that emptied, is reported as OutcomeStaleID without a COPY. Any other stale
+// selection fails as CodeStaleMessageID and any other mismatch as
+// CodeUnsupported, with nothing written. Each check phase has one command
+// timeout for each message, and each IMAP step in it one command timeout. A sent COPY is
 // reported, never replayed: each message is applied when the OK's COPYUID
 // names its source UID and the label generation the checks verified, and
 // otherwise unknown, because Bridge applies the label through Proton before
@@ -87,10 +89,14 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifiers []string, la
 		return nil, err
 	}
 	// This session may have reopened as another login since the IDs were
-	// issued. Bridge answers NO to a UID SEARCH in an empty mailbox, so an
-	// emptied source is stale without one.
-	if source.Account != adapter.account || snapshot.Messages == 0 {
+	// issued. Bridge answers NO to a UID SEARCH in an empty mailbox, so every
+	// UID of an emptied source is stale without one.
+	if source.Account != adapter.account {
 		return nil, errorCode(CodeStaleMessageID)
+	}
+	if snapshot.Messages == 0 {
+		messages.settle(OutcomeStaleID, "")
+		return messages.results(), nil
 	}
 
 	target, err := adapter.resolveLabelTarget(ctx, session, source, messages, label)
@@ -163,7 +169,7 @@ func (adapter *Adapter) decodeLabelSource(identifiers []string) (messageIDPayloa
 		if index == 0 {
 			source = id
 		}
-		if id.Mailbox != source.Mailbox || id.UIDValidity != source.UIDValidity || id.Account != source.Account ||
+		if !mailboxIdentityMatches(source.Mailbox, id.Mailbox) || id.UIDValidity != source.UIDValidity || id.Account != source.Account ||
 			slices.ContainsFunc(messages[:index], func(message labelMessage) bool { return message.uid == id.UID }) {
 			return messageIDPayload{}, nil, errorCode(CodeInvalidRequest)
 		}
@@ -176,16 +182,16 @@ func (adapter *Adapter) decodeLabelSource(identifiers []string) (messageIDPayloa
 // left, resolves the exact label from one fresh LIST that also shows an
 // ordinary source.
 func (adapter *Adapter) resolveLabelTarget(ctx context.Context, session bridgeSession, source messageIDPayload, messages labelMessages, label string) (string, error) {
-	operationContext, cancel := adapter.labelContext(ctx, messages)
-	defer cancel()
+	deadline := adapter.labelDeadline(ctx, messages)
+	defer deadline.end()
 
-	if err := adapter.confirmSourceUIDs(operationContext, session, source, messages); err != nil || len(messages.pending()) == 0 {
+	if err := adapter.confirmSourceUIDs(deadline, session, source, messages); err != nil || len(messages.pending()) == 0 {
 		return "", err
 	}
-	listing, err := session.ListMailboxes(operationContext, adapter.config.Bounds.MaxFolderResults)
+	listing, err := session.ListMailboxes(deadline.next(), adapter.config.Bounds.MaxFolderResults)
 	if err != nil {
 		adapter.invalidate(session)
-		return "", mapIMAPError(operationContext, err)
+		return "", mapIMAPError(deadline.step, err)
 	}
 	if _, ok := resolveOrdinaryDestination(listing, source.Mailbox); !ok ||
 		hasAttribute(selectableDestination(listing, source.Mailbox).Attributes, []string{importantAttribute}) {
@@ -201,21 +207,21 @@ func (adapter *Adapter) resolveLabelTarget(ctx context.Context, session bridgeSe
 // confirmSourceUIDs confirms each pending UID in the open source, in request
 // order, and reports one that is gone as OutcomeStaleID. Any other failure
 // drops the session.
-func (adapter *Adapter) confirmSourceUIDs(ctx context.Context, session bridgeSession, source messageIDPayload, messages labelMessages) error {
+func (adapter *Adapter) confirmSourceUIDs(deadline *labelDeadline, session bridgeSession, source messageIDPayload, messages labelMessages) error {
 	for index := range messages {
 		if messages[index].outcome != "" {
 			continue
 		}
 		id := source
 		id.UID = messages[index].uid
-		err := requireSourceUID(ctx, session, id)
+		err := requireSourceUID(deadline.next(), session, id)
 		if CodeOf(err) == CodeStaleMessageID {
 			messages[index].outcome = OutcomeStaleID
 			continue
 		}
 		if err != nil {
 			adapter.invalidate(session)
-			return mapIMAPError(ctx, err)
+			return mapIMAPError(deadline.step, err)
 		}
 	}
 	return nil

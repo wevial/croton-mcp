@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -813,12 +814,55 @@ func TestApplyLabelBatch(t *testing.T) {
 		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 102))
 	})
 
-	// Up to 50 messages go in one COPY. 51, a repeated ID, IDs of two
+	// Every UID of an emptied source is stale_id, with no SELECT or COPY.
+	t.Run("Emptied", func(t *testing.T) {
+		seeds := labelSeeds()
+		seeds.RefuseEmptyUIDSearch = true
+		seeds.Mailboxes = append(seeds.Mailboxes, testkit.MailboxSeed{Name: "Folders/Pair", UIDValidity: 9031, Messages: []testkit.MessageSeed{
+			{UID: 1, Body: "X-Pm-Internal-Id: pair-1==\r\nSubject: pair\r\n\r\nsynthetic\r\n"},
+			{UID: 2, Body: "X-Pm-Internal-Id: pair-2==\r\nSubject: pair\r\n\r\nsynthetic\r\n"},
+		}})
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		ids := labelIDs(t, adapter, "Folders/Pair")
+		for _, uid := range []uint32{1, 2} {
+			if err := server.RemoveMessage("Folders/Pair", uid); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := server.Snapshot()
+		mark := len(server.Commands())
+
+		requireLabelRows(t, callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Work", 2, 1)), ids, []uint32{2, 1}, "stale_id", "stale_id")
+		requireCopies(t, server, mark)
+		requireState(t, server, before)
+	})
+
+	// IDs issued for INBOX under either case name the same source.
+	t.Run("InboxCase", func(t *testing.T) {
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		ids := labelIDs(t, adapter, "INBOX")
+		if lower := labelIDs(t, adapter, "inbox")[103]; lower != ids[103] {
+			ids[103] = lower
+		} else {
+			t.Fatal("inbox issued the same ID as INBOX")
+		}
+		before := server.Snapshot()
+
+		requireLabelRows(t, callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Work", 102, 103)), ids, []uint32{102, 103}, "applied", "applied")
+		requireCopies(t, server, 0, `UID COPY 102:103 "Labels/Work"`)
+		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 102, 103))
+	})
+
+	// Up to 50 messages go in one COPY, even when the IDs of a long folder
+	// name outgrow the shared argument cap. 51, a repeated ID, IDs of two
 	// mailboxes, both messageId and messageIds, or neither, are refused
 	// before any write.
 	t.Run("Refused", func(t *testing.T) {
 		seeds := labelSeeds()
-		bulk := testkit.MailboxSeed{Name: "Folders/Bulk", UIDValidity: 9030}
+		bulkName := "Folders/" + strings.Repeat("b", 326)
+		bulk := testkit.MailboxSeed{Name: bulkName, UIDValidity: 9030}
 		for uid := uint32(1); uid <= bridge.MaxTriageUIDs+1; uid++ {
 			bulk.Messages = append(bulk.Messages, testkit.MessageSeed{UID: uid, Flags: []string{`\Seen`}, Body: fmt.Sprintf("X-Pm-Internal-Id: bulk-%d==\r\nSubject: bulk\r\n\r\nsynthetic\r\n", uid)})
 		}
@@ -827,13 +871,16 @@ func TestApplyLabelBatch(t *testing.T) {
 		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
 		inbox := labelIDs(t, adapter, "INBOX")
 		existing := labelIDs(t, adapter, "Folders/Existing")
-		bulkIDs := labelIDs(t, adapter, "Folders/Bulk")
+		bulkIDs := labelIDs(t, adapter, bulkName)
 		all := make([]uint32, 0, len(bulkIDs))
 		for uid := uint32(1); uid <= bridge.MaxTriageUIDs+1; uid++ {
 			all = append(all, uid)
 		}
 		if len(bulkIDs) != len(all) {
-			t.Fatalf("issued %d Folders/Bulk IDs, want %d", len(bulkIDs), len(all))
+			t.Fatalf("issued %d bulk IDs, want %d", len(bulkIDs), len(all))
+		}
+		if encoded, err := json.Marshal(labelBatchArgs(bulkIDs, "Labels/Work", all[:bridge.MaxTriageUIDs]...)); err != nil || len(encoded) <= maxToolArgumentsBytes {
+			t.Fatalf("50 bulk IDs take %d argument bytes, want over %d (%v)", len(encoded), maxToolArgumentsBytes, err)
 		}
 		before := server.Snapshot()
 		mark := len(server.Commands())
@@ -854,7 +901,7 @@ func TestApplyLabelBatch(t *testing.T) {
 		result := callTool(t, session, applyLabelTool, labelBatchArgs(bulkIDs, "Labels/Work", all[:bridge.MaxTriageUIDs]...))
 		requireLabelRows(t, result, bulkIDs, all[:bridge.MaxTriageUIDs], slices.Repeat([]string{"applied"}, bridge.MaxTriageUIDs)...)
 		requireCopies(t, server, mark, `UID COPY 1:50 "Labels/Work"`)
-		requireState(t, server, wantLabeled(before, "Folders/Bulk", "Labels/Work", all[:bridge.MaxTriageUIDs]...))
+		requireState(t, server, wantLabeled(before, bulkName, "Labels/Work", all[:bridge.MaxTriageUIDs]...))
 	})
 
 	// Another client moves messages out after the last UID check, so the
@@ -915,6 +962,31 @@ func TestApplyLabelBatch(t *testing.T) {
 			requireState(t, server, wantLabeled(want, "INBOX", "Labels/Work", 105))
 		})
 	}
+
+	// A single messageId keeps its own result, exactly, with no row or
+	// messageId field.
+	t.Run("Single", func(t *testing.T) {
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		ids := labelIDs(t, adapter, "INBOX")
+		before := server.Snapshot()
+
+		for _, tc := range []struct {
+			uid   uint32
+			label string
+			want  string
+		}{
+			{102, "Labels/Work", `{"outcome":"applied"}`},
+			{101, "Labels/Travel", `{"outcome":"already_labelled"}`},
+		} {
+			result := callTool(t, session, applyLabelTool, labelArgs(ids[tc.uid], tc.label))
+			if result.IsError || resultText(t, result) != tc.want {
+				t.Fatalf("apply_label %d to %s = %s, want %s", tc.uid, tc.label, resultText(t, result), tc.want)
+			}
+		}
+		requireCopies(t, server, 0, `UID COPY 102 "Labels/Work"`)
+		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 102))
+	})
 }
 
 // unlabelSeeds is labelSeeds on a server that advertises UIDPLUS, with label

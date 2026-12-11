@@ -48,11 +48,36 @@ func (messages labelMessages) results() []TriageResult {
 	return results
 }
 
-// labelContext bounds one ApplyLabel check phase by one command timeout for
-// each message the call selects.
-func (adapter *Adapter) labelContext(ctx context.Context, messages labelMessages) (context.Context, context.CancelFunc) {
+// labelDeadline bounds one ApplyLabel check phase by one command timeout for
+// each message the call selects, and each IMAP step within it by one command
+// timeout, so a single message keeps the one phase deadline.
+type labelDeadline struct {
+	budget  context.Context
+	stop    context.CancelFunc
+	timeout time.Duration
+	// step bounds the current IMAP step and maps its failure. It stays live
+	// until the next step starts or the phase ends.
+	step   context.Context
+	cancel context.CancelFunc
+}
+
+func (adapter *Adapter) labelDeadline(ctx context.Context, messages labelMessages) *labelDeadline {
 	timeout := time.Duration(adapter.config.IMAP.CommandTimeoutMs) * time.Millisecond
-	return context.WithTimeout(ctx, timeout*time.Duration(len(messages)))
+	budget, stop := context.WithTimeout(ctx, timeout*time.Duration(len(messages)))
+	return &labelDeadline{budget: budget, stop: stop, timeout: timeout, step: budget, cancel: func() {}}
+}
+
+// next starts one IMAP step.
+func (deadline *labelDeadline) next() context.Context {
+	deadline.cancel()
+	deadline.step, deadline.cancel = context.WithTimeout(deadline.budget, deadline.timeout)
+	return deadline.step
+}
+
+// end ends the phase.
+func (deadline *labelDeadline) end() {
+	deadline.cancel()
+	deadline.stop()
 }
 
 // prepareLabelCopy settles each message ApplyLabel reports without a COPY.
@@ -61,14 +86,14 @@ func (adapter *Adapter) labelContext(ctx context.Context, messages labelMessages
 // that follows has the same source and label, and returns the verified label
 // generation the COPY's completion must name.
 func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSession, source messageIDPayload, messages labelMessages, label string) (uint32, error) {
-	operationContext, cancel := adapter.labelContext(ctx, messages)
-	defer cancel()
+	deadline := adapter.labelDeadline(ctx, messages)
+	defer deadline.end()
 	abandon := func(err error) error {
 		adapter.invalidate(session)
-		return mapIMAPError(operationContext, err)
+		return mapIMAPError(deadline.step, err)
 	}
 	protonIDOf := func(uid uint32) (string, error) {
-		raw, err := session.fetchMIMEHeader(operationContext, uid, nil, adapter.config.Bounds.MaxHeaderBytes)
+		raw, err := session.fetchMIMEHeader(deadline.next(), uid, nil, adapter.config.Bounds.MaxHeaderBytes)
 		if err != nil {
 			return "", abandon(err)
 		}
@@ -89,7 +114,7 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 	// copied, in request order.
 	fetchPending := func() ([]MessageMetadata, error) {
 		uids := messages.pending()
-		fetched, err := session.UIDFetchMetadata(operationContext, source.Mailbox, uids, adapter.config.Bounds.MaxHeaderBytes)
+		fetched, err := session.UIDFetchMetadata(deadline.next(), source.Mailbox, uids, adapter.config.Bounds.MaxHeaderBytes)
 		if err != nil {
 			return nil, abandon(err)
 		}
@@ -131,12 +156,12 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 		}
 	}
 
-	view, err := session.Examine(operationContext, label)
+	view, err := session.Examine(deadline.next(), label)
 	if err != nil {
 		return 0, abandon(err)
 	}
 	if view.Messages > 0 {
-		if err := adapter.scanLabel(operationContext, session, messages, protonIDOf); err != nil {
+		if err := adapter.scanLabel(deadline, session, messages, protonIDOf); err != nil {
 			return 0, err
 		}
 	}
@@ -151,7 +176,7 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 	// One taking the name after the last STATUS can still receive the COPY,
 	// so its COPYUID must name this generation.
 	recheckLabel := func() error {
-		status, err := session.Status(operationContext, label)
+		status, err := session.Status(deadline.next(), label)
 		if err != nil {
 			return abandon(err)
 		}
@@ -165,17 +190,23 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 	// read-only first. The SELECT is sent only through a remote call's write
 	// dispatch, and the COPY dispatch checks again.
 	recheck := func(open func(context.Context, string) (mailboxSnapshot, error)) error {
-		snapshot, err := open(operationContext, source.Mailbox)
+		snapshot, err := open(deadline.next(), source.Mailbox)
 		if CodeOf(err) == CodeAccessDenied {
 			return err
 		}
 		if err != nil {
 			return abandon(err)
 		}
-		if snapshot.UIDValidity != source.UIDValidity || snapshot.Messages == 0 {
+		if snapshot.UIDValidity != source.UIDValidity {
 			return errorCode(CodeStaleMessageID)
 		}
-		return adapter.confirmSourceUIDs(operationContext, session, source, messages)
+		// Bridge answers NO to a UID SEARCH in an empty mailbox, so every UID
+		// of an emptied source is stale without one.
+		if snapshot.Messages == 0 {
+			messages.settle(OutcomeStaleID, "")
+			return nil
+		}
+		return adapter.confirmSourceUIDs(deadline, session, source, messages)
 	}
 
 	if err := recheckLabel(); err != nil || len(messages.pending()) == 0 {
@@ -210,7 +241,7 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 // of that size is found. Any further candidate leaves the label's state
 // unknown. When a read over its bound drops the session, every message that
 // may still be copied is settled as OutcomeLabelStateUnknown.
-func (adapter *Adapter) scanLabel(ctx context.Context, session bridgeSession, messages labelMessages, protonIDOf func(uint32) (string, error)) error {
+func (adapter *Adapter) scanLabel(deadline *labelDeadline, session bridgeSession, messages labelMessages, protonIDOf func(uint32) (string, error)) error {
 	searched := make(map[int64]bool)
 	for index := range messages {
 		size := messages[index].size
@@ -220,7 +251,7 @@ func (adapter *Adapter) scanLabel(ctx context.Context, session bridgeSession, me
 		searched[size] = true
 		pendingOfSize := func(message labelMessage) bool { return message.outcome == "" && message.size == size }
 
-		candidates, more, err := session.UIDSearchSize(ctx, size, adapter.config.Bounds.MaxSearchResults)
+		candidates, more, err := session.UIDSearchSize(deadline.next(), size, adapter.config.Bounds.MaxSearchResults)
 		if CodeOf(err) == CodeBoundsExceeded {
 			// The SEARCH response outgrew its bound mid-read.
 			adapter.invalidate(session)
@@ -229,7 +260,7 @@ func (adapter *Adapter) scanLabel(ctx context.Context, session bridgeSession, me
 		}
 		if err != nil {
 			adapter.invalidate(session)
-			return mapIMAPError(ctx, err)
+			return mapIMAPError(deadline.step, err)
 		}
 		unidentified := false
 		for _, uid := range candidates {
