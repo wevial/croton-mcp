@@ -135,7 +135,7 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 		return 0, abandon(err)
 	}
 	if view.Messages > 0 {
-		if dropped, err := adapter.scanLabel(operationContext, session, messages, protonIDOf); dropped || err != nil {
+		if err := adapter.scanLabel(operationContext, session, messages, protonIDOf); err != nil {
 			return 0, err
 		}
 	}
@@ -208,9 +208,8 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 // headers of that size, up to the search bound, are read until every message
 // of that size is found. Any further candidate leaves the label's state
 // unknown. When a read over its bound drops the session, every message that
-// may still be copied is settled as OutcomeLabelStateUnknown and dropped
-// reports true.
-func (adapter *Adapter) scanLabel(ctx context.Context, session bridgeSession, messages labelMessages, protonIDOf func(uint32) (string, error)) (dropped bool, err error) {
+// may still be copied is settled as OutcomeLabelStateUnknown.
+func (adapter *Adapter) scanLabel(ctx context.Context, session bridgeSession, messages labelMessages, protonIDOf func(uint32) (string, error)) error {
 	unsettled := func(size int64) bool {
 		for _, message := range messages {
 			if message.outcome == "" && message.size == size {
@@ -232,11 +231,11 @@ func (adapter *Adapter) scanLabel(ctx context.Context, session bridgeSession, me
 			// The SEARCH response outgrew its bound mid-read.
 			adapter.invalidate(session)
 			messages.settle(OutcomeLabelStateUnknown, "")
-			return true, nil
+			return nil
 		}
 		if err != nil {
 			adapter.invalidate(session)
-			return false, mapIMAPError(ctx, err)
+			return mapIMAPError(ctx, err)
 		}
 		unidentified := false
 		for _, uid := range candidates {
@@ -254,10 +253,10 @@ func (adapter *Adapter) scanLabel(ctx context.Context, session bridgeSession, me
 				// A candidate header over its bound cannot be ruled out,
 				// and the session reading it is dropped.
 				messages.settle(OutcomeLabelStateUnknown, "")
-				return true, nil
+				return nil
 			}
 			if err != nil {
-				return false, err
+				return err
 			}
 			for held := range messages {
 				if messages[held].outcome == "" && messages[held].size == size && messages[held].protonID == candidate {
@@ -273,5 +272,5 @@ func (adapter *Adapter) scanLabel(ctx context.Context, session bridgeSession, me
 			}
 		}
 	}
-	return false, nil
+	return nil
 }
