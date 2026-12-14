@@ -49,11 +49,12 @@ var errNotSent = errors.New("IMAP write not sent")
 
 // bridgeSession intentionally exposes only Croton-owned operations. The
 // concrete go-imap client never escapes this file. SelectSource, StoreSeen,
-// StoreFlagged, MoveUID, CopyUID, StoreDeleted, ExpungeUID and AppendDraft are
+// StoreFlagged, MoveUID, CopyUIDs, StoreDeleted, ExpungeUID and AppendDraft are
 // the only mutating surfaces: a read-write selection of the source mailbox, a
 // single-UID incremental STORE of only \Seen or only \Flagged and a
 // single-UID native MOVE, reached only from the opt-in triage path, EditDraft
-// and DiscardDraft, a single-UID COPY, reached only from ApplyLabel, a
+// and DiscardDraft, one UID COPY of up to MaxTriageUIDs UIDs, reached only
+// from ApplyLabel, a
 // single-UID STORE of only \Deleted followed by a UID EXPUNGE of that UID,
 // reached only from RemoveLabel, one \Draft APPEND, reached only from
 // AppendDraft and EditDraft, and one CREATE, RENAME or DELETE, reached only
@@ -77,7 +78,7 @@ type bridgeSession interface {
 	StoreFlagged(context.Context, uint32, bool) error
 	SupportsMove() bool
 	MoveUID(context.Context, uint32, string) (bool, error)
-	CopyUID(context.Context, uint32, string, uint32) error
+	CopyUIDs(context.Context, []uint32, string, uint32) ([]uint32, error)
 	SupportsUIDPlus() bool
 	StoreDeleted(context.Context, uint32) error
 	ExpungeUID(context.Context, uint32) error
@@ -410,41 +411,49 @@ func (session *imapSession) dispatchMove(ctx context.Context, uid uint32, destin
 	return moved, nil
 }
 
-// CopyUID sends exactly one UID COPY of a single UID through the same guard,
-// armed for "<tag> UID COPY <uid> ..." alone. Nothing else, including a
-// STORE or EXPUNGE, can leave the session while it is in flight. A server may
-// answer OK to a UID COPY of a UID that is gone and copy nothing, and resolves
-// destination again, so an OK without a COPYUID naming uid, the destination
-// generation uidValidity and one destination UID fails as CodeIMAPProtocol.
-// go-imap completes a command before it reads the tagged line's end, so a
-// NOOP after the OK is a decoder-ordering barrier: it completes only once that
-// line was whole, and fails if the connection ended inside it.
-func (session *imapSession) CopyUID(ctx context.Context, uid uint32, destination string, uidValidity uint32) error {
-	if uid == 0 || destination == "" || uidValidity == 0 {
-		return errorCode(CodeIMAPProtocol)
+// CopyUIDs sends exactly one UID COPY of the UID set of uids through the
+// same guard, armed for "<tag> UID COPY <set> ..." alone. Nothing else,
+// including a STORE or EXPUNGE, can leave the session while it is in flight.
+// A server may answer OK to a UID COPY of a UID that is gone and copy
+// nothing, and resolves destination again, so it returns only the UIDs of
+// uids that the OK's COPYUID names in the destination generation uidValidity,
+// with one destination UID each. An OK whose COPYUID names none of them,
+// another generation, a UID not requested or a different number of
+// destination UIDs fails as CodeIMAPProtocol. go-imap completes a command
+// before it reads the tagged line's end, so a NOOP after the OK is a
+// decoder-ordering barrier: it completes only once that line was whole, and
+// fails if the connection ended inside it.
+func (session *imapSession) CopyUIDs(ctx context.Context, uids []uint32, destination string, uidValidity uint32) ([]uint32, error) {
+	if len(uids) == 0 || destination == "" || uidValidity == 0 {
+		return nil, errorCode(CodeIMAPProtocol)
+	}
+	var set imap.UIDSet
+	for _, uid := range uids {
+		if uid == 0 {
+			return nil, errorCode(CodeIMAPProtocol)
+		}
+		set.AddNum(imap.UID(uid))
 	}
 
-	err := session.dispatchArmed(ctx, "UID COPY "+strconv.FormatUint(uint64(uid), 10), true, func() func() error {
-		cmd := session.client.Copy(imap.UIDSetNum(imap.UID(uid)), destination)
+	var copied []uint32
+	err := session.dispatchArmed(ctx, "UID COPY "+set.String(), true, func() func() error {
+		cmd := session.client.Copy(set, destination)
 		return func() error {
 			data, err := cmd.Wait()
 			if err != nil {
 				return err
 			}
-			copied := data.SourceUIDs
-			created := data.DestUIDs
-			if data.UIDValidity != uidValidity || len(copied) != 1 || copied[0] != (imap.UIDRange{Start: imap.UID(uid), Stop: imap.UID(uid)}) ||
-				len(created) != 1 || created[0].Start == 0 || created[0].Start != created[0].Stop {
+			if copied = copiedUIDs(data, uids, uidValidity); len(copied) == 0 {
 				return errorCode(CodeIMAPProtocol)
 			}
 			return nil
 		}
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	return session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
+	err = session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
 		if err := session.client.Noop().Wait(); err != nil {
 			var imapError *imap.Error
 			if errors.As(err, &imapError) {
@@ -454,6 +463,48 @@ func (session *imapSession) CopyUID(ctx context.Context, uid uint32, destination
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return copied, nil
+}
+
+// copiedUIDs returns the UIDs of uids that a COPYUID in generation
+// uidValidity names, in uids order, or none when it names another
+// generation, a UID not requested, or not exactly one nonzero destination
+// UID for each source UID.
+func copiedUIDs(data *imap.CopyData, uids []uint32, uidValidity uint32) []uint32 {
+	sources, sourcesOK := uidSetSize(data.SourceUIDs, len(uids))
+	created, createdOK := uidSetSize(data.DestUIDs, len(uids))
+	if data.UIDValidity != uidValidity || !sourcesOK || !createdOK || sources != created {
+		return nil
+	}
+	var copied []uint32
+	for _, uid := range uids {
+		if data.SourceUIDs.Contains(imap.UID(uid)) {
+			copied = append(copied, uid)
+		}
+	}
+	if len(copied) != sources {
+		return nil
+	}
+	return copied
+}
+
+// uidSetSize counts the UIDs set spans without expanding it, and reports
+// false for an empty set, a zero or reversed range, or more than limit UIDs.
+func uidSetSize(set imap.UIDSet, limit int) (int, bool) {
+	total := uint64(0)
+	for _, span := range set {
+		if span.Start == 0 || span.Stop < span.Start {
+			return 0, false
+		}
+		total += uint64(span.Stop) - uint64(span.Start) + 1
+		if total > uint64(limit) {
+			return 0, false
+		}
+	}
+	return int(total), total > 0
 }
 
 // writeConfirmed sends one armed line, followed by mailbox names when mailbox

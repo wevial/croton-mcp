@@ -43,8 +43,8 @@ func TestIMAPDependencyAndMutationMethodsStayInsideFacade(t *testing.T) {
 			// \Deleted only.
 			// Move is reachable only through dispatchMove: one UID, guarded
 			// so go-imap's COPY/STORE/EXPUNGE fallback cannot reach the wire.
-			// Copy is reachable only through CopyUID: one UID, guarded so
-			// only that one UID COPY line can reach the wire.
+			// Copy is reachable only through CopyUIDs: one UID set, guarded
+			// so only that one UID COPY line can reach the wire.
 			// UIDExpunge is reachable only through ExpungeUID: one UID,
 			// guarded so only that one UID EXPUNGE line can reach the wire.
 			// Append is reachable only through AppendDraft: one message, the

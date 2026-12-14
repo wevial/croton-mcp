@@ -13,8 +13,13 @@ registration steps are in [INSTALL.md](INSTALL.md).
   `progress` notifications. Everything else is `method not supported`.
 - No resources, prompts, Roots, Sampling or MCP Logging.
 - Each inbound frame must be one strictly decoded JSON object of at most
-  64 KiB before the SDK sees it.
-- Tool arguments are capped at 24 KiB except for `prepare_forward`,
+  64 KiB before the SDK sees it. A `tools/call` of `apply_label` with
+  `messageIds` alone may use 80 KiB, so a compactly encoded batch of 51 of the longest message IDs
+  reaches the tool, which refuses it. The limit counts bytes before JSON
+  decoding, so the same IDs with enough escaped characters are refused as an
+  oversize frame first. The same bounds apply to an HTTP request body.
+- Tool arguments are capped at 24 KiB except for `apply_label` with
+  `messageIds`, which may use its 80 KiB frame, and `prepare_forward`,
   `send_forward`, `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail`, `send_draft`, `create_draft` and `edit_draft`, which may use the space
   available in the 64 KiB stdio request frame or HTTP request body.
   Every tool requires one strictly decoded arguments object with no unknown,
@@ -182,8 +187,9 @@ to INBOX. They move only the selected messages; they change no sender
 allow or block list and promise no provider training. See **Triage writes**.
 
 Remote `apply_label` is the stdio tool. It takes one opaque
-`messageId` and one exact `Labels/` name and sends at most one `UID COPY`, to
-that label only. See [`apply_label`](#apply_label).
+`messageId`, or up to 50 `messageIds` from one source mailbox, and one exact
+`Labels/` name and sends at most one `UID COPY`, to that label only. See
+[`apply_label`](#apply_label).
 
 Remote `remove_label` is the stdio tool. It takes one opaque `messageId`
 issued in a `Labels/` view and sends at most one `UID STORE` of `\Deleted`
@@ -385,8 +391,11 @@ response's `redirect_uris` lists only the redirects kept. At least one redirect
 must remain, or registration fails with `invalid_request`. Authorization with a
 dropped redirect is refused like any unregistered redirect.
 A native client may select its loopback port at authorization. The server checks
-Host, any Origin header, bearer, and the 64 KiB JSON frame before MCP dispatch.
-Tool calls share the configured IMAP command timeout across queuing and execution.
+Host, any Origin header, bearer, and the 64 KiB JSON frame, or 80 KiB for an
+`apply_label` call with `messageIds`, before MCP dispatch.
+Tool calls share the configured IMAP command timeout across queuing and execution,
+except an `apply_label` call with `messageIds`, which shares more; see
+[`apply_label`](#apply_label).
 On shutdown, the listener
 cancels tool calls and allows one second for HTTP connections to drain
 before closing any remaining sockets. It then waits up to one second for owner
@@ -1590,7 +1599,7 @@ or deletes only a folder or label with
 | `restore_from_trash` | `UID MOVE <uid> <destination>` from the `\Trash` mailbox | destructive |
 | `mark_spam` | `UID MOVE` to the `\Junk` mailbox | destructive |
 | `unmark_spam` | `UID MOVE <uid> INBOX` from the `\Junk` mailbox | destructive |
-| `apply_label` | `UID COPY <uid> <label>` to one `Labels/` mailbox | not idempotent, not destructive |
+| `apply_label` | `UID COPY <uids> <label>` to one `Labels/` mailbox | not idempotent, not destructive |
 | `remove_label` | `UID STORE <uid> +FLAGS.SILENT (\Deleted)`, then `UID EXPUNGE <uid>`, in one `Labels/` view | not idempotent, destructive |
 | `create_mailbox` | `CREATE <name>` of one `Folders/` folder or `Labels/` label | not idempotent, not destructive |
 | `rename_mailbox` | `RENAME <name> <newName>` within `Folders/` or within `Labels/` | not idempotent, destructive |
@@ -1679,23 +1688,45 @@ Each IMAP step runs under `imap.commandTimeoutMs`, so a batch is bounded.
 
 ### `apply_label`
 
-`apply_label` adds one existing label to one message and moves nothing. It
-takes exactly `messageId`, an opaque ID from `search_mail` or another read,
-and `label`, the exact `Labels/` name `list_folders` shows; `*` and `%` in it
-are ordinary characters. A missing, empty or unknown argument, or a label over
-512 bytes or with a control character, fails with `invalid_argument` before
-any IMAP command. Croton never
-takes the message or the label from a sender name, subject or other mail
+`apply_label` adds one existing label to one message, or to up to 50
+messages of one mailbox, and moves nothing. It takes `label`, the exact
+`Labels/` name `list_folders` shows, where `*` and `%` are ordinary
+characters, and exactly one of:
+
+- `messageId`, an opaque ID from `search_mail` or another read, or
+- `messageIds`, 1 to 50 distinct such IDs, all issued for the same INBOX or
+  `Folders/` mailbox in the same UIDVALIDITY. INBOX matches in any case.
+
+The input schema requires `label` and exactly two properties, so it admits
+exactly one of `messageId` and `messageIds`.
+
+A missing, empty or unknown argument, both `messageId` and `messageIds` or
+neither, more than 50 `messageIds`, a repeated ID, IDs from more than one
+mailbox or generation, or a label over 512 bytes or with a control
+character, fails with `invalid_argument` before any IMAP command. A
+`messageId` call keeps the 64 KiB frame and 24 KiB argument limits of other
+tools. A `messageIds` call may use an 80 KiB stdio frame or HTTP request
+body, which, compactly encoded, holds 51 IDs of the longest kind Croton
+issues, so an oversize batch still reaches the tool and is refused there. The limit counts bytes
+before JSON decoding, so a batch whose IDs escape enough characters is
+refused by the transport as an oversize frame first. Croton never
+takes a message or the label from a sender name, subject or other mail
 content, and never creates or removes a label.
+
+The steps below run once for the source and the label, and steps 1, 4 and 5
+check each message in request order. A message settled by a check gets no
+COPY, and the rest go in one COPY.
 
 On one session, under the shared write slot, every check is read-only:
 
-1. The ID's source is opened with `EXAMINE` and its fresh UIDVALIDITY
-   compared. An ID this process did not issue, one whose account is not the
-   account that issued it, a changed generation, an emptied source or a UID
-   no longer present fails with `stale_id`, including a source emptied before
-   the UID search, which Bridge answers with NO and a read-only `STATUS`
-   then shows empty.
+1. The IDs' source is opened with `EXAMINE` and its fresh UIDVALIDITY
+   compared. An ID this process did not issue fails with `stale_id`. A UID
+   whose account is not the account that issued it, whose source changed
+   generation or emptied, or that is no longer present, including in a
+   source emptied before the UID search, which Bridge answers with NO and a
+   read-only `STATUS` then shows empty, fails with `stale_id` for
+   `messageId` and is reported as `{"outcome": "stale_id"}` for that message
+   of `messageIds`.
 2. One fresh `LIST "" "*"` must show the source is exactly INBOX or a
    `Folders/` folder without `\Sent`, `\Drafts`, `\Junk`, `\Archive`,
    `\Trash` or `\Important`. A label view, `All Mail`, Trash and every other source fail
@@ -1726,36 +1757,44 @@ On one session, under the shared write slot, every check is read-only:
    result is `{"outcome": "already_labelled"}`, and otherwise it is
    `{"outcome": "label_state_unknown"}` with no COPY. Such an
    `X-Pm-Internal-Id` on the message itself fails with `unsupported`.
+   Messages of `messageIds` that share a size share one search, whose
+   same-size messages are read until each of them is found. A read over its
+   bound ends the session, so every message not yet settled is then
+   `label_state_unknown`.
 5. When step 4 finds the label does not hold the message, a `STATUS` of the
    label must show the UIDVALIDITY step 4 examined. If another mailbox took
    the label's name during step 4, the result is
-   `{"outcome": "label_state_unknown"}` with no COPY. The source is then
-   `EXAMINE`d again. If that succeeds, a changed generation, a UID no
-   longer present or a source emptied before the UID search, which Bridge
-   answers with NO, fails with `stale_id`; a source that can no longer be
-   opened fails with its error code. Bridge resets a message's flags to the
+   `{"outcome": "label_state_unknown"}` for every message left, with no COPY.
+   The source is then `EXAMINE`d again. If that succeeds, a changed
+   generation, a UID no longer present or a source emptied before the UID
+   search, which Bridge answers with NO, is `stale_id` as in step 1. A
+   source this `EXAMINE` refuses is, for `messageIds`, `stale_id` for every
+   message left when one complete `LIST "" "*"` then does not show it, as
+   for step 1 below; otherwise, and always for `messageId`, the call fails
+   with the refusal's error code. Bridge resets a message's flags to the
    ones it rebuilds from Proton once a label change syncs, and Proton holds
    only what Bridge writes through: `\Seen`, `\Flagged` and the
    `$Forwarded` and `Forwarded` pair, always set together. Bridge rebuilds
    `\Answered` from Proton's reply metadata. So Croton then reads the
    message's `FLAGS`, and one that also carries a keyword, `\Draft` or only
    one of the forwarded pair, which Bridge may hold only locally and would
-   clear or complete, fails with `unsupported`. `\Answered`, `\Deleted` and
+   clear or complete, fails the whole call with `unsupported` and no COPY. `\Answered`, `\Deleted` and
    `\Recent` are allowed. Proton does not hold an `\Answered` that an IMAP
    client stored or removed: Bridge keeps that change only locally, and IMAP
    shows it the same as one that matches Proton's reply metadata. When the
    label syncs, Bridge sets `\Answered` from that metadata again, so a stored
    one on a message without a Proton reply is cleared and a removed one on a
-   replied message returns. A result from step 4 itself is returned without
-   these checks.
+   replied message returns. A message step 4 settled skips these checks and
+   keeps its outcome whatever flags it carries.
 6. Only then is the source selected read-write, which Bridge requires for
    COPY and which clears Bridge's `\Recent` flags in that mailbox. A remote
    call submits that `SELECT` through the same authorization check as the
    COPY, so it is sent only while the bearer is authorized; a call that ends
-   in steps 1 to 5 or is denied here leaves them. The generation and UID are checked
-   again, and a last `STATUS` of the label must still show the UIDVALIDITY
+   in steps 1 to 5 or is denied here leaves them. The generation and UIDs are checked
+   again, as in step 5, and a last `STATUS` of the label must still show the UIDVALIDITY
    step 4 examined, or the result is `{"outcome": "label_state_unknown"}`
-   with no COPY. Then one `UID COPY <uid> <label>` is sent through the same
+   for every message left, with no COPY. Then one `UID COPY <uids> <label>`
+   of the UID set of every message left is sent through the same
    one-command dispatch guard as a native MOVE, so no other command can leave
    the session while it is in flight. There is no MOVE, STORE, EXPUNGE or
    COPY to a folder: the message keeps its folder, UID, persistent flags and
@@ -1763,24 +1802,55 @@ On one session, under the shared write slot, every check is read-only:
    syncs, except an `\Answered` that differs from Proton's reply metadata,
    as step 5 describes.
 
-Every failure above is a tool error and sends no COPY. One that follows the
+For `messageIds`, even with one entry, a `FETCH` in steps 4 or 5 that
+completes without a requested message's row, as when another client moved
+it after its UID check, ends the session. Croton then confirms each UID on a
+fresh session, reports one that is gone as `stale_id`, and runs the steps
+again for the rest before any COPY; if none is gone, the call fails with
+`unavailable`. A source that step 1's `EXAMINE` refuses, and that one
+complete `LIST "" "*"` then does not show, as after another client renamed
+or deleted it, is `stale_id` for every entry; otherwise the call fails with
+the `EXAMINE` error. For `messageId`, both fail with `unavailable`.
+
+The `already_labelled` and `label_state_unknown` outcomes above, including
+the `label_state_unknown` of every message a bounded scan leaves unsettled,
+and a `stale_id` reported for one message of `messageIds`, are results, not
+errors: the call succeeds, so read each message's row. Every other failure
+above is a tool error for the whole call and sends no COPY. One that follows the
 read-write `SELECT`, such as a source changed in between or a timeout during
 the last UID check, may already have cleared `\Recent` in the source. A remote bearer is
 checked at dispatch, as the read-write `SELECT` is submitted and again as
-the COPY is submitted; a denial is `access_denied` with no COPY sent. Once the COPY is sent, the result is
-`{"outcome": ..., "code": ...}`:
+the COPY is submitted; a denial is `access_denied` with no COPY sent. Each
+step's IMAP commands share one `imap.commandTimeoutMs` for each requested
+message, and each command, or UID check, still has one
+`imap.commandTimeoutMs` of its own. Every pass of a `messageIds` call,
+including the passes that run the steps again after a missing `FETCH` row,
+shares one budget of 2n + 1 times `imap.commandTimeoutMs` for n IDs; checks
+that outlast it fail the call, with no COPY sent. Over HTTP, a `messageIds` call of n
+IDs shares 2n + 2 times `imap.commandTimeoutMs` across reading the
+request, queuing and execution: one to open the source, one for each requested message in
+steps 1 to 3 and again in steps 4 to 6, and one for the COPY. Its response may take that long plus two
+seconds. A `messageId` call keeps the one `imap.commandTimeoutMs` every
+remote tool call shares, also counted from the start of the request.
+
+For `messageId`, the result is `{"outcome": ..., "code": ...}`. For
+`messageIds`, it is `{"results": [{"messageId": ..., "outcome": ...,
+"code": ...}, ...]}`, one row for every requested ID in request order, with
+`already_labelled`, `label_state_unknown` or `stale_id` for a message the
+checks settled. Once the COPY is sent, each copied message is:
 
 - `applied`: the COPY returned a complete tagged OK line with a `COPYUID`
   naming the message's UID, the label UIDVALIDITY the checks verified and one
-  new label UID. Croton follows it with one `NOOP`, which completes only once
-  that line has ended.
+  new label UID for each source UID it names. Croton follows it with one
+  `NOOP`, which completes only once that line has ended.
 - `unknown`: anything else. Bridge applies the label through Proton before it
   updates its own state, so even a NO or BAD (`unavailable`) may follow an
   applied label, as may a dropped connection (`unavailable`), even inside
   an otherwise matching tagged OK line before its final newline, or an
-  expired command deadline (`timed_out`). An OK without that `COPYUID`
-  (`unavailable`) may have copied nothing, as when another client moved the
-  message after the last UID check. An OK whose `COPYUID` names another label
+  expired command deadline (`timed_out`). An OK without a `COPYUID` naming
+  the message's UID (`unavailable`) may have copied nothing, as when another
+  client moved the message after the last UID check, even when the same
+  `COPYUID` names other messages of the call, which are `applied`. An OK whose `COPYUID` names another label
   UIDVALIDITY (`unavailable`) went to a mailbox that took the label's name
   after the last `STATUS`. The session is discarded and the COPY is never
   replayed. Run a fresh read before any new call.

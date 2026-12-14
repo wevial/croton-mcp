@@ -1,11 +1,17 @@
 package mcpserver
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,7 +19,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"github.com/wevial/croton-mcp/internal/stdioframe"
 	"github.com/wevial/croton-mcp/internal/testkit"
+	"golang.org/x/oauth2"
 )
 
 // labelSeeds is triageSeeds with Proton-style label views beside lookalikes:
@@ -74,15 +82,20 @@ func labelSeeds() *testkit.StatefulOptions {
 // labelIDs returns the opaque message IDs search_mail would issue for mailbox.
 func labelIDs(t *testing.T, adapter *bridge.Adapter, mailbox string) map[uint32]string {
 	t.Helper()
-	page, err := adapter.SearchMailPage(t.Context(), bridge.SearchQuery{Mailbox: mailbox})
-	if err != nil {
-		t.Fatal(err)
+	ids := map[uint32]string{}
+	for query := (bridge.SearchQuery{Mailbox: mailbox}); ; {
+		page, err := adapter.SearchMailPage(t.Context(), query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, message := range page.Messages {
+			ids[message.UID] = message.ID
+		}
+		if page.NextCursor == "" {
+			return ids
+		}
+		query.Cursor = page.NextCursor
 	}
-	ids := make(map[uint32]string, len(page.Messages))
-	for _, message := range page.Messages {
-		ids[message.UID] = message.ID
-	}
-	return ids
 }
 
 func labelArgs(id, label string) map[string]any {
@@ -746,6 +759,803 @@ func TestApplyMailLabel(t *testing.T) {
 			requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 104))
 		})
 	})
+}
+
+// startTimedLabelAdapter starts the fixture and an adapter whose IMAP
+// command timeout is timeout.
+func startTimedLabelAdapter(t *testing.T, seeds *testkit.StatefulOptions, timeout time.Duration) (*testkit.Server, *bridge.Adapter) {
+	t.Helper()
+
+	server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: seeds})
+	if err != nil {
+		t.Fatalf("start fake server: %v", err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	host, port, err := net.SplitHostPort(server.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	portNumber, err := strconv.Atoi(port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// echo answers faster than a race-built test binary, so a short command
+	// timeout still covers each login.
+	adapter, err := bridge.NewAdapter(bridge.Config{IMAP: bridge.IMAPConfig{
+		Host:              host,
+		Port:              portNumber,
+		TLSMode:           bridge.TLSModeImplicit,
+		CredentialCommand: []string{"/bin/echo", `{"username":"fixture-user","password":"fixture-password"}`},
+		TLS:               bridge.TLSConfig{SPKISHA256: server.SPKISHA256()},
+		ConnectTimeoutMs:  2000,
+		CommandTimeoutMs:  int(timeout / time.Millisecond),
+	}})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+	t.Cleanup(func() { _ = adapter.Close() })
+
+	return server, adapter
+}
+
+// labelBatchArgs names messages by their IDs in ids, in order.
+func labelBatchArgs(ids map[uint32]string, label string, uids ...uint32) map[string]any {
+	messageIDs := make([]string, 0, len(uids))
+	for _, uid := range uids {
+		messageIDs = append(messageIDs, ids[uid])
+	}
+	return map[string]any{"messageIds": messageIDs, "label": label}
+}
+
+// requireLabelRows checks a messageIds result: one row for each requested ID,
+// in request order, each outcome written "outcome" or "outcome:code".
+func requireLabelRows(t *testing.T, result *mcp.CallToolResult, ids map[uint32]string, uids []uint32, outcomes ...string) {
+	t.Helper()
+	var got labelBatchResult
+	decodeResult(t, result, &got)
+	want := labelBatchResult{Results: []labelBatchRow{}}
+	for index, uid := range uids {
+		outcome, code, _ := strings.Cut(outcomes[index], ":")
+		want.Results = append(want.Results, labelBatchRow{MessageID: ids[uid], labelResult: labelResult{Outcome: outcome, Code: code}})
+	}
+	if !slices.Equal(got.Results, want.Results) {
+		t.Fatalf("results = %+v, want %+v", got.Results, want.Results)
+	}
+}
+
+func TestApplyLabelBatch(t *testing.T) {
+	// One UID COPY of the set labels every message not already carrying the
+	// label: INBOX 101 is already in Labels/Travel, so only 102 and 103 are
+	// copied, and every ID is reported in request order.
+	t.Run("Applied", func(t *testing.T) {
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		ids := labelIDs(t, adapter, "INBOX")
+		before := server.Snapshot()
+
+		result := callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Travel", 102, 101, 103))
+		requireLabelRows(t, result, ids, []uint32{102, 101, 103}, "applied", "already_labelled", "applied")
+		requireCopies(t, server, 0, `UID COPY 102:103 "Labels/Travel"`)
+		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Travel", 102, 103))
+	})
+
+	// A UID gone from its source is stale_id with no COPY, and the rest are
+	// still copied.
+	t.Run("Stale", func(t *testing.T) {
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		ids := labelIDs(t, adapter, "INBOX")
+		if err := server.RemoveMessage("INBOX", 104); err != nil {
+			t.Fatal(err)
+		}
+		before := server.Snapshot()
+		mark := len(server.Commands())
+
+		result := callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Work", 104, 102))
+		requireLabelRows(t, result, ids, []uint32{104, 102}, "stale_id", "applied")
+		requireCopies(t, server, mark, `UID COPY 102 "Labels/Work"`)
+		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 102))
+	})
+
+	// Every UID of an emptied source is stale_id, with no SELECT or COPY.
+	t.Run("Emptied", func(t *testing.T) {
+		seeds := labelSeeds()
+		seeds.RefuseEmptyUIDSearch = true
+		seeds.Mailboxes = append(seeds.Mailboxes, testkit.MailboxSeed{Name: "Folders/Pair", UIDValidity: 9031, Messages: []testkit.MessageSeed{
+			{UID: 1, Body: "X-Pm-Internal-Id: pair-1==\r\nSubject: pair\r\n\r\nsynthetic\r\n"},
+			{UID: 2, Body: "X-Pm-Internal-Id: pair-2==\r\nSubject: pair\r\n\r\nsynthetic\r\n"},
+		}})
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		ids := labelIDs(t, adapter, "Folders/Pair")
+		for _, uid := range []uint32{1, 2} {
+			if err := server.RemoveMessage("Folders/Pair", uid); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := server.Snapshot()
+		mark := len(server.Commands())
+
+		requireLabelRows(t, callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Work", 2, 1)), ids, []uint32{2, 1}, "stale_id", "stale_id")
+		requireCopies(t, server, mark)
+		requireState(t, server, before)
+	})
+
+	// Every UID of a source whose generation changed is stale_id, with no
+	// SELECT or COPY: before the call, and during its UID checks, which the
+	// read-only recheck finds.
+	for _, tc := range []struct {
+		name   string
+		search int32
+	}{
+		{"GenerationChanged", 0},
+		{"GenerationChangedDuringChecks", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var armed atomic.Bool
+			var searches atomic.Int32
+			var server *testkit.Server
+			var want []testkit.MailboxState
+			replace := func() {
+				if err := server.ReplaceUIDValidity("INBOX", 7099); err != nil {
+					t.Error(err)
+				}
+				want = server.Snapshot()
+			}
+			seeds := labelSeeds()
+			seeds.BeforeUIDSearch = func() {
+				if armed.Load() && searches.Add(1) == tc.search {
+					replace()
+				}
+			}
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+			session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+			ids := labelIDs(t, adapter, "INBOX")
+			if tc.search == 0 {
+				replace()
+			}
+			mark := len(server.Commands())
+			armed.Store(true)
+
+			requireLabelRows(t, callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Work", 103, 102)), ids, []uint32{103, 102}, "stale_id", "stale_id")
+			requireCopies(t, server, mark)
+			requireState(t, server, want)
+		})
+	}
+
+	// A FETCH that another client's move leaves without a requested UID's row
+	// closes the connection. Each UID is confirmed on a fresh session, the
+	// one gone is stale_id, and the rest are checked again and copied: here
+	// INBOX 102 leaves before the metadata FETCH, the first, or before its
+	// header FETCH, the third.
+	for _, tc := range []struct {
+		name  string
+		fetch int32
+	}{
+		{"GoneBeforeMetadataFetch", 1},
+		{"GoneBeforeHeaderFetch", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var armed atomic.Bool
+			var fetches atomic.Int32
+			var server *testkit.Server
+			var want []testkit.MailboxState
+			seeds := labelSeeds()
+			seeds.BeforeUIDFetch = func() {
+				if armed.Load() && fetches.Add(1) == tc.fetch {
+					if err := server.RemoveMessage("INBOX", 102); err != nil {
+						t.Error(err)
+					}
+					want = server.Snapshot()
+				}
+			}
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+			session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+			ids := labelIDs(t, adapter, "INBOX")
+			mark := len(server.Commands())
+			armed.Store(true)
+
+			requireLabelRows(t, callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Work", 103, 102)), ids, []uint32{103, 102}, "applied", "stale_id")
+			requireCopies(t, server, mark, `UID COPY 103 "Labels/Work"`)
+			requireState(t, server, wantLabeled(want, "INBOX", "Labels/Work", 103))
+		})
+	}
+
+	// Every recovery pass shares the batch's one check budget. Each FETCH here
+	// takes half a command timeout, and pass after pass another client moves
+	// the last message left before its header FETCH, so passes that each had
+	// fresh per-message budgets would hold the slot for quadratically many
+	// timeouts. The call instead fails within the 2n + 2 its size counts,
+	// with no COPY.
+	t.Run("RecoveryBudget", func(t *testing.T) {
+		const timeout = 150 * time.Millisecond
+		const count = 12
+		var armed atomic.Bool
+		var left, fetches atomic.Uint32
+		left.Store(count)
+		var server *testkit.Server
+		seeds := labelSeeds()
+		bulk := testkit.MailboxSeed{Name: "Folders/Bulk", UIDValidity: 9033}
+		uids := make([]uint32, 0, count)
+		for uid := uint32(1); uid <= count; uid++ {
+			bulk.Messages = append(bulk.Messages, testkit.MessageSeed{UID: uid, Flags: []string{`\Seen`}, Body: fmt.Sprintf("X-Pm-Internal-Id: bulk-%d==\r\nSubject: bulk\r\n\r\nsynthetic\r\n", uid)})
+			uids = append(uids, uid)
+		}
+		seeds.Mailboxes = append(seeds.Mailboxes, bulk)
+		// A pass with m messages left FETCHes their metadata, then each
+		// header in request order, so its (m+1)th FETCH reads message m's.
+		seeds.BeforeUIDFetch = func() {
+			if !armed.Load() {
+				return
+			}
+			time.Sleep(timeout / 2)
+			if last := left.Load(); fetches.Add(1) == last+1 && last > 1 {
+				if err := server.RemoveMessage("Folders/Bulk", last); err != nil {
+					t.Error(err)
+				}
+				left.Store(last - 1)
+				fetches.Store(0)
+			}
+		}
+		server, adapter := startTimedLabelAdapter(t, seeds, timeout)
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		ids := labelIDs(t, adapter, "Folders/Bulk")
+		mark := len(server.Commands())
+		armed.Store(true)
+
+		start := time.Now()
+		result := callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Work", uids...))
+		elapsed := time.Since(start)
+		armed.Store(false)
+		// The budget ends whichever step is running, so the error varies.
+		if !result.IsError {
+			t.Fatalf("result = %s, want a tool error", resultText(t, result))
+		}
+		if budget := timeout * time.Duration(bridge.LabelBatchTimeouts(count)+2); elapsed > budget {
+			t.Fatalf("apply_label held the slot %v, want at most %v", elapsed, budget)
+		}
+		if left.Load() == count {
+			t.Fatal("no message was moved during the checks")
+		}
+		requireCopies(t, server, mark)
+	})
+
+	// Only the flags of messages left to copy are checked, so INBOX 101,
+	// which Labels/Travel already holds, is already_labelled despite its
+	// keyword, and 102 is still copied.
+	t.Run("KeywordOnLabelled", func(t *testing.T) {
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		ids := labelIDs(t, adapter, "INBOX")
+		if err := server.SetMessageFlag("INBOX", 101, "$Synthetic", true); err != nil {
+			t.Fatal(err)
+		}
+		before := server.Snapshot()
+
+		result := callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Travel", 101, 102))
+		requireLabelRows(t, result, ids, []uint32{101, 102}, "already_labelled", "applied")
+		requireCopies(t, server, 0, `UID COPY 102 "Labels/Travel"`)
+		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Travel", 102))
+	})
+
+	// The listed schema takes label and exactly one of messageId and
+	// messageIds.
+	t.Run("Schema", func(t *testing.T) {
+		_, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		encoded, err := json.Marshal(listedTool(t, session, applyLabelTool).InputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var schema struct {
+			AdditionalProperties *bool          `json:"additionalProperties"`
+			Properties           map[string]any `json:"properties"`
+			Required             []string       `json:"required"`
+			MinProperties        int            `json:"minProperties"`
+			MaxProperties        int            `json:"maxProperties"`
+		}
+		if err := json.Unmarshal(encoded, &schema); err != nil {
+			t.Fatal(err)
+		}
+		if schema.AdditionalProperties == nil || *schema.AdditionalProperties || len(schema.Properties) != 3 || schema.Properties["messageId"] == nil || schema.Properties["messageIds"] == nil ||
+			!slices.Equal(schema.Required, []string{"label"}) || schema.MinProperties != 2 || schema.MaxProperties != 2 {
+			t.Fatalf("apply_label schema = %s", encoded)
+		}
+	})
+
+	// A source a complete LIST no longer shows, as after another client
+	// renamed or deleted it, leaves every messageIds entry stale_id. One
+	// messageId keeps the error the refused EXAMINE gives.
+	t.Run("SourceGone", func(t *testing.T) {
+		seeds := labelSeeds()
+		seeds.Mailboxes = append(seeds.Mailboxes, testkit.MailboxSeed{Name: "Folders/Pair", UIDValidity: 9031, Messages: []testkit.MessageSeed{
+			{UID: 1, Body: "X-Pm-Internal-Id: pair-1==\r\nSubject: pair\r\n\r\nsynthetic\r\n"},
+			{UID: 2, Body: "X-Pm-Internal-Id: pair-2==\r\nSubject: pair\r\n\r\nsynthetic\r\n"},
+		}})
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		ids := labelIDs(t, adapter, "Folders/Pair")
+		if err := server.RemoveMailbox("Folders/Pair"); err != nil {
+			t.Fatal(err)
+		}
+		before := server.Snapshot()
+		mark := len(server.Commands())
+
+		requireLabelRows(t, callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Work", 2, 1)), ids, []uint32{2, 1}, "stale_id", "stale_id")
+		requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(ids[1], "Labels/Work")), errUnavailable)
+		requireCopies(t, server, mark)
+		requireState(t, server, before)
+	})
+
+	// A source another client removes during the label scan, here before its
+	// same-size search in Labels/Travel, the UID SEARCH after one for each
+	// UID, is refused by the recheck's EXAMINE. A complete LIST then no
+	// longer shows it, so every pending messageIds entry is stale_id, while
+	// one messageId keeps the refused EXAMINE's error. Neither sends a COPY.
+	for _, tc := range []struct {
+		name  string
+		uids  []uint32
+		batch bool
+	}{
+		{"SourceGoneDuringScan", []uint32{2, 1}, true},
+		{"SingleSourceGoneDuringScan", []uint32{1}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var armed atomic.Bool
+			var searches atomic.Int32
+			var server *testkit.Server
+			var want []testkit.MailboxState
+			seeds := labelSeeds()
+			seeds.Mailboxes = append(seeds.Mailboxes, testkit.MailboxSeed{Name: "Folders/Pair", UIDValidity: 9031, Messages: []testkit.MessageSeed{
+				{UID: 1, Body: "X-Pm-Internal-Id: pair-1==\r\nSubject: pair\r\n\r\nsynthetic\r\n"},
+				{UID: 2, Body: "X-Pm-Internal-Id: pair-2==\r\nSubject: pair\r\n\r\nsynthetic\r\n"},
+			}})
+			seeds.BeforeUIDSearch = func() {
+				if armed.Load() && searches.Add(1) == int32(len(tc.uids))+1 {
+					if err := server.RemoveMailbox("Folders/Pair"); err != nil {
+						t.Error(err)
+					}
+					want = server.Snapshot()
+				}
+			}
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+			session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+			ids := labelIDs(t, adapter, "Folders/Pair")
+			mark := len(server.Commands())
+			armed.Store(true)
+
+			if tc.batch {
+				requireLabelRows(t, callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Travel", tc.uids...)), ids, tc.uids, "stale_id", "stale_id")
+			} else {
+				requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(ids[tc.uids[0]], "Labels/Travel")), errUnavailable)
+			}
+			if want == nil {
+				t.Fatal("the source was not removed during the label scan")
+			}
+			requireCopies(t, server, mark)
+			requireState(t, server, want)
+		})
+	}
+
+	// The LIST that shows a source refused on the recheck is gone is one more
+	// step of its check phase, which two IDs bound by two command timeouts.
+	// Each FETCH before the scan spends 0.6 of one, so a LIST that does not
+	// answer ends with the phase, not one command timeout after the refused
+	// EXAMINE, and the batch keeps that EXAMINE's error with no COPY. The
+	// first call's credential command needs the longer timeout under -race.
+	t.Run("SourceGoneListBounded", func(t *testing.T) {
+		const timeout = 2 * time.Second
+		var armed, removed, slowList atomic.Bool
+		var searches atomic.Int32
+		var server *testkit.Server
+		seeds := labelSeeds()
+		seeds.Mailboxes = append(seeds.Mailboxes, testkit.MailboxSeed{Name: "Folders/Pair", UIDValidity: 9031, Messages: []testkit.MessageSeed{
+			{UID: 1, Body: "X-Pm-Internal-Id: pair-1==\r\nSubject: pair\r\n\r\nsynthetic\r\n"},
+			{UID: 2, Body: "X-Pm-Internal-Id: pair-2==\r\nSubject: pair\r\n\r\nsynthetic\r\n"},
+		}})
+		seeds.BeforeUIDFetch = func() {
+			if armed.Load() && !removed.Load() {
+				time.Sleep(timeout * 6 / 10)
+			}
+		}
+		seeds.BeforeUIDSearch = func() {
+			if armed.Load() && searches.Add(1) == 3 {
+				if err := server.RemoveMailbox("Folders/Pair"); err != nil {
+					t.Error(err)
+				}
+				removed.Store(true)
+				slowList.Store(true)
+			}
+		}
+		release := make(chan struct{})
+		seeds.BeforeList = func() {
+			if slowList.Swap(false) {
+				<-release
+			}
+		}
+		server, adapter := startTimedLabelAdapter(t, seeds, timeout)
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		ids := labelIDs(t, adapter, "Folders/Pair")
+		mark := len(server.Commands())
+		armed.Store(true)
+
+		start := time.Now()
+		result := callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Travel", 2, 1))
+		close(release)
+		requireToolError(t, result, errUnavailable)
+		if elapsed := time.Since(start); elapsed > timeout*24/10 {
+			t.Fatalf("apply_label took %v, want the phase's two command timeouts", elapsed)
+		}
+		if !removed.Load() || slowList.Load() {
+			t.Fatal("the source was not removed and listed during the label scan")
+		}
+		requireCopies(t, server, mark)
+	})
+
+	// The FETCH recovery serves messageIds alone, even with one entry: one
+	// messageId whose message leaves before its metadata FETCH keeps the
+	// unavailable error, while a one-entry messageIds reports stale_id.
+	// Neither sends a COPY.
+	t.Run("SingleGoneBeforeMetadataFetch", func(t *testing.T) {
+		var removing atomic.Uint32
+		var server *testkit.Server
+		seeds := labelSeeds()
+		seeds.BeforeUIDFetch = func() {
+			if uid := removing.Swap(0); uid != 0 {
+				if err := server.RemoveMessage("INBOX", uid); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		ids := labelIDs(t, adapter, "INBOX")
+		mark := len(server.Commands())
+
+		removing.Store(102)
+		requireToolError(t, callTool(t, session, applyLabelTool, labelArgs(ids[102], "Labels/Work")), errUnavailable)
+		removing.Store(103)
+		requireLabelRows(t, callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Work", 103)), ids, []uint32{103}, "stale_id")
+		requireCopies(t, server, mark)
+	})
+
+	// Fifty IDs of a long folder name with many JSON-escaped characters pass
+	// MaxFrameBytes, yet go in one COPY over framed stdio and HTTP, and 51
+	// reach the tool, which refuses them as invalid_argument.
+	t.Run("Transports", func(t *testing.T) {
+		name := "Folders/" + strings.Repeat("&", 110) + strings.Repeat("b", 282)
+		for _, transport := range []string{"stdio", "http"} {
+			t.Run(transport, func(t *testing.T) {
+				seeds := labelSeeds()
+				long := testkit.MailboxSeed{Name: strings.ReplaceAll(name, "&", "&-"), UIDValidity: 9032}
+				for uid := uint32(1); uid <= bridge.MaxTriageUIDs+1; uid++ {
+					long.Messages = append(long.Messages, testkit.MessageSeed{UID: uid, Flags: []string{`\Seen`}, Body: fmt.Sprintf("X-Pm-Internal-Id: long-%d==\r\nSubject: long\r\n\r\nsynthetic\r\n", uid)})
+				}
+				seeds.Mailboxes = append(seeds.Mailboxes, long)
+				// Search pages of IDs this long fit the output bound 20 at a time.
+				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds}, bridge.BoundsPatch{MaxSearchResults: bridge.Int(20)})
+				session := connectFramedStdio(t, adapter, `{"groups":["mail.organize"]}`)
+				if transport == "http" {
+					session = seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "organize.test", "2026-07-28")
+				}
+				ids := labelIDs(t, adapter, name)
+				all := make([]uint32, 0, bridge.MaxTriageUIDs+1)
+				for uid := uint32(1); uid <= bridge.MaxTriageUIDs+1; uid++ {
+					all = append(all, uid)
+				}
+				if len(ids) != len(all) {
+					t.Fatalf("issued %d long IDs, want %d", len(ids), len(all))
+				}
+				if encoded, err := json.Marshal(labelBatchArgs(ids, "Labels/Work", all[:bridge.MaxTriageUIDs]...)); err != nil || len(encoded) <= stdioframe.MaxFrameBytes {
+					t.Fatalf("50 long IDs take %d argument bytes, want over %d (%v)", len(encoded), stdioframe.MaxFrameBytes, err)
+				}
+				before := server.Snapshot()
+				mark := len(server.Commands())
+
+				requireToolError(t, callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Work", all...)), errInvalidArgument)
+				result := callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Work", all[:bridge.MaxTriageUIDs]...))
+				requireLabelRows(t, result, ids, all[:bridge.MaxTriageUIDs], slices.Repeat([]string{"applied"}, bridge.MaxTriageUIDs)...)
+				requireCopies(t, server, mark, `UID COPY 1:50 "Labels/Work"`)
+				requireState(t, server, wantLabeled(before, long.Name, "Labels/Work", all[:bridge.MaxTriageUIDs]...))
+			})
+		}
+	})
+
+	// Over HTTP, a batch's checks and COPY may outlast the one command
+	// timeout a single call shares, within their per-message budgets.
+	t.Run("RemoteBudget", func(t *testing.T) {
+		const timeout = 150 * time.Millisecond
+		// The tool takes its arguments' keys in any case, so the budget does too.
+		for _, key := range []string{"messageIds", "MessageIds"} {
+			t.Run(key, func(t *testing.T) {
+				var armed atomic.Bool
+				seeds := labelSeeds()
+				// Each UID SEARCH and FETCH answers well within its own timeout.
+				seeds.BeforeUIDSearch = func() {
+					if armed.Load() {
+						time.Sleep(timeout / 8)
+					}
+				}
+				seeds.BeforeUIDFetch = seeds.BeforeUIDSearch
+				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+				ids := labelIDs(t, adapter, "INBOX")
+				armed.Store(true)
+				session := seenClient(t, timedEndpoint(t, adapter, true, nil, nil, authorizeGroupToken, timeout), "organize.test", "2026-07-28")
+				before := server.Snapshot()
+				mark := len(server.Commands())
+
+				args := labelBatchArgs(ids, "Labels/Travel", 102, 101, 103)
+				args[key] = args["messageIds"]
+				if key != "messageIds" {
+					delete(args, "messageIds")
+				}
+				started := time.Now()
+				result := callTool(t, session, applyLabelTool, args)
+				if elapsed := time.Since(started); elapsed <= timeout {
+					t.Fatalf("batch took %v, want over one command timeout %v", elapsed, timeout)
+				}
+				requireLabelRows(t, result, ids, []uint32{102, 101, 103}, "applied", "already_labelled", "applied")
+				requireCopies(t, server, mark, `UID COPY 102:103 "Labels/Travel"`)
+				requireState(t, server, wantLabeled(before, "INBOX", "Labels/Travel", 102, 103))
+			})
+		}
+	})
+
+	// IDs issued for INBOX under either case name the same source.
+	t.Run("InboxCase", func(t *testing.T) {
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		ids := labelIDs(t, adapter, "INBOX")
+		if lower := labelIDs(t, adapter, "inbox")[103]; lower != ids[103] {
+			ids[103] = lower
+		} else {
+			t.Fatal("inbox issued the same ID as INBOX")
+		}
+		before := server.Snapshot()
+
+		requireLabelRows(t, callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Work", 102, 103)), ids, []uint32{102, 103}, "applied", "applied")
+		requireCopies(t, server, 0, `UID COPY 102:103 "Labels/Work"`)
+		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 102, 103))
+	})
+
+	// Up to 50 messages go in one COPY, even when the IDs of a long folder
+	// name outgrow the shared argument cap. 51, a repeated ID, IDs of two
+	// mailboxes, both messageId and messageIds, or neither, are refused
+	// before any write.
+	t.Run("Refused", func(t *testing.T) {
+		seeds := labelSeeds()
+		bulkName := "Folders/" + strings.Repeat("b", 326)
+		bulk := testkit.MailboxSeed{Name: bulkName, UIDValidity: 9030}
+		for uid := uint32(1); uid <= bridge.MaxTriageUIDs+1; uid++ {
+			bulk.Messages = append(bulk.Messages, testkit.MessageSeed{UID: uid, Flags: []string{`\Seen`}, Body: fmt.Sprintf("X-Pm-Internal-Id: bulk-%d==\r\nSubject: bulk\r\n\r\nsynthetic\r\n", uid)})
+		}
+		// Folders/Twin shares INBOX's generation, so only the mailbox differs.
+		twin := testkit.MailboxSeed{Name: "Folders/Twin", UIDValidity: 7001, Messages: []testkit.MessageSeed{{UID: 201, Body: "X-Pm-Internal-Id: twin-201==\r\nSubject: twin\r\n\r\nsynthetic\r\n"}}}
+		seeds.Mailboxes = append(seeds.Mailboxes, bulk, twin)
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		inbox := labelIDs(t, adapter, "INBOX")
+		twinIDs := labelIDs(t, adapter, "Folders/Twin")
+		bulkIDs := labelIDs(t, adapter, bulkName)
+		all := make([]uint32, 0, len(bulkIDs))
+		for uid := uint32(1); uid <= bridge.MaxTriageUIDs+1; uid++ {
+			all = append(all, uid)
+		}
+		if len(bulkIDs) != len(all) {
+			t.Fatalf("issued %d bulk IDs, want %d", len(bulkIDs), len(all))
+		}
+		if encoded, err := json.Marshal(labelBatchArgs(bulkIDs, "Labels/Work", all[:bridge.MaxTriageUIDs]...)); err != nil || len(encoded) <= maxToolArgumentsBytes {
+			t.Fatalf("50 bulk IDs take %d argument bytes, want over %d (%v)", len(encoded), maxToolArgumentsBytes, err)
+		}
+		before := server.Snapshot()
+		mark := len(server.Commands())
+
+		for _, args := range []map[string]any{
+			labelBatchArgs(bulkIDs, "Labels/Work", all...),
+			labelBatchArgs(inbox, "Labels/Work", 102, 103, 102),
+			{"messageIds": []string{inbox[102], twinIDs[201]}, "label": "Labels/Work"},
+			{"messageId": inbox[102], "messageIds": []string{inbox[103]}, "label": "Labels/Work"},
+			{"messageIds": []string{}, "label": "Labels/Work"},
+			{"label": "Labels/Work"},
+		} {
+			requireToolError(t, callTool(t, session, applyLabelTool, args), errInvalidArgument)
+		}
+		requireCopies(t, server, mark)
+		requireState(t, server, before)
+
+		result := callTool(t, session, applyLabelTool, labelBatchArgs(bulkIDs, "Labels/Work", all[:bridge.MaxTriageUIDs]...))
+		requireLabelRows(t, result, bulkIDs, all[:bridge.MaxTriageUIDs], slices.Repeat([]string{"applied"}, bridge.MaxTriageUIDs)...)
+		requireCopies(t, server, mark, `UID COPY 1:50 "Labels/Work"`)
+		requireState(t, server, wantLabeled(before, bulkName, "Labels/Work", all[:bridge.MaxTriageUIDs]...))
+	})
+
+	// Another client moves messages out after the last UID check, so the
+	// COPY's OK names only the UIDs Bridge copied, or carries no COPYUID. A
+	// UID it leaves out is unknown, and the COPY is never replayed: the next
+	// call logs in again and copies only its own message.
+	for _, tc := range []struct {
+		name     string
+		removed  []uint32
+		outcomes []string
+	}{
+		{"PartialCopyUID", []uint32{103}, []string{"applied", "unknown:unavailable"}},
+		{"NoCopyUID", []uint32{102, 103}, []string{"unknown:unavailable", "unknown:unavailable"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var server *testkit.Server
+			var want []testkit.MailboxState
+			var once sync.Once
+			removed := make(chan struct{})
+			seeds := labelSeeds()
+			seeds.BeforeUIDCopy = func() {
+				once.Do(func() {
+					for _, uid := range tc.removed {
+						if err := server.RemoveMessage("INBOX", uid); err != nil {
+							t.Error(err)
+						}
+					}
+					want = server.Snapshot()
+					close(removed)
+				})
+			}
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+			session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+			ids := labelIDs(t, adapter, "INBOX")
+			logins := func() (count int) {
+				for _, recorded := range server.Commands() {
+					if testkit.ParseTranscriptCommand(recorded).Verb == "LOGIN" {
+						count++
+					}
+				}
+				return count
+			}
+
+			result := callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Work", 102, 103))
+			requireLabelRows(t, result, ids, []uint32{102, 103}, tc.outcomes...)
+			<-removed
+			if !slices.Contains(tc.removed, 102) {
+				want = wantLabeled(want, "INBOX", "Labels/Work", 102)
+			}
+			requireState(t, server, want)
+
+			first := logins()
+			requireLabelRows(t, callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Work", 105)), ids, []uint32{105}, "applied")
+			if logins() != first+1 {
+				t.Fatal("the session whose COPYUID left out a UID was reused")
+			}
+			requireCopies(t, server, 0, `UID COPY 102:103 "Labels/Work"`, `UID COPY 105 "Labels/Work"`)
+			requireState(t, server, wantLabeled(want, "INBOX", "Labels/Work", 105))
+		})
+	}
+
+	// A single messageId keeps its own result, exactly, with no row or
+	// messageId field: INBOX 101, which Labels/Travel holds, is still
+	// already_labelled with a keyword, as the flag check follows the scan.
+	t.Run("Single", func(t *testing.T) {
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: labelSeeds()})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		ids := labelIDs(t, adapter, "INBOX")
+		if err := server.SetMessageFlag("INBOX", 101, "$Synthetic", true); err != nil {
+			t.Fatal(err)
+		}
+		before := server.Snapshot()
+
+		for _, tc := range []struct {
+			uid   uint32
+			label string
+			want  string
+		}{
+			{102, "Labels/Work", `{"outcome":"applied"}`},
+			{101, "Labels/Travel", `{"outcome":"already_labelled"}`},
+		} {
+			result := callTool(t, session, applyLabelTool, labelArgs(ids[tc.uid], tc.label))
+			if result.IsError || resultText(t, result) != tc.want {
+				t.Fatalf("apply_label %d to %s = %s, want %s", tc.uid, tc.label, resultText(t, result), tc.want)
+			}
+		}
+		requireCopies(t, server, 0, `UID COPY 102 "Labels/Work"`)
+		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 102))
+
+		// It also keeps the 24 KiB argument and 64 KiB frame limits: padded
+		// arguments are invalid_argument, and a padded request is refused
+		// before dispatch, with no COPY.
+		bounded := seenEndpoint(t, adapter, true, nil, authorizeGroupToken)
+		for _, tc := range []struct {
+			marker  string
+			padding int
+		}{
+			{`"arguments":{`, maxToolArgumentsBytes},
+			{`{`, stdioframe.MaxFrameBytes},
+		} {
+			padded := &oauth2.Transport{Base: paddedLabelBody{bounded.Client().Transport, tc.marker, tc.padding}, Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "organize.test"})}
+			client := mcp.NewClient(&mcp.Implementation{Name: "client.test", Version: "1"}, nil)
+			remote, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: bounded.URL + "/mcp", HTTPClient: &http.Client{Transport: padded}, DisableStandaloneSSE: true}, &mcp.ClientSessionOptions{ProtocolVersion: "2026-07-28"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { remote.Close() })
+			result, err := remote.CallTool(t.Context(), &mcp.CallToolParams{Name: applyLabelTool, Arguments: labelArgs(ids[103], "Labels/Work")})
+			if tc.marker == `{` {
+				if err == nil {
+					t.Fatalf("request padded past %d bytes = %+v, want refused", stdioframe.MaxFrameBytes, result)
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireToolError(t, result, errInvalidArgument)
+		}
+		requireCopies(t, server, 0, `UID COPY 102 "Labels/Work"`)
+		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 102))
+
+		// Over HTTP, a single call's one timeout still counts its body read.
+		const timeout = 150 * time.Millisecond
+		endpoint := timedEndpoint(t, adapter, true, nil, nil, authorizeGroupToken, timeout)
+		slow := &oauth2.Transport{Base: slowLabelBody{endpoint.Client().Transport, timeout + timeout/2}, Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "organize.test"})}
+		client := mcp.NewClient(&mcp.Implementation{Name: "client.test", Version: "1"}, nil)
+		remote, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: endpoint.URL + "/mcp", HTTPClient: &http.Client{Transport: slow}, DisableStandaloneSSE: true}, &mcp.ClientSessionOptions{ProtocolVersion: "2026-07-28"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { remote.Close() })
+		mark := len(server.Commands())
+		requireToolError(t, callTool(t, remote, applyLabelTool, labelArgs(ids[103], "Labels/Work")), errTimedOut)
+		requireCopies(t, server, mark)
+		requireState(t, server, wantLabeled(before, "INBOX", "Labels/Work", 102))
+	})
+}
+
+// slowLabelBody delays the body of each apply_label request it sends.
+type slowLabelBody struct {
+	base  http.RoundTripper
+	delay time.Duration
+}
+
+func (s slowLabelBody) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Body != nil {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		r = r.Clone(r.Context())
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if bytes.Contains(body, []byte(applyLabelTool)) {
+			r.Body = io.NopCloser(io.MultiReader(delayedReader(s.delay), bytes.NewReader(body)))
+		}
+	}
+	return s.base.RoundTrip(r)
+}
+
+// paddedLabelBody inserts padding spaces after the first marker in the body
+// of each apply_label request it sends.
+type paddedLabelBody struct {
+	base    http.RoundTripper
+	marker  string
+	padding int
+}
+
+func (p paddedLabelBody) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Body != nil {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		if bytes.Contains(body, []byte(applyLabelTool)) {
+			body = bytes.Replace(body, []byte(p.marker), []byte(p.marker+strings.Repeat(" ", p.padding)), 1)
+		}
+		r = r.Clone(r.Context())
+		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+	}
+	return p.base.RoundTrip(r)
+}
+
+// delayedReader sleeps for its duration on its first read, then ends.
+type delayedReader time.Duration
+
+func (d delayedReader) Read([]byte) (int, error) {
+	time.Sleep(time.Duration(d))
+	return 0, io.EOF
 }
 
 // unlabelSeeds is labelSeeds on a server that advertises UIDPLUS, with label
