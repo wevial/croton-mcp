@@ -341,11 +341,13 @@ func draftFileParameter(value, fileParam string) (string, string, bool) {
 // decodedSection reports whether raw, one RFC 2231 encoded section, decodes
 // to a value: the first with its charset and language, under the charsets
 // ParseMediaType decodes, and any later one by its percent escapes. Either may
-// be quoted, so a later one is decoded after a plain first section.
+// be quoted, so a later one is decoded after a plain first section. The first
+// may decode to an empty value.
 func decodedSection(raw string, first bool) bool {
 	if first {
 		_, params, err := mime.ParseMediaType("application/octet-stream; p*=" + raw)
-		return err == nil && params["p"] != ""
+		_, decoded := params["p"]
+		return err == nil && decoded
 	}
 	_, params, err := mime.ParseMediaType("application/octet-stream; p*0=_; p*1*=" + raw)
 	return err == nil && len(params["p"]) > 1

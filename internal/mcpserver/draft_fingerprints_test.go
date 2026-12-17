@@ -367,6 +367,17 @@ func TestDraftFingerprints(t *testing.T) {
 				t.Fatalf("ordinary listing = %+v", parts)
 			}
 		}
+
+		// The first encoded section may decode to nothing.
+		emptyFirst := filePart("report.pdf", "application/pdf", report)
+		emptyFirst.structure = strings.Replace(emptyFirst.structure, `("name" "report.pdf")`, `NIL`, 1)
+		emptyFirst.structure = strings.Replace(emptyFirst.structure, `("filename" "report.pdf")`, `("filename*0*" "utf-8''" "filename*1*" "report.pdf")`, 1)
+		emptyFirst.mime = strings.Replace(emptyFirst.mime, `; name="report.pdf"`, ``, 1)
+		emptyFirst.mime = strings.Replace(emptyFirst.mime, `filename="report.pdf"`, `filename*0*=utf-8''; filename*1*=report.pdf`, 1)
+		f.setDraftParts("Hello", emptyFirst)
+		f.takeLog()
+		requireFingerprints(t, f.client, id, []string{"report.pdf"}, []string{"application/pdf"}, report)
+		f.requireInspectionReads(t, "1", "2")
 	})
 
 	t.Run("Limits", func(t *testing.T) {
