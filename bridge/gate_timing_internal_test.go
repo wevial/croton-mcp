@@ -113,6 +113,47 @@ func TestGateTiming(t *testing.T) {
 		}
 	})
 
+	t.Run("Cancelled", func(t *testing.T) {
+		adapter, records := gateTimingAdapter(nil)
+		release := make(chan struct{})
+		_, holderDone := hold(t, adapter, release)
+
+		parent, cancel := context.WithCancel(context.Background())
+		queue := newQueueContext(parent)
+		queuedDone := make(chan error, 1)
+		go func() {
+			queuedDone <- adapter.execute(queue, "queued", func(context.Context, *bridgeWorker) error {
+				t.Error("cancelled operation acquired the gate")
+				return nil
+			})
+		}()
+		receive(t, queue.queued, "queue point")
+		queuedAt := queue.queuedAt
+
+		cancelledAt := time.Now()
+		cancel()
+		if err := receive(t, queuedDone, "queued result"); CodeOf(err) != CodeOperationCanceled {
+			t.Fatalf("queued error = %v, want %q", err, CodeOperationCanceled)
+		}
+		queued := receive(t, records, "cancelled record")
+		if queued.Operation != "queued" || queued.Outcome != GateCanceled || queued.Hold != 0 || queued.Wait < cancelledAt.Sub(queuedAt) {
+			t.Fatalf("cancelled record = %+v, want canceled with wait >= %v and no hold", queued, cancelledAt.Sub(queuedAt))
+		}
+
+		close(release)
+		if err := receive(t, holderDone, "holder result"); err != nil {
+			t.Fatalf("holder: %v", err)
+		}
+		if holder := receive(t, records, "holder record"); holder.Operation != "holder" {
+			t.Fatalf("record = %+v, want the holder's", holder)
+		}
+		select {
+		case extra := <-records:
+			t.Fatalf("extra record %+v", extra)
+		default:
+		}
+	})
+
 	t.Run("Redaction", func(t *testing.T) {
 		adapter, records := gateTimingAdapter(errorCode(CodeMailboxNotFound))
 		unblock := make(chan struct{})
