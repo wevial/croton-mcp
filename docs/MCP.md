@@ -1463,14 +1463,18 @@ The draft must be one complete `text/plain` body, under the
 `prepare_forward` charset, transfer-encoding and declaration checks, either
 alone or first in a `multipart/mixed` followed only by one to three top-level
 files. Each file must be one a `partId` could save, with an `attachment`
-disposition and a `filename` that any Content-Type `name` repeats, listed
-with no truncation reason, and its own MIME header must declare it once in
-the same way. Nested messages, inline parts, other containers, other
+disposition, named by a `filename`, a Content-Type `name` or both alike, and
+listed with no truncation reason, and its own MIME header must declare it
+once in the same way. A name may be one plain value, one RFC 2231 extended
+value or RFC 2231 sections numbered from 0 without a gap. Nested messages, inline parts, other containers, other
 encodings, a missing, conflicting or doubly declared file name, or anything
 else returns `unsupported`. More than three parts after the body, truncated
-metadata, a `partId` that would exceed the message ID length bound, or a
-root header, entity headers and declared sections over 256 KiB together
-return `bounds_exceeded` before any section is read. Every header is read
+metadata, a `partId` that would exceed the message ID length bound, declared
+sections over 256 KiB together, or a whole message over 256 KiB, delimiters,
+preamble and epilogue included, return `bounds_exceeded` before any section
+is read. One `BODY.PEEK[]` partial of the single octet past 256 KiB checks
+the whole message before any header is read, and the headers count toward
+the same 256 KiB as they are read. Every header is read
 before any section, the body must decode, and each file is read and decoded
 as `save_attachment` reads it, within one 384 KiB section total for the
 call; malformed data returns `unsupported`, and decoded files over 96 KiB

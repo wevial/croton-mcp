@@ -5,16 +5,20 @@ package mcpserver
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
+	"github.com/wevial/croton-mcp/internal/stdioframe"
 )
 
 // fingerprintHeader is the root header of an unaddressed synthetic draft
@@ -44,8 +48,17 @@ func filePart(name, mediaType string, content []byte) draftPart {
 	}
 }
 
-// setDraftParts serves a multipart/mixed draft of an 8bit text section 1
+// draftWire is the whole multipart/mixed draft of an 8bit text section 1
 // followed by parts, under fingerprintHeader.
+func draftWire(text string, parts ...draftPart) string {
+	message := fingerprintHeader + "--b1\r\n" + plainMIME + "\r\n" + text + "\r\n"
+	for _, part := range parts {
+		message += "--b1\r\n" + part.mime + "\r\n" + part.section + "\r\n"
+	}
+	return message + "--b1--\r\n"
+}
+
+// setDraftParts serves draftWire of text and parts.
 func (f *forwardFixture) setDraftParts(text string, parts ...draftPart) {
 	children := []string{plainStructure(text)}
 	fields := map[string]string{"HEADER": "", "1.MIME": plainMIME}
@@ -61,7 +74,7 @@ func (f *forwardFixture) setDraftParts(text string, parts ...draftPart) {
 	f.set("("+strings.Join(children, " ")+` "mixed" ("boundary" "b1") NIL NIL NIL)`, "1", text, sections...)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.bodies, f.mimeFields, f.header = bodies, fields, fingerprintHeader
+	f.bodies, f.mimeFields, f.header, f.message = bodies, fields, fingerprintHeader, draftWire(text, parts...)
 }
 
 // fingerprintFixture serves the localized Drafts listing and one draft, and
@@ -101,7 +114,15 @@ type wireFingerprints struct {
 func requireFingerprints(t *testing.T, session *mcp.ClientSession, id string, names, types []string, contents ...[]byte) wireFingerprints {
 	t.Helper()
 	var listed wireFingerprints
-	raw := callJSON(t, session, "list_attachments", fingerprintArgs(id), &listed)
+	result := callTool(t, session, "list_attachments", fingerprintArgs(id))
+	decodeResult(t, result, &listed)
+	raw := resultText(t, result)
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &top); err != nil ||
+		!slices.Equal(slices.Sorted(maps.Keys(top)), []string{"attachments", "id", "mailbox", "uid", "uidvalidity"}) ||
+		!strings.HasPrefix(string(top["attachments"]), "[") {
+		t.Fatalf("fingerprints = %s, want exactly id, mailbox, uidvalidity, uid and an attachments array", raw)
+	}
 	if listed.ID != id || listed.Mailbox != draftsMailbox || listed.UIDValidity != 42 || listed.UID != 1 || len(listed.Attachments) != len(contents) {
 		t.Fatalf("fingerprints = %s", raw)
 	}
@@ -114,7 +135,8 @@ func requireFingerprints(t *testing.T, session *mcp.ClientSession, id string, na
 			entry["decodedSize"] != float64(len(content)) || entry["sha256"] != hex.EncodeToString(sum[:]) {
 			t.Fatalf("fingerprint %d = %v", index, entry)
 		}
-		if len(content) > 0 && strings.Contains(string(raw), wrappedBase64(content)[:16]) {
+		if strings.Contains(raw, wrappedBase64(content)[:min(16, len(content))]) ||
+			(utf8.Valid(content) && strings.Contains(raw, strings.TrimSpace(string(content)))) {
 			t.Fatal("fingerprints returned attachment bytes")
 		}
 	}
@@ -127,7 +149,7 @@ func requireFingerprints(t *testing.T, session *mcp.ClientSession, id string, na
 func (f *forwardFixture) requireInspectionReads(t *testing.T, sections ...string) {
 	t.Helper()
 	f.mu.Lock()
-	want := []string{`LIST "" "*"`, `EXAMINE "Entw&APw-rfe"`, "UID SEARCH UID 1", "UID FETCH 1 (UID BODYSTRUCTURE)", "UID FETCH 1 (UID BODY.PEEK[HEADER])"}
+	want := append(slices.Clone(structureReads), sizeProbe, "UID FETCH 1 (UID BODY.PEEK[HEADER])")
 	for _, section := range sections {
 		want = append(want, "UID FETCH 1 (UID BODY.PEEK["+section+".MIME])")
 	}
@@ -149,6 +171,36 @@ func (f *forwardFixture) requireInspectionReads(t *testing.T, sections ...string
 			t.Fatal("the draft was inspected across connections")
 		}
 	}
+}
+
+// structureReads select the draft and read its structure; sizeProbe then
+// reads the one octet past 256 KiB.
+var structureReads = []string{`LIST "" "*"`, `EXAMINE "Entw&APw-rfe"`, "UID SEARCH UID 1", "UID FETCH 1 (UID BODYSTRUCTURE)"}
+
+const sizeProbe = "UID FETCH 1 (UID BODY.PEEK[]<262144.1>)"
+
+// framedClient connects to a stdio server under options through Croton's
+// production stdio framing.
+func framedClient(t *testing.T, options Options) *mcp.ClientSession {
+	t.Helper()
+	local, remote := net.Pipe()
+	serverSession, err := New(options).sdk.Connect(t.Context(), stdioframe.NewTransport(local, local), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { serverSession.Close() })
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "client.test", Version: "1"}, nil).Connect(t.Context(), &mcp.IOTransport{Reader: remote, Writer: remote}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { session.Close() })
+	return session
+}
+
+// filler is 8bit text of exactly size octets in lines of at most 80.
+func filler(size int) string {
+	line := strings.Repeat("a", 78) + "\r\n"
+	return strings.Repeat(line, size/len(line)) + strings.Repeat("a", size%len(line))
 }
 
 func TestDraftFingerprints(t *testing.T) {
@@ -174,10 +226,11 @@ func TestDraftFingerprints(t *testing.T) {
 		f, id := fingerprintFixture(t, bridge.BoundsPatch{})
 		f.setRaw("From: owner@bridge.test\r\nSubject: Note\r\nMessage-ID: <note@bridge.test>\r\nMIME-Version: 1.0\r\n"+plainMIME+"\r\n",
 			plainStructure("Plain text"), "Plain text")
-		requireFingerprints(t, f.client, id, nil, nil)
+		stdio := framedClient(t, Options{Mail: f.store.adapter})
+		requireFingerprints(t, stdio, id, nil, nil)
 		f.mu.Lock()
-		want := []string{`LIST "" "*"`, `EXAMINE "Entw&APw-rfe"`, "UID SEARCH UID 1", "UID FETCH 1 (UID BODYSTRUCTURE)",
-			"UID FETCH 1 (UID BODY.PEEK[HEADER])", fmt.Sprintf("UID FETCH 1 (UID BODY.PEEK[1]<0.%d>)", len(f.body)+1)}
+		want := append(slices.Clone(structureReads), sizeProbe,
+			"UID FETCH 1 (UID BODY.PEEK[HEADER])", fmt.Sprintf("UID FETCH 1 (UID BODY.PEEK[1]<0.%d>)", len(f.body)+1))
 		f.mu.Unlock()
 		if log, _ := f.takeLog(); !slices.Equal(commandLines(log), want) {
 			t.Fatalf("Bridge commands = %q, want %q", commandLines(log), want)
@@ -188,15 +241,14 @@ func TestDraftFingerprints(t *testing.T) {
 		f.setDraftParts("Hello", filePart("report.pdf", "application/pdf", report))
 		f.takeLog()
 		var listed map[string]any
-		raw := callJSON(t, f.client, "list_attachments", map[string]any{"messageId": id}, &listed)
+		raw := callJSON(t, stdio, "list_attachments", map[string]any{"messageId": id}, &listed)
 		if strings.Contains(string(raw), "sha256") || strings.Contains(string(raw), "decodedSize") {
 			t.Fatalf("ordinary listing = %s", raw)
 		}
-		want = []string{`EXAMINE "Entw&APw-rfe"`, "UID SEARCH UID 1", "UID FETCH 1 (UID BODYSTRUCTURE)"}
-		if log, _ := f.takeLog(); !slices.Equal(commandLines(log), want) {
-			t.Fatalf("Bridge commands = %q, want %q", commandLines(log), want)
+		if log, _ := f.takeLog(); !slices.Equal(commandLines(log), structureReads[1:]) {
+			t.Fatalf("Bridge commands = %q, want %q", commandLines(log), structureReads[1:])
 		}
-		requireToolError(t, callTool(t, f.client, "list_attachments", map[string]any{"messageId": id, "draftFingerprints": "yes"}), errInvalidArgument)
+		requireToolError(t, callTool(t, stdio, "list_attachments", map[string]any{"messageId": id, "draftFingerprints": "yes"}), errInvalidArgument)
 	})
 
 	t.Run("Reject", func(t *testing.T) {
@@ -216,6 +268,9 @@ func TestDraftFingerprints(t *testing.T) {
 			mime:      "Content-Type: message/rfc822\r\nContent-Disposition: attachment; filename=\"fwd.eml\"\r\n",
 			section:   "Subject: Nested\r\n\r\nHello",
 		}
+		unnamed := renamed(good, `NIL`, `size=700`)
+		unnamed.structure = strings.Replace(unnamed.structure, `("name" "report.pdf")`, `NIL`, 1)
+		unnamed.mime = strings.Replace(unnamed.mime, `; name="report.pdf"`, ``, 1)
 		long := strings.Repeat("n", 300) + ".pdf"
 		truncated := filePart(long, "application/pdf", report)
 
@@ -229,7 +284,9 @@ func TestDraftFingerprints(t *testing.T) {
 			{"malformed encoding", []draftPart{good, malformed}, errUnsupported},
 			{"conflicting name", []draftPart{renamed(good, `("filename" "other.pdf")`, `filename="other.pdf"`)}, errUnsupported},
 			{"two filename declarations", []draftPart{renamed(good, `("filename" "report.pdf")`, `filename="report.pdf"; filename*=utf-8''other.pdf`)}, errUnsupported},
-			{"no filename", []draftPart{renamed(good, `NIL`, `size=700`)}, errUnsupported},
+			{"no name", []draftPart{unnamed}, errUnsupported},
+			{"gap in a continued name", []draftPart{renamed(good, `("filename*0" "report" "filename*1" ".pdf")`, `filename*0="report"; filename*2=".pdf"`)}, errUnsupported},
+			{"continued and whole name", []draftPart{renamed(good, `("filename" "report.pdf")`, `filename*0="report.pdf"; filename*="report.pdf"`)}, errUnsupported},
 			{"truncated metadata", []draftPart{good, truncated}, errBoundsExceeded},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -262,6 +319,29 @@ func TestDraftFingerprints(t *testing.T) {
 		})
 	})
 
+	t.Run("Names", func(t *testing.T) {
+		// A Content-Type name alone, and RFC 2231 sections, name a file as
+		// ordinary listing names it.
+		byType := filePart("report.pdf", "application/pdf", report)
+		byType.structure = strings.Replace(byType.structure, `("filename" "report.pdf")`, `NIL`, 1)
+		byType.mime = strings.Replace(byType.mime, `; filename="report.pdf"`, ``, 1)
+		continued := filePart("notes.txt", "text/plain", notes)
+		continued.structure = strings.Replace(continued.structure, `("name" "notes.txt")`, `NIL`, 1)
+		continued.structure = strings.Replace(continued.structure, `("filename" "notes.txt")`, `("filename*0" "notes" "filename*1" ".txt")`, 1)
+		continued.mime = strings.Replace(continued.mime, `; name="notes.txt"`, ``, 1)
+		continued.mime = strings.Replace(continued.mime, `filename="notes.txt"`, `filename*0="notes"; filename*1=".txt"`, 1)
+
+		f, id := fingerprintFixture(t, bridge.BoundsPatch{})
+		f.setDraftParts("Hello", byType, continued)
+		f.takeLog()
+		listed := requireFingerprints(t, f.client, id, []string{"report.pdf", "notes.txt"}, []string{"application/pdf", "text/plain"}, report, notes)
+		f.requireInspectionReads(t, "1", "2", "3")
+		if parts := listParts(t, f.client, id); len(parts) != 2 || parts[0].Filename != "report.pdf" || parts[1].Filename != "notes.txt" ||
+			parts[0].PartID != listed.Attachments[0]["partId"] || parts[1].PartID != listed.Attachments[1]["partId"] {
+			t.Fatalf("ordinary listing = %+v", parts)
+		}
+	})
+
 	t.Run("Limits", func(t *testing.T) {
 		third := 32 << 10
 		files := func(last int) []draftPart {
@@ -290,8 +370,22 @@ func TestDraftFingerprints(t *testing.T) {
 			t.Fatalf("four files sent Bridge commands %q", commandLines(log))
 		}
 
-		// The decoded files fit, but with the text the draft's MIME exceeds
-		// 256 KiB, so nothing past its structure is read.
+		// The whole message, its multipart delimiters included, may be
+		// 256 KiB and no longer, though its headers and sections alone fit.
+		room := 256<<10 - len(draftWire("", files(third)...))
+		f.setDraftParts(filler(room), files(third)...)
+		f.takeLog()
+		requireFingerprints(t, f.client, id, []string{"a.bin", "b.bin", "c.bin"}, binary, exportPayload(third), exportPayload(third), exportPayload(third))
+		f.requireInspectionReads(t, "1", "2", "3", "4")
+		f.setDraftParts(filler(room+1), files(third)...)
+		f.takeLog()
+		requireToolError(t, callTool(t, f.client, "list_attachments", fingerprintArgs(id)), errBoundsExceeded)
+		if log, _ := f.takeLog(); !slices.Equal(commandLines(log), append(slices.Clone(structureReads), sizeProbe)) {
+			t.Fatalf("a draft one octet over sent Bridge commands %q", commandLines(log))
+		}
+
+		// The decoded files fit, but with the text the draft's declared
+		// sections exceed 256 KiB, so nothing past its structure is read.
 		text := strings.Repeat(strings.Repeat("a", 70)+"\r\n", 2048)
 		f.setDraftParts(text, files(third)...)
 		f.takeLog()

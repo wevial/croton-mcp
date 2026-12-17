@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"mime"
 	"net/mail"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -43,14 +44,16 @@ type DraftAttachment struct {
 // The draft must be one complete text/plain entity, under the prepare_forward
 // charset, transfer-encoding and declaration checks, either alone or first in
 // a multipart/mixed followed only by one to maxFiles single-part files. Each
-// file must be savable as ReadAttachment saves it, named by one
-// Content-Disposition filename that any Content-Type name repeats, and listed
+// file must be savable as ReadAttachment saves it, named by a
+// Content-Disposition filename, a Content-Type name or both alike, and listed
 // with complete metadata that its own MIME header declares the same way.
-// The headers and the declared sections share MaxForwardMIMEBytes. Every
-// header is read before any section, and the body is decoded before the
-// files, whose reads share one MaxAttachmentEncodedBytes section budget, a
-// replay's included, and whose decoded total may be at most maxBytes. Every fetch is a PEEK,
-// so Seen is unchanged, and any refusal returns no fingerprint.
+// The headers and the declared sections share MaxForwardMIMEBytes, and one
+// partial PEEK past MaxForwardMIMEBytes must find the whole message no
+// longer, before any header is read. Every header is read before any
+// section, and the body is decoded before the files, whose reads share one
+// MaxAttachmentEncodedBytes section budget, a replay's included, and whose
+// decoded total may be at most maxBytes. Every fetch is a PEEK, so Seen is
+// unchanged, and any refusal returns no fingerprint.
 func (adapter *Adapter) InspectDraftAttachments(ctx context.Context, identifier string, maxFiles, maxBytes int) (DraftAttachments, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
@@ -91,6 +94,15 @@ func (adapter *Adapter) InspectDraftAttachments(ctx context.Context, identifier 
 			remaining -= int(leaf.size)
 		}
 		if remaining < 1 || uint64(plan.section.size) >= uint64(bounds.MaxBodyBytes) {
+			return errPreflightBounds
+		}
+		// The whole message, its delimiters, preamble and epilogue included,
+		// must fit too.
+		over, err := session.fetchBeyond(ctx, id.UID, MaxForwardMIMEBytes)
+		if err != nil {
+			return err
+		}
+		if over {
 			return errPreflightBounds
 		}
 
@@ -220,9 +232,8 @@ func draftFiles(structure bodyStructure, bounds Bounds, maxFiles int) (*forwardS
 			return nil, nil, nil, errorCode(CodeUnsupported)
 		}
 		entry := projector.attachments[index].AttachmentMetadata
-		filename := entity.dispositionParameters["filename"]
-		if projector.leaves[index] != leaf || filename == "" || entry.Filename != filename ||
-			(entity.parameters["name"] != "" && entity.parameters["name"] != filename) ||
+		filename, ok := fileName(entity.dispositionParameters["filename"], entity.parameters["name"])
+		if projector.leaves[index] != leaf || !ok || entry.Filename != filename ||
 			strings.ContainsFunc(filename, unicode.IsControl) {
 			return nil, nil, nil, errorCode(CodeUnsupported)
 		}
@@ -233,10 +244,19 @@ func draftFiles(structure bodyStructure, bounds Bounds, maxFiles int) (*forwardS
 	return plan, leaves, metadata, nil
 }
 
+// fileName returns the one name that a Content-Disposition filename and a
+// Content-Type name give a file, either alone or both alike.
+func fileName(filename, name string) (string, bool) {
+	if filename != "" && name != "" && filename != name {
+		return "", false
+	}
+	filename = cmp.Or(filename, name)
+	return filename, filename != ""
+}
+
 // validDraftFileHeader reports whether raw, one file's complete MIME header,
 // declares it once, as structure listed it: an attachment of the same media
-// type and transfer encoding, named by one Content-Disposition filename that
-// any Content-Type name repeats exactly.
+// type and transfer encoding and the same name, under fileName.
 func validDraftFileHeader(raw []byte, metadata AttachmentMetadata, encoding string) bool {
 	message, err := mail.ReadMessage(bytes.NewReader(raw))
 	if err != nil {
@@ -253,11 +273,14 @@ func validDraftFileHeader(raw []byte, metadata AttachmentMetadata, encoding stri
 	}
 
 	disposition, filename, ok := draftFileParameter(message.Header.Get("Content-Disposition"), "filename")
-	if !ok || disposition != "attachment" || filename != metadata.Filename {
+	if !ok || disposition != "attachment" {
 		return false
 	}
 	kind, name, ok := draftFileParameter(cmp.Or(message.Header.Get("Content-Type"), "text/plain"), "name")
-	if !ok || kind != metadata.ContentType || (name != "" && name != filename) {
+	if !ok || kind != metadata.ContentType {
+		return false
+	}
+	if filename, ok = fileName(filename, name); !ok || filename != metadata.Filename {
 		return false
 	}
 	return strings.EqualFold(cmp.Or(message.Header.Get("Content-Transfer-Encoding"), "7bit"), encoding)
@@ -265,8 +288,8 @@ func validDraftFileHeader(raw []byte, metadata AttachmentMetadata, encoding stri
 
 // draftFileParameter parses one Content-Type or Content-Disposition value and
 // returns its type and its fileParam value. Every parameter must be declared
-// once, and fileParam at most once, plainly or as one RFC 2231 extended value
-// that decodes, never continued.
+// once, and fileParam at most once: plainly, as one RFC 2231 extended value
+// or as RFC 2231 sections numbered from 0 without a gap, and it must decode.
 func draftFileParameter(value, fileParam string) (string, string, bool) {
 	kind, params, err := mime.ParseMediaType(value)
 	if err != nil {
@@ -276,6 +299,7 @@ func draftFileParameter(value, fileParam string) (string, string, bool) {
 	// Quoted values can themselves contain semicolons and equals signs.
 	_, declarations, _ := strings.Cut(quotedParameterValue.ReplaceAllString(value, `""`), ";")
 	names := make(map[string]string)
+	sections := 0
 	for declaration := range strings.SplitSeq(declarations, ";") {
 		key, _, ok := strings.Cut(declaration, "=")
 		if !ok {
@@ -286,6 +310,27 @@ func draftFileParameter(value, fileParam string) (string, string, bool) {
 			return "", "", false
 		}
 		names[key] = ""
+		if base, suffix, _ := strings.Cut(key, "*"); base == fileParam && suffix != "" {
+			sections++
+		}
+	}
+	// ParseMediaType joins RFC 2231 sections from 0 and drops any after a gap.
+	for index := range sections {
+		section := fileParam + "*" + strconv.Itoa(index)
+		_, plain := names[section]
+		_, extended := names[section+"*"]
+		if !plain && !extended {
+			return "", "", false
+		}
+		delete(names, section)
+		delete(names, section+"*")
+	}
+	// Joined, the sections are one more declaration of fileParam.
+	if sections > 0 {
+		if _, extended := names[fileParam+"*"]; extended {
+			return "", "", false
+		}
+		names[fileParam+"*"] = ""
 	}
 	if !forwardParameter(names, params, fileParam) {
 		return "", "", false
