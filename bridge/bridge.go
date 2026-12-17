@@ -234,17 +234,12 @@ func (adapter *Adapter) acquire(ctx context.Context, operation string) (func(), 
 	return release, err
 }
 
-// acquirePinned is acquire for a write bound to the session whose lifetime
-// is closed, which it returns, or nil once no worker holds that session.
-func (adapter *Adapter) acquirePinned(ctx context.Context, operation string, closed <-chan struct{}) (*bridgeWorker, func(), error) {
-	return adapter.lease(ctx, operation, true, closed)
-}
-
 // lease waits for the operation gate and returns the worker it holds and the
 // function that releases it. A read takes one idle worker while no write
 // holds or awaits the gate; an exclusive holder waits for every worker to be
 // idle and keeps later reads out from the moment it queues. It takes the
-// worker whose session lifetime is pin, else the first. A worker whose
+// worker whose session lifetime is pin, or none once no worker holds that
+// session, else the first. A worker whose
 // session logged in before the account last changed is dropped first. The
 // hold is measured at release, and each record is sent only after the gate
 // is free again.

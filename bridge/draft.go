@@ -27,7 +27,7 @@ func (adapter *Adapter) AppendDraft(ctx context.Context, login, message string, 
 		return "", errorCode(CodeInvalidRequest)
 	}
 
-	worker, release, err := adapter.acquirePinned(ctx, "append_draft", closed)
+	worker, release, err := adapter.lease(ctx, "append_draft", true, closed)
 	if err != nil {
 		return "", err
 	}
@@ -310,7 +310,7 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, messag
 		return DraftEdit{}, err
 	}
 
-	worker, release, err := adapter.acquirePinned(ctx, "edit_draft", closed)
+	worker, release, err := adapter.lease(ctx, "edit_draft", true, closed)
 	if err != nil {
 		return DraftEdit{}, err
 	}

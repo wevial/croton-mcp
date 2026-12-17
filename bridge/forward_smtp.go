@@ -77,7 +77,7 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 
 	ctx, cancel := adapter.operationContext(ctx)
 	defer cancel()
-	worker, release, err := adapter.acquirePinned(ctx, "submit_forward", closed)
+	worker, release, err := adapter.lease(ctx, "submit_forward", true, closed)
 	if err != nil {
 		return "", err
 	}
