@@ -781,8 +781,7 @@ func runDraftFingerprints(ctx context.Context, deps Options, messageID string) (
 	result := &draftFingerprintsResult{ID: draft.ID, Mailbox: draft.Mailbox, UIDValidity: draft.UIDValidity, UID: draft.UID,
 		Attachments: make([]draftFingerprintResult, 0, len(draft.Attachments))}
 	for _, file := range draft.Attachments {
-		result.Attachments = append(result.Attachments, draftFingerprintResult{PartID: file.PartID, Filename: file.Filename,
-			ContentType: file.ContentType, DecodedSize: file.DecodedSize, SHA256: file.SHA256})
+		result.Attachments = append(result.Attachments, draftFingerprintResult(file))
 	}
 	return result, ""
 }

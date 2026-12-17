@@ -275,28 +275,19 @@ func draftFileParameter(value, fileParam string) (string, string, bool) {
 
 	// Quoted values can themselves contain semicolons and equals signs.
 	_, declarations, _ := strings.Cut(quotedParameterValue.ReplaceAllString(value, `""`), ";")
-	names := make(map[string]bool)
-	declared := false
+	names := make(map[string]string)
 	for declaration := range strings.SplitSeq(declarations, ";") {
 		key, _, ok := strings.Cut(declaration, "=")
 		if !ok {
 			continue
 		}
 		key = strings.ToLower(strings.TrimSpace(key))
-		if names[key] {
+		if _, duplicate := names[key]; duplicate {
 			return "", "", false
 		}
-		names[key] = true
-		base, suffix, _ := strings.Cut(key, "*")
-		if base != fileParam {
-			continue
-		}
-		if declared || suffix != "" {
-			return "", "", false
-		}
-		declared = true
+		names[key] = ""
 	}
-	if declared && params[fileParam] == "" {
+	if !forwardParameter(names, params, fileParam) {
 		return "", "", false
 	}
 
