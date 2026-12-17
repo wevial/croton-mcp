@@ -567,6 +567,9 @@ func (server *Server) handle(rawConnection net.Conn, connectionID int) {
 				continue
 			}
 
+			if server.stateful != nil && server.options.Stateful.BeforeLogin != nil {
+				server.options.Stateful.BeforeLogin()
+			}
 			authenticated = true
 
 			if err := server.writeLine(writer, tagged(tag, "OK LOGIN completed")); err != nil {

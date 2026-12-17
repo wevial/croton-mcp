@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -15,25 +16,37 @@ import (
 	"github.com/wevial/croton-mcp/internal/testkit"
 )
 
-// searchBarrier holds the first len(gates) UID SEARCH commands the fixture
-// answers, each on its own gate, and reports every arrival in order.
-type searchBarrier struct {
+// fixtureBarrier holds the first len(gates) fixture commands it guards, each
+// on its own gate, and reports every arrival in order. Register openAll for
+// cleanup after the adapter, so a failed test never leaves a command held.
+type fixtureBarrier struct {
 	arrived chan int
 	gates   []chan struct{}
+	opened  []sync.Once
 
 	mu    sync.Mutex
 	count int
 }
 
-func newSearchBarrier(held int) *searchBarrier {
-	barrier := &searchBarrier{arrived: make(chan int, 64)}
+func newFixtureBarrier(held int) *fixtureBarrier {
+	barrier := &fixtureBarrier{arrived: make(chan int, 64), opened: make([]sync.Once, held)}
 	for range held {
 		barrier.gates = append(barrier.gates, make(chan struct{}))
 	}
 	return barrier
 }
 
-func (barrier *searchBarrier) before() {
+func (barrier *fixtureBarrier) open(index int) {
+	barrier.opened[index].Do(func() { close(barrier.gates[index]) })
+}
+
+func (barrier *fixtureBarrier) openAll() {
+	for index := range barrier.gates {
+		barrier.open(index)
+	}
+}
+
+func (barrier *fixtureBarrier) before() {
 	barrier.mu.Lock()
 	index := barrier.count
 	barrier.count++
@@ -84,10 +97,12 @@ func readPoolConfig(t *testing.T, server *testkit.Server, bounds BoundsPatch) Co
 }
 
 // heldRead is a read that keeps its leased worker, connected, until released.
+// Cleanup releases it before the adapter closes.
 type heldRead struct {
-	release chan struct{}
-	done    chan error
-	worker  *bridgeWorker
+	release  chan struct{}
+	released sync.Once
+	done     chan error
+	worker   *bridgeWorker
 	// calledAt precedes the lease and startedAt follows it.
 	calledAt, startedAt time.Time
 }
@@ -95,6 +110,7 @@ type heldRead struct {
 func holdRead(t *testing.T, adapter *Adapter) *heldRead {
 	t.Helper()
 	held := &heldRead{release: make(chan struct{}), done: make(chan error, 1), calledAt: time.Now()}
+	t.Cleanup(held.open)
 	leased := make(chan *bridgeWorker, 1)
 	go func() {
 		held.done <- adapter.execute(context.Background(), "holder", func(_ context.Context, worker *bridgeWorker) error {
@@ -114,11 +130,24 @@ func holdRead(t *testing.T, adapter *Adapter) *heldRead {
 	return held
 }
 
+func (held *heldRead) open() {
+	held.released.Do(func() { close(held.release) })
+}
+
 func (held *heldRead) end(t *testing.T) {
 	t.Helper()
-	close(held.release)
+	held.open()
 	if err := receive(t, held.done, "holder result"); err != nil {
 		t.Fatalf("holder: %v", err)
+	}
+}
+
+func waitFor(t *testing.T, what string, condition func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !condition(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s did not happen", what)
+		}
 	}
 }
 
@@ -214,8 +243,9 @@ func TestReadPool(t *testing.T) {
 			{"Two", Int(2), true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				barrier := newSearchBarrier(2)
+				barrier := newFixtureBarrier(2)
 				server, adapter := startReadPool(t, BoundsPatch{ReadSessions: tc.sessions}, testkit.StatefulOptions{Mailboxes: twoMailboxes(), BeforeUIDSearch: barrier.before})
+				t.Cleanup(barrier.openAll)
 
 				type result struct {
 					page SearchPage
@@ -242,8 +272,8 @@ func TestReadPool(t *testing.T) {
 					case <-time.After(200 * time.Millisecond):
 					}
 				}
-				close(barrier.gates[0])
-				close(barrier.gates[1])
+				barrier.open(0)
+				barrier.open(1)
 
 				for mailbox, results := range map[string]chan result{"INBOX": inbox, "Archive": archive} {
 					got := receive(t, results, mailbox+" search")
@@ -296,8 +326,10 @@ func TestReadPool(t *testing.T) {
 	})
 
 	t.Run("Writer", func(t *testing.T) {
-		barrier := newSearchBarrier(2)
-		server, adapter := startReadPool(t, BoundsPatch{ReadSessions: Int(2)}, testkit.StatefulOptions{Mailboxes: twoMailboxes(), BeforeUIDSearch: barrier.before})
+		barrier, store := newFixtureBarrier(2), newFixtureBarrier(1)
+		server, adapter := startReadPool(t, BoundsPatch{ReadSessions: Int(2)}, testkit.StatefulOptions{Mailboxes: twoMailboxes(), BeforeUIDSearch: barrier.before, BeforeUIDStore: store.before})
+		t.Cleanup(barrier.openAll)
+		t.Cleanup(store.openAll)
 
 		held := []chan error{make(chan error, 1), make(chan error, 1)}
 		for index, mailbox := range []string{"INBOX", "Archive"} {
@@ -332,7 +364,7 @@ func TestReadPool(t *testing.T) {
 		receive(t, lateQueue.queued, "late search queued")
 
 		// One held search finishing is not enough.
-		close(barrier.gates[0])
+		barrier.open(0)
 		if err := receive(t, held[0], "first held search"); err != nil {
 			t.Fatalf("first held search: %v", err)
 		}
@@ -341,10 +373,23 @@ func TestReadPool(t *testing.T) {
 			t.Fatalf("Seen ran while a search held a worker: %+v", got)
 		case <-time.After(200 * time.Millisecond):
 		}
-		close(barrier.gates[1])
+		barrier.open(1)
 		if err := receive(t, held[1], "second held search"); err != nil {
 			t.Fatalf("second held search: %v", err)
 		}
+		// Seen still holds the gate while its STORE reply is outstanding.
+		receive(t, store.arrived, "Seen STORE")
+		select {
+		case err := <-lateDone:
+			t.Fatalf("late search finished (%v) before Seen's STORE reply", err)
+		case <-time.After(200 * time.Millisecond):
+		}
+		for _, command := range server.Commands()[mark:] {
+			if command.Name == "EXAMINE" {
+				t.Fatalf("late search sent %q before Seen's STORE reply", command.Raw)
+			}
+		}
+		store.open(0)
 		got := receive(t, seenDone, "Seen result")
 		if got.err != nil || len(got.results) != 1 || got.results[0] != (TriageResult{UID: 11, Outcome: OutcomeApplied}) {
 			t.Fatalf("SetSeen = %+v, %v", got.results, got.err)
@@ -397,7 +442,7 @@ func TestReadPool(t *testing.T) {
 		if err != nil || len(page.Messages) != 1 || page.Messages[0].UID != 12 || page.NextCursor == "" {
 			t.Fatalf("first page = %+v, %v", page, err)
 		}
-		identifier, cursor := page.Messages[0].ID, page.NextCursor
+		identifier, cursor, resume := page.Messages[0].ID, page.NextCursor, page.Resume[0]
 		structure, err := adapter.GetMessageAttachmentStructure(ctx, identifier)
 		if err != nil || len(structure.Attachments) != 1 || structure.Attachments[0].PartID == "" {
 			t.Fatalf("attachment structure = %+v, %v", structure, err)
@@ -424,9 +469,11 @@ func TestReadPool(t *testing.T) {
 		if err != nil || parent.MessageID != "<pooled@croton.test>" || parent.Login != "fixture-user" || records.worker(t, "read_reply_parent") != 2 {
 			t.Fatalf("reply parent on worker 2 = %+v, %v", parent, err)
 		}
-		next, err := adapter.SearchMailPage(ctx, SearchQuery{Mailbox: "INBOX", Cursor: cursor})
-		if uids, _ := pageUIDs(next, "INBOX"); err != nil || !slices.Equal(uids, []uint32{11}) || records.worker(t, "search_mail_page") != 2 {
-			t.Fatalf("cursor on worker 2 = %+v, %v", next, err)
+		for _, token := range []string{cursor, resume} {
+			next, err := adapter.SearchMailPage(ctx, SearchQuery{Mailbox: "INBOX", Cursor: token})
+			if uids, _ := pageUIDs(next, "INBOX"); err != nil || !slices.Equal(uids, []uint32{11}) || records.worker(t, "search_mail_page") != 2 {
+				t.Fatalf("cursor on worker 2 = %+v, %v", next, err)
+			}
 		}
 
 		// A new generation refuses every old selection before any FETCH.
@@ -464,6 +511,27 @@ func TestReadPool(t *testing.T) {
 		if adapter.workers[1].login != "other-user" || records.worker(t, "read_reply_parent") != 2 {
 			t.Fatalf("worker 2 login = %q, want other-user", adapter.workers[1].login)
 		}
+		// Every other read of an old selection is refused there too.
+		if metadata, err := adapter.GetMessageMetadata(ctx, identifier); CodeOf(err) != CodeStaleMessageID || metadata != (MessageMetadata{}) {
+			t.Fatalf("old ID metadata under the new login = %+v, %v", metadata, err)
+		}
+		if message, err := adapter.GetMessage(ctx, identifier); CodeOf(err) != CodeStaleMessageID || !reflect.DeepEqual(message, NormalizedMessage{}) {
+			t.Fatalf("old ID message under the new login = %+v, %v", message, err)
+		}
+		if headers, err := adapter.GetMessageHeaders(ctx, identifier); CodeOf(err) != CodeStaleMessageID || !reflect.DeepEqual(headers, MessageHeaders{}) {
+			t.Fatalf("old ID headers under the new login = %+v, %v", headers, err)
+		}
+		if structure, err := adapter.GetMessageAttachmentStructure(ctx, identifier); CodeOf(err) != CodeStaleMessageID || !reflect.DeepEqual(structure, MessageAttachmentStructure{}) {
+			t.Fatalf("old ID attachments under the new login = %+v, %v", structure, err)
+		}
+		for _, token := range []string{cursor, resume} {
+			if page, err := adapter.SearchMailPage(ctx, SearchQuery{Mailbox: "INBOX", Cursor: token}); CodeOf(err) != CodeStaleMessageID || len(page.Messages) != 0 {
+				t.Fatalf("old cursor under the new login = %+v, %v", page, err)
+			}
+		}
+		if records.worker(t, "get_message_attachment_structure") != 2 || records.worker(t, "search_mail_page") != 2 {
+			t.Fatalf("old selections ran on %+v, want worker 2", records.records)
+		}
 		holder.end(t)
 
 		// The first worker's older login is dropped before it serves again.
@@ -483,6 +551,62 @@ func TestReadPool(t *testing.T) {
 				t.Fatalf("old selection reached %q under the new login", command.Raw)
 			}
 		}
+
+		// A fresh selection under the new login resolves.
+		fresh, err := adapter.SearchMailPage(ctx, SearchQuery{Mailbox: "INBOX"})
+		if err != nil || len(fresh.Messages) != 1 {
+			t.Fatalf("fresh search = %+v, %v", fresh, err)
+		}
+		if metadata, err := adapter.GetMessageMetadata(ctx, fresh.Messages[0].ID); err != nil || metadata.UID != 12 {
+			t.Fatalf("fresh ID = %+v, %v", metadata, err)
+		}
+
+		t.Run("DelayedLogin", func(t *testing.T) {
+			// A LOGIN whose credentials loaded before a switch never
+			// republishes the older login once the newer one served a read.
+			login := newFixtureBarrier(1)
+			_, adapter := startReadPool(t, BoundsPatch{ReadSessions: Int(2)}, testkit.StatefulOptions{BeforeLogin: login.before, Mailboxes: []testkit.MailboxSeed{
+				{Name: "INBOX", UIDValidity: 7351, Messages: []testkit.MessageSeed{synthetic(11)}},
+			}})
+			t.Cleanup(login.openAll)
+			records := &gateRecords{}
+			adapter.AuditGate(records.add)
+			account := filepath.Join(t.TempDir(), "login")
+			if err := os.WriteFile(account, []byte("fixture-user"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			helper := adapter.config.IMAP.CredentialCommand
+			adapter.config.IMAP.CredentialCommand = append(slices.Clip(helper[:len(helper)-1]), "login-file", account)
+
+			slow := make(chan error, 1)
+			go func() {
+				_, err := adapter.ListFolders(ctx)
+				slow <- err
+			}()
+			receive(t, login.arrived, "first worker's LOGIN")
+			if err := os.WriteFile(account, []byte("other-user"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			page, err := adapter.SearchMailPage(ctx, SearchQuery{Mailbox: "INBOX"})
+			if err != nil || len(page.Messages) != 1 || records.worker(t, "search_mail_page") != 2 {
+				t.Fatalf("search under the new login = %+v, %v", page, err)
+			}
+			login.open(0)
+			if err := receive(t, slow, "delayed read"); err != nil || records.worker(t, "list_folders") != 1 {
+				t.Fatalf("delayed read: %v", err)
+			}
+
+			adapter.mu.Lock()
+			current, generation := adapter.accountLogin, adapter.account
+			adapter.mu.Unlock()
+			if current != "other-user" || generation != 0 || adapter.workers[0].login != "other-user" {
+				t.Fatalf("after the delayed LOGIN the adapter is %q generation %d and worker 1 %q, want other-user throughout", current, generation, adapter.workers[0].login)
+			}
+			// The newer login's selection still resolves on the first worker.
+			if metadata, err := adapter.GetMessageMetadata(ctx, page.Messages[0].ID); err != nil || metadata.UID != 11 || records.worker(t, "get_message_metadata") != 1 {
+				t.Fatalf("new login's ID on worker 1 = %+v, %v", metadata, err)
+			}
+		})
 	})
 
 	t.Run("Lifecycle", func(t *testing.T) {
@@ -574,45 +698,70 @@ func TestReadPool(t *testing.T) {
 			}
 		}
 
-		// Close waits for both leases, then logs out both sessions.
-		firstHeld, secondHeld = holdRead(t, adapter), holdRead(t, adapter)
-		closing := []<-chan struct{}{firstHeld.worker.connectionClosed, secondHeld.worker.connectionClosed}
-		mark = len(server.Commands())
-		closed := make(chan error, 1)
-		go func() { closed <- adapter.Close() }()
-		firstHeld.end(t)
-		select {
-		case err := <-closed:
-			t.Fatalf("Close returned %v while worker 2 was leased", err)
-		case <-time.After(200 * time.Millisecond):
-		}
-		secondHeld.end(t)
-		if err := receive(t, closed, "Close"); err != nil {
-			t.Fatalf("Close: %v", err)
-		}
-		for index, connection := range closing {
-			receive(t, connection, "worker "+strconv.Itoa(index+1)+" connection close")
-		}
-		logouts := map[int]bool{}
-		for _, command := range server.Commands()[mark:] {
-			if command.Name == "LOGOUT" {
-				logouts[command.ConnectionID] = true
-			}
-		}
-		adapter.mu.Lock()
-		idle := len(adapter.idle)
-		sessions := 0
-		for _, worker := range adapter.workers {
-			if worker.session != nil {
-				sessions++
-			}
-		}
-		adapter.mu.Unlock()
-		if len(logouts) != 2 || idle != 2 || sessions != 0 {
-			t.Fatalf("Close logged out %d connections, left %d idle workers and %d sessions", len(logouts), idle, sessions)
-		}
-		if _, err := adapter.ListFolders(ctx); CodeOf(err) != CodeAdapterClosed {
-			t.Fatalf("read after Close = %v, want %q", err, CodeAdapterClosed)
+		// Close waits for both leases, in either release order, then logs
+		// out both sessions.
+		for _, order := range [][2]int{{0, 1}, {1, 0}} {
+			t.Run("Close"+strconv.Itoa(order[0]+1)+strconv.Itoa(order[1]+1), func(t *testing.T) {
+				server, adapter := startReadPool(t, BoundsPatch{ReadSessions: Int(2)}, testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
+					{Name: "INBOX", UIDValidity: 7401, Messages: []testkit.MessageSeed{synthetic(11)}},
+				}})
+				held := []*heldRead{holdRead(t, adapter), holdRead(t, adapter)}
+				closing := []<-chan struct{}{held[0].worker.connectionClosed, held[1].worker.connectionClosed}
+				mark := len(server.Commands())
+				closed := make(chan error, 1)
+				go func() { closed <- adapter.Close() }()
+				waitFor(t, "Close queued", func() bool {
+					adapter.mu.Lock()
+					defer adapter.mu.Unlock()
+					return adapter.writers == 1
+				})
+
+				held[order[0]].end(t)
+				select {
+				case err := <-closed:
+					t.Fatalf("Close returned %v while worker %d was leased", err, order[1]+1)
+				case <-time.After(200 * time.Millisecond):
+				}
+				for _, command := range server.Commands()[mark:] {
+					if command.Name == "LOGOUT" {
+						t.Fatalf("connection %d logged out while worker %d was leased", command.ConnectionID, order[1]+1)
+					}
+				}
+				for index, connection := range closing {
+					if !sessionOpen(connection) {
+						t.Fatalf("worker %d closed while worker %d was leased", index+1, order[1]+1)
+					}
+				}
+
+				held[order[1]].end(t)
+				if err := receive(t, closed, "Close"); err != nil {
+					t.Fatalf("Close: %v", err)
+				}
+				for index, connection := range closing {
+					receive(t, connection, "worker "+strconv.Itoa(index+1)+" connection close")
+				}
+				logouts := map[int]bool{}
+				for _, command := range server.Commands()[mark:] {
+					if command.Name == "LOGOUT" {
+						logouts[command.ConnectionID] = true
+					}
+				}
+				adapter.mu.Lock()
+				idle := len(adapter.idle)
+				sessions := 0
+				for _, worker := range adapter.workers {
+					if worker.session != nil {
+						sessions++
+					}
+				}
+				adapter.mu.Unlock()
+				if len(logouts) != 2 || idle != 2 || sessions != 0 {
+					t.Fatalf("Close logged out %d connections, left %d idle workers and %d sessions", len(logouts), idle, sessions)
+				}
+				if _, err := adapter.ListFolders(ctx); CodeOf(err) != CodeAdapterClosed {
+					t.Fatalf("read after Close = %v, want %q", err, CodeAdapterClosed)
+				}
+			})
 		}
 	})
 
@@ -652,15 +801,49 @@ func TestReadPool(t *testing.T) {
 			t.Fatalf("cancelled record = %+v, want canceled with no worker or hold and wait in [%v, %v]", got, cancelledAt.Sub(queue.queuedAt), cancelled.at.Sub(calledAt))
 		}
 
-		for _, holder := range []*heldRead{first, second} {
-			releasedAt := time.Now()
-			holder.end(t)
+		requireHolder := func(holder *heldRead, releasedAt time.Time) {
+			t.Helper()
 			acquired := receive(t, emissions, "acquired record")
 			if got := acquired.timing; got.Operation != "holder" || got.Outcome != GateAcquired || got.Worker != holder.worker.number ||
 				got.Hold < releasedAt.Sub(holder.startedAt) || got.Hold > acquired.at.Sub(holder.calledAt) {
 				t.Fatalf("acquired record = %+v, want worker %d and hold in [%v, %v]", got, holder.worker.number, releasedAt.Sub(holder.startedAt), acquired.at.Sub(holder.calledAt))
 			}
 		}
+
+		// A queued read acquires the worker the first holder releases. Its
+		// wait ends by the time its operation starts, however long it holds.
+		waiting := newQueueContext(ctx)
+		entered, leave, waitingDone := make(chan time.Time, 1), make(chan struct{}), make(chan error, 1)
+		waitingCalled := time.Now()
+		go func() {
+			waitingDone <- adapter.execute(waiting, "waiting", func(context.Context, *bridgeWorker) error {
+				entered <- time.Now()
+				<-leave
+				return nil
+			})
+		}()
+		receive(t, waiting.queued, "waiting read queued")
+		releasedAt := time.Now()
+		first.end(t)
+		requireHolder(first, releasedAt)
+		enteredAt := receive(t, entered, "waiting read start")
+		time.Sleep(50 * time.Millisecond)
+		leftAt := time.Now()
+		close(leave)
+		if err := receive(t, waitingDone, "waiting read result"); err != nil {
+			t.Fatalf("waiting read: %v", err)
+		}
+		waited := receive(t, emissions, "waiting record")
+		if got := waited.timing; got.Operation != "waiting" || got.Outcome != GateAcquired || got.Worker != first.worker.number ||
+			got.Wait < releasedAt.Sub(waiting.queuedAt) || got.Wait > enteredAt.Sub(waitingCalled) ||
+			got.Hold < leftAt.Sub(enteredAt) || got.Hold > waited.at.Sub(waitingCalled) {
+			t.Fatalf("waiting record = %+v, want worker %d, wait in [%v, %v] and hold in [%v, %v]", got, first.worker.number,
+				releasedAt.Sub(waiting.queuedAt), enteredAt.Sub(waitingCalled), leftAt.Sub(enteredAt), waited.at.Sub(waitingCalled))
+		}
+
+		releasedAt = time.Now()
+		second.end(t)
+		requireHolder(second, releasedAt)
 		if first.worker.number == second.worker.number {
 			t.Fatalf("both reads held worker %d", first.worker.number)
 		}

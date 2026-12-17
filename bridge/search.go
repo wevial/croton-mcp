@@ -205,6 +205,10 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 		resume := make([]string, 0)
 		bytesLeft := adapter.config.Bounds.MaxOutputBytes - 2 // JSON array brackets.
 
+		// A cursor resumes only under the login that issued it.
+		if query.Cursor != "" && cursor.Account != worker.account {
+			return errorCode(CodeStaleMessageID)
+		}
 		snapshot, err := session.Examine(operationContext, query.Mailbox)
 		if err != nil {
 			return err
@@ -292,8 +296,8 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 				if query.HasAttachments != nil && (item.HasAttachments == nil || *item.HasAttachments != *query.HasAttachments) {
 					continue
 				}
-				payload := messageIDPayload{Mailbox: query.Mailbox, UIDValidity: snapshot.UIDValidity, UID: item.uid}
-				identifier, err := adapter.encodeMessageID(worker.account, payload)
+				payload := messageIDPayload{Mailbox: query.Mailbox, UIDValidity: snapshot.UIDValidity, UID: item.uid, Account: worker.account}
+				identifier, err := adapter.encodeMessageID(payload)
 				if err != nil {
 					return err
 				}
@@ -323,7 +327,7 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 
 		page = SearchPage{Messages: attemptResults, Truncated: remaining > 1, Resume: resume}
 		if page.Truncated {
-			next := messageIDPayload{Mailbox: query.Mailbox, UIDValidity: snapshot.UIDValidity, UID: remaining}
+			next := messageIDPayload{Mailbox: query.Mailbox, UIDValidity: snapshot.UIDValidity, UID: remaining, Account: worker.account}
 			page.NextCursor, err = adapter.sealPayload(filters, next)
 		}
 		return err
@@ -371,9 +375,8 @@ func searchFilterHash(query SearchQuery) ([]byte, error) {
 	return append([]byte(searchCursorDomain), sum[:]...), nil
 }
 
-// encodeMessageID binds payload to account, the issuing worker's.
-func (adapter *Adapter) encodeMessageID(account uint64, payload messageIDPayload) (string, error) {
-	payload.Account = account
+// encodeMessageID seals payload, which carries the issuing worker's account.
+func (adapter *Adapter) encodeMessageID(payload messageIDPayload) (string, error) {
 	return adapter.sealPayload(nil, payload)
 }
 

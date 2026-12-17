@@ -79,7 +79,7 @@ func TestSearchMailRejectsOversizedInputsBeforeOpeningSession(t *testing.T) {
 
 func TestEncodeMessageIDRejectsPayloadBeyondDecoderBudget(t *testing.T) {
 	adapter := &Adapter{}
-	_, err := adapter.encodeMessageID(adapter.account, messageIDPayload{
+	_, err := adapter.encodeMessageID(messageIDPayload{
 		Mailbox:     strings.Repeat("\x00", maxMailboxNameBytes),
 		UIDValidity: 9001,
 		UID:         1,
@@ -96,7 +96,7 @@ func TestEncodeMessageIDRejectsSemanticallyInvalidPayload(t *testing.T) {
 		{Mailbox: "INBOX", UIDValidity: 9001},
 	}
 	for _, payload := range tests {
-		if _, err := (&Adapter{}).encodeMessageID(0, payload); CodeOf(err) != CodeIMAPProtocol {
+		if _, err := (&Adapter{}).encodeMessageID(payload); CodeOf(err) != CodeIMAPProtocol {
 			t.Fatalf("encodeMessageID(%#v) error = %v, want %q", payload, err, CodeIMAPProtocol)
 		}
 	}

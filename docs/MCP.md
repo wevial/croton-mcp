@@ -422,10 +422,11 @@ configured `bounds.maxSearchResults`.
 ### Message identity
 
 The `messageId` argument, every returned `id` and each thread node `key` are
-opaque, HMAC-bound to the mailbox, UIDVALIDITY and UID, not to the account.
-Every use re-checks the current UIDVALIDITY; a stale or forged ID fails with
-`stale_id`. If the helper switches accounts, an old ID can reach a different
-message with the same tuple, so run a fresh read after any account change.
+opaque, HMAC-bound to the mailbox, UIDVALIDITY, UID and the Bridge login
+generation that issued them. Every use re-checks the current UIDVALIDITY; a stale or
+forged ID, or one issued before the Bridge session reopened as another login,
+fails with `stale_id` before any command reads the message, so run a fresh
+read after any account change.
 
 Search results, digest candidates, `get_thread` nodes and the parent of
 `get_message` and `list_attachments` also carry the exact `mailbox` and
@@ -501,11 +502,12 @@ examined.
 with the same `mailbox`, `since`, `before`, `sender`, `subject`, `text`,
 `to`, `cc`, `unreadOnly` and `hasAttachments` to get the next older page;
 `limit` may change between pages. Each match appears on exactly one page. The
-cursor is opaque and HMAC-bound to the mailbox, UIDVALIDITY, the filters and
-the page's exclusive upper UID.
+cursor is opaque and HMAC-bound to the mailbox, UIDVALIDITY, the filters,
+the page's exclusive upper UID and the Bridge login generation that issued it.
 A cursor reused with another mailbox or other filters, or a forged one, fails
-with `invalid_argument` before any IMAP command; a UIDVALIDITY change fails
-with `stale_id`. When output shrinking drops results, `nextCursor` resumes
+with `invalid_argument` before any IMAP command; a cursor issued before the
+Bridge session reopened as another login fails with `stale_id` before any
+command, and a UIDVALIDITY change fails with `stale_id`. When output shrinking drops results, `nextCursor` resumes
 just below the last result kept.
 
 ### `get_message`
@@ -1442,7 +1444,7 @@ named or `attachment` container, and its contents are left out without a
 truncation reason. Any other embedded message is not listed and sets the
 `mimeDepth` truncation reason. A part ID that would exceed the message ID length bound
 is left out, and a message ID issued before the Bridge session reopened as
-another login still lists, but with no `partId`. Only an entry with a `partId`
+another login is stale. Only an entry with a `partId`
 can be selected for
 [`send_mail_with_attachments`](#send_mail_with_attachments),
 [`reply_mail_with_attachments`](#reply_mail_with_attachments) or, from its

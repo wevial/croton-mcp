@@ -125,7 +125,7 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 		if target, ok := resolveAttributeDestination(listing, `\Drafts`); !ok || !mailboxIdentityMatches(id.Mailbox, target) {
 			return errorCode(CodeUnsupported)
 		}
-		if err := id.checkUID(ctx, session); err != nil {
+		if err := id.checkUID(ctx, worker); err != nil {
 			return err
 		}
 

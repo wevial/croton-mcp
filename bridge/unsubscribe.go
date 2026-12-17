@@ -26,10 +26,7 @@ func (adapter *Adapter) ReadListUnsubscribe(ctx context.Context, identifier stri
 	var offer ListUnsubscribe
 	err = adapter.execute(ctx, "read_list_unsubscribe", func(ctx context.Context, worker *bridgeWorker) error {
 		session := worker.session
-		if id.Account != worker.account {
-			return errorCode(CodeStaleMessageID)
-		}
-		if err := id.checkUID(ctx, session); err != nil {
+		if err := id.checkUID(ctx, worker); err != nil {
 			return err
 		}
 

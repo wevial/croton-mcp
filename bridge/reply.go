@@ -58,11 +58,7 @@ func (adapter *Adapter) readReplyParent(ctx context.Context, operation, identifi
 	var parent ReplyParent
 	err = adapter.execute(ctx, operation, func(ctx context.Context, worker *bridgeWorker) error {
 		session := worker.session
-		// This session may have reopened as another login since the ID was issued.
-		if id.Account != worker.account {
-			return errorCode(CodeStaleMessageID)
-		}
-		if err := id.checkUID(ctx, session); err != nil {
+		if err := id.checkUID(ctx, worker); err != nil {
 			return err
 		}
 

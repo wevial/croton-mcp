@@ -40,6 +40,10 @@ type StatefulOptions struct {
 	BeforeList func()
 	// BeforeUIDCopy runs before the fixture answers an authenticated UID COPY.
 	BeforeUIDCopy func()
+	// BeforeUIDStore runs before the fixture answers an authenticated UID STORE.
+	BeforeUIDStore func()
+	// BeforeLogin runs before the fixture answers a LOGIN over TLS.
+	BeforeLogin func()
 	// BeforeUIDExpunge runs before the fixture answers an authenticated UID
 	// EXPUNGE. The untagged lines it returns, such as another session's
 	// EXPUNGE, lead the reply.
@@ -814,6 +818,9 @@ func (server *Server) statefulUID(session *statefulSession, tag string, argument
 			before()
 		}
 	case "STORE":
+		if before := server.options.Stateful.BeforeUIDStore; before != nil {
+			before()
+		}
 	case "MOVE":
 		if !server.stateful.move {
 			return []string{tagged(tag, "BAD MOVE is not enabled")}

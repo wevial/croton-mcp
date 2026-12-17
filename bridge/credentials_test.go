@@ -168,6 +168,12 @@ func TestCredentialHelperProcess(t *testing.T) {
 		fmt.Fprint(os.Stdout, `{"username":"other-user","password":"fixture-password"}`)
 	case "mailbox-login":
 		fmt.Fprint(os.Stdout, `{"username":"owner@croton.test","password":"fixture-password"}`)
+	case "login-file":
+		username, err := os.ReadFile(arguments[0])
+		if err != nil {
+			os.Exit(2)
+		}
+		fmt.Fprintf(os.Stdout, `{"username":%q,"password":"fixture-password"}`, username)
 	case "empty":
 	case "malformed":
 		fmt.Fprint(os.Stdout, `{"username":`)

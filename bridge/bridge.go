@@ -42,9 +42,12 @@ type Adapter struct {
 
 	// account counts changes of the authenticated login since the last one,
 	// accountLogin, across every worker. Each message ID carries the count
-	// of the worker that issued it.
+	// of the worker that issued it. Each LOGIN is numbered when its
+	// credentials load, and accountRead is the number behind accountLogin.
 	account      uint64
 	accountLogin string
+	accountRead  uint64
+	credentials  uint64
 }
 
 // bridgeWorker is one pooled Bridge connection. Only the operation that
@@ -100,6 +103,10 @@ func (adapter *Adapter) openSession(ctx context.Context, worker *bridgeWorker) (
 		return nil, err
 	}
 	login := string(credentials.Username) // Authenticate clears the credential buffers.
+	adapter.mu.Lock()
+	adapter.credentials++
+	read := adapter.credentials
+	adapter.mu.Unlock()
 	if err := session.Authenticate(ctx, credentials); err != nil {
 		_ = session.Abort()
 		return nil, err
@@ -108,9 +115,17 @@ func (adapter *Adapter) openSession(ctx context.Context, worker *bridgeWorker) (
 	adapter.mu.Lock()
 	defer adapter.mu.Unlock()
 	if adapter.accountLogin != "" && adapter.accountLogin != login {
+		// A LOGIN whose credentials loaded before the current login's never
+		// switches back to an older login: the attempt is replayed with
+		// fresh credentials.
+		if read < adapter.accountRead {
+			_ = session.Abort()
+			return nil, errorCode(CodeBridgeUnreachable)
+		}
 		adapter.account++
 	}
 	adapter.accountLogin = login
+	adapter.accountRead = max(adapter.accountRead, read)
 	worker.login = login
 	worker.connectionClosed = session.client.Closed()
 	worker.account = adapter.account

@@ -52,13 +52,14 @@ func TestMain(m *testing.M) {
 }
 
 // Observe the real adapter in the serving process, without adding a test hook
-// to its gate. Once the helper holds the gate, only the second call can wait here.
+// to its gate. Once the helper holds the only read session, only the second
+// call can wait in lease; its release closure, lease.func1, never waits.
 func markQueuedCall(active string) {
 	for {
 		if _, err := os.Stat(active); err == nil {
 			var stacks bytes.Buffer
 			_ = pprof.Lookup("goroutine").WriteTo(&stacks, 1)
-			if bytes.Contains(stacks.Bytes(), []byte("github.com/wevial/croton-mcp/bridge.(*Adapter).acquire")) {
+			if bytes.Contains(stacks.Bytes(), []byte("github.com/wevial/croton-mcp/bridge.(*Adapter).lease+")) {
 				_ = os.WriteFile(active+".queued", nil, 0600)
 				return
 			}

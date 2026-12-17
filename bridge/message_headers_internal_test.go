@@ -189,7 +189,7 @@ func newHeaderAdapter(key byte, sessions ...bridgeSession) (*Adapter, *int) {
 func headerTestID(t *testing.T, adapter *Adapter, uidValidity, uid uint32) string {
 	t.Helper()
 
-	identifier, err := adapter.encodeMessageID(adapter.account, messageIDPayload{Mailbox: "INBOX", UIDValidity: uidValidity, UID: uid})
+	identifier, err := adapter.encodeMessageID(messageIDPayload{Account: adapter.account, Mailbox: "INBOX", UIDValidity: uidValidity, UID: uid})
 	if err != nil {
 		t.Fatalf("encodeMessageID: %v", err)
 	}

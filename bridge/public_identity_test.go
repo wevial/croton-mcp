@@ -168,7 +168,7 @@ func TestPublicReadIdentityAdapter(t *testing.T) {
 				// exercised without a wrapping mailbox snapshot.
 				session := &publicIdentitySession{snapshot: mailboxSnapshot{UIDValidity: want.UIDValidity}, members: []uint32{want.UID}}
 				adapter := newPublicIdentityAdapter(session)
-				identifier, err := adapter.encodeMessageID(adapter.account, want)
+				identifier, err := adapter.encodeMessageID(want)
 				if err != nil {
 					t.Fatalf("encodeMessageID: %v", err)
 				}
@@ -261,7 +261,7 @@ func TestPublicReadIdentityAdapter(t *testing.T) {
 				identifier := forgedMessageID(adapter, test.payload)
 				if !test.forged {
 					var err error
-					identifier, err = adapter.encodeMessageID(adapter.account, test.payload)
+					identifier, err = adapter.encodeMessageID(test.payload)
 					if err != nil {
 						t.Fatalf("encodeMessageID: %v", err)
 					}
