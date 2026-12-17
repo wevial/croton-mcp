@@ -372,7 +372,7 @@ func TestReadPool(t *testing.T) {
 		if stores != 1 || selectAt < 0 || storeAt < selectAt || examineAt < storeAt || fetchesBefore != 2 {
 			t.Fatalf("Seen SELECT at %d, %d STORE at %d, late EXAMINE at %d after %d held FETCHes: %+v", selectAt, stores, storeAt, examineAt, fetchesBefore, commands)
 		}
-		for _, command := range commands[selectAt : storeAt+1] {
+		for _, command := range commands[selectAt:examineAt] {
 			if command.ConnectionID != commands[selectAt].ConnectionID {
 				t.Fatalf("%q on connection %d interleaved with Seen on connection %d", command.Raw, command.ConnectionID, commands[selectAt].ConnectionID)
 			}
