@@ -101,9 +101,10 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			name:        "list_attachments",
-			description: "List attachment metadata for one message without returning attachment bytes.",
+			description: "List attachment metadata for one message without returning attachment bytes. With draftFingerprints true, the message must be a current draft in the Drafts mailbox holding one plain-text body and up to three named files; each file then gets its decoded size and the SHA-256 of its decoded bytes, so a client can identify exactly the files it would approve. Any other draft is refused.",
 			schema: objectSchema(map[string]json.RawMessage{
-				"messageId": stringSchema(maxMessageIDArgumentBytes),
+				"messageId":         stringSchema(maxMessageIDArgumentBytes),
+				"draftFingerprints": booleanSchema(),
 			}, []string{"messageId"}),
 			run: runListAttachments,
 		},

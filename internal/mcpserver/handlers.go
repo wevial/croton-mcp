@@ -697,12 +697,36 @@ type listAttachmentsResult struct {
 	Truncated   bool                     `json:"truncated,omitempty"`
 }
 
+// draftFingerprintsResult has no shrinkForOutput: it is complete or refused.
+type draftFingerprintsResult struct {
+	ID          string                   `json:"id"`
+	Mailbox     string                   `json:"mailbox"`
+	UIDValidity uint32                   `json:"uidvalidity"`
+	UID         uint32                   `json:"uid"`
+	Attachments []draftFingerprintResult `json:"attachments"`
+}
+
+type draftFingerprintResult struct {
+	PartID      string `json:"partId"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"contentType"`
+	DecodedSize int    `json:"decodedSize"`
+	SHA256      string `json:"sha256"`
+}
+
 // runListAttachments projects one selected structure read. It never reads
 // message metadata, headers or the body, and exposes no transfer octets.
+// draftFingerprints instead inspects one selected draft whole.
 func runListAttachments(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
-	var input messageIdentifierInput
+	var input struct {
+		MessageID         string `json:"messageId"`
+		DraftFingerprints bool   `json:"draftFingerprints"`
+	}
 	if !decodeArguments(arguments, &input) || !validMessageIdentifier(input.MessageID) {
 		return nil, errInvalidArgument
+	}
+	if input.DraftFingerprints {
+		return runDraftFingerprints(ctx, deps, input.MessageID)
 	}
 
 	structure, err := deps.Mail.GetMessageAttachmentStructure(ctx, input.MessageID)
@@ -736,6 +760,31 @@ func runListAttachments(ctx context.Context, deps Options, arguments json.RawMes
 		Truncation:  truncation,
 		Truncated:   truncation.any(),
 	}, ""
+}
+
+// runDraftFingerprints identifies each file of one selected draft by its
+// decoded bytes under the compose attachment limits. It returns no bytes and
+// grants no recipient or write.
+func runDraftFingerprints(ctx context.Context, deps Options, messageID string) (any, string) {
+	mail, ok := deps.Mail.(*bridge.Adapter)
+	if !ok {
+		return nil, errUnavailable
+	}
+	draft, err := mail.InspectDraftAttachments(ctx, messageID, maxComposeAttachments, maxComposeAttachmentBytes)
+	if err != nil {
+		return nil, mapAdapterError(err)
+	}
+	if draft.ID != messageID || draft.Mailbox == "" || draft.UIDValidity == 0 || draft.UID == 0 {
+		return nil, errUnavailable
+	}
+
+	result := &draftFingerprintsResult{ID: draft.ID, Mailbox: draft.Mailbox, UIDValidity: draft.UIDValidity, UID: draft.UID,
+		Attachments: make([]draftFingerprintResult, 0, len(draft.Attachments))}
+	for _, file := range draft.Attachments {
+		result.Attachments = append(result.Attachments, draftFingerprintResult{PartID: file.PartID, Filename: file.Filename,
+			ContentType: file.ContentType, DecodedSize: file.DecodedSize, SHA256: file.SHA256})
+	}
+	return result, ""
 }
 
 type selectDigestResult struct {

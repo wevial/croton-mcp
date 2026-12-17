@@ -413,7 +413,7 @@ set `\Seen`.
 | `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `hasAttachments`, `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10) |
-| `list_attachments` | `messageId` (required) |
+| `list_attachments` | `messageId` (required), `draftFingerprints` (default false) |
 | `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail) |
 
 Mailbox arguments are 1 to 512 bytes. `limit` is further clamped by the
@@ -1423,7 +1423,7 @@ never empties Trash or deletes from it.
 
 ### `list_attachments`
 
-Reads only `UID BODYSTRUCTURE`, never the body, within a 128 KiB response
+Without `draftFingerprints`, it reads only `UID BODYSTRUCTURE`, never the body, within a 128 KiB response
 budget, and returns `id`, `mailbox`, `uidvalidity`, `uid`, `attachments` and
 `truncation` (keys `mimeParts`, `mimeDepth`, `attachments`, `output`). Each
 entry has `filename`, `contentType`, `disposition` and `hasDeclaredSize`;
@@ -1450,6 +1450,39 @@ own message, [`forward_with_attachments`](#forward_with_attachments), by that
 same `partId`. No bytes, headers or read state are returned. An empty list with
 an empty `truncation` means the structure declared no attachments; with any
 reason it is incomplete.
+
+`draftFingerprints: true` instead identifies the files of one draft by their
+bytes, so a client can tell exactly which files it would approve. It is a read
+on either transport: it needs no recipient, grants no write and never hashes
+during an ordinary listing. The `messageId` must have been issued for the
+Bridge login still authenticated, and a fresh `LIST` must show its mailbox as
+the one selectable `\Drafts` mailbox; otherwise the call returns `stale_id` or
+`unsupported`. `EXAMINE` then confirms the generation and UID.
+
+The draft must be one complete `text/plain` body, under the
+`prepare_forward` charset, transfer-encoding and declaration checks, either
+alone or first in a `multipart/mixed` followed only by one to three top-level
+files. Each file must be one a `partId` could save, with an `attachment`
+disposition and a `filename` that any Content-Type `name` repeats, listed
+with no truncation reason, and its own MIME header must declare it once in
+the same way. Nested messages, inline parts, other containers, other
+encodings, a missing, conflicting or doubly declared file name, or anything
+else returns `unsupported`. More than three parts after the body, truncated
+metadata, a `partId` that would exceed the message ID length bound, or a
+root header, entity headers and declared sections over 256 KiB together
+return `bounds_exceeded` before any section is read. Every header is read
+before any section, the body must decode, and each file is read and decoded
+as `save_attachment` reads it, within one 384 KiB section total for the
+call; malformed data returns `unsupported`, and decoded files over 96 KiB
+together return `bounds_exceeded`. Every fetch is a `BODY.PEEK`, so Seen is
+unchanged, and no flag is read.
+
+The result is `id`, `mailbox`, `uidvalidity`, `uid` and `attachments`, in
+wire order, each with `partId`, `filename`, `contentType`, `decodedSize` and
+`sha256`: the decoded byte count and the lowercase hexadecimal SHA-256 of the
+decoded bytes, never a sender declaration. A plain draft has an empty list.
+The result is complete or refused: it carries no `truncation`, and any
+failure returns no fingerprint.
 
 ### `save_attachment`
 
