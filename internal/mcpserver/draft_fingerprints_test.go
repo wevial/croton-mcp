@@ -378,6 +378,17 @@ func TestDraftFingerprints(t *testing.T) {
 		f.takeLog()
 		requireFingerprints(t, f.client, id, []string{"report.pdf"}, []string{"application/pdf"}, report)
 		f.requireInspectionReads(t, "1", "2")
+
+		// A later encoded section may decode to nothing.
+		emptyLater := filePart("report.pdf", "application/pdf", report)
+		emptyLater.structure = strings.Replace(emptyLater.structure, `("name" "report.pdf")`, `NIL`, 1)
+		emptyLater.structure = strings.Replace(emptyLater.structure, `("filename" "report.pdf")`, `("filename*0*" "utf-8''report" "filename*1*" "" "filename*2" ".pdf")`, 1)
+		emptyLater.mime = strings.Replace(emptyLater.mime, `; name="report.pdf"`, ``, 1)
+		emptyLater.mime = strings.Replace(emptyLater.mime, `filename="report.pdf"`, `filename*0*=utf-8''report; filename*1*=""; filename*2=".pdf"`, 1)
+		f.setDraftParts("Hello", emptyLater)
+		f.takeLog()
+		requireFingerprints(t, f.client, id, []string{"report.pdf"}, []string{"application/pdf"}, report)
+		f.requireInspectionReads(t, "1", "2")
 	})
 
 	t.Run("Limits", func(t *testing.T) {

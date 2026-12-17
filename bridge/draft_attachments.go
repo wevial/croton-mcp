@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"mime"
 	"net/mail"
+	"net/url"
 	"strconv"
 	"strings"
 	"unicode"
@@ -341,16 +342,21 @@ func draftFileParameter(value, fileParam string) (string, string, bool) {
 // decodedSection reports whether raw, one RFC 2231 encoded section, decodes
 // to a value: the first with its charset and language, under the charsets
 // ParseMediaType decodes, and any later one by its percent escapes. Either may
-// be quoted, so a later one is decoded after a plain first section. The first
-// may decode to an empty value.
+// be quoted and may decode to an empty value. ParseMediaType discards a later
+// section's decode error, so that section is unquoted and unescaped here.
 func decodedSection(raw string, first bool) bool {
 	if first {
 		_, params, err := mime.ParseMediaType("application/octet-stream; p*=" + raw)
 		_, decoded := params["p"]
 		return err == nil && decoded
 	}
-	_, params, err := mime.ParseMediaType("application/octet-stream; p*0=_; p*1*=" + raw)
-	return err == nil && len(params["p"]) > 1
+	_, params, err := mime.ParseMediaType("application/octet-stream; p=" + raw)
+	value, ok := params["p"]
+	if err != nil || !ok {
+		return false
+	}
+	_, err = url.PathUnescape(value)
+	return err == nil
 }
 
 // parameterDeclarations returns the parameter declarations of a header value,
