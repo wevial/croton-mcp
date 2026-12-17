@@ -296,12 +296,10 @@ func draftFileParameter(value, fileParam string) (string, string, bool) {
 		return "", "", false
 	}
 
-	// Quoted values can themselves contain semicolons and equals signs.
-	_, declarations, _ := strings.Cut(quotedParameterValue.ReplaceAllString(value, `""`), ";")
 	names := make(map[string]string)
 	sections := 0
-	for declaration := range strings.SplitSeq(declarations, ";") {
-		key, _, ok := strings.Cut(declaration, "=")
+	for _, declaration := range parameterDeclarations(value) {
+		key, raw, ok := strings.Cut(declaration, "=")
 		if !ok {
 			continue
 		}
@@ -309,17 +307,18 @@ func draftFileParameter(value, fileParam string) (string, string, bool) {
 		if _, duplicate := names[key]; duplicate {
 			return "", "", false
 		}
-		names[key] = ""
+		names[key] = strings.TrimSpace(raw)
 		if base, suffix, _ := strings.Cut(key, "*"); base == fileParam && suffix != "" {
 			sections++
 		}
 	}
-	// ParseMediaType joins RFC 2231 sections from 0 and drops any after a gap.
+	// ParseMediaType joins RFC 2231 sections from 0, drops any after a gap
+	// and silently skips an encoded section that does not decode.
 	for index := range sections {
 		section := fileParam + "*" + strconv.Itoa(index)
 		_, plain := names[section]
-		_, extended := names[section+"*"]
-		if !plain && !extended {
+		encoded, extended := names[section+"*"]
+		if plain == extended || (extended && !decodedSection(encoded, index == 0)) {
 			return "", "", false
 		}
 		delete(names, section)
@@ -337,4 +336,42 @@ func draftFileParameter(value, fileParam string) (string, string, bool) {
 	}
 
 	return kind, params[fileParam], true
+}
+
+// decodedSection reports whether raw, one RFC 2231 encoded section, decodes
+// to a value: the first with its charset and language, under the charsets
+// ParseMediaType decodes, and any later one by its percent escapes.
+func decodedSection(raw string, first bool) bool {
+	if !first {
+		raw = "utf-8''" + raw
+	}
+	_, params, err := mime.ParseMediaType("application/octet-stream; p*=" + raw)
+	return err == nil && params["p"] != ""
+}
+
+// parameterDeclarations returns the parameter declarations of a header value,
+// split at each semicolon outside a quoted string. Quoted values can
+// themselves contain semicolons and equals signs.
+func parameterDeclarations(value string) []string {
+	var declarations []string
+	start, quoted, escaped := -1, false, false
+	for index := 0; index < len(value); index++ {
+		switch octet := value[index]; {
+		case escaped:
+			escaped = false
+		case quoted && octet == '\\':
+			escaped = true
+		case octet == '"':
+			quoted = !quoted
+		case !quoted && octet == ';':
+			if start >= 0 {
+				declarations = append(declarations, value[start:index])
+			}
+			start = index + 1
+		}
+	}
+	if start >= 0 {
+		declarations = append(declarations, value[start:])
+	}
+	return declarations
 }

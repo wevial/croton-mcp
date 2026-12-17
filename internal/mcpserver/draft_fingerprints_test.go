@@ -117,6 +117,26 @@ func requireFingerprints(t *testing.T, session *mcp.ClientSession, id string, na
 	result := callTool(t, session, "list_attachments", fingerprintArgs(id))
 	decodeResult(t, result, &listed)
 	raw := resultText(t, result)
+	// The whole MCP result is one text item beside the SDK's own server info
+	// and result type: no structured content, other metadata or other field
+	// can carry anything beside it.
+	envelope, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields struct {
+		Meta       map[string]json.RawMessage   `json:"_meta"`
+		Content    []map[string]json.RawMessage `json:"content"`
+		ResultType string                       `json:"resultType"`
+	}
+	var envelopeKeys map[string]json.RawMessage
+	if json.Unmarshal(envelope, &envelopeKeys) != nil || json.Unmarshal(envelope, &fields) != nil ||
+		!slices.Equal(slices.Sorted(maps.Keys(envelopeKeys)), []string{"_meta", "content", "resultType"}) ||
+		!slices.Equal(slices.Collect(maps.Keys(fields.Meta)), []string{"io.modelcontextprotocol/serverInfo"}) ||
+		fields.ResultType != "complete" || len(fields.Content) != 1 ||
+		!slices.Equal(slices.Sorted(maps.Keys(fields.Content[0])), []string{"text", "type"}) || string(fields.Content[0]["type"]) != `"text"` {
+		t.Fatalf("list_attachments result = %s, want only one text content item", envelope)
+	}
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(raw), &top); err != nil ||
 		!slices.Equal(slices.Sorted(maps.Keys(top)), []string{"attachments", "id", "mailbox", "uid", "uidvalidity"}) ||
@@ -135,8 +155,8 @@ func requireFingerprints(t *testing.T, session *mcp.ClientSession, id string, na
 			entry["decodedSize"] != float64(len(content)) || entry["sha256"] != hex.EncodeToString(sum[:]) {
 			t.Fatalf("fingerprint %d = %v", index, entry)
 		}
-		if strings.Contains(raw, wrappedBase64(content)[:min(16, len(content))]) ||
-			(utf8.Valid(content) && strings.Contains(raw, strings.TrimSpace(string(content)))) {
+		if strings.Contains(string(envelope), wrappedBase64(content)[:min(16, len(content))]) ||
+			(utf8.Valid(content) && strings.Contains(string(envelope), strings.TrimSpace(string(content)))) {
 			t.Fatal("fingerprints returned attachment bytes")
 		}
 	}
@@ -271,6 +291,11 @@ func TestDraftFingerprints(t *testing.T) {
 		unnamed := renamed(good, `NIL`, `size=700`)
 		unnamed.structure = strings.Replace(unnamed.structure, `("name" "report.pdf")`, `NIL`, 1)
 		unnamed.mime = strings.Replace(unnamed.mime, `; name="report.pdf"`, ``, 1)
+		// Go and Gluon drop the undecodable middle section and recover
+		// report.pdf.
+		recovered := unnamed
+		recovered.structure = strings.Replace(recovered.structure, `("attachment" NIL)`, `("attachment" ("filename" "report.pdf"))`, 1)
+		recovered.mime = strings.Replace(recovered.mime, `size=700`, `filename*0="report"; filename*1*=%XX; filename*2=".pdf"`, 1)
 		long := strings.Repeat("n", 300) + ".pdf"
 		truncated := filePart(long, "application/pdf", report)
 
@@ -286,6 +311,7 @@ func TestDraftFingerprints(t *testing.T) {
 			{"two filename declarations", []draftPart{renamed(good, `("filename" "report.pdf")`, `filename="report.pdf"; filename*=utf-8''other.pdf`)}, errUnsupported},
 			{"no name", []draftPart{unnamed}, errUnsupported},
 			{"gap in a continued name", []draftPart{renamed(good, `("filename*0" "report" "filename*1" ".pdf")`, `filename*0="report"; filename*2=".pdf"`)}, errUnsupported},
+			{"undecodable name section", []draftPart{good, recovered}, errUnsupported},
 			{"continued and whole name", []draftPart{renamed(good, `("filename" "report.pdf")`, `filename*0="report.pdf"; filename*="report.pdf"`)}, errUnsupported},
 			{"truncated metadata", []draftPart{good, truncated}, errBoundsExceeded},
 		} {
