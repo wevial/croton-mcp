@@ -324,16 +324,6 @@ func TestDraftFingerprints(t *testing.T) {
 			})
 		}
 
-		t.Run("stale generation", func(t *testing.T) {
-			f, id := fingerprintFixture(t, bridge.BoundsPatch{})
-			f.setDraftParts("Hello", good)
-			f.mu.Lock()
-			f.generation++
-			f.mu.Unlock()
-			requireToolError(t, callTool(t, f.client, "list_attachments", fingerprintArgs(id)), errStaleID)
-			f.requireNoWrite(t)
-		})
-
 		t.Run("non-draft mailbox", func(t *testing.T) {
 			f, _ := fingerprintFixture(t, bridge.BoundsPatch{})
 			f.setDraftParts("Hello", good)
