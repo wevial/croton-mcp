@@ -1467,7 +1467,7 @@ disposition, named by a `filename`, a Content-Type `name` or both alike, and
 listed with no truncation reason, and its own MIME header must declare it
 once in the same way. A name may be one plain value, one RFC 2231 extended
 value or RFC 2231 sections numbered from 0 without a gap, each declared once
-and each encoded section decoding on its own. Nested messages, inline parts, other containers, other
+and each encoded section, quoted or not, decoding on its own. Nested messages, inline parts, other containers, other
 encodings, a missing, conflicting or doubly declared file name, or anything
 else returns `unsupported`. More than three parts after the body, truncated
 metadata, a `partId` that would exceed the message ID length bound, declared

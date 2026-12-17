@@ -346,15 +346,26 @@ func TestDraftFingerprints(t *testing.T) {
 		continued.structure = strings.Replace(continued.structure, `("filename" "notes.txt")`, `("filename*0" "notes" "filename*1" ".txt")`, 1)
 		continued.mime = strings.Replace(continued.mime, `; name="notes.txt"`, ``, 1)
 		continued.mime = strings.Replace(continued.mime, `filename="notes.txt"`, `filename*0="notes"; filename*1=".txt"`, 1)
+		// An encoded section after the first may be quoted.
+		quoted := filePart("draft.txt", "text/plain", notes)
+		quoted.structure = strings.Replace(quoted.structure, `("name" "draft.txt")`, `NIL`, 1)
+		quoted.structure = strings.Replace(quoted.structure, `("filename" "draft.txt")`, `("filename*0*" "utf-8''dr" "filename*1*" "a%66t" "filename*2" ".txt")`, 1)
+		quoted.mime = strings.Replace(quoted.mime, `; name="draft.txt"`, ``, 1)
+		quoted.mime = strings.Replace(quoted.mime, `filename="draft.txt"`, `filename*0*=utf-8''dr; filename*1*="a%66t"; filename*2=".txt"`, 1)
 
 		f, id := fingerprintFixture(t, bridge.BoundsPatch{})
-		f.setDraftParts("Hello", byType, continued)
+		f.setDraftParts("Hello", byType, continued, quoted)
 		f.takeLog()
-		listed := requireFingerprints(t, f.client, id, []string{"report.pdf", "notes.txt"}, []string{"application/pdf", "text/plain"}, report, notes)
-		f.requireInspectionReads(t, "1", "2", "3")
-		if parts := listParts(t, f.client, id); len(parts) != 2 || parts[0].Filename != "report.pdf" || parts[1].Filename != "notes.txt" ||
-			parts[0].PartID != listed.Attachments[0]["partId"] || parts[1].PartID != listed.Attachments[1]["partId"] {
+		listed := requireFingerprints(t, f.client, id, []string{"report.pdf", "notes.txt", "draft.txt"}, []string{"application/pdf", "text/plain", "text/plain"}, report, notes, notes)
+		f.requireInspectionReads(t, "1", "2", "3", "4")
+		parts := listParts(t, f.client, id)
+		if len(parts) != 3 {
 			t.Fatalf("ordinary listing = %+v", parts)
+		}
+		for index, name := range []string{"report.pdf", "notes.txt", "draft.txt"} {
+			if parts[index].Filename != name || parts[index].PartID != listed.Attachments[index]["partId"] {
+				t.Fatalf("ordinary listing = %+v", parts)
+			}
 		}
 	})
 
