@@ -53,14 +53,12 @@ func newPublicIdentityAdapter(sessions ...bridgeSession) *Adapter {
 			IMAP:   IMAPConfig{CommandTimeoutMs: 1000},
 			Bounds: Bounds{MaxSearchResults: 10, MaxHeaderBytes: 4096, MaxOutputBytes: defaultMaxOutputBytes},
 		},
-		factory: func(context.Context) (bridgeSession, error) {
+		factory: func(context.Context, *bridgeWorker) (bridgeSession, error) {
 			session := sessions[factoryCalls]
 			factoryCalls++
 			return session, nil
 		},
-		gate: make(chan struct{}, 1),
 	}
-	adapter.gate <- struct{}{}
 	return adapter
 }
 
@@ -170,7 +168,7 @@ func TestPublicReadIdentityAdapter(t *testing.T) {
 				// exercised without a wrapping mailbox snapshot.
 				session := &publicIdentitySession{snapshot: mailboxSnapshot{UIDValidity: want.UIDValidity}, members: []uint32{want.UID}}
 				adapter := newPublicIdentityAdapter(session)
-				identifier, err := adapter.encodeMessageID(want)
+				identifier, err := adapter.encodeMessageID(adapter.account, want)
 				if err != nil {
 					t.Fatalf("encodeMessageID: %v", err)
 				}
@@ -263,7 +261,7 @@ func TestPublicReadIdentityAdapter(t *testing.T) {
 				identifier := forgedMessageID(adapter, test.payload)
 				if !test.forged {
 					var err error
-					identifier, err = adapter.encodeMessageID(test.payload)
+					identifier, err = adapter.encodeMessageID(adapter.account, test.payload)
 					if err != nil {
 						t.Fatalf("encodeMessageID: %v", err)
 					}

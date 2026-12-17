@@ -168,7 +168,7 @@ func (adapter *Adapter) checkLabelCopy(ctx context.Context, source messageIDPayl
 	// SEARCH, each leave every requested UID stale, as does, for a batch, a
 	// source that EXAMINE refuses and a listing shows is gone.
 	session, snapshot, err := adapter.openSource(ctx, source.Mailbox, source.UIDValidity, bridgeSession.Examine)
-	if CodeOf(err) == CodeStaleMessageID || err == nil && (source.Account != adapter.account || snapshot.Messages == 0) ||
+	if CodeOf(err) == CodeStaleMessageID || err == nil && (source.Account != adapter.workers[0].account || snapshot.Messages == 0) ||
 		batch && CodeOf(err) == CodeIMAPCommand && adapter.sourceAbsent(ctx, source.Mailbox) {
 		messages.settle(OutcomeStaleID, "")
 		return nil, "", 0, nil
@@ -192,7 +192,7 @@ func (adapter *Adapter) settleGoneLabelUIDs(ctx context.Context, source messageI
 	pending := len(messages.pending())
 	session, snapshot, err := adapter.openSource(ctx, source.Mailbox, source.UIDValidity, bridgeSession.Examine)
 	switch {
-	case CodeOf(err) == CodeStaleMessageID || err == nil && (source.Account != adapter.account || snapshot.Messages == 0) ||
+	case CodeOf(err) == CodeStaleMessageID || err == nil && (source.Account != adapter.workers[0].account || snapshot.Messages == 0) ||
 		CodeOf(err) == CodeIMAPCommand && adapter.sourceAbsent(ctx, source.Mailbox):
 		messages.settle(OutcomeStaleID, "")
 	case err == nil:

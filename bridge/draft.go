@@ -27,16 +27,16 @@ func (adapter *Adapter) AppendDraft(ctx context.Context, login, message string, 
 		return "", errorCode(CodeInvalidRequest)
 	}
 
-	release, err := adapter.acquire(ctx, "append_draft")
+	worker, release, err := adapter.acquirePinned(ctx, "append_draft", closed)
 	if err != nil {
 		return "", err
 	}
 	defer release()
 
-	session := adapter.session
-	if adapter.closed || session == nil || adapter.connectionClosed != closed || adapter.login != login || !sessionOpen(closed) {
+	if adapter.closed || worker == nil || worker.session == nil || worker.login != login || !sessionOpen(closed) {
 		return "", errorCode(CodeAuthentication)
 	}
+	session := worker.session
 
 	listContext, cancel := adapter.operationContext(ctx)
 	listing, err := session.ListMailboxes(listContext, adapter.config.Bounds.MaxFolderResults)
@@ -112,9 +112,10 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 
 	bounds := adapter.config.Bounds
 	var draft Draft
-	err = adapter.execute(ctx, "read_draft", func(ctx context.Context, session bridgeSession) error {
+	err = adapter.execute(ctx, "read_draft", func(ctx context.Context, worker *bridgeWorker) error {
+		session := worker.session
 		// This session may have reopened as another login since the ID was issued.
-		if id.Account != adapter.account {
+		if id.Account != worker.account {
 			return errorCode(CodeStaleMessageID)
 		}
 		listing, err := session.ListMailboxes(ctx, bounds.MaxFolderResults)
@@ -176,7 +177,7 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 		// CRLF and LF each end one line.
 		text = strings.ReplaceAll(text, "\r", "\n")
 
-		draft = Draft{Login: adapter.login, ConnectionClosed: adapter.connectionClosed,
+		draft = Draft{Login: worker.login, ConnectionClosed: worker.connectionClosed,
 			To: mailboxes[0], Subject: subject, Text: text}
 		return nil
 	})
@@ -309,17 +310,17 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, messag
 		return DraftEdit{}, err
 	}
 
-	release, err := adapter.acquire(ctx, "edit_draft")
+	worker, release, err := adapter.acquirePinned(ctx, "edit_draft", closed)
 	if err != nil {
 		return DraftEdit{}, err
 	}
 	defer release()
 
-	session := adapter.session
-	if adapter.closed || session == nil || adapter.connectionClosed != closed || adapter.login != login || !sessionOpen(closed) {
+	if adapter.closed || worker == nil || worker.session == nil || worker.login != login || !sessionOpen(closed) {
 		return DraftEdit{}, errorCode(CodeAuthentication)
 	}
-	if id.Account != adapter.account {
+	session := worker.session
+	if id.Account != worker.account {
 		return DraftEdit{}, errorCode(CodeStaleMessageID)
 	}
 
@@ -348,7 +349,7 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, messag
 	}
 
 	// Tagged OK is not sync. The replacement is saved whatever happens next.
-	if adapter.session != session || adapter.login != login || adapter.account != id.Account || !sessionOpen(closed) {
+	if worker.session != session || worker.login != login || worker.account != id.Account || !sessionOpen(closed) {
 		edit.Original.Code = CodeAuthentication
 		return edit, nil
 	}
@@ -408,10 +409,10 @@ func (adapter *Adapter) DiscardDraft(ctx context.Context, identifier string) (st
 		session, err = adapter.sessionForOperation(readContext)
 		switch {
 		case err != nil:
-		case !sessionOpen(adapter.connectionClosed):
+		case !sessionOpen(adapter.workers[0].connectionClosed):
 			// A session Bridge already closed no longer reports MOVE.
 			err = errorCode(CodeBridgeUnreachable)
-		case id.Account != adapter.account:
+		case id.Account != adapter.workers[0].account:
 			// This session may have reopened as another login since the ID was issued.
 			err = errorCode(CodeStaleMessageID)
 		default:

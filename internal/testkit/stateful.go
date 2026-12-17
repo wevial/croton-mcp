@@ -1018,10 +1018,11 @@ func statefulSearch(mailbox *statefulMailbox, tag string, arguments []imapToken)
 	return []string{response, tagged(tag, "OK SEARCH completed")}
 }
 
-var bodyPeekItem = regexp.MustCompile(`^BODY\.PEEK\[(|HEADER|TEXT)\](?:<([0-9]+)\.([0-9]+)>)?$`)
+var bodyPeekItem = regexp.MustCompile(`^BODY\.PEEK\[(|HEADER|TEXT|[1-9][0-9]*(?:\.[1-9][0-9]*)*)\](?:<([0-9]+)\.([0-9]+)>)?$`)
 
 // statefulFetch supports UID, FLAGS, RFC822.SIZE, INTERNALDATE and
-// BODY.PEEK of the whole message, HEADER or TEXT with an optional partial.
+// BODY.PEEK of the whole message, HEADER, TEXT or a numbered MIME section,
+// with an optional partial.
 // BODYSTRUCTURE is rendered from the message's own MIME headers. Non-peek
 // body items are refused because they would implicitly set \Seen.
 func statefulFetch(mailbox *statefulMailbox, tag string, arguments []imapToken) []string {
@@ -1092,6 +1093,9 @@ func bodyPeekResponse(body string, match []string) string {
 		if found {
 			literal = text
 		}
+	case "":
+	default:
+		literal = sectionContent(body, match[1])
 	}
 
 	label := "BODY[" + match[1] + "]"

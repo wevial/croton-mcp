@@ -25,7 +25,7 @@ func TestForwardSelectionContinuity(t *testing.T) {
 		selection := headerTestID(t, adapter, 9001, 101)
 
 		// The connection closes and the adapter reconnects as the same login.
-		adapter.invalidate(adapter.session)
+		adapter.invalidate(adapter.workers[0].session)
 		source, err := adapter.ReadForwardSource(ctx, selection, true, nil, 0)
 		if err != nil || source.Login != "fixture-user" || source.Subject != "forward me" {
 			t.Fatalf("same-login selection = %+v, %v, want the source", source, err)
@@ -53,14 +53,14 @@ func TestForwardSelectionContinuity(t *testing.T) {
 
 		// Login A's connection drops under the retained session, so the first
 		// attempt fails and the automatic retry reconnects as login B.
-		_ = adapter.session.Abort()
+		_ = adapter.workers[0].session.Abort()
 		helper := adapter.config.IMAP.CredentialCommand
 		helper[len(helper)-1] = "other-login"
 
 		before := len(server.Commands())
 		source, err := adapter.ReadForwardSource(ctx, selection, true, nil, 0)
-		if adapter.login != "other-user" {
-			t.Fatalf("adapter reconnected as %q, want login B", adapter.login)
+		if adapter.workers[0].login != "other-user" {
+			t.Fatalf("adapter reconnected as %q, want login B", adapter.workers[0].login)
 		}
 		if CodeOf(err) != CodeStaleMessageID || !reflect.DeepEqual(source, ForwardSource{}) {
 			t.Fatalf("login A selection on retry under login B = %+v, %v, want %s", source, err, CodeStaleMessageID)

@@ -66,14 +66,12 @@ func TestSearchMailDiscardsPartialResultsBeforeTransportReplay(t *testing.T) {
 			IMAP:   IMAPConfig{CommandTimeoutMs: 1000},
 			Bounds: Bounds{MaxSearchResults: 2, MaxOutputBytes: defaultMaxOutputBytes},
 		},
-		factory: func(context.Context) (bridgeSession, error) {
+		factory: func(context.Context, *bridgeWorker) (bridgeSession, error) {
 			session := sessions[factoryCalls]
 			factoryCalls++
 			return session, nil
 		},
-		gate: make(chan struct{}, 1),
 	}
-	adapter.gate <- struct{}{}
 
 	page, err := adapter.SearchMailPage(context.Background(), SearchQuery{Mailbox: "INBOX"})
 	results := page.Messages

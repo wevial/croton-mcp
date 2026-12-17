@@ -247,6 +247,41 @@ func messageBodyStructure(message string) string {
 	return builder.String()
 }
 
+// sectionContent returns the raw content of the numbered MIME section of
+// message, split as messageBodyStructure splits it, or "" when it is absent.
+// Section 1 of a single-part message is its body.
+func sectionContent(message, section string) string {
+	parsed, err := mail.ReadMessage(strings.NewReader(message))
+	if err != nil {
+		return ""
+	}
+	header := parsed.Header.Get
+	content, _ := io.ReadAll(parsed.Body)
+	for _, field := range strings.Split(section, ".") {
+		index, _ := strconv.Atoi(field)
+		mediaType, params, err := mime.ParseMediaType(header("Content-Type"))
+		if err != nil || !strings.HasPrefix(mediaType, "multipart/") || params["boundary"] == "" {
+			if index != 1 {
+				return ""
+			}
+			continue
+		}
+		reader := multipart.NewReader(bytes.NewReader(content), params["boundary"])
+		for current := 1; ; current++ {
+			child, err := reader.NextRawPart()
+			if err != nil {
+				return ""
+			}
+			if current == index {
+				header = child.Header.Get
+				content, _ = io.ReadAll(child)
+				break
+			}
+		}
+	}
+	return string(content)
+}
+
 func messagePart(header func(string) string, content []byte) *BodyPart {
 	mediaType, params, err := mime.ParseMediaType(header("Content-Type"))
 	if err != nil {

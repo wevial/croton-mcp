@@ -172,7 +172,7 @@ func (adapter *Adapter) checkMailboxes(ctx context.Context, check func(context.C
 	defer cancel()
 
 	session, err := adapter.sessionForOperation(operationContext)
-	if err == nil && !sessionOpen(adapter.connectionClosed) {
+	if err == nil && !sessionOpen(adapter.workers[0].connectionClosed) {
 		adapter.invalidate(session)
 		session, err = adapter.sessionForOperation(operationContext)
 	}

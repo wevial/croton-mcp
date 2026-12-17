@@ -15,6 +15,8 @@ const (
 	hardMaxPreviewChars      = 1000
 	defaultMaxOutputBytes    = 100000
 	hardMaxOutputBytes       = 400000
+	defaultReadSessions      = 1
+	maxReadSessions          = 4
 	maxMailboxNameBytes      = 512
 	maxSearchTermBytes       = 1024
 )
@@ -31,6 +33,9 @@ type Bounds struct {
 	MaxThreadFetches   int
 	MaxPreviewChars    int
 	MaxOutputBytes     int
+	// ReadSessions is how many authenticated Bridge connections independent
+	// reads may lease at once.
+	ReadSessions int
 }
 
 // BoundsPatch applies caller-selected values over the immutable defaults.
@@ -45,6 +50,7 @@ type BoundsPatch struct {
 	MaxThreadFetches   *int `json:"maxThreadFetches,omitempty"`
 	MaxPreviewChars    *int `json:"maxPreviewChars,omitempty"`
 	MaxOutputBytes     *int `json:"maxOutputBytes,omitempty"`
+	ReadSessions       *int `json:"readSessions,omitempty"`
 }
 
 // Int returns a pointer suitable for a BoundsPatch literal.
@@ -56,8 +62,16 @@ func mergeBounds(patch BoundsPatch) (Bounds, error) {
 	if patch.MaxHeaderBytes != nil && *patch.MaxHeaderBytes == 0 {
 		return Bounds{}, errorCode(CodeBoundsExceeded)
 	}
+	// Each read session is another Bridge login, so the range is refused
+	// rather than clamped.
+	if patch.ReadSessions != nil && (*patch.ReadSessions < 1 || *patch.ReadSessions > maxReadSessions) {
+		return Bounds{}, errorCode(CodeBoundsExceeded)
+	}
 
-	var bounds Bounds
+	bounds := Bounds{ReadSessions: defaultReadSessions}
+	if patch.ReadSessions != nil {
+		bounds.ReadSessions = *patch.ReadSessions
+	}
 	for _, field := range [...]struct {
 		input             *int
 		output            *int

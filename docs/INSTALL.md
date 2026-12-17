@@ -93,6 +93,7 @@ JSON: unknown, null, duplicate and case-folded-alias fields fail.
 | `bounds.maxFolderResults` | 200 | clamped to 1000 |
 | `bounds.maxBodyBytes` | 262144 | clamped to 1048576 |
 | `bounds.maxHeaderBytes` | 16384 | header-only reads; clamped to 65536 |
+| `bounds.readSessions` | 1 | Bridge connections that independent reads may use at once, each its own login; 1 to 4, other values fail |
 | `audit.enabled` | false | tool-call, OAuth lifecycle and Bridge gate timing audit lines on stderr |
 | `writes.enabled` | true | mail writes over stdio and HTTP; see [Mail writes](#7-mail-writes) |
 | `forward.enabled` | false | with writes on, expose `send_forward` in local stdio |

@@ -13,15 +13,13 @@ func TestAdapterCancelsQueuedCallerBeforeSessionUse(t *testing.T) {
 	session := &oversizedListSession{}
 	adapter := &Adapter{
 		config: ValidatedConfig{IMAP: IMAPConfig{CommandTimeoutMs: 1000}},
-		factory: func(context.Context) (bridgeSession, error) {
+		factory: func(context.Context, *bridgeWorker) (bridgeSession, error) {
 			return session, nil
 		},
-		gate: make(chan struct{}, 1),
 	}
-	adapter.gate <- struct{}{}
 
 	go func() {
-		firstResult <- adapter.execute(context.Background(), "test", func(context.Context, bridgeSession) error {
+		firstResult <- adapter.execute(context.Background(), "test", func(context.Context, *bridgeWorker) error {
 			close(started)
 			<-release
 			return nil
@@ -36,7 +34,7 @@ func TestAdapterCancelsQueuedCallerBeforeSessionUse(t *testing.T) {
 
 	queuedContext, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := adapter.execute(queuedContext, "test", func(context.Context, bridgeSession) error {
+	if err := adapter.execute(queuedContext, "test", func(context.Context, *bridgeWorker) error {
 		t.Fatal("cancelled caller acquired the adapter gate")
 		return nil
 	}); CodeOf(err) != CodeOperationCanceled {
@@ -62,15 +60,13 @@ func TestAdapterDoesNotReplayNonTransportFailures(t *testing.T) {
 			factoryCalls := 0
 			adapter := &Adapter{
 				config: ValidatedConfig{IMAP: IMAPConfig{CommandTimeoutMs: 1000}},
-				factory: func(context.Context) (bridgeSession, error) {
+				factory: func(context.Context, *bridgeWorker) (bridgeSession, error) {
 					factoryCalls++
 					return &oversizedListSession{}, nil
 				},
-				gate: make(chan struct{}, 1),
 			}
-			adapter.gate <- struct{}{}
 
-			err := adapter.execute(context.Background(), "test", func(context.Context, bridgeSession) error {
+			err := adapter.execute(context.Background(), "test", func(context.Context, *bridgeWorker) error {
 				return errorCode(code)
 			})
 			if CodeOf(err) != code {

@@ -30,10 +30,8 @@ func TestAdapterListFoldersAbortsWhenSessionExceedsConfiguredCap(t *testing.T) {
 	session := &oversizedListSession{folders: []Folder{{Name: "INBOX"}, {Name: "Archive"}}}
 	adapter := &Adapter{
 		config:  ValidatedConfig{Bounds: Bounds{MaxFolderResults: 1}},
-		factory: func(context.Context) (bridgeSession, error) { return session, nil },
-		gate:    make(chan struct{}, 1),
+		factory: func(context.Context, *bridgeWorker) (bridgeSession, error) { return session, nil },
 	}
-	adapter.gate <- struct{}{}
 
 	folders, err := adapter.ListFolders(context.Background())
 	if CodeOf(err) != CodeBoundsExceeded {

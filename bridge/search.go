@@ -199,7 +199,8 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 	}
 
 	var page SearchPage
-	err = adapter.execute(ctx, "search_mail_page", func(operationContext context.Context, session bridgeSession) error {
+	err = adapter.execute(ctx, "search_mail_page", func(operationContext context.Context, worker *bridgeWorker) error {
+		session := worker.session
 		attemptResults := make([]MessageMetadata, 0)
 		resume := make([]string, 0)
 		bytesLeft := adapter.config.Bounds.MaxOutputBytes - 2 // JSON array brackets.
@@ -292,7 +293,7 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 					continue
 				}
 				payload := messageIDPayload{Mailbox: query.Mailbox, UIDValidity: snapshot.UIDValidity, UID: item.uid}
-				identifier, err := adapter.encodeMessageID(payload)
+				identifier, err := adapter.encodeMessageID(worker.account, payload)
 				if err != nil {
 					return err
 				}
@@ -370,9 +371,9 @@ func searchFilterHash(query SearchQuery) ([]byte, error) {
 	return append([]byte(searchCursorDomain), sum[:]...), nil
 }
 
-// encodeMessageID runs while the operation gate is held.
-func (adapter *Adapter) encodeMessageID(payload messageIDPayload) (string, error) {
-	payload.Account = adapter.account
+// encodeMessageID binds payload to account, the issuing worker's.
+func (adapter *Adapter) encodeMessageID(account uint64, payload messageIDPayload) (string, error) {
+	payload.Account = account
 	return adapter.sealPayload(nil, payload)
 }
 

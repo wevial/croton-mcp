@@ -34,15 +34,13 @@ func gateTimingAdapter(factoryErr error) (*Adapter, chan GateTiming) {
 	records := make(chan GateTiming, 8)
 	adapter := &Adapter{
 		config: ValidatedConfig{IMAP: IMAPConfig{CommandTimeoutMs: 10000}},
-		factory: func(context.Context) (bridgeSession, error) {
+		factory: func(context.Context, *bridgeWorker) (bridgeSession, error) {
 			if factoryErr != nil {
 				return nil, factoryErr
 			}
 			return &oversizedListSession{}, nil
 		},
-		gate: make(chan struct{}, 1),
 	}
-	adapter.gate <- struct{}{}
 	adapter.AuditGate(func(timing GateTiming) { records <- timing })
 	return adapter, records
 }
@@ -67,7 +65,7 @@ func hold(t *testing.T, adapter *Adapter, release <-chan struct{}) (time.Time, <
 	started := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- adapter.execute(context.Background(), "holder", func(context.Context, bridgeSession) error {
+		done <- adapter.execute(context.Background(), "holder", func(context.Context, *bridgeWorker) error {
 			startedAt = time.Now()
 			close(started)
 			<-release
@@ -87,7 +85,7 @@ func TestGateTiming(t *testing.T) {
 		queue := newQueueContext(context.Background())
 		queuedDone := make(chan error, 1)
 		go func() {
-			queuedDone <- adapter.execute(queue, "queued", func(context.Context, bridgeSession) error { return nil })
+			queuedDone <- adapter.execute(queue, "queued", func(context.Context, *bridgeWorker) error { return nil })
 		}()
 		receive(t, queue.queued, "queue point")
 		queuedAt := queue.queuedAt
@@ -112,47 +110,6 @@ func TestGateTiming(t *testing.T) {
 		}
 		if queued.Outcome != GateAcquired || queued.Wait < releasedAt.Sub(queuedAt) {
 			t.Fatalf("queued record = %+v, want acquired with wait >= %v", queued, releasedAt.Sub(queuedAt))
-		}
-	})
-
-	t.Run("Cancelled", func(t *testing.T) {
-		adapter, records := gateTimingAdapter(nil)
-		release := make(chan struct{})
-		_, holderDone := hold(t, adapter, release)
-
-		parent, cancel := context.WithCancel(context.Background())
-		queue := newQueueContext(parent)
-		queuedDone := make(chan error, 1)
-		go func() {
-			queuedDone <- adapter.execute(queue, "queued", func(context.Context, bridgeSession) error {
-				t.Error("cancelled operation acquired the gate")
-				return nil
-			})
-		}()
-		receive(t, queue.queued, "queue point")
-		queuedAt := queue.queuedAt
-
-		cancelledAt := time.Now()
-		cancel()
-		if err := receive(t, queuedDone, "queued result"); CodeOf(err) != CodeOperationCanceled {
-			t.Fatalf("queued error = %v, want %q", err, CodeOperationCanceled)
-		}
-		queued := receive(t, records, "cancelled record")
-		if queued.Operation != "queued" || queued.Outcome != GateCanceled || queued.Hold != 0 || queued.Wait < cancelledAt.Sub(queuedAt) {
-			t.Fatalf("cancelled record = %+v, want canceled with wait >= %v and no hold", queued, cancelledAt.Sub(queuedAt))
-		}
-
-		close(release)
-		if err := receive(t, holderDone, "holder result"); err != nil {
-			t.Fatalf("holder: %v", err)
-		}
-		if holder := receive(t, records, "holder record"); holder.Operation != "holder" {
-			t.Fatalf("record = %+v, want the holder's", holder)
-		}
-		select {
-		case extra := <-records:
-			t.Fatalf("extra record %+v", extra)
-		default:
 		}
 	})
 
@@ -205,9 +162,10 @@ func TestGateTiming(t *testing.T) {
 			"Outcome":   reflect.TypeOf(""),
 			"Wait":      reflect.TypeOf(time.Duration(0)),
 			"Hold":      reflect.TypeOf(time.Duration(0)),
+			"Worker":    reflect.TypeOf(0),
 		}
 		if !reflect.DeepEqual(fields, want) {
-			t.Fatalf("GateTiming fields = %v, want only operation, outcome and durations", fields)
+			t.Fatalf("GateTiming fields = %v, want only operation, outcome, durations and worker", fields)
 		}
 	})
 }

@@ -59,7 +59,7 @@ func (adapter *Adapter) RemoveLabel(ctx context.Context, identifier string) (Tri
 	// This session may have reopened as another login since the ID was issued.
 	// Bridge answers NO to a UID SEARCH in an empty mailbox, so an emptied
 	// view is stale without one.
-	if id.Account != adapter.account || snapshot.Messages == 0 {
+	if id.Account != adapter.workers[0].account || snapshot.Messages == 0 {
 		return TriageResult{}, errorCode(CodeStaleMessageID)
 	}
 	if !session.SupportsUIDPlus() {

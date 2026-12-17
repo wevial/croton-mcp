@@ -53,8 +53,9 @@ func (adapter *Adapter) GetMessageAttachmentStructure(ctx context.Context, ident
 
 	var structure bodyStructure
 	current := false
-	err = adapter.execute(ctx, "get_message_attachment_structure", func(operationContext context.Context, session bridgeSession) error {
-		current = payload.Account == adapter.account
+	err = adapter.execute(ctx, "get_message_attachment_structure", func(operationContext context.Context, worker *bridgeWorker) error {
+		session := worker.session
+		current = payload.Account == worker.account
 		snapshot, err := session.Examine(operationContext, payload.Mailbox)
 		if err != nil {
 			return err
@@ -120,9 +121,10 @@ func (adapter *Adapter) ReadAttachment(ctx context.Context, partID string) ([]by
 
 	budget := &sectionBudget{remaining: MaxAttachmentEncodedBytes}
 	var content []byte
-	err := adapter.execute(ctx, "read_attachment", func(ctx context.Context, session bridgeSession) error {
+	err := adapter.execute(ctx, "read_attachment", func(ctx context.Context, worker *bridgeWorker) error {
+		session := worker.session
 		// This session may have reopened as another login since the ID was issued.
-		if id.Account != adapter.account {
+		if id.Account != worker.account {
 			return errorCode(CodeStaleMessageID)
 		}
 		if err := id.checkUID(ctx, session); err != nil {

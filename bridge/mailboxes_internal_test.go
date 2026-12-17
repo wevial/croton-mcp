@@ -19,8 +19,8 @@ func TestMailboxManagementReopensClosedSession(t *testing.T) {
 	if _, err := adapter.ListFolders(ctx); err != nil {
 		t.Fatal(err)
 	}
-	closed := adapter.connectionClosed
-	_ = adapter.session.Abort()
+	closed := adapter.workers[0].connectionClosed
+	_ = adapter.workers[0].session.Abort()
 	select {
 	case <-closed:
 	case <-time.After(2 * time.Second):
