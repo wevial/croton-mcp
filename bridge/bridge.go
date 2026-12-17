@@ -43,7 +43,8 @@ type Adapter struct {
 	// account counts changes of the authenticated login since the last one,
 	// accountLogin, across every worker. Each message ID carries the count
 	// of the worker that issued it. Each LOGIN is numbered when its
-	// credentials load, and accountRead is the number behind accountLogin.
+	// credential helper starts, and accountRead is the number behind
+	// accountLogin.
 	account      uint64
 	accountLogin string
 	accountRead  uint64
@@ -97,16 +98,18 @@ func (adapter *Adapter) openSession(ctx context.Context, worker *bridgeWorker) (
 		return nil, err
 	}
 
+	// The helper may read its source at any time before it exits, so only a
+	// helper started later is known to have read it later.
+	adapter.mu.Lock()
+	adapter.credentials++
+	read := adapter.credentials
+	adapter.mu.Unlock()
 	credentials, err := LoadCredentials(ctx, adapter.config.IMAP.CredentialCommand, time.Duration(adapter.config.IMAP.CommandTimeoutMs)*time.Millisecond)
 	if err != nil {
 		_ = session.Abort()
 		return nil, err
 	}
 	login := string(credentials.Username) // Authenticate clears the credential buffers.
-	adapter.mu.Lock()
-	adapter.credentials++
-	read := adapter.credentials
-	adapter.mu.Unlock()
 	if err := session.Authenticate(ctx, credentials); err != nil {
 		_ = session.Abort()
 		return nil, err
@@ -115,7 +118,7 @@ func (adapter *Adapter) openSession(ctx context.Context, worker *bridgeWorker) (
 	adapter.mu.Lock()
 	defer adapter.mu.Unlock()
 	if adapter.accountLogin != "" && adapter.accountLogin != login {
-		// A LOGIN whose credentials loaded before the current login's never
+		// A LOGIN whose helper started before the current login's never
 		// switches back to an older login: the attempt is replayed with
 		// fresh credentials.
 		if read < adapter.accountRead {
@@ -254,8 +257,8 @@ func (adapter *Adapter) acquire(ctx context.Context, operation string) (func(), 
 // holds or awaits the gate; an exclusive holder waits for every worker to be
 // idle and keeps later reads out from the moment it queues. It takes the
 // worker whose session lifetime is pin, or none once no worker holds that
-// session, else the first. A worker whose
-// session logged in before the account last changed is dropped first. The
+// session, else the first. A read drops a worker whose session logged in
+// before the account last changed. The
 // hold is measured at release, and each record is sent only after the gate
 // is free again.
 func (adapter *Adapter) lease(ctx context.Context, operation string, exclusive bool, pin <-chan struct{}) (*bridgeWorker, func(), error) {
@@ -312,7 +315,10 @@ func (adapter *Adapter) lease(ctx context.Context, operation string, exclusive b
 	number := 0
 	if worker != nil {
 		number = worker.number
-		if worker.session != nil && worker.account != adapter.account {
+		// A write keeps its worker's session, whose login approved the
+		// write's selection, as the single session did; only a read
+		// replaces one that logged in before the account last changed.
+		if !exclusive && worker.session != nil && worker.account != adapter.account {
 			adapter.drop(worker)
 		}
 	}

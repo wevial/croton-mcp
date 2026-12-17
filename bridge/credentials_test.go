@@ -173,6 +173,16 @@ func TestCredentialHelperProcess(t *testing.T) {
 		if err != nil {
 			os.Exit(2)
 		}
+		// The first helper to create the marker file, if one is named,
+		// waits after its snapshot until the gate file exists.
+		if len(arguments) == 3 {
+			if marker, err := os.OpenFile(arguments[1], os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err == nil {
+				_ = marker.Close()
+				for _, err := os.Stat(arguments[2]); err != nil; _, err = os.Stat(arguments[2]) {
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
+		}
 		fmt.Fprintf(os.Stdout, `{"username":%q,"password":"fixture-password"}`, username)
 	case "empty":
 	case "malformed":

@@ -506,8 +506,9 @@ cursor is opaque and HMAC-bound to the mailbox, UIDVALIDITY, the filters,
 the page's exclusive upper UID and the Bridge login generation that issued it.
 A cursor reused with another mailbox or other filters, or a forged one, fails
 with `invalid_argument` before any IMAP command; a cursor issued before the
-Bridge session reopened as another login fails with `stale_id` before any
-command, and a UIDVALIDITY change fails with `stale_id`. When output shrinking drops results, `nextCursor` resumes
+Bridge session reopened as another login fails with `stale_id` before the
+mailbox is examined under the new login, and a UIDVALIDITY change fails with
+`stale_id`. When output shrinking drops results, `nextCursor` resumes
 just below the last result kept.
 
 ### `get_message`
@@ -1562,9 +1563,10 @@ A sibling that is stale, lacks a positive tuple or has a malformed RFC 2047
 header is omitted and reported only as `{"reason": "stale_id" |
 "invalid_identity" | "malformed_header"}` in `unavailableMembers`. `truncated`
 is set when a node hit a header limit, a sibling was omitted, or eligible
-siblings were not attempted. A target that is stale fails with `stale_id`;
-one with a malformed encoded word or no positive tuple fails with
-`unavailable`.
+siblings were not attempted. A target that is stale fails with `stale_id`,
+as does the whole call when the sibling search would run under another
+Bridge login than the one that issued the target's ID; a target with a
+malformed encoded word or no positive tuple fails with `unavailable`.
 
 ### `select_digest_candidates`
 

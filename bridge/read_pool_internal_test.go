@@ -326,104 +326,113 @@ func TestReadPool(t *testing.T) {
 	})
 
 	t.Run("Writer", func(t *testing.T) {
-		barrier, store := newFixtureBarrier(2), newFixtureBarrier(1)
-		server, adapter := startReadPool(t, BoundsPatch{ReadSessions: Int(2)}, testkit.StatefulOptions{Mailboxes: twoMailboxes(), BeforeUIDSearch: barrier.before, BeforeUIDStore: store.before})
-		t.Cleanup(barrier.openAll)
-		t.Cleanup(store.openAll)
+		for _, order := range [][2]int{{0, 1}, {1, 0}} {
+			t.Run("Release"+strconv.Itoa(order[0]+1)+strconv.Itoa(order[1]+1), func(t *testing.T) {
+				barrier, store := newFixtureBarrier(2), newFixtureBarrier(1)
+				server, adapter := startReadPool(t, BoundsPatch{ReadSessions: Int(2)}, testkit.StatefulOptions{Mailboxes: twoMailboxes(), BeforeUIDSearch: barrier.before, BeforeUIDStore: store.before})
+				t.Cleanup(barrier.openAll)
+				t.Cleanup(store.openAll)
 
-		held := []chan error{make(chan error, 1), make(chan error, 1)}
-		for index, mailbox := range []string{"INBOX", "Archive"} {
-			go func() {
-				_, err := adapter.SearchMailPage(ctx, SearchQuery{Mailbox: mailbox})
-				held[index] <- err
-			}()
-			receive(t, barrier.arrived, mailbox+" SEARCH")
-		}
-		mark := len(server.Commands())
+				held := []chan error{make(chan error, 1), make(chan error, 1)}
+				for index, mailbox := range []string{"INBOX", "Archive"} {
+					go func() {
+						_, err := adapter.SearchMailPage(ctx, SearchQuery{Mailbox: mailbox})
+						held[index] <- err
+					}()
+					receive(t, barrier.arrived, mailbox+" SEARCH")
+				}
+				mark := len(server.Commands())
 
-		type seenResult struct {
-			results []TriageResult
-			err     error
-		}
-		seenQueue := newQueueContext(ctx)
-		seenDone := make(chan seenResult, 1)
-		go func() {
-			results, err := adapter.SetSeen(seenQueue, "INBOX", 7201, []uint32{11}, true)
-			seenDone <- seenResult{results, err}
-		}()
-		receive(t, seenQueue.queued, "Seen queued")
-		lateQueue := newQueueContext(ctx)
-		lateDone := make(chan error, 1)
-		go func() {
-			page, err := adapter.SearchMailPage(lateQueue, SearchQuery{Mailbox: "Archive"})
-			if uids, ok := pageUIDs(page, "Archive"); err == nil && (!ok || !slices.Equal(uids, own["Archive"])) {
-				t.Errorf("late search page = %+v", page.Messages)
-			}
-			lateDone <- err
-		}()
-		receive(t, lateQueue.queued, "late search queued")
+				type seenResult struct {
+					results []TriageResult
+					err     error
+				}
+				seenQueue := newQueueContext(ctx)
+				seenDone := make(chan seenResult, 1)
+				go func() {
+					results, err := adapter.SetSeen(seenQueue, "INBOX", 7201, []uint32{11}, true)
+					seenDone <- seenResult{results, err}
+				}()
+				receive(t, seenQueue.queued, "Seen queued")
+				lateQueue := newQueueContext(ctx)
+				lateDone := make(chan error, 1)
+				go func() {
+					page, err := adapter.SearchMailPage(lateQueue, SearchQuery{Mailbox: "Archive"})
+					if uids, ok := pageUIDs(page, "Archive"); err == nil && (!ok || !slices.Equal(uids, own["Archive"])) {
+						t.Errorf("late search page = %+v", page.Messages)
+					}
+					lateDone <- err
+				}()
+				receive(t, lateQueue.queued, "late search queued")
 
-		// One held search finishing is not enough.
-		barrier.open(0)
-		if err := receive(t, held[0], "first held search"); err != nil {
-			t.Fatalf("first held search: %v", err)
-		}
-		select {
-		case got := <-seenDone:
-			t.Fatalf("Seen ran while a search held a worker: %+v", got)
-		case <-time.After(200 * time.Millisecond):
-		}
-		barrier.open(1)
-		if err := receive(t, held[1], "second held search"); err != nil {
-			t.Fatalf("second held search: %v", err)
-		}
-		// Seen still holds the gate while its STORE reply is outstanding.
-		receive(t, store.arrived, "Seen STORE")
-		select {
-		case err := <-lateDone:
-			t.Fatalf("late search finished (%v) before Seen's STORE reply", err)
-		case <-time.After(200 * time.Millisecond):
-		}
-		for _, command := range server.Commands()[mark:] {
-			if command.Name == "EXAMINE" {
-				t.Fatalf("late search sent %q before Seen's STORE reply", command.Raw)
-			}
-		}
-		store.open(0)
-		got := receive(t, seenDone, "Seen result")
-		if got.err != nil || len(got.results) != 1 || got.results[0] != (TriageResult{UID: 11, Outcome: OutcomeApplied}) {
-			t.Fatalf("SetSeen = %+v, %v", got.results, got.err)
-		}
-		if err := receive(t, lateDone, "late search"); err != nil {
-			t.Fatalf("late search: %v", err)
-		}
+				// Either held search finishing alone is not enough.
+				barrier.open(order[0])
+				if err := receive(t, held[order[0]], "first released search"); err != nil {
+					t.Fatalf("first released search: %v", err)
+				}
+				select {
+				case got := <-seenDone:
+					t.Fatalf("Seen ran while a search held a worker: %+v", got)
+				case <-time.After(200 * time.Millisecond):
+				}
+				for _, command := range server.Commands()[mark:] {
+					if command.Name == "SELECT" {
+						t.Fatalf("Seen sent %q while a search held a worker", command.Raw)
+					}
+				}
+				barrier.open(order[1])
+				if err := receive(t, held[order[1]], "second released search"); err != nil {
+					t.Fatalf("second released search: %v", err)
+				}
+				// Seen still holds the gate while its STORE reply is outstanding.
+				receive(t, store.arrived, "Seen STORE")
+				select {
+				case err := <-lateDone:
+					t.Fatalf("late search finished (%v) before Seen's STORE reply", err)
+				case <-time.After(200 * time.Millisecond):
+				}
+				for _, command := range server.Commands()[mark:] {
+					if command.Name == "EXAMINE" {
+						t.Fatalf("late search sent %q before Seen's STORE reply", command.Raw)
+					}
+				}
+				store.open(0)
+				got := receive(t, seenDone, "Seen result")
+				if got.err != nil || len(got.results) != 1 || got.results[0] != (TriageResult{UID: 11, Outcome: OutcomeApplied}) {
+					t.Fatalf("SetSeen = %+v, %v", got.results, got.err)
+				}
+				if err := receive(t, lateDone, "late search"); err != nil {
+					t.Fatalf("late search: %v", err)
+				}
 
-		commands := server.Commands()[mark:]
-		selectAt, storeAt, examineAt, fetchesBefore, stores := -1, -1, -1, 0, 0
-		for index, command := range commands {
-			fields := strings.Fields(command.Raw)
-			switch {
-			case command.Name == "SELECT":
-				selectAt = index
-			case command.Name == "EXAMINE":
-				examineAt = index
-			case command.Name == "UID" && strings.EqualFold(fields[2], "STORE"):
-				storeAt = index
-				stores++
-			case command.Name == "UID" && strings.EqualFold(fields[2], "FETCH") && selectAt < 0:
-				fetchesBefore++
-			}
-		}
-		if stores != 1 || selectAt < 0 || storeAt < selectAt || examineAt < storeAt || fetchesBefore != 2 {
-			t.Fatalf("Seen SELECT at %d, %d STORE at %d, late EXAMINE at %d after %d held FETCHes: %+v", selectAt, stores, storeAt, examineAt, fetchesBefore, commands)
-		}
-		for _, command := range commands[selectAt:examineAt] {
-			if command.ConnectionID != commands[selectAt].ConnectionID {
-				t.Fatalf("%q on connection %d interleaved with Seen on connection %d", command.Raw, command.ConnectionID, commands[selectAt].ConnectionID)
-			}
-		}
-		if state, _ := server.MailboxSnapshot("INBOX"); !slices.Contains(state.Messages[0].Flags, `\Seen`) {
-			t.Fatalf("INBOX after Seen = %+v", state.Messages)
+				commands := server.Commands()[mark:]
+				selectAt, storeAt, examineAt, fetchesBefore, stores := -1, -1, -1, 0, 0
+				for index, command := range commands {
+					fields := strings.Fields(command.Raw)
+					switch {
+					case command.Name == "SELECT":
+						selectAt = index
+					case command.Name == "EXAMINE":
+						examineAt = index
+					case command.Name == "UID" && strings.EqualFold(fields[2], "STORE"):
+						storeAt = index
+						stores++
+					case command.Name == "UID" && strings.EqualFold(fields[2], "FETCH") && selectAt < 0:
+						fetchesBefore++
+					}
+				}
+				if stores != 1 || selectAt < 0 || storeAt < selectAt || examineAt < storeAt || fetchesBefore != 2 {
+					t.Fatalf("Seen SELECT at %d, %d STORE at %d, late EXAMINE at %d after %d held FETCHes: %+v", selectAt, stores, storeAt, examineAt, fetchesBefore, commands)
+				}
+				for _, command := range commands[selectAt:examineAt] {
+					if command.ConnectionID != commands[selectAt].ConnectionID {
+						t.Fatalf("%q on connection %d interleaved with Seen on connection %d", command.Raw, command.ConnectionID, commands[selectAt].ConnectionID)
+					}
+				}
+				if state, _ := server.MailboxSnapshot("INBOX"); !slices.Contains(state.Messages[0].Flags, `\Seen`) {
+					t.Fatalf("INBOX after Seen = %+v", state.Messages)
+				}
+			})
 		}
 	})
 
@@ -474,6 +483,9 @@ func TestReadPool(t *testing.T) {
 			if uids, _ := pageUIDs(next, "INBOX"); err != nil || !slices.Equal(uids, []uint32{11}) || records.worker(t, "search_mail_page") != 2 {
 				t.Fatalf("cursor on worker 2 = %+v, %v", next, err)
 			}
+		}
+		if bound, err := adapter.SearchMailPage(ctx, SearchQuery{Mailbox: "INBOX", SameLoginAs: identifier}); err != nil || len(bound.Messages) != 1 || records.worker(t, "search_mail_page") != 2 {
+			t.Fatalf("search bound to the ID's login on worker 2 = %+v, %v", bound, err)
 		}
 
 		// A new generation refuses every old selection before any FETCH.
@@ -529,6 +541,11 @@ func TestReadPool(t *testing.T) {
 				t.Fatalf("old cursor under the new login = %+v, %v", page, err)
 			}
 		}
+		// A search bound to an old ID, as get_thread's sibling search is,
+		// returns nothing of the new login.
+		if page, err := adapter.SearchMailPage(ctx, SearchQuery{Mailbox: "INBOX", SameLoginAs: identifier}); CodeOf(err) != CodeStaleMessageID || len(page.Messages) != 0 {
+			t.Fatalf("search bound to an old ID under the new login = %+v, %v", page, err)
+		}
 		if records.worker(t, "get_message_attachment_structure") != 2 || records.worker(t, "search_mail_page") != 2 {
 			t.Fatalf("old selections ran on %+v, want worker 2", records.records)
 		}
@@ -561,16 +578,83 @@ func TestReadPool(t *testing.T) {
 			t.Fatalf("fresh ID = %+v, %v", metadata, err)
 		}
 
-		t.Run("DelayedLogin", func(t *testing.T) {
-			// A LOGIN whose credentials loaded before a switch never
-			// republishes the older login once the newer one served a read.
-			login := newFixtureBarrier(1)
-			_, adapter := startReadPool(t, BoundsPatch{ReadSessions: Int(2)}, testkit.StatefulOptions{BeforeLogin: login.before, Mailboxes: []testkit.MailboxSeed{
-				{Name: "INBOX", UIDValidity: 7351, Messages: []testkit.MessageSeed{synthetic(11)}},
+		// A login attempt that read its credentials before a switch never
+		// republishes the older login once the newer one served a read,
+		// whether it pauses in the helper after its snapshot or at LOGIN.
+		for _, pause := range []string{"InHelper", "AtLogin"} {
+			t.Run("Delayed"+pause, func(t *testing.T) {
+				login := newFixtureBarrier(0)
+				if pause == "AtLogin" {
+					login = newFixtureBarrier(1)
+				}
+				_, adapter := startReadPool(t, BoundsPatch{ReadSessions: Int(2)}, testkit.StatefulOptions{BeforeLogin: login.before, Mailboxes: []testkit.MailboxSeed{
+					{Name: "INBOX", UIDValidity: 7351, Messages: []testkit.MessageSeed{synthetic(11)}},
+				}})
+				t.Cleanup(login.openAll)
+				records := &gateRecords{}
+				adapter.AuditGate(records.add)
+				dir := t.TempDir()
+				account, marker, gate := filepath.Join(dir, "login"), filepath.Join(dir, "snapshot"), filepath.Join(dir, "exit")
+				if err := os.WriteFile(account, []byte("fixture-user"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				helper := append(slices.Clip(adapter.config.IMAP.CredentialCommand[:len(adapter.config.IMAP.CredentialCommand)-1]), "login-file", account)
+				if pause == "InHelper" {
+					helper = append(helper, marker, gate)
+					t.Cleanup(func() { _ = os.WriteFile(gate, nil, 0o600) })
+				}
+				adapter.config.IMAP.CredentialCommand = helper
+
+				slow := make(chan error, 1)
+				go func() {
+					_, err := adapter.ListFolders(ctx)
+					slow <- err
+				}()
+				if pause == "InHelper" {
+					waitFor(t, "first helper's snapshot", func() bool {
+						_, err := os.Stat(marker)
+						return err == nil
+					})
+				} else {
+					receive(t, login.arrived, "first worker's LOGIN")
+				}
+				if err := os.WriteFile(account, []byte("other-user"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				page, err := adapter.SearchMailPage(ctx, SearchQuery{Mailbox: "INBOX"})
+				if err != nil || len(page.Messages) != 1 || records.worker(t, "search_mail_page") != 2 {
+					t.Fatalf("search under the new login = %+v, %v", page, err)
+				}
+				if pause == "InHelper" {
+					if err := os.WriteFile(gate, nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					login.open(0)
+				}
+				if err := receive(t, slow, "delayed read"); err != nil || records.worker(t, "list_folders") != 1 {
+					t.Fatalf("delayed read: %v", err)
+				}
+
+				adapter.mu.Lock()
+				current, generation := adapter.accountLogin, adapter.account
+				adapter.mu.Unlock()
+				if current != "other-user" || generation != 0 || adapter.workers[0].login != "other-user" {
+					t.Fatalf("after the delayed login the adapter is %q generation %d and worker 1 %q, want other-user throughout", current, generation, adapter.workers[0].login)
+				}
+				// The newer login's selection still resolves on the first worker.
+				if metadata, err := adapter.GetMessageMetadata(ctx, page.Messages[0].ID); err != nil || metadata.UID != 11 || records.worker(t, "get_message_metadata") != 1 {
+					t.Fatalf("new login's ID on worker 1 = %+v, %v", metadata, err)
+				}
+			})
+		}
+
+		// A write queued for one login's selection runs on the session that
+		// login holds, even after another worker logs in as another login.
+		t.Run("QueuedWrite", func(t *testing.T) {
+			server, adapter := startReadPool(t, BoundsPatch{ReadSessions: Int(2)}, testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
+				{Name: "INBOX", UIDValidity: 7361, Messages: []testkit.MessageSeed{synthetic(11)}},
 			}})
-			t.Cleanup(login.openAll)
-			records := &gateRecords{}
-			adapter.AuditGate(records.add)
 			account := filepath.Join(t.TempDir(), "login")
 			if err := os.WriteFile(account, []byte("fixture-user"), 0o600); err != nil {
 				t.Fatal(err)
@@ -578,33 +662,40 @@ func TestReadPool(t *testing.T) {
 			helper := adapter.config.IMAP.CredentialCommand
 			adapter.config.IMAP.CredentialCommand = append(slices.Clip(helper[:len(helper)-1]), "login-file", account)
 
-			slow := make(chan error, 1)
-			go func() {
-				_, err := adapter.ListFolders(ctx)
-				slow <- err
-			}()
-			receive(t, login.arrived, "first worker's LOGIN")
+			first := holdRead(t, adapter)
+			original := server.Commands()[len(server.Commands())-1].ConnectionID
 			if err := os.WriteFile(account, []byte("other-user"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			page, err := adapter.SearchMailPage(ctx, SearchQuery{Mailbox: "INBOX"})
-			if err != nil || len(page.Messages) != 1 || records.worker(t, "search_mail_page") != 2 {
-				t.Fatalf("search under the new login = %+v, %v", page, err)
+			second := holdRead(t, adapter)
+			if first.worker.login != "fixture-user" || second.worker.login != "other-user" {
+				t.Fatalf("workers logged in as %q and %q", first.worker.login, second.worker.login)
 			}
-			login.open(0)
-			if err := receive(t, slow, "delayed read"); err != nil || records.worker(t, "list_folders") != 1 {
-				t.Fatalf("delayed read: %v", err)
-			}
+			mark := len(server.Commands())
 
-			adapter.mu.Lock()
-			current, generation := adapter.accountLogin, adapter.account
-			adapter.mu.Unlock()
-			if current != "other-user" || generation != 0 || adapter.workers[0].login != "other-user" {
-				t.Fatalf("after the delayed LOGIN the adapter is %q generation %d and worker 1 %q, want other-user throughout", current, generation, adapter.workers[0].login)
+			queue := newQueueContext(ctx)
+			done := make(chan []TriageResult, 1)
+			go func() {
+				results, err := adapter.SetSeen(queue, "INBOX", 7361, []uint32{11}, true)
+				if err != nil {
+					t.Errorf("SetSeen: %v", err)
+				}
+				done <- results
+			}()
+			receive(t, queue.queued, "Seen queued")
+			first.end(t)
+			second.end(t)
+			if results := receive(t, done, "Seen result"); len(results) != 1 || results[0] != (TriageResult{UID: 11, Outcome: OutcomeApplied}) {
+				t.Fatalf("SetSeen = %+v", results)
 			}
-			// The newer login's selection still resolves on the first worker.
-			if metadata, err := adapter.GetMessageMetadata(ctx, page.Messages[0].ID); err != nil || metadata.UID != 11 || records.worker(t, "get_message_metadata") != 1 {
-				t.Fatalf("new login's ID on worker 1 = %+v, %v", metadata, err)
+			commands := server.Commands()[mark:]
+			if loginCount(commands) != 0 || adapter.workers[0].login != "fixture-user" {
+				t.Fatalf("queued write reconnected worker 1 as %q: %+v", adapter.workers[0].login, commands)
+			}
+			for _, command := range commands {
+				if command.ConnectionID != original {
+					t.Fatalf("queued write sent %q on connection %d, want its approving login's connection %d", command.Raw, command.ConnectionID, original)
+				}
 			}
 		})
 	})
@@ -823,6 +914,8 @@ func TestReadPool(t *testing.T) {
 			})
 		}()
 		receive(t, waiting.queued, "waiting read queued")
+		// Queue long enough that time since the request cannot pass as the hold.
+		time.Sleep(50 * time.Millisecond)
 		releasedAt := time.Now()
 		first.end(t)
 		requireHolder(first, releasedAt)
@@ -836,9 +929,9 @@ func TestReadPool(t *testing.T) {
 		waited := receive(t, emissions, "waiting record")
 		if got := waited.timing; got.Operation != "waiting" || got.Outcome != GateAcquired || got.Worker != first.worker.number ||
 			got.Wait < releasedAt.Sub(waiting.queuedAt) || got.Wait > enteredAt.Sub(waitingCalled) ||
-			got.Hold < leftAt.Sub(enteredAt) || got.Hold > waited.at.Sub(waitingCalled) {
+			got.Hold < leftAt.Sub(enteredAt) || got.Hold > waited.at.Sub(releasedAt) {
 			t.Fatalf("waiting record = %+v, want worker %d, wait in [%v, %v] and hold in [%v, %v]", got, first.worker.number,
-				releasedAt.Sub(waiting.queuedAt), enteredAt.Sub(waitingCalled), leftAt.Sub(enteredAt), waited.at.Sub(waitingCalled))
+				releasedAt.Sub(waiting.queuedAt), enteredAt.Sub(waitingCalled), leftAt.Sub(enteredAt), waited.at.Sub(releasedAt))
 		}
 
 		releasedAt = time.Now()
