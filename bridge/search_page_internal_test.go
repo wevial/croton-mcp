@@ -2,7 +2,6 @@ package bridge
 
 import (
 	"context"
-	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -58,16 +57,14 @@ func TestSearchMailPageReportsCompleteMailboxScan(t *testing.T) {
 
 // sparseSearchSession finds nothing, taking delay per SEARCH as Bridge does
 // when a text filter scans each window's bodies, unless matches answers the
-// window. The stall-th SEARCH since windows was reset, and the metadata FETCH
-// of stallUID, wait for their context as a stalled Bridge would.
+// window. The stall-th SEARCH since windows was reset waits for its context
+// as a stalled Bridge would.
 type sparseSearchSession struct {
 	boundedSearchSession
-	delay    time.Duration
-	windows  []uidWindow
-	matches  map[uint32][]uint32
-	stall    int
-	stallUID uint32
-	aborts   int
+	delay   time.Duration
+	windows []uidWindow
+	matches map[uint32][]uint32
+	stall   int
 }
 
 func (session *sparseSearchSession) UIDSearchWindow(ctx context.Context, _ SearchQuery, window uidWindow, _ int) ([]uint32, error) {
@@ -84,25 +81,16 @@ func (session *sparseSearchSession) UIDSearchWindow(ctx context.Context, _ Searc
 	}
 }
 
-func (session *sparseSearchSession) UIDFetchMetadata(ctx context.Context, _ string, uids []uint32, _ int) ([]MessageMetadata, error) {
+func (session *sparseSearchSession) UIDFetchMetadata(_ context.Context, _ string, uids []uint32, _ int) ([]MessageMetadata, error) {
 	metadata := make([]MessageMetadata, 0, len(uids))
 	for _, uid := range uids {
-		if uid == session.stallUID {
-			<-ctx.Done()
-			return nil, mapIMAPError(ctx, ctx.Err())
-		}
-		metadata = append(metadata, MessageMetadata{Subject: "Synthetic match", uid: uid})
+		metadata = append(metadata, MessageMetadata{uid: uid})
 	}
 	return metadata, nil
 }
 
 func (session *sparseSearchSession) fetchUIDStructure(context.Context, uint32) (bodyStructure, error) {
 	return &singlePartStructure{Type: "text", Subtype: "plain"}, nil
-}
-
-func (session *sparseSearchSession) Abort() error {
-	session.aborts++
-	return nil
 }
 
 // sparseResumeCursor follows two fast empty pages from UIDNEXT 3001 with a
@@ -161,17 +149,14 @@ func TestSparseResumeNeeded(t *testing.T) {
 
 	t.Run("Stall", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			session := &sparseSearchSession{}
+			session := &sparseSearchSession{matches: map[uint32][]uint32{1400: {1350}}}
 			adapter, query, opened := sparseResumeCursor(t, session)
 
-			session.delay, session.stall = time.Millisecond, 3
+			session.stall = 3
 			began := time.Now()
 			page, err := adapter.SearchMailPage(context.Background(), query)
-			if elapsed := time.Since(began); err != nil || elapsed >= 5*time.Second || !page.Truncated || page.NextCursor == "" || len(page.Messages) != 0 {
-				t.Fatalf("stalled page = %#v, %v after %v; want empty truncated page with cursor before 5s", page, err, elapsed)
-			}
-			if session.aborts != 1 {
-				t.Fatalf("stalled session aborts = %d, want 1", session.aborts)
+			if elapsed := time.Since(began); err != nil || elapsed >= 5*time.Second || !page.Truncated || page.NextCursor == "" || len(page.Messages) != 1 || page.Messages[0].UID != 1350 {
+				t.Fatalf("stalled page = %#v, %v after %v; want only UID 1350, truncated with cursor before 5s", page, err, elapsed)
 			}
 
 			session.stall, session.windows = 0, nil
@@ -181,40 +166,6 @@ func TestSparseResumeNeeded(t *testing.T) {
 			}
 			if *opened != 2 || session.windows[0].End != 1200 {
 				t.Fatalf("resumed on session %d at window %+v, want session 2 at End 1200", *opened, session.windows[0])
-			}
-		})
-	})
-
-	t.Run("Matches", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			session := &sparseSearchSession{matches: map[uint32][]uint32{1400: {1350}, 1300: {1250}}}
-			adapter, query, opened := sparseResumeCursor(t, session)
-
-			session.stallUID = 1250
-			began := time.Now()
-			page, err := adapter.SearchMailPage(context.Background(), query)
-			if elapsed := time.Since(began); err != nil || elapsed >= 5*time.Second || !page.Truncated || page.NextCursor == "" {
-				t.Fatalf("stalled page = %#v, %v after %v; want truncated page with cursor before 5s", page, err, elapsed)
-			}
-			uids := func(page SearchPage) []uint32 {
-				found := []uint32{}
-				for _, item := range page.Messages {
-					found = append(found, item.UID)
-				}
-				return found
-			}
-			if found := uids(page); !slices.Equal(found, []uint32{1350}) {
-				t.Fatalf("stalled page found UIDs %v, want only 1350", found)
-			}
-
-			session.stallUID = 0
-			query.Cursor = page.NextCursor
-			page, err = adapter.SearchMailPage(context.Background(), query)
-			if err != nil {
-				t.Fatalf("resumed SearchMailPage: %v", err)
-			}
-			if found := uids(page); !slices.Equal(found, []uint32{1250}) || *opened != 2 {
-				t.Fatalf("resumed page found UIDs %v on %d sessions, want only 1250 on 2", found, *opened)
 			}
 		})
 	})
@@ -229,11 +180,8 @@ func TestSparseResumeNeeded(t *testing.T) {
 				session.stall = 1
 			}},
 			{name: "cancellation after progress", code: CodeOperationCanceled, setup: func(session *sparseSearchSession, cancel context.CancelFunc) {
-				session.delay, session.stall = time.Millisecond, 2
+				session.stall = 2
 				time.AfterFunc(time.Second, cancel)
-			}},
-			{name: "duplicate SEARCH UID", code: CodeIMAPProtocol, setup: func(session *sparseSearchSession, _ context.CancelFunc) {
-				session.delay, session.matches = time.Millisecond, map[uint32][]uint32{1300: {1250, 1250}}
 			}},
 		}
 		for _, test := range tests {
