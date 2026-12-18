@@ -154,6 +154,31 @@ func TestGateTiming(t *testing.T) {
 		}
 	})
 
+	t.Run("Worker", func(t *testing.T) {
+		// A read whose LOGIN fails held no session.
+		adapter, records := gateTimingAdapter(errorCode(CodeAuthentication))
+		if err := adapter.execute(context.Background(), "refused", func(context.Context, *bridgeWorker) error {
+			t.Error("operation ran without a session")
+			return nil
+		}); CodeOf(err) != CodeAuthentication {
+			t.Fatalf("refused error = %v, want %q", err, CodeAuthentication)
+		}
+		if refused := receive(t, records, "refused record"); refused.Outcome != GateAcquired || refused.Worker != 0 {
+			t.Fatalf("refused record = %+v, want acquired on no worker", refused)
+		}
+
+		// A read whose session failed and was dropped still held it.
+		adapter, records = gateTimingAdapter(nil)
+		if err := adapter.execute(context.Background(), "failed", func(context.Context, *bridgeWorker) error {
+			return errorCode(CodeIMAPProtocol)
+		}); CodeOf(err) != CodeIMAPProtocol {
+			t.Fatalf("failed error = %v, want %q", err, CodeIMAPProtocol)
+		}
+		if failed := receive(t, records, "failed record"); failed.Worker != 1 || adapter.workers[0].session != nil {
+			t.Fatalf("failed record = %+v, want worker 1 with its session dropped", failed)
+		}
+	})
+
 	t.Run("Redaction", func(t *testing.T) {
 		adapter, records := gateTimingAdapter(errorCode(CodeMailboxNotFound))
 		unblock := make(chan struct{})

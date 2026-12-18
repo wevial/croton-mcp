@@ -28,7 +28,7 @@ type Adapter struct {
 	gateAudit func(GateTiming)
 
 	// mu guards the gate below, closed, the account count and each worker's
-	// session field.
+	// session and held fields.
 	mu      sync.Mutex
 	workers []*bridgeWorker
 	// idle holds the workers no operation leases, the next one last.
@@ -55,7 +55,8 @@ type Adapter struct {
 }
 
 // bridgeWorker is one pooled Bridge connection. Only the operation that
-// leases it changes it, and its session only with the adapter's mu held.
+// leases it changes it, and its session and held only with the adapter's mu
+// held.
 type bridgeWorker struct {
 	// number is the worker's fixed 1-based position.
 	number  int
@@ -65,6 +66,9 @@ type bridgeWorker struct {
 	connectionClosed <-chan struct{}
 	// account is the adapter's account count after this session's LOGIN.
 	account uint64
+	// held is set once the leasing operation holds a session, even one it
+	// later drops.
+	held bool
 }
 
 // NewAdapter validates configuration and creates a read-only adapter. It does
@@ -150,7 +154,8 @@ type GateTiming struct {
 	Wait    time.Duration
 	Hold    time.Duration
 	// Worker is the 1-based number of the Bridge session the operation
-	// held, or zero when it held none, as when it was cancelled.
+	// held, or zero when it held none, as when it was cancelled or its LOGIN
+	// failed.
 	Worker int
 }
 
@@ -253,6 +258,7 @@ func (adapter *Adapter) connect(ctx context.Context, worker *bridgeWorker) (brid
 	}
 	adapter.mu.Lock()
 	worker.session = session
+	worker.held = true
 	adapter.mu.Unlock()
 	return session, nil
 }
@@ -344,9 +350,8 @@ func (adapter *Adapter) lease(ctx context.Context, operation string, exclusive b
 		}
 		adapter.mu.Lock()
 	}
-	number := 0
 	if worker != nil {
-		number = worker.number
+		worker.held = worker.session != nil
 	}
 	adapter.mu.Unlock()
 
@@ -354,6 +359,10 @@ func (adapter *Adapter) lease(ctx context.Context, operation string, exclusive b
 	return worker, func() {
 		hold := time.Since(acquired)
 		adapter.mu.Lock()
+		number := 0
+		if worker != nil && worker.held {
+			number = worker.number
+		}
 		if exclusive {
 			adapter.writing = false
 		} else {
