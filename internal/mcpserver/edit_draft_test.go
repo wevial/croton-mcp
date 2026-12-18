@@ -165,7 +165,7 @@ func countedEndpoint(t *testing.T, f *forwardFixture, allow int32, authorize fun
 		}
 		send()
 		return true
-	}, nil, "", nil, 10*time.Second, authorize, http.NotFoundHandler())
+	}, nil, "", nil, 10*time.Second, bridge.Bounds{}, authorize, http.NotFoundHandler())
 	requireForwardSetup(t, err)
 	server.Config.Handler = handler
 	server.Start()

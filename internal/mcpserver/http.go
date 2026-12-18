@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -31,6 +32,21 @@ type httpDispatch struct {
 	parent context.Context
 	token  string
 	access owneroauth.BearerAccess // the caller admitted at HTTP, for its audit lines
+	// filed is when the request's headers had been read. A call ends at work,
+	// except that a public read waits up to queue from filed for its Bridge
+	// session and then has run, both zero elsewhere.
+	filed      time.Time
+	work       time.Time
+	queue, run time.Duration
+}
+
+// readCall reports whether a request is a public read's tools/call.
+func (dispatch httpDispatch) readCall(method string, req mcp.Request) bool {
+	if dispatch.queue == 0 || method != "tools/call" {
+		return false
+	}
+	_, write := mailGroups[req.(*mcp.CallToolRequest).Params.Name]
+	return !write
 }
 
 // NewHTTP mounts a scoped SDK server and the owner's OAuth endpoints on
@@ -43,16 +59,25 @@ type httpDispatch struct {
 // send_forward, send_mail, send_mail_with_attachments, reply_mail,
 // reply_mail_with_attachments, forward_with_attachments, reply_all_mail,
 // send_draft and unsubscribe and, with an export directory, save_attachment
-// can be registered over HTTP.
-func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail, dispatchWrite func(group, token string, send func()) bool, forward *bridge.ForwardConfig, exportDir string, audit *Auditor, timeout time.Duration, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
+// can be registered over HTTP. A public listener queues reads as bounds
+// sets out.
+func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail, dispatchWrite func(group, token string, send func()) bool, forward *bridge.ForwardConfig, exportDir string, audit *Auditor, timeout time.Duration, bounds bridge.Bounds, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" || authorize == nil || oauth == nil || timeout <= 0 {
 		return nil, errors.New("HTTP authorizer unavailable")
 	}
 
 	var limits *publicAdmission
+	var queue, run time.Duration
 	if public {
-		limits = &publicAdmission{recent: make(map[string][]time.Time), inFlight: make(chan struct{}, 2)}
+		if bounds.ActiveReads < 1 || bounds.ReadSessions < 1 || bounds.WaitingReads < 0 || bounds.QueueTimeoutMs < 1 || bounds.ReadTimeoutMs < 1 {
+			return nil, errors.New("HTTP read queue unavailable")
+		}
+		// Each request holds a place from before its body is read: one of
+		// the active reads, which the adapter caps at its sessions, or one
+		// of the waiting ones.
+		limits = &publicAdmission{recent: make(map[string][]time.Time), inFlight: make(chan struct{}, min(bounds.ActiveReads, bounds.ReadSessions)+bounds.WaitingReads)}
+		queue, run = time.Duration(bounds.QueueTimeoutMs)*time.Millisecond, time.Duration(bounds.ReadTimeoutMs)*time.Millisecond
 	}
 
 	var seen SeenWriter
@@ -122,7 +147,10 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 				return nil, errServerUnavailable
 			}
 			parent := dispatch.parent
-			deadline, _ := parent.Deadline()
+			deadline := dispatch.work
+			if dispatch.readCall(method, req) {
+				deadline, _ = parent.Deadline()
+			}
 			call, cancel := context.WithDeadline(ctx, deadline)
 			defer cancel()
 			// The call's own timer reports the shared deadline as timed out;
@@ -206,11 +234,22 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 		started := time.Now()
 		work := timeout
 		if r.Method == http.MethodPost || r.ContentLength != 0 {
+			// A body still arriving when the queue budget ends gives up its
+			// place. A budget no shorter than the listener's ReadTimeout,
+			// which counts from the request's first byte, leaves that earlier
+			// deadline in place. Reaching the body's end clears the deadline.
+			if server, _ := r.Context().Value(http.ServerContextKey).(*http.Server); public && (server == nil || server.ReadTimeout <= 0 || queue < server.ReadTimeout) {
+				_ = http.NewResponseController(w).SetReadDeadline(started.Add(queue))
+			}
 			// Only an apply_label call with messageIds may pass MaxFrameBytes.
 			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, stdioframe.MaxLabelFrameBytes))
 			var limit *http.MaxBytesError
 			if errors.As(err, &limit) || err == nil && len(body) > stdioframe.MaxFrameBytes && !stdioframe.IsLabelBatchCall(body) {
 				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				return
+			}
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				w.WriteHeader(http.StatusRequestTimeout)
 				return
 			}
 			if err != nil || (r.Method == http.MethodPost && !strictjson.ValidateObject(body, stdioframe.MaxLabelFrameBytes)) {
@@ -226,12 +265,14 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 			}
 		}
 
-		// Bridge work ends at ctx's deadline; the stream outlives it by responseGrace.
-		stream, cancelStream := context.WithDeadline(r.Context(), started.Add(work+responseGrace))
+		// Bridge work ends at ctx's deadline; the stream outlives it by
+		// responseGrace. A public read may take both of its budgets.
+		end := started.Add(max(work, queue+run))
+		stream, cancelStream := context.WithDeadline(r.Context(), end.Add(responseGrace))
 		defer cancelStream()
-		ctx, cancel := context.WithDeadline(stream, started.Add(work))
+		ctx, cancel := context.WithDeadline(stream, end)
 		defer cancel()
-		sdk.ServeHTTP(w, r.WithContext(context.WithValue(stream, httpContextKey{}, httpDispatch{parent: ctx, token: token, access: access})))
+		sdk.ServeHTTP(w, r.WithContext(context.WithValue(stream, httpContextKey{}, httpDispatch{parent: ctx, token: token, access: access, filed: started, work: started.Add(work), queue: queue, run: run})))
 	}), nil
 }
 
@@ -327,6 +368,12 @@ func scopedTools(dispatchWrite func(group, token string, send func()) bool, offe
 				})
 			} else if !allowed(name) {
 				return errorResult(errAccessDenied), nil
+			} else if dispatch.readCall(method, req) {
+				// The bearer can also lapse while the read waits for a session.
+				ctx = bridge.WithReadBudget(ctx, dispatch.filed, dispatch.queue, dispatch.run, func() bool {
+					access, valid := authorize(dispatch.token)
+					return valid && access.Client != "" && access.Scopes.Has(owneroauth.ScopeRead)
+				})
 			}
 
 			return next(ctx, method, req)

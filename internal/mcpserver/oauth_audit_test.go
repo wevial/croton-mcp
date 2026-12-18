@@ -47,7 +47,7 @@ func TestOAuthAudit(t *testing.T) {
 
 		const origin = "https://proxy.test"
 		oauth := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-		public, err := NewHTTP(origin, owneroauth.Settings{}, true, nil, nil, nil, "", log.auditor, time.Second, access, oauth)
+		public, err := NewHTTP(origin, owneroauth.Settings{}, true, nil, nil, nil, "", log.auditor, time.Second, publicReads, access, oauth)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -37,6 +37,9 @@ type Adapter struct {
 	// counts those queued, which keep new reads out.
 	writing bool
 	writers int
+	// remote counts the leases held by reads under WithReadBudget, which
+	// Bounds.ActiveReads caps.
+	remote int
 	// writeAccount is the account count when the exclusive holder queued.
 	writeAccount uint64
 	// changed is closed and replaced whenever the gate frees up.
@@ -175,6 +178,29 @@ func (adapter *Adapter) AuditGate(record func(GateTiming)) {
 // errPreflightBounds signals a local refusal with no pending IMAP response.
 var errPreflightBounds = errors.New("preflight bounds exceeded")
 
+type readBudgetKey struct{}
+
+// readBudget is one remote read call's admission: its first lease waits at
+// most until queue, and from that lease its Bridge work ends at execution.
+type readBudget struct {
+	filed     time.Time
+	queue     time.Time
+	run       time.Duration
+	execution time.Time
+	admit     func() bool
+}
+
+// WithReadBudget binds a remote read call filed at filed to its read queue.
+// Its first lease waits at most queue from filed, so the wait is charged up
+// to the session that admits it, and Bounds.ActiveReads caps such leases.
+// From that lease, its Bridge work has run, within which each IMAP command
+// keeps its command timeout. Every lease runs admit before any command, and
+// a refusal releases the session with access_denied. The first lease's
+// GateTiming waits from filed.
+func WithReadBudget(ctx context.Context, filed time.Time, queue, run time.Duration, admit func() bool) context.Context {
+	return context.WithValue(ctx, readBudgetKey{}, &readBudget{filed: filed, queue: filed.Add(queue), run: run, admit: admit})
+}
+
 // execute runs one read on a leased worker, replaying it once on a fresh
 // session of the same worker after a transport failure.
 func (adapter *Adapter) execute(ctx context.Context, name string, operation func(context.Context, *bridgeWorker) error) error {
@@ -184,6 +210,11 @@ func (adapter *Adapter) execute(ctx context.Context, name string, operation func
 	}
 	defer release()
 
+	if budget, ok := ctx.Value(readBudgetKey{}).(*readBudget); ok {
+		var stop context.CancelFunc
+		ctx, stop = context.WithDeadline(ctx, budget.execution)
+		defer stop()
+	}
 	operationContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
 
@@ -300,11 +331,24 @@ func (adapter *Adapter) acquire(ctx context.Context, operation string) (func(), 
 // idle and keeps later reads out from the moment it queues. It takes the
 // worker whose session lifetime is pin, or none once no worker holds that
 // session, else the first. A read drops a worker whose session logged in
-// before the account last changed. The
-// hold is measured at release, and each record is sent only after the gate
-// is free again.
+// before the account last changed. A read under WithReadBudget waits as it
+// allows and takes a worker only while fewer than Bounds.ActiveReads such
+// reads hold one. The hold is measured at release, and each record is sent
+// only after the gate is free again.
 func (adapter *Adapter) lease(ctx context.Context, operation string, exclusive bool, pin <-chan struct{}) (*bridgeWorker, func(), error) {
 	requested := time.Now()
+	budget, _ := ctx.Value(readBudgetKey{}).(*readBudget)
+	if budget != nil && !exclusive {
+		limit := budget.execution
+		if limit.IsZero() {
+			requested, limit = budget.filed, budget.queue
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, limit)
+		defer cancel()
+	} else {
+		budget = nil
+	}
 	adapter.mu.Lock()
 	if adapter.workers == nil {
 		for number := max(adapter.config.Bounds.ReadSessions, 1); number > 0; number-- {
@@ -343,9 +387,12 @@ func (adapter *Adapter) lease(ctx context.Context, operation string, exclusive b
 			}
 			break
 		}
-		if !exclusive && !adapter.writing && adapter.writers == 0 && len(adapter.idle) > 0 {
+		if !exclusive && !adapter.writing && adapter.writers == 0 && len(adapter.idle) > 0 && (budget == nil || adapter.remote < adapter.config.Bounds.ActiveReads) {
 			worker = adapter.idle[len(adapter.idle)-1]
 			adapter.idle = adapter.idle[:len(adapter.idle)-1]
+			if budget != nil {
+				adapter.remote++
+			}
 			// sessionForOperation replaces a write's stale session, so a write
 			// whose login changed while it queued is refused before it LOGINs.
 			if worker.session != nil && worker.account != adapter.account {
@@ -367,7 +414,7 @@ func (adapter *Adapter) lease(ctx context.Context, operation string, exclusive b
 	adapter.mu.Unlock()
 
 	acquired := time.Now()
-	return worker, func() {
+	release := func() {
 		hold := time.Since(acquired)
 		adapter.mu.Lock()
 		number := 0
@@ -379,10 +426,23 @@ func (adapter *Adapter) lease(ctx context.Context, operation string, exclusive b
 		} else {
 			adapter.idle = append(adapter.idle, worker)
 		}
+		if budget != nil {
+			adapter.remote--
+		}
 		adapter.broadcast()
 		adapter.mu.Unlock()
 		adapter.recordGate(GateTiming{Operation: operation, Outcome: GateAcquired, Wait: acquired.Sub(requested), Hold: hold, Worker: number})
-	}, nil
+	}
+	if budget != nil {
+		if budget.execution.IsZero() {
+			budget.execution = acquired.Add(budget.run)
+		}
+		if !budget.admit() {
+			release()
+			return nil, nil, errorCode(CodeAccessDenied)
+		}
+	}
+	return worker, release, nil
 }
 
 // broadcast wakes every queued operation. Call it with mu held.

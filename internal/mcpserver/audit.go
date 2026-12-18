@@ -100,13 +100,15 @@ func (auditor *Auditor) OAuth(event owneroauth.AuditEvent) {
 }
 
 // gateEvent is one Bridge operation's wait for the adapter's operation gate
-// and, once acquired, its hold, in microseconds. A cancelled wait has no hold.
+// and, once acquired, its hold, in microseconds, and the Bridge connection it
+// held. A cancelled wait has no hold or worker.
 type gateEvent struct {
 	Event     string `json:"event"`
 	Operation string `json:"operation"`
 	Outcome   string `json:"outcome"`
 	WaitUs    int64  `json:"wait_us"`
 	HoldUs    *int64 `json:"hold_us,omitempty"`
+	Worker    int    `json:"worker,omitempty"`
 }
 
 // droppedEvent counts, by tool call, OAuth event or gate outcome, the lines
@@ -139,6 +141,7 @@ func (auditor *Auditor) Gate(timing bridge.GateTiming) {
 	if timing.Outcome == bridge.GateAcquired {
 		hold := timing.Hold.Microseconds()
 		event.HoldUs = &hold
+		event.Worker = timing.Worker
 	}
 
 	auditor.queueMu.Lock()

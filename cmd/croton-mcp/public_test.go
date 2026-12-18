@@ -19,10 +19,14 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/mcpserver"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"golang.org/x/oauth2"
 )
+
+// publicReads is the default read queue over one Bridge session.
+var publicReads = bridge.Bounds{ReadSessions: 1, ActiveReads: 3, WaitingReads: 8, QueueTimeoutMs: 10000, ReadTimeoutMs: 10000}
 
 func TestPublicServeInvalidOrigin(t *testing.T) {
 	for _, raw := range []string{
@@ -68,6 +72,8 @@ func TestPublicServeOrigin(t *testing.T) {
 func TestPublicServeProxy(t *testing.T) {
 	const origin = "https://192.0.2.1"
 	config, marker := stalledBridgeConfig(t, 30*time.Second)
+	// The active read and one waiting read fill the public read queue.
+	editConfig(t, config, func(cfg map[string]any) { cfg["bounds"] = map[string]any{"waitingReads": 1} })
 	dir := httpStateDir(t)
 	probe, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -182,7 +188,7 @@ func TestPublicServeUnboundBearer(t *testing.T) {
 		{"local", "http://127.0.0.1:8787", false, http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			handler, err := mcpserver.NewHTTP(tc.origin, owneroauth.Settings{}, tc.public, nil, nil, nil, "", nil, time.Second, authorize, http.NotFoundHandler())
+			handler, err := mcpserver.NewHTTP(tc.origin, owneroauth.Settings{}, tc.public, nil, nil, nil, "", nil, time.Second, publicReads, authorize, http.NotFoundHandler())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -223,7 +229,7 @@ func TestPublicServeRateLimits(t *testing.T) {
 		}
 
 		clients := map[string]string{"bearer-one": "one", "rotated-one": "one", "bearer-two": "two"}
-		handler, err := mcpserver.NewHTTP(origin, owneroauth.Settings{}, true, nil, nil, nil, "", nil, time.Second, func(token string) (owneroauth.BearerAccess, bool) {
+		handler, err := mcpserver.NewHTTP(origin, owneroauth.Settings{}, true, nil, nil, nil, "", nil, time.Second, publicReads, func(token string) (owneroauth.BearerAccess, bool) {
 			id, ok := clients[token]
 			return owneroauth.BearerAccess{Client: id, Scopes: []string{owneroauth.ScopeRead}}, ok
 		}, oauth)
