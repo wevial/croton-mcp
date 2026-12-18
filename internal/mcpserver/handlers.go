@@ -1,9 +1,11 @@
 package mcpserver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -486,12 +488,28 @@ type threadUnavailableMember struct {
 	Reason string `json:"reason"`
 }
 
+// Closed get_thread sentStatus values with includeSent: the \Sent mailbox was
+// searched, or was not because maxMessages or the target's own IDs left no
+// search to run, because no single selectable mailbox holds the role, or
+// because its time cap or the call's read budget ran out first.
+const (
+	threadSentSearched    = "searched"
+	threadSentSkipped     = "skipped"
+	threadSentUnavailable = "unavailable"
+	threadSentTimedOut    = "timed_out"
+)
+
+// defaultThreadFolderTimeout caps each folder an includeSent thread searches,
+// inside the call's one read budget.
+const defaultThreadFolderTimeout = 4 * time.Second
+
 type getThreadResult struct {
 	ID                 string                    `json:"id"`
 	Mailbox            string                    `json:"mailbox"`
 	Nodes              []threadNodeResult        `json:"nodes"`
 	Truncated          bool                      `json:"truncated,omitempty"`
 	UnavailableMembers []threadUnavailableMember `json:"unavailableMembers,omitempty"`
+	SentStatus         string                    `json:"sentStatus,omitempty"`
 }
 
 // threadHeaderLocalFailure reports whether a selected header read failed only
@@ -512,6 +530,7 @@ func runGetThread(ctx context.Context, deps Options, arguments json.RawMessage) 
 	var input struct {
 		MessageID   string `json:"messageId"`
 		MaxMessages *int   `json:"maxMessages"`
+		IncludeSent bool   `json:"includeSent"`
 	}
 	if !decodeArguments(arguments, &input) || !validMessageIdentifier(input.MessageID) {
 		return nil, errInvalidArgument
@@ -533,29 +552,33 @@ func runGetThread(ctx context.Context, deps Options, arguments json.RawMessage) 
 		return nil, errUnavailable
 	}
 
-	identities := map[string]bridge.MessageMetadata{input.MessageID: target.Metadata}
-	truncations := map[string]threadNodeTruncation{input.MessageID: newThreadNodeTruncation(target.Truncation)}
-	members := []bridge.ThreadMessage{{Key: input.MessageID, Headers: target.Headers}}
-	members, unavailable, siblingsTruncated, errCode := appendThreadSiblings(ctx, deps, members, identities, truncations, target.Metadata, limit)
+	members := newThreadMembers(input.MessageID, target, limit)
+	var sentStatus, errCode string
+	if input.IncludeSent {
+		sentStatus, errCode = members.appendLinked(ctx, deps, target)
+	} else {
+		errCode = members.appendSiblings(ctx, deps, target.Metadata)
+	}
 	if errCode != "" {
 		return nil, errCode
 	}
 
-	thread := bridge.BuildThread(members, bridge.ThreadOptions{Limits: bridge.NormalizeLimits{MaxThreadMessages: limit}})
+	thread := bridge.BuildThread(members.messages, bridge.ThreadOptions{Limits: bridge.NormalizeLimits{MaxThreadMessages: limit}})
 
 	result := getThreadResult{
 		ID:                 input.MessageID,
 		Mailbox:            target.Metadata.Mailbox,
 		Nodes:              make([]threadNodeResult, 0, len(thread.Nodes)),
-		Truncated:          siblingsTruncated || thread.Truncation.Any(),
-		UnavailableMembers: unavailable,
+		Truncated:          members.truncated || thread.Truncation.Any(),
+		UnavailableMembers: members.unavailable,
+		SentStatus:         sentStatus,
 	}
 	for _, node := range thread.Nodes {
-		identity, ok := identities[node.Key]
+		identity, ok := members.identities[node.Key]
 		if !ok {
 			return nil, errInternal
 		}
-		truncation := truncations[node.Key]
+		truncation := members.truncations[node.Key]
 
 		result.Nodes = append(result.Nodes, threadNodeResult{
 			Key:         node.Key,
@@ -576,84 +599,198 @@ func runGetThread(ctx context.Context, deps Options, arguments json.RawMessage) 
 	return &result, ""
 }
 
-// appendThreadSiblings finds same-subject mailbox siblings with one bounded
-// search and at most limit-1 additional selected header-only reads. It
-// records each appended sibling's metadata and header truncation from the
-// same header read by opaque key, and returns one reason-only record per
-// attempted sibling omitted as stale, without a complete read identity, or
-// with a malformed encoded header. Every such omission marks the result
-// truncated.
-func appendThreadSiblings(ctx context.Context, deps Options, members []bridge.ThreadMessage, identities map[string]bridge.MessageMetadata, truncations map[string]threadNodeTruncation, target bridge.MessageMetadata, limit int) ([]bridge.ThreadMessage, []threadUnavailableMember, bool, string) {
+// threadMembers holds a thread's members by opaque key, each with the
+// metadata and header truncation of its own header read, and the reason-only
+// record of each attempted member that was omitted. left is how many more
+// selected header reads maxMessages allows; truncated is set by every cut.
+type threadMembers struct {
+	messages    []bridge.ThreadMessage
+	identities  map[string]bridge.MessageMetadata
+	truncations map[string]threadNodeTruncation
+	unavailable []threadUnavailableMember
+	seen        map[string]bool
+	left        int
+	truncated   bool
+}
+
+func newThreadMembers(key string, target bridge.MessageHeaders, limit int) *threadMembers {
+	return &threadMembers{
+		messages:    []bridge.ThreadMessage{{Key: key, Headers: target.Headers}},
+		identities:  map[string]bridge.MessageMetadata{key: target.Metadata},
+		truncations: map[string]threadNodeTruncation{key: newThreadNodeTruncation(target.Truncation)},
+		seen:        map[string]bool{key: true, target.Metadata.ID: true},
+		left:        limit - 1,
+	}
+}
+
+// read spends one header read on key and appends the message when accept
+// holds. A candidate that is stale, lacks a positive tuple or has a
+// malformed encoded header is omitted and recorded by reason only; any other
+// failure is returned for the caller's policy.
+func (members *threadMembers) read(ctx context.Context, deps Options, key string, accept func(bridge.MessageHeaders) bool) error {
+	members.left--
+	headers, err := deps.Mail.GetMessageHeaders(ctx, key)
+	switch {
+	case threadHeaderLocalFailure(err):
+		members.omit(threadUnavailableMalformedHeader)
+		return nil
+	case bridge.CodeOf(err) == bridge.CodeStaleMessageID:
+		members.omit(threadUnavailableStaleID)
+		return nil
+	case err != nil:
+		return err
+	case !accept(headers):
+		return nil
+	case !validReadIdentity(headers.Metadata):
+		members.omit(threadUnavailableInvalidIdentity)
+		return nil
+	}
+
+	members.identities[key] = headers.Metadata
+	members.truncations[key] = newThreadNodeTruncation(headers.Truncation)
+	members.messages = append(members.messages, bridge.ThreadMessage{Key: key, Headers: headers.Headers})
+	return nil
+}
+
+func (members *threadMembers) omit(reason string) {
+	members.unavailable = append(members.unavailable, threadUnavailableMember{Reason: reason})
+	members.truncated = true
+}
+
+// appendSiblings finds same-subject mailbox siblings with one bounded
+// search and reads each new one while reads are left.
+func (members *threadMembers) appendSiblings(ctx context.Context, deps Options, target bridge.MessageMetadata) string {
 	subject := baseSubject(target.Subject)
 	if subject == "" || target.Mailbox == "" {
-		return members, nil, false, ""
+		return ""
 	}
 
 	page, err := deps.Mail.SearchMailPage(ctx, bridge.SearchQuery{Mailbox: target.Mailbox, Subject: subject, SameLoginAs: target.ID})
 	if err != nil {
-		return nil, nil, false, mapAdapterError(err)
+		return mapAdapterError(err)
 	}
+	members.truncated = members.truncated || page.Truncated
 
-	truncated := page.Truncated
-	var unavailable []threadUnavailableMember
-
-	attempts := 0
-	maximumAttempts := limit - len(members)
-	seen := make(map[string]struct{}, len(members)+1)
-	seen[target.ID] = struct{}{}
-	for _, member := range members {
-		seen[member.Key] = struct{}{}
+	sameSubject := func(headers bridge.MessageHeaders) bool {
+		return strings.EqualFold(baseSubject(headers.Headers.Subject), subject)
 	}
-
 	for _, candidate := range page.Messages {
-		if candidate.ID == "" {
+		if candidate.ID == "" || members.seen[candidate.ID] {
 			continue
 		}
-		if _, duplicate := seen[candidate.ID]; duplicate {
-			continue
-		}
-		seen[candidate.ID] = struct{}{}
+		members.seen[candidate.ID] = true
 		if !strings.EqualFold(baseSubject(candidate.Subject), subject) {
 			continue
 		}
-		if attempts == maximumAttempts {
-			truncated = true
+		if members.left == 0 {
+			members.truncated = true
 			break
 		}
-		attempts++
-
-		sibling, err := deps.Mail.GetMessageHeaders(ctx, candidate.ID)
-		if err != nil {
-			if threadHeaderLocalFailure(err) {
-				unavailable = append(unavailable, threadUnavailableMember{Reason: threadUnavailableMalformedHeader})
-				truncated = true
-				continue
-			}
-
-			errCode := mapAdapterError(err)
-			if errCode == errStaleID {
-				unavailable = append(unavailable, threadUnavailableMember{Reason: threadUnavailableStaleID})
-				truncated = true
-				continue
-			}
-
-			return nil, nil, false, errCode
+		if err := members.read(ctx, deps, candidate.ID, sameSubject); err != nil {
+			return mapAdapterError(err)
 		}
-		if !strings.EqualFold(baseSubject(sibling.Headers.Subject), subject) {
-			continue
-		}
-		if !validReadIdentity(sibling.Metadata) {
-			unavailable = append(unavailable, threadUnavailableMember{Reason: threadUnavailableInvalidIdentity})
-			truncated = true
-			continue
-		}
-
-		identities[candidate.ID] = sibling.Metadata
-		truncations[candidate.ID] = newThreadNodeTruncation(sibling.Truncation)
-		members = append(members, bridge.ThreadMessage{Key: candidate.ID, Headers: sibling.Headers})
 	}
 
-	return members, unavailable, truncated, ""
+	return ""
+}
+
+// appendLinked gathers only messages linked to the target by its own seed
+// IDs: its mailbox is searched once, then the \Sent mailbox once unless it
+// is the same one, each under its own time cap inside the call's read
+// budget. A cap or the budget running out keeps what was read and marks the
+// thread truncated; the caller's cancellation and any other failure fail the
+// call. It returns the sentStatus or a whole-call error code.
+func (members *threadMembers) appendLinked(ctx context.Context, deps Options, target bridge.MessageHeaders) (string, string) {
+	seeds, cut := bridge.ThreadSeeds(target.Headers)
+	members.truncated = members.truncated || cut
+	if len(seeds) == 0 || members.left == 0 {
+		members.truncated = true
+		return threadSentSkipped, ""
+	}
+	timeout := cmp.Or(deps.threadFolderTimeout, defaultThreadFolderTimeout)
+	timedOut := func(err error) bool {
+		return ctx.Err() == nil && bridge.CodeOf(err) == bridge.CodeCommandTimedOut
+	}
+
+	folderContext, cancel := context.WithTimeout(ctx, timeout)
+	// The target matches its own Message-ID, so it takes no read.
+	err := members.appendLinks(folderContext, deps, target.Metadata.Mailbox, target.Metadata.ID, seeds, members.left+1)
+	cancel()
+	ownTimedOut := timedOut(err)
+	if err != nil && !ownTimedOut {
+		return "", mapAdapterError(err)
+	}
+	members.truncated = members.truncated || ownTimedOut
+
+	sentContext, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	sent, err := deps.Mail.SentMailbox(sentContext, target.Metadata.ID)
+	switch {
+	case bridge.CodeOf(err) == bridge.CodeBoundsExceeded:
+		// A LIST cut at its bounds cannot show one \Sent holder.
+		members.truncated = true
+		return threadSentUnavailable, ""
+	case err == nil && sent == target.Metadata.Mailbox && ownTimedOut:
+		return threadSentTimedOut, ""
+	case err == nil && sent == target.Metadata.Mailbox:
+		return threadSentSearched, ""
+	case err == nil && members.left == 0:
+		members.truncated = true
+		return threadSentSkipped, ""
+	case err == nil:
+		err = members.appendLinks(sentContext, deps, sent, target.Metadata.ID, seeds, members.left)
+	}
+	switch {
+	case err == nil:
+		return threadSentSearched, ""
+	case bridge.CodeOf(err) == bridge.CodeMailboxNotFound:
+		// No single mailbox holds \Sent, or it was renamed or removed after
+		// the LIST, or a second LIST cut at its bounds no longer shows it.
+		members.truncated = true
+		return threadSentUnavailable, ""
+	case timedOut(err):
+		members.truncated = true
+		return threadSentTimedOut, ""
+	default:
+		return "", mapAdapterError(err)
+	}
+}
+
+// appendLinks searches mailbox once for at most limit candidates and reads
+// each new one while reads are left. Sender-controlled headers only claim a
+// link, so a candidate joins only when its own exact Message-ID, In-Reply-To
+// or References token is a seed; IDs it adds are not searched for.
+func (members *threadMembers) appendLinks(ctx context.Context, deps Options, mailbox, root string, seeds []string, limit int) error {
+	links, err := deps.Mail.SearchThreadLinks(ctx, bridge.ThreadLinkQuery{Mailbox: mailbox, Seeds: seeds, SameLoginAs: root, Limit: limit})
+	if err != nil {
+		return err
+	}
+	members.truncated = members.truncated || links.Truncated
+
+	linked := func(headers bridge.MessageHeaders) bool {
+		tokens := append([]string{headers.Headers.MessageID, headers.Headers.InReplyTo}, headers.Headers.References...)
+		if slices.ContainsFunc(tokens, func(token string) bool { return slices.Contains(seeds, token) }) {
+			return true
+		}
+		// A cut header may have lost the token the search matched.
+		members.truncated = members.truncated || newThreadNodeTruncation(headers.Truncation).any()
+		return false
+	}
+	for _, key := range links.IDs {
+		if members.seen[key] {
+			continue
+		}
+		members.seen[key] = true
+		if members.left == 0 {
+			members.truncated = true
+			break
+		}
+		if err := members.read(ctx, deps, key, linked); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // baseSubject strips repeated reply and forward prefixes so thread siblings

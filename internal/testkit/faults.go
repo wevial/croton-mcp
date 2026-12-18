@@ -2,24 +2,25 @@ package testkit
 
 import "fmt"
 
-// MutationFault selects one stateful mutation, NOOP, UID SEARCH or LIST for a
-// one-shot fault. The fixture applies the target, then drops the connection
+// MutationFault selects one stateful mutation, NOOP, UID SEARCH, LIST or
+// EXAMINE for a one-shot fault. The fixture applies the target, then drops the connection
 // without writing any response line, unless No asks for a tagged NO or
 // Truncate for a cut reply instead. Refuse answers NO without applying the
 // target, and with Truncate cuts that NO before its line feed. Reset answers
 // a NOOP whole, then resets the connection.
 type MutationFault struct {
 	// Command is "UID STORE", "UID MOVE", "UID COPY", "UID EXPUNGE",
-	// "CREATE", "RENAME", "DELETE", "NOOP", "UID SEARCH" or "LIST". A NOOP has no target: it is dropped
+	// "CREATE", "RENAME", "DELETE", "NOOP", "UID SEARCH", "LIST" or "EXAMINE". A NOOP has no target: it is dropped
 	// or held without a reply, refused with Refuse, answered whole with
 	// Reset, or with Truncate answered by part of an untagged line, cut
 	// before its line feed. A UID SEARCH or
 	// LIST is only truncated: its whole result is written and its tagged OK
-	// cut before its line feed, and a LIST may then be held.
+	// cut before its line feed, and a LIST may then be held. An EXAMINE is
+	// only dropped, without any reply.
 	Command string
 	// UIDs is the exact UID set operand as sent, for example "2" or "1:3",
-	// and empty for CREATE, RENAME, DELETE, NOOP, UID SEARCH and LIST, which
-	// match the next such command.
+	// and empty for CREATE, RENAME, DELETE, NOOP, UID SEARCH, LIST and
+	// EXAMINE, which match the next such command.
 	UIDs string
 	// Hold keeps the connection open and silent until the client closes it,
 	// instead of dropping it after the target applies or its reply is cut.
@@ -73,8 +74,12 @@ func (server *Server) InjectFault(fault MutationFault) (*FaultHandle, error) {
 		if !fault.Truncate || fault.No || fault.Refuse || fault.Reset || fault.UIDs != "" {
 			return nil, fmt.Errorf("testkit: a LIST fault may only truncate, then hold")
 		}
+	case "EXAMINE":
+		if fault.Truncate || fault.Hold || fault.No || fault.Refuse || fault.Reset || fault.UIDs != "" {
+			return nil, fmt.Errorf("testkit: an EXAMINE fault may only drop")
+		}
 	default:
-		return nil, fmt.Errorf("testkit: fault command %q must be UID STORE, UID MOVE, UID COPY, UID EXPUNGE, CREATE, RENAME, DELETE, NOOP, UID SEARCH or LIST", fault.Command)
+		return nil, fmt.Errorf("testkit: fault command %q must be UID STORE, UID MOVE, UID COPY, UID EXPUNGE, CREATE, RENAME, DELETE, NOOP, UID SEARCH, LIST or EXAMINE", fault.Command)
 	}
 
 	handle := &FaultHandle{selector: fault, finished: make(chan struct{})}
@@ -123,6 +128,8 @@ func (server *Server) runFault(session *statefulSession, command Command, tag st
 	switch command.Name {
 	case "LIST":
 		return server.statefulList(tag, arguments)
+	case "EXAMINE":
+		return server.statefulSelect(session, tag, command.Name, arguments)
 	case "CREATE", "RENAME", "DELETE":
 		return server.statefulManage(tag, command.Name, arguments)
 	}

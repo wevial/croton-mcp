@@ -114,6 +114,10 @@ type SearchQuery struct {
 	// messageID narrows a session search to a Message-ID header that
 	// contains it. Only EditDraft sets it.
 	messageID string
+	// linkSeeds narrows a session search to messages whose Message-ID,
+	// In-Reply-To or References header contains any of them. Only
+	// SearchThreadLinks sets it.
+	linkSeeds []string
 }
 
 // searchCursorDomain separates cursor MACs from message-ID MACs under the

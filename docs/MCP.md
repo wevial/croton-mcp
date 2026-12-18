@@ -413,7 +413,7 @@ set `\Seen`.
 | `list_folders` | none |
 | `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `hasAttachments`, `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required) |
-| `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10) |
+| `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false) |
 | `list_attachments` | `messageId` (required), `draftFingerprints` (default false) |
 | `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail) |
 
@@ -1751,26 +1751,57 @@ The result is `{"file": "attachment-…", "size": <decoded bytes>}`.
 ### `get_thread`
 
 Returns `id`, `mailbox`, `nodes`, `truncated` and optional
-`unavailableMembers`. The target and its same-subject candidates (base subject
-with repeated `Re:`, `Fw:` and `Fwd:` stripped) in the target mailbox are read
-with header-only `BODY.PEEK[HEADER]`; bodies are never fetched. Reply links
-come from `References` and `In-Reply-To`; an unlinked same-subject sibling is
-a root at depth 0.
+`unavailableMembers`, plus `sentStatus` with `includeSent`. By default the
+target and its same-subject candidates (base subject with repeated `Re:`,
+`Fw:` and `Fwd:` stripped) in the target mailbox are read with header-only
+`BODY.PEEK[HEADER]`; bodies are never fetched. Reply links come from
+`References` and `In-Reply-To`; an unlinked same-subject sibling is a root at
+depth 0.
+
+With `includeSent: true`, subjects play no part, so a reply whose subject
+changed is found and an unrelated same-subject message is not. The seeds are
+the target's own `Message-ID`, `In-Reply-To` and `References`, nearest parent
+first, at most eight plain msg-ids of up to 256 bytes each. Croton searches
+the target mailbox, then the one selectable mailbox a fresh `LIST` marks
+`\Sent`, whatever its name, even `Starred` or `All Mail`, each once: one `UID SEARCH` per descending
+window of 100 UIDs, at most eight windows, for messages whose `Message-ID`,
+`In-Reply-To` or `References` header contains a seed. IMAP matches
+substrings regardless of case, so each candidate's header is then read and
+kept only when one of its exact ID tokens is a seed. IDs a candidate adds are
+not searched for. Sender-controlled headers only claim a link: they establish
+neither identity nor authorization, and each node keeps the opaque `key`,
+`mailbox`, `uidvalidity` and `uid` of its own folder. A target already in
+Sent searches that mailbox once.
+
+`sentStatus` is `searched`, `skipped` when `maxMessages` is 1, the target
+has no usable ID or no read is left for Sent, `unavailable` when no single
+selectable mailbox holds `\Sent` (Croton never guesses a name such as
+`Sent`), the `LIST` exceeds `maxFolderResults` or its size cap, or it
+vanishes before its search, so that its `EXAMINE` is refused
+and a second `LIST` no longer shows it or exceeds those bounds, or
+`timed_out`. Each folder's
+lookup is capped at 4 seconds inside the call's one read budget; a cap or the
+budget running out keeps what was read. Every case but `searched` sets
+`truncated`. The caller's cancellation fails the call. A message stored in
+both folders, such as mail sent to oneself, appears once per folder, each
+with its own key.
 
 Each node carries `key`, `mailbox`, `uidvalidity`, `uid`, `messageId` (the RFC
 `Message-ID`; pass `key` to read tools), `parentKey`, `depth`, `subject`,
 `from`, `date` and a `truncation` object (`headers`, `headerCount`,
 `references`). `maxMessages` bounds the nodes and the reads: one target read
-plus at most `maxMessages - 1` sibling attempts.
+plus at most `maxMessages - 1` sibling or candidate attempts; with
+`includeSent` and 1, no search runs.
 
 A sibling that is stale, lacks a positive tuple or has a malformed RFC 2047
 header is omitted and reported only as `{"reason": "stale_id" |
 "invalid_identity" | "malformed_header"}` in `unavailableMembers`. `truncated`
-is set when a node hit a header limit, a sibling was omitted, or eligible
-siblings were not attempted. A target that is stale fails with `stale_id`,
-as does the whole call when the sibling search would run under another
-Bridge login than the one that issued the target's ID; a target with a
-malformed encoded word or no positive tuple fails with `unavailable`.
+is set when a node hit a header limit, a sibling was omitted, eligible
+siblings were not attempted, a seed was left out, or a search left matches or
+older UIDs unexamined. A target that is stale fails with `stale_id`, as does
+the whole call when a sibling search, link search or Sent `LIST` would run
+under another Bridge login than the one that issued the target's ID; a target
+with a malformed encoded word or no positive tuple fails with `unavailable`.
 
 ### `select_digest_candidates`
 
