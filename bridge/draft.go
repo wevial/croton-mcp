@@ -16,7 +16,9 @@ const DraftNotSaved = "not_saved"
 // fresh LIST on the writing session marks \Drafts, under the rules of
 // resolveAttributeDestination. login and closed are the Bridge login and
 // session lifetime that Sender returned when the message was composed; a
-// message composed for another login or session is refused before LIST. It
+// message composed for another login or session, or on a session whose login
+// is no longer current or changed while the write queued, is refused before
+// LIST. It
 // issues one APPEND with only the \Draft flag and never submits, replays or
 // cleans up. "accepted" is Bridge's tagged OK only: it carries no message ID
 // and does not promise that the draft has synced. Once the final write has
@@ -34,7 +36,7 @@ func (adapter *Adapter) AppendDraft(ctx context.Context, login, message string, 
 	}
 	defer release()
 
-	if adapter.closed || worker == nil || worker.session == nil || worker.login != login || !sessionOpen(closed) {
+	if adapter.closed || !adapter.pinnedCurrent(worker) || worker.session == nil || worker.login != login || !sessionOpen(closed) {
 		return "", errorCode(CodeAuthentication)
 	}
 	session := worker.session
@@ -312,7 +314,8 @@ type DraftChoice struct {
 // the adapter.
 //
 // login and closed are those that Sender returned for the From of compose,
-// and the IDs must have been issued for the same account. The server must
+// and the IDs must have been issued for the same account, which must still be
+// current and unchanged since the edit queued. The server must
 // advertise native MOVE. On that one session, each added file is first read
 // in order under the rules of ReadSelectedFiles, with no replay. Then a fresh
 // LIST must show a unique selectable \Drafts holder holding the ID's mailbox
@@ -351,7 +354,7 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login string,
 	}
 	defer release()
 
-	if adapter.closed || worker == nil || worker.session == nil || worker.login != login || !sessionOpen(closed) {
+	if adapter.closed || !adapter.pinnedCurrent(worker) || worker.session == nil || worker.login != login || !sessionOpen(closed) {
 		return DraftEdit{}, errorCode(CodeAuthentication)
 	}
 	session := worker.session

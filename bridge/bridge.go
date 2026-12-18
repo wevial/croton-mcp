@@ -239,6 +239,17 @@ func (adapter *Adapter) sessionForOperation(ctx context.Context) (bridgeSession,
 	return session, nil
 }
 
+// pinnedCurrent reports whether a write pinned to worker may run there: the
+// worker logged in under the current account, and the account has not
+// changed since the holder queued. A pinned session cannot be replaced, so
+// sessionForOperation's checks refuse it instead. Only a holder of lease
+// calls it.
+func (adapter *Adapter) pinnedCurrent(worker *bridgeWorker) bool {
+	adapter.mu.Lock()
+	defer adapter.mu.Unlock()
+	return worker != nil && worker.account == adapter.account && adapter.account == adapter.writeAccount
+}
+
 // connect returns worker's session, opening it if needed. Only the
 // operation leasing worker calls it, so the dial and LOGIN run outside mu.
 func (adapter *Adapter) connect(ctx context.Context, worker *bridgeWorker) (bridgeSession, error) {

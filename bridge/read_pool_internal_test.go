@@ -708,6 +708,73 @@ func TestReadPool(t *testing.T) {
 			}
 		})
 
+		// Draft writes pinned to a preview's session are refused, before any
+		// command, once another worker logs in as another login while they
+		// queue.
+		t.Run("QueuedDraft", func(t *testing.T) {
+			login := newFixtureBarrier(2)
+			login.open(0)
+			server, adapter := startReadPool(t, BoundsPatch{ReadSessions: Int(2)}, testkit.StatefulOptions{BeforeLogin: login.before, Mailboxes: inbox(7391)})
+			t.Cleanup(login.openAll)
+			switchLogin := useLoginFile(t, adapter)
+			switchLogin("owner@croton.test")
+
+			page, err := adapter.SearchMailPage(ctx, SearchQuery{Mailbox: "INBOX"})
+			if err != nil || len(page.Messages) != 1 {
+				t.Fatalf("search = %+v, %v", page, err)
+			}
+			receive(t, login.arrived, "first worker's LOGIN")
+			sender, previewClosed, err := adapter.Sender(ctx)
+			if err != nil || previewClosed != adapter.workers[0].connectionClosed {
+				t.Fatalf("Sender = %q, %v, want worker 1's session", sender, err)
+			}
+
+			first := holdRead(t, adapter)
+			switchLogin("other@croton.test")
+			slow := make(chan error, 1)
+			go func() {
+				_, err := adapter.ListFolders(ctx)
+				slow <- err
+			}()
+			receive(t, login.arrived, "second worker's LOGIN")
+
+			message := "From: owner@croton.test\r\nSubject: synthetic\r\n\r\nsynthetic\r\n"
+			appendQueue, editQueue := newQueueContext(ctx), newQueueContext(ctx)
+			appended, edited := make(chan error, 1), make(chan error, 1)
+			go func() {
+				outcome, err := adapter.AppendDraft(appendQueue, sender, message, previewClosed)
+				if outcome != "" {
+					t.Errorf("AppendDraft outcome = %q", outcome)
+				}
+				appended <- err
+			}()
+			go func() {
+				edit, err := adapter.EditDraft(editQueue, page.Messages[0].ID, sender, previewClosed, nil, 0, 0, func([][]byte) string { return message })
+				if edit != (DraftEdit{}) {
+					t.Errorf("EditDraft = %+v", edit)
+				}
+				edited <- err
+			}()
+			receive(t, appendQueue.queued, "AppendDraft queued")
+			receive(t, editQueue.queued, "EditDraft queued")
+			login.open(1)
+			if err := receive(t, slow, "read under the new login"); err != nil || first.worker.login != "owner@croton.test" {
+				t.Fatalf("read under the new login: %v; worker 1 %q", err, first.worker.login)
+			}
+			mark := len(server.Commands())
+			first.end(t)
+
+			if err := receive(t, appended, "AppendDraft result"); CodeOf(err) != CodeAuthentication {
+				t.Fatalf("AppendDraft = %v, want %s", err, CodeAuthentication)
+			}
+			if err := receive(t, edited, "EditDraft result"); CodeOf(err) != CodeAuthentication {
+				t.Fatalf("EditDraft = %v, want %s", err, CodeAuthentication)
+			}
+			if extra := server.Commands()[mark:]; len(extra) != 0 {
+				t.Fatalf("refused draft writes sent %+v", extra)
+			}
+		})
+
 		// A write whose own session reopens as another login is refused
 		// before any mailbox command under it.
 		t.Run("ReopenedWrite", func(t *testing.T) {
