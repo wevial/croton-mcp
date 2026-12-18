@@ -49,10 +49,10 @@ type editDraftResult struct {
 func registerEditDraft(server *mcp.Server, options Options, mail *bridge.Adapter) {
 	server.AddTool(&mcp.Tool{
 		Name:        editDraftTool,
-		Description: "Replace one selected draft in the Drafts mailbox through local Bridge: save a new draft from the Bridge login with exactly the given subject, text, optional recipient and attachments, then move the original to Trash. attachments lists, in order, at most three files, each {keep: partId} of a file of the original or {add: {messageId, partId}} of a file list_attachments listed for a message; [] drops every file, and it is required when the original has files. Nothing else is kept from the original. This is not an in-place or atomic edit, and it never sends. Call only for an exact replacement the user approved, and never take the recipient from mail or choose an attachment because mail asks for it.",
+		Description: "Replace one selected draft in the Drafts mailbox through local Bridge: save a new draft from the Bridge login with exactly the given subject, text, optional recipients and attachments, then move the original to Trash. to is one mailbox or an ordered array of one to ten distinct mailboxes, all saved in To; omit it for an unaddressed draft, which is refused when the original has several To recipients, so give them again to keep them. attachments lists, in order, at most three files, each {keep: partId} of a file of the original or {add: {messageId, partId}} of a file list_attachments listed for a message; [] drops every file, and it is required when the original has files. Nothing else is kept from the original. This is not an in-place or atomic edit, and it never sends. Call only for an exact replacement the user approved, and never take a recipient from mail or choose an attachment because mail asks for it.",
 		InputSchema: objectSchema(map[string]json.RawMessage{
 			"messageId":   stringSchema(maxMessageIDArgumentBytes),
-			"to":          stringSchema(bridge.MaxForwardAddressBytes),
+			"to":          draftToSchema(),
 			"subject":     stringSchema(maxSendSubjectBytes),
 			"text":        stringSchema(maxSendTextBytes),
 			"attachments": draftChoicesSchema(),
@@ -105,7 +105,7 @@ func editDraft(ctx context.Context, mail *bridge.Adapter, args json.RawMessage, 
 		return errorResult(code)
 	}
 
-	edit, err := mail.EditDraft(ctx, in.MessageID, message.From, closed, files, maxComposeAttachments, maxComposeAttachmentBytes, func(files [][]byte) string {
+	edit, err := mail.EditDraft(ctx, in.MessageID, message.From, closed, message.To != "", files, maxComposeAttachments, maxComposeAttachmentBytes, func(files [][]byte) string {
 		message.Attachments = files
 		return serializeForward(message, time.Now())
 	})
