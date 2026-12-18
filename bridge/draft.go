@@ -422,7 +422,6 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login string,
 		return DraftEdit{}, err
 	}
 
-	// The replacement is complete before the APPEND starts.
 	message := compose(contents)
 	if message == "" || !strings.HasSuffix(message, "\r\n") {
 		return DraftEdit{}, errorCode(CodeInvalidRequest)
