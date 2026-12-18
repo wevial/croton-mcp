@@ -93,11 +93,12 @@ func (adapter *Adapter) appendDraft(ctx context.Context, session bridgeSession, 
 
 // Draft is one complete plain-text draft read for sending, with any files in
 // wire order, and the login and lifetime of the authenticated connection
-// that read it. To is canonical.
+// that read it. To holds the canonical To mailboxes in field order.
 type Draft struct {
-	Login, To, Subject, Text string
-	Files                    []DraftFile
-	ConnectionClosed         <-chan struct{}
+	Login, Subject, Text string
+	To                   []string
+	Files                []DraftFile
+	ConnectionClosed     <-chan struct{}
 }
 
 // ReadDraft reads one selected draft whole for send_draft. The selection must
@@ -106,9 +107,10 @@ type Draft struct {
 // resolveAttributeDestination, before EXAMINE confirms its UIDVALIDITY and
 // UID. The draft must be one complete text/plain entity with no file or
 // attached message, a complete root header whose every line is a field or
-// continuation, exactly one To field naming one mailbox, no Cc or Bcc field
-// and at most one Subject field. Every fetch is a PEEK, so Seen is unchanged.
-// It never writes: the draft stays in place whatever happens to the send.
+// continuation, exactly one To field naming one to MaxForwardRecipients
+// mailboxes, no Cc or Bcc field and at most one Subject field. Every fetch is
+// a PEEK, so Seen is unchanged. It never writes: the draft stays in place
+// whatever happens to the send.
 func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
@@ -162,43 +164,44 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 	return draft, err
 }
 
-// draftEnvelope returns the one canonical To mailbox and the decoded subject
-// of a draft's complete root header raw, parsed as message and read under
-// limit. The header must hold exactly one To field naming one mailbox, no Cc
-// or Bcc field and at most one Subject field.
-func draftEnvelope(raw []byte, message *mail.Message, limit int) (string, string, error) {
+// draftEnvelope returns the canonical To mailboxes, in field order, and the
+// decoded subject of a draft's complete root header raw, parsed as message
+// and read under limit. The header must hold exactly one To field naming one
+// to MaxForwardRecipients mailboxes, no Cc or Bcc field and at most one
+// Subject field.
+func draftEnvelope(raw []byte, message *mail.Message, limit int) ([]string, string, error) {
 	to := rawHeaderFields(raw, "To")
 	if len(to) != 1 || len(rawHeaderFields(raw, "Cc")) != 0 || len(rawHeaderFields(raw, "Bcc")) != 0 {
-		return "", "", errorCode(CodeUnsupported)
+		return nil, "", errorCode(CodeUnsupported)
 	}
 	mailboxes, ok := replyAllMailboxes(to[0])
-	if !ok || len(mailboxes) != 1 {
-		return "", "", errorCode(CodeUnsupported)
+	if !ok || len(mailboxes) == 0 || len(mailboxes) > MaxForwardRecipients {
+		return nil, "", errorCode(CodeUnsupported)
 	}
 	subjects := rawHeaderFields(raw, "Subject")
 	if len(subjects) > 1 {
-		return "", "", errorCode(CodeUnsupported)
+		return nil, "", errorCode(CodeUnsupported)
 	}
 	if len(subjects) == 0 {
-		return mailboxes[0], "", nil
+		return mailboxes, "", nil
 	}
 	// Unfold as get_message does, so the subject it shows matches.
 	parsed := message.Header["Subject"]
 	if len(parsed) != 1 {
-		return "", "", errorCode(CodeUnsupported)
+		return nil, "", errorCode(CodeUnsupported)
 	}
 	subject, truncated, err := canonicalHeaderValue(message.Header, "Subject", limit)
 	// create_draft keeps every subject character but CR and LF, and the
 	// decoded subject is only compared, never sent.
 	if err != nil || !validDecodedHeader(parsed[0], subject) {
-		return "", "", errorCode(CodeUnsupported)
+		return nil, "", errorCode(CodeUnsupported)
 	}
 	// A decoded prefix is not the stored subject, so it can never be
 	// approved in its place.
 	if truncated {
-		return "", "", errPreflightBounds
+		return nil, "", errPreflightBounds
 	}
-	return mailboxes[0], subject, nil
+	return mailboxes, subject, nil
 }
 
 // plainDraft is the checked structure and complete root header of one

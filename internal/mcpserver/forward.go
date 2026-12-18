@@ -45,8 +45,8 @@ type forwardPreview struct {
 	Omissions bridge.ForwardOmissions `json:"omissions"`
 	// Parent is the replied-to Message-ID, which only reply_mail sets.
 	Parent string `json:"-"`
-	// AlsoTo follows To in the one To field. Only create_draft and
-	// edit_draft set it.
+	// AlsoTo follows To in the one To field and in the envelope. Only
+	// create_draft, edit_draft and send_draft set it.
 	AlsoTo []string `json:"-"`
 	// Cc and Bcc follow To in the envelope. Only send_mail and reply_mail
 	// set them, and the MIME never carries Bcc.
@@ -394,7 +394,7 @@ func submitOnce(ctx context.Context, tool string, mail *bridge.Adapter, cfg brid
 		return errorResult(code)
 	}
 
-	recipients := slices.Concat([]string{preview.To}, preview.Cc, preview.Bcc)
+	recipients := slices.Concat([]string{preview.To}, preview.AlsoTo, preview.Cc, preview.Bcc)
 	outcome, err := mail.SubmitForward(ctx, cfg, preview.From, recipients, message, closed, func(ctx context.Context) error {
 		return forwardpolicy.ReserveQuota(ctx, cfg, preview.From)
 	})

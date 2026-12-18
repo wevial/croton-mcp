@@ -314,7 +314,8 @@ func TestSendDraft(t *testing.T) {
 		f.requireDraftReads(t, len(mismatches))
 
 		// A draft that is not one complete plain-text entity with exactly
-		// one To and no Cc or Bcc is refused, whatever the caller names.
+		// one To field and no Cc or Bcc is refused, whatever the caller
+		// names.
 		const from, rest = "From: owner@bridge.test\r\n", "Subject: Status\r\nMessage-ID: <saved@client.test>\r\n" + plainMIME + "\r\n"
 		const to = "To: " + forwardTo + "\r\n"
 		plain := plainStructure("Hello")
@@ -325,7 +326,6 @@ func TestSendDraft(t *testing.T) {
 			{from + rest, plain},
 			{from + "To: \r\n" + rest, plain},
 			{from + "To: undisclosed-recipients:;\r\n" + rest, plain},
-			{from + "To: " + forwardTo + ", copy@copy.test\r\n" + rest, plain},
 			{from + to + "To: " + forwardTo + "\r\n" + rest, plain},
 			{from + "To: not an address\r\n" + rest, plain},
 			{from + to + "Cc: copy@copy.test\r\n" + rest, plain},
