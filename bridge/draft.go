@@ -371,9 +371,7 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login string,
 			if files[index].Keep != "" {
 				continue
 			}
-			source := part
-			source.Part = ""
-			added, err := adapter.readSelectedFiles(ctx, session, source, []string{part.Part}, budget, maxBytes-total)
+			added, err := adapter.readSelectedFiles(ctx, session, part, []string{part.Part}, budget, maxBytes-total)
 			if err != nil {
 				return err
 			}
