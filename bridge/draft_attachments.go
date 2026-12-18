@@ -94,16 +94,15 @@ type SelectedFiles struct {
 // from the one message identifier names, for a new draft that holds copies of
 // them. The selection must name at least one part, and each part ID a
 // distinct section of exactly that message, checked before any Bridge
-// command. It must also come from the
-// account still authenticated. A fresh EXAMINE confirms the UIDVALIDITY and
-// UID, and a fresh bounded BODYSTRUCTURE must still show every selected
-// section savable, as ReadAttachment saves it, before any section is read.
-// Each is then read with BODY.PEEK, so Seen is unchanged. The reads share one
-// MaxAttachmentEncodedBytes section budget, a replay's included, and their
-// decoded total may be at most maxBytes; reading stops at the section that
-// exceeds it. A transport retry starts again at EXAMINE on the new
-// authenticated session, so every section is read on the one session whose
-// login and lifetime it returns. It never writes.
+// command. It must also come from the account still authenticated. A fresh
+// EXAMINE confirms the UIDVALIDITY and UID, and a fresh bounded BODYSTRUCTURE
+// must still show every selected section savable, as ReadAttachment saves it,
+// before any section is read. Each is then read with BODY.PEEK, so Seen is
+// unchanged. The reads share one MaxAttachmentEncodedBytes section budget, a
+// replay's included, and their decoded total may be at most maxBytes; reading
+// stops at the section that exceeds it. A transport retry starts again at
+// EXAMINE on the new authenticated session, so every section is read on the
+// one session whose login and lifetime it returns. It never writes.
 func (adapter *Adapter) ReadSelectedFiles(ctx context.Context, identifier string, partIDs []string, maxBytes int) (SelectedFiles, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
