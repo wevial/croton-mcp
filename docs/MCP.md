@@ -991,8 +991,8 @@ are those of [`send_mail`](#send_mail). Each call spends one slot.
 
 ### `send_draft`
 
-`send_draft` sends one selected plain-text draft in a single call over stdio
-or HTTP. It needs writes on, `mail.send` granted by the stdio
+`send_draft` sends one selected plain-text draft, with or without files, in
+a single call over stdio or HTTP. It needs writes on, `mail.send` granted by the stdio
 `writes.groups` list or the HTTP grant, and the Bridge SMTP settings that
 [`send_mail`](#send_mail) needs. It is listed, omitted and refused by name
 under the same rules as `send_mail`; `mail.organize`, which saves drafts,
@@ -1004,11 +1004,19 @@ does not grant it.
 | `to` (required) | one bare mailbox address, as for `send_mail` |
 | `subject` (required) | the draft's subject, under the `create_draft` `subject` rules |
 | `text` (required) | the draft's text, under the `create_draft` `text` rules |
+| `attachments` | one to three objects, exactly the draft's [`list_attachments`](#list_attachments) `draftFingerprints: true` entries in their order, each with `partId`, `filename`, `contentType`, `decodedSize` and `sha256` |
 
 Malformed arguments, including any other field such as `cc`, `bcc` or
-`Subject`, return `invalid_argument`, and an oversize `subject` or `text`
-returns `bounds_exceeded`, both before any Bridge connection. Field names
-are case-sensitive. There is no Cc, Bcc, HTML, attachment or batch input.
+`Subject`, an empty `attachments` list, an entry missing a key or
+spelling one differently, or an entry whose `decodedSize` is negative or
+over 96 KiB or whose `sha256` is not 64 characters, return
+`invalid_argument`, and an oversize `subject` or `text`, or more than three
+entries, returns `bounds_exceeded`, all before any Bridge connection. Field names are case-sensitive. There is
+no Cc, Bcc, HTML or batch input.
+
+Without `attachments`, only a plain draft is sent, as described next. With
+`attachments`, the rules for drafts with files at the end of this section
+apply instead.
 
 Croton first sends one fresh `LIST` on the current session. The ID must name
 the one selectable mailbox that the listing marks `\Drafts`, under the
@@ -1052,6 +1060,44 @@ slot.
 Croton never changes, moves or deletes the draft, whatever the outcome. After
 `accepted` or `unknown` the draft stays in Drafts, so another call would send
 it again; remove it yourself once you have checked Sent.
+
+With `attachments`, Croton reads the draft whole on one session exactly as
+`list_attachments` with `draftFingerprints: true` does, under the same
+selection, structure, name, size and read rules and with the same refusals:
+one complete `text/plain` body, alone or first in a `multipart/mixed`
+followed only by one to three files, decoded files of at most 96 KiB
+together and a whole stored message of at most 256 KiB. Its root header
+must then pass the plain-draft checks above: exactly one `To` naming one
+mailbox, no `Cc` or `Bcc` field and at most one `Subject`. Every fetch is a
+`BODY.PEEK`, so nothing about the draft changes.
+
+Croton recomputes each file's decoded size and SHA-256 from the bytes it
+just read. The call sends only if `to`, `subject` and `text` match the
+draft as above and `attachments` is exactly the draft's current
+fingerprints: the same number of files, in the same order, each with the
+same `partId`, `filename`, `contentType`, `decodedSize` and lowercase
+`sha256`. A missing, extra, repeated or reordered entry, any changed value,
+or a file whose bytes changed, even to bytes of the same length, returns
+`invalid_argument`. A `partId` issued before the Bridge session reopened as
+another login, or before the Drafts generation changed, never matches; a
+stale `messageId` returns `stale_id`. Each refusal happens before SMTP and
+before a quota slot is spent. Holding a fingerprint is not approval: the
+client still asks the owner before each call.
+
+The sent message carries the caller's `to`, `subject` and `text` as a
+plain draft does, followed by the matched bytes exactly as read, in order,
+each as a `base64` attachment. Croton writes each file's MIME fields
+itself from its approved `filename` and `contentType` and never copies a
+header from the draft. A printable ASCII name of at most 64 bytes without
+`"` is a quoted `filename`; any other name is one RFC 2231 UTF-8
+`filename*` value or, when longer, RFC 2231 sections on folded lines. A `contentType` that is not one lowercase `type/subtype` without
+parameters, or is `multipart/*` or `message/*`, or a `filename` that is
+empty, `.` or `..`, over 255 bytes, or holds `/`, `\`, a control, a
+format character such as a bidirectional override, or a line or paragraph
+separator, returns `unsupported`
+before SMTP, even when it matches. The login, session, quota, outcome and
+no-resend rules are those of a plain draft, so a lost final
+reply is `unknown`, spends the slot and is never resent.
 
 ### `unsubscribe`
 
@@ -1457,7 +1503,8 @@ reason it is incomplete.
 `draftFingerprints: true` instead identifies the files of one draft by their
 bytes, so a client can tell exactly which files it would approve. It is a read
 on either transport: it needs no recipient, grants no write and never hashes
-during an ordinary listing. The `messageId` must have been issued for the
+during an ordinary listing. [`send_draft`](#send_draft) takes these entries
+as its `attachments` approval. The `messageId` must have been issued for the
 Bridge login still authenticated, and a fresh `LIST` must show its mailbox as
 the one selectable `\Drafts` mailbox; otherwise the call returns `stale_id` or
 `unsupported`. `EXAMINE` then confirms the generation and UID.
