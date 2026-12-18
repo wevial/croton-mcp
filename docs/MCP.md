@@ -2284,10 +2284,13 @@ login, including reopening a closed session, reading any selected files and
 fixing the MIME come earlier, so a failure there logs `error` with its code. An `APPEND` that fails
 otherwise before its final byte logs `not_saved`.
 
-`edit_draft` logs `error` with its code for malformed arguments and a failed
-login lookup, and `refused` with its code for every other refusal before the
-`APPEND` starts, including a refused choice of files, a file or original
-that cannot be read and an oversize replacement. Otherwise it logs as
+`edit_draft` logs `error` with its code for arguments refused before any
+Bridge command, malformed or over a bound, such as an oversize `subject` or
+`text` or more than three `attachments`, and for a failed login lookup. It
+logs `refused` with its code for every other refusal before the `APPEND`
+starts, including a foreign, mismatched or repeated file choice, a file or
+original that cannot be read, files over 96 KiB and an oversize
+replacement. Otherwise it logs as
 `create_draft` does. Its line logs the replacement's outcome only; the
 original's outcome is not logged.
 
