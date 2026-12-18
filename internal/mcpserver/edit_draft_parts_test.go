@@ -65,9 +65,9 @@ func add(messageID, partID string) map[string]any {
 	return map[string]any{"add": map[string]any{"messageId": messageID, "partId": partID}}
 }
 
-func editPartsArgs(id string, files ...map[string]any) map[string]any {
+func editPartsArgs(id string, files ...any) map[string]any {
 	args := editDraftArgs(id, "Files", "New text")
-	args["attachments"] = append([]map[string]any{}, files...)
+	args["attachments"] = append([]any{}, files...)
 	return args
 }
 
@@ -224,11 +224,6 @@ func TestEditDraftParts(t *testing.T) {
 			t.Fatal("expected the source under inbox")
 		}
 		lowerParts := f.listedPartIDs(t, lower.Results[0].ID)
-		args := func(entries ...any) map[string]any {
-			extra := editDraftArgs(id, "Files", "New text")
-			extra["attachments"] = entries
-			return extra
-		}
 		for _, tc := range []struct {
 			args map[string]any
 			want string
@@ -247,14 +242,14 @@ func TestEditDraftParts(t *testing.T) {
 			{editPartsArgs(id, keep(kept[0]), keep(kept[1]), add(f.id, added[0]), add(f.id, added[1])), errBoundsExceeded},
 			// Anything but exactly keep or exactly add with messageId and
 			// partId.
-			{args(map[string]any{"keep": kept[0], "add": map[string]any{"messageId": f.id, "partId": added[0]}}), errInvalidArgument},
-			{args(map[string]any{}), errInvalidArgument},
-			{args(map[string]any{"Keep": kept[0]}), errInvalidArgument},
-			{args(map[string]any{"keep": ""}), errInvalidArgument},
-			{args(map[string]any{"add": map[string]any{"messageId": f.id}}), errInvalidArgument},
-			{args(map[string]any{"add": map[string]any{"messageId": f.id, "partId": added[0], "filename": "x.pdf"}}), errInvalidArgument},
-			{args(map[string]any{"add": map[string]any{"MessageId": f.id, "partId": added[0]}}), errInvalidArgument},
-			{args(kept[0]), errInvalidArgument},
+			{editPartsArgs(id, map[string]any{"keep": kept[0], "add": map[string]any{"messageId": f.id, "partId": added[0]}}), errInvalidArgument},
+			{editPartsArgs(id, map[string]any{}), errInvalidArgument},
+			{editPartsArgs(id, map[string]any{"Keep": kept[0]}), errInvalidArgument},
+			{editPartsArgs(id, map[string]any{"keep": ""}), errInvalidArgument},
+			{editPartsArgs(id, map[string]any{"add": map[string]any{"messageId": f.id}}), errInvalidArgument},
+			{editPartsArgs(id, map[string]any{"add": map[string]any{"messageId": f.id, "partId": added[0], "filename": "x.pdf"}}), errInvalidArgument},
+			{editPartsArgs(id, map[string]any{"add": map[string]any{"MessageId": f.id, "partId": added[0]}}), errInvalidArgument},
+			{editPartsArgs(id, kept[0]), errInvalidArgument},
 			{map[string]any{"messageId": id, "subject": "Files", "text": "New text", "attachments": nil}, errInvalidArgument},
 		} {
 			requireToolError(t, callTool(t, session, editDraftTool, tc.args), tc.want)
