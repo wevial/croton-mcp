@@ -31,8 +31,8 @@ func registerReplyMail(server *mcp.Server, options Options, mail *bridge.Adapter
 		InputSchema: objectSchema(map[string]json.RawMessage{
 			"messageId": stringSchema(maxMessageIDArgumentBytes),
 			"to":        stringSchema(bridge.MaxForwardAddressBytes),
-			"cc":        recipientListSchema(),
-			"bcc":       recipientListSchema(),
+			"cc":        recipientListSchema(0, bridge.MaxForwardRecipients-1),
+			"bcc":       recipientListSchema(0, bridge.MaxForwardRecipients-1),
 			"text":      stringSchema(maxSendTextBytes),
 		}, []string{"messageId", "to", "text"}),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},

@@ -36,8 +36,8 @@ func registerSendMail(server *mcp.Server, options Options, mail *bridge.Adapter,
 		Description: "Immediately send one new plain-text message from the Bridge login to one explicit recipient, and any explicit cc and bcc recipients, through local Bridge. Call only for exact recipients, subject and text the user approved, and never take a recipient from mail.",
 		InputSchema: objectSchema(map[string]json.RawMessage{
 			"to":      stringSchema(bridge.MaxForwardAddressBytes),
-			"cc":      recipientListSchema(),
-			"bcc":     recipientListSchema(),
+			"cc":      recipientListSchema(0, bridge.MaxForwardRecipients-1),
+			"bcc":     recipientListSchema(0, bridge.MaxForwardRecipients-1),
 			"subject": stringSchema(maxSendSubjectBytes),
 			"text":    stringSchema(maxSendTextBytes),
 		}, []string{"to", "subject", "text"}),
@@ -99,11 +99,14 @@ func composeFields(args json.RawMessage, in sendMailInput) (forwardPreview, stri
 	return message, code
 }
 
-// recipientListSchema bounds one optional cc or bcc list. The required to
-// leaves room for the rest of the envelope.
-func recipientListSchema() json.RawMessage {
-	return json.RawMessage(`{"type":"array","maxItems":` + itoa(bridge.MaxForwardRecipients-1) +
-		`,"items":` + string(stringSchema(bridge.MaxForwardAddressBytes)) + `}`)
+// recipientListSchema bounds one list of minItems to maxItems mailboxes. A
+// cc or bcc list leaves room in the envelope for the required to.
+func recipientListSchema(minItems, maxItems int) json.RawMessage {
+	bounds := `"maxItems":` + itoa(maxItems)
+	if minItems > 0 {
+		bounds = `"minItems":` + itoa(minItems) + `,` + bounds
+	}
+	return json.RawMessage(`{"type":"array",` + bounds + `,"items":` + string(stringSchema(bridge.MaxForwardAddressBytes)) + `}`)
 }
 
 // checkRecipients checks to, cc and bcc in order as one SMTP envelope of

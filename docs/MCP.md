@@ -1242,19 +1242,23 @@ unknown tool error and HTTP returns `access_denied`.
 | --- | --- |
 | `subject` (required) | 0 to 512 bytes of UTF-8 with no CR or LF |
 | `text` (required) | 0 to 16 384 bytes of UTF-8, counted as received; CR, CRLF and LF each end one line |
-| `to` (optional) | one bare mailbox address, as for `send_mail`; omit it to leave the draft unaddressed |
+| `to` (optional) | one bare mailbox address, as for `send_mail`, or an ordered array of 1 to 10 distinct bare mailbox addresses, compared as `send_mail` compares recipients; omit it to leave the draft unaddressed |
 | `messageId` (optional) | the one message whose attachments the draft copies, at most 1366 bytes; only with `partIds` |
 | `partIds` (optional) | one to three distinct `partId` values that [`list_attachments`](#list_attachments) listed for that message, each at most 1366 bytes; only with `messageId` |
 
 `subject` and `text` must be present, but either may be the empty string.
 Malformed arguments return `invalid_argument` and an oversize `subject` or
 `text` returns `bounds_exceeded`, both before any Bridge connection. This
-includes a missing `subject` or `text`, an empty or null `to`, a list, and
-any other field such as `cc`, `mailbox` or `To`. Field names are case-sensitive. There is no CC, BCC, HTML, inline media or folder input, no
+includes a missing `subject` or `text`, an empty or null `to`, an empty
+array, a comma-separated string, a malformed or repeated member, and any
+other field such as `cc`, `mailbox` or `To`. More than ten `to` addresses
+return `bounds_exceeded`. Field names are case-sensitive. There is no CC, BCC, HTML, inline media or folder input, no
 attachment from a host path, URL or the caller's bytes, and no way
 to delete a draft; [`edit_draft`](#edit_draft) replaces one and
 [`discard_draft`](#discard_draft) moves one to Trash. Only the caller supplies the
-recipient. Croton never takes one from mail.
+recipients. Croton never takes one from mail, and never moves one to Cc or
+Bcc. [`send_draft`](#send_draft) sends only a draft with exactly one To
+address.
 
 `messageId` and `partIds` select files only together. Either one alone, an
 empty or null value, the same part named twice under any spelling, such as
@@ -1281,7 +1285,8 @@ the part that exceeds it. A transport retry reads every part again on the
 new session. Any of these refusals appends nothing.
 
 Within the call, Croton fixes
-the MIME of `send_mail`: From, To only when given, Date, a fresh
+the MIME of `send_mail`: From, one To field only when `to` is given, naming
+every address in order with one per line, Date, a fresh
 `Message-ID`, the encoded subject and the quoted-printable text. With a
 selection, that text is the first part of a `multipart/mixed` body, followed
 by each file in order as base64 `application/octet-stream` with
@@ -1340,7 +1345,7 @@ before Bridge: stdio returns an unknown tool error and HTTP returns
 | `messageId` (required) | the opaque ID of the draft to replace, from `search_mail` on the Drafts mailbox |
 | `subject` (required) | the replacement's subject, under the `create_draft` rules |
 | `text` (required) | the replacement's text, under the `create_draft` rules |
-| `to` (optional) | the replacement's one recipient, under the `create_draft` rules; omit it for an unaddressed draft |
+| `to` (optional) | the replacement's recipients, one address or an ordered array, under the `create_draft` rules; omit it for an unaddressed draft, which an original naming more than one To address refuses |
 | `attachments` (optional) | the replacement's files in order: zero to three entries, each exactly `{"keep": partId}` or `{"add": {"messageId": messageId, "partId": partId}}`; required when the original is multipart |
 
 Malformed arguments, including any other field such as `cc`, `mailbox` or
@@ -1392,7 +1397,10 @@ It may hold any recipients. Any other structure, an attached message or a
 body or file that does not decode under its declarations returns
 `unsupported` or `bounds_exceeded`, and a section of another length than
 its declared size returns `unavailable`. A `keep` that is not one of the
-original's files returns `unsupported`.
+original's files returns `unsupported`. Without `to`, an original whose To
+fields name more than one mailbox, or cannot be read as at most one, returns
+`invalid_argument`: the replacement keeps no recipient, so give every
+address it should have in `to`.
 
 Gluon, Bridge's IMAP layer, drops a message's existing Trash membership
 before it moves that message to Trash, and Bridge can then delete the
