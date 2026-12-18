@@ -1004,10 +1004,11 @@ does not grant it.
 | `attachments` | one to three objects, exactly the draft's [`list_attachments`](#list_attachments) `draftFingerprints: true` entries in their order, each with `partId`, `filename`, `contentType`, `decodedSize` and `sha256` |
 
 Malformed arguments, including any other field such as `cc`, `bcc` or
-`Subject`, an empty `attachments` list, or an entry missing a key or
-spelling one differently, return `invalid_argument`, and an oversize
-`subject` or `text`, or more than three entries, returns `bounds_exceeded`,
-all before any Bridge connection. Field names are case-sensitive. There is
+`Subject`, an empty `attachments` list, an entry missing a key or
+spelling one differently, or an entry whose `decodedSize` is negative or
+over 96 KiB or whose `sha256` is not 64 characters, return
+`invalid_argument`, and an oversize `subject` or `text`, or more than three
+entries, returns `bounds_exceeded`, all before any Bridge connection. Field names are case-sensitive. There is
 no Cc, Bcc, HTML or batch input.
 
 Without `attachments`, only a plain draft is sent, as described next. With
