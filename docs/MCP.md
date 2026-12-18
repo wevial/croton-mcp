@@ -2442,8 +2442,9 @@ with `bounds.waitingReads` 0, that happens whenever every active place is
 taken. Writes, discovery and other requests hold a place too, but only reads
 wait for a Bridge connection through it; writes keep their single write slot
 and its `busy` error. A request whose body is still arriving when
-`bounds.queueTimeoutMs` has passed since its arrival, or 10 seconds since its
-first byte if that is sooner, receives HTTP 408 and gives up its place.
+`bounds.queueTimeoutMs` has passed since its arrival receives HTTP 408 and
+gives up its place. At 10000, the default and the most allowed, the
+listener's limit of 10 seconds from the request's first byte applies instead.
 
 A read waits at most `bounds.queueTimeoutMs`, 10000 by default, from its
 arrival, the body read included, until a Bridge connection admits it, and
