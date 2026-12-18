@@ -333,6 +333,59 @@ func TestReadQueue(t *testing.T) {
 		}
 	})
 
+	t.Run("ActiveReads", func(t *testing.T) {
+		// Four sessions, but activeReads lets only three searches hold one.
+		q := newReadQueue(t, bridge.BoundsPatch{ReadSessions: bridge.Int(4)}, nil, 0)
+		// Log all four in first through reads outside the queue, so only the
+		// cap, not a LOGIN, keeps a fourth search from UID SEARCH.
+		release := q.hold(&q.searchGate)
+		warmed := make(chan error, 4)
+		for range 4 {
+			go func() {
+				_, err := q.adapter.SearchMailPage(t.Context(), bridge.SearchQuery{Mailbox: "INBOX"})
+				warmed <- err
+			}()
+		}
+		for range 4 {
+			receiveWithin(t, q.searched, "login UID SEARCH")
+		}
+		release()
+		for range 4 {
+			if err := receiveWithin(t, warmed, "login search"); err != nil {
+				t.Fatalf("login search: %v", err)
+			}
+		}
+
+		var releases []func()
+		defer func() {
+			for _, release := range releases {
+				release()
+			}
+		}()
+		var results []<-chan queuedSearch
+		for index := range 3 {
+			token := "active-" + strconv.Itoa(index) + ".test"
+			releases = append(releases, q.hold(&q.searchGate))
+			results = append(results, q.start(t.Context(), token))
+			receiveWithin(t, q.searched, "active UID SEARCH")
+		}
+		releases = append(releases, q.hold(&q.searchGate))
+		fourth := q.start(t.Context(), "fourth.test")
+		q.dispatched(t, "fourth.test")
+		q.quiet(t, "a fourth search beside three active")
+
+		// Releasing one of the three lets the fourth reach UID SEARCH.
+		releases[0]()
+		requireSearch(t, results[0], ok)
+		receiveWithin(t, q.searched, "fourth UID SEARCH")
+		for _, release := range releases[1:] {
+			release()
+		}
+		for _, done := range append(results[1:], fourth) {
+			requireSearch(t, done, ok)
+		}
+	})
+
 	t.Run("Budgets", func(t *testing.T) {
 		const budget = 1500 * time.Millisecond
 		q := newReadQueue(t, bridge.BoundsPatch{ReadSessions: bridge.Int(1), QueueTimeoutMs: bridge.Int(int(budget.Milliseconds())), ReadTimeoutMs: bridge.Int(int(budget.Milliseconds()))}, nil, 0)
