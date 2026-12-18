@@ -329,6 +329,11 @@ func (adapter *Adapter) lease(ctx context.Context, operation string, exclusive b
 		if !exclusive && !adapter.writing && adapter.writers == 0 && len(adapter.idle) > 0 {
 			worker = adapter.idle[len(adapter.idle)-1]
 			adapter.idle = adapter.idle[:len(adapter.idle)-1]
+			// sessionForOperation replaces a write's stale session, so a write
+			// whose login changed while it queued is refused before it LOGINs.
+			if worker.session != nil && worker.account != adapter.account {
+				adapter.drop(worker)
+			}
 			break
 		}
 		changed := adapter.changed
@@ -342,11 +347,6 @@ func (adapter *Adapter) lease(ctx context.Context, operation string, exclusive b
 	number := 0
 	if worker != nil {
 		number = worker.number
-		// sessionForOperation replaces a write's stale session, so a write
-		// whose login changed while it queued is refused before it LOGINs.
-		if !exclusive && worker.session != nil && worker.account != adapter.account {
-			adapter.drop(worker)
-		}
 	}
 	adapter.mu.Unlock()
 
