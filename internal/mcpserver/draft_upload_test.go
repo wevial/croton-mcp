@@ -519,6 +519,24 @@ func TestDraftUpload(t *testing.T) {
 		requireToolError(t, callTool(t, switched, createDraftTool, uploadArgs(id)), errUnavailable)
 		x.requireNoAppend(t, []string{`LIST "" "*"`})
 		x.requireEmpty(t, "a redemption across a login change")
+
+		// A session that closes once the APPEND starts, before its final
+		// byte, saves nothing either.
+		id = x.share(t, "report.pdf", uploadedReport(6))
+		_, closing, err = x.store.adapter.Sender(t.Context())
+		requireForwardSetup(t, err)
+		x.takeLog()
+		dispatches := 0
+		dropped := seenClient(t, x.endpoint(t, x.uploads, func() bool {
+			if dispatches++; dispatches == 2 {
+				x.locked(func() { x.conn.Close() })
+				<-closing
+			}
+			return true
+		}), "organize.test", "2026-07-28")
+		requireToolError(t, callTool(t, dropped, createDraftTool, uploadArgs(id)), errUnavailable)
+		x.requireIncompleteAppend(t)
+		x.requireEmpty(t, "a redemption across a closed session")
 	})
 
 	// Taking the file is atomic and comes before the APPEND, so racing
