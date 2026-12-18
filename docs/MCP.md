@@ -2455,10 +2455,11 @@ that is the tighter limit. Work still running at either limit fails with
 `timed_out` and frees the connection. The
 whole request therefore ends within both budgets, or the client's own
 deadline if that is sooner. A read waiting behind a write or other reads
-leaves the queue without sending a command when it times out, its client
-disconnects or its bearer lapses: Croton checks the bearer again each time a
-Bridge connection admits the read, and refuses it with `access_denied`
-before any command.
+leaves the queue without sending a command when it times out or its client
+disconnects. A lapsed bearer does not remove it: the read keeps its place
+until a Bridge connection admits it or its queue time runs out. Croton checks
+the bearer again each time a Bridge connection admits the read, and refuses
+it with `access_denied` before any command.
 
 Croton writes no HTTP access log. Configure proxy logging to exclude
 credentials, cookies, query strings and request and response bodies.
