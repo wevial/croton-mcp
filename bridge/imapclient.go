@@ -820,7 +820,7 @@ func (session *imapSession) UIDSearchWindow(ctx context.Context, query SearchQue
 func anyThreadLink(seeds []string) *imap.SearchCriteria {
 	var leaves []imap.SearchCriteria
 	for _, seed := range seeds {
-		for _, field := range threadLinkFields {
+		for _, field := range []string{"Message-ID", "In-Reply-To", "References"} {
 			leaves = append(leaves, imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{{Key: field, Value: seed}}})
 		}
 	}

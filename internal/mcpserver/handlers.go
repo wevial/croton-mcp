@@ -631,7 +631,7 @@ func (members *threadMembers) read(ctx context.Context, deps Options, key string
 	members.left--
 	headers, err := deps.Mail.GetMessageHeaders(ctx, key)
 	switch {
-	case err != nil && threadHeaderLocalFailure(err):
+	case threadHeaderLocalFailure(err):
 		members.omit(threadUnavailableMalformedHeader)
 		return nil
 	case bridge.CodeOf(err) == bridge.CodeStaleMessageID:

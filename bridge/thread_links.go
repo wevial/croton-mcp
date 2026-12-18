@@ -13,9 +13,6 @@ const (
 	maxThreadSeedBytes = 256
 )
 
-// threadLinkFields are the header fields a link search matches seeds in.
-var threadLinkFields = [...]string{"Message-ID", "In-Reply-To", "References"}
-
 // ThreadSeeds returns the exact msg-ids a link search may look for, from
 // one message's own headers: its Message-ID, In-Reply-To, then References
 // nearest parent first, each once and at most maxThreadSeeds. It reports a
