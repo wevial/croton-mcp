@@ -208,9 +208,6 @@ func (adapter *Adapter) ReadSelectedFiles(ctx context.Context, identifier string
 	if err != nil {
 		return SelectedFiles{}, err
 	}
-	if len(sections) == 0 {
-		return SelectedFiles{}, errorCode(CodeInvalidRequest)
-	}
 
 	bounds := adapter.config.Bounds
 	budget := &sectionBudget{remaining: MaxAttachmentEncodedBytes}
