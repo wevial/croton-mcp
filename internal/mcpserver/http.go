@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -233,11 +234,20 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 		started := time.Now()
 		work := timeout
 		if r.Method == http.MethodPost || r.ContentLength != 0 {
+			if public {
+				// A body still arriving when the queue budget ends gives up
+				// its place. Reaching the body's end clears the deadline.
+				_ = http.NewResponseController(w).SetReadDeadline(started.Add(queue))
+			}
 			// Only an apply_label call with messageIds may pass MaxFrameBytes.
 			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, stdioframe.MaxLabelFrameBytes))
 			var limit *http.MaxBytesError
 			if errors.As(err, &limit) || err == nil && len(body) > stdioframe.MaxFrameBytes && !stdioframe.IsLabelBatchCall(body) {
 				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				return
+			}
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				w.WriteHeader(http.StatusRequestTimeout)
 				return
 			}
 			if err != nil || (r.Method == http.MethodPost && !strictjson.ValidateObject(body, stdioframe.MaxLabelFrameBytes)) {

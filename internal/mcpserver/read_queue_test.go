@@ -209,7 +209,12 @@ const searchCall = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
 	}}}`
 
 func (q *readQueue) search(ctx context.Context, token string) queuedSearch {
-	req, err := http.NewRequestWithContext(ctx, "POST", q.endpoint.URL+"/mcp", strings.NewReader(searchCall))
+	return q.send(ctx, token, strings.NewReader(searchCall))
+}
+
+// send posts payload as a search_mail request.
+func (q *readQueue) send(ctx context.Context, token string, payload io.Reader) queuedSearch {
+	req, err := http.NewRequestWithContext(ctx, "POST", q.endpoint.URL+"/mcp", payload)
 	if err != nil {
 		return queuedSearch{code: "request"}
 	}
@@ -365,6 +370,29 @@ func TestReadQueue(t *testing.T) {
 		}
 		q.pass(&q.searchGate)
 		requireSearch(t, q.start(t.Context(), "after.test"), ok)
+	})
+
+	t.Run("Body", func(t *testing.T) {
+		const queue = 300 * time.Millisecond
+		q := newReadQueue(t, bridge.BoundsPatch{ActiveReads: bridge.Int(1), WaitingReads: bridge.Int(0), QueueTimeoutMs: bridge.Int(int(queue.Milliseconds()))}, nil)
+
+		// The only place is taken by a search whose body stalls halfway.
+		body, stall := io.Pipe()
+		defer stall.Close()
+		go func() { _, _ = io.WriteString(stall, searchCall[:len(searchCall)/2]) }()
+		sent := time.Now()
+		slow := make(chan queuedSearch, 1)
+		go func() { slow <- q.send(t.Context(), "slow.test", body) }()
+
+		// It gives the place up when its queue budget ends, not when the
+		// body would finish, and then the next search runs.
+		requireSearch(t, slow, queuedSearch{status: http.StatusRequestTimeout})
+		if elapsed := time.Since(sent); elapsed < queue {
+			t.Fatalf("slow body refused after %v, want its %v queue budget", elapsed, queue)
+		}
+		q.quiet(t, "a stalled search")
+		requireSearch(t, q.start(t.Context(), "after.test"), ok)
+		receiveWithin(t, q.searched, "after UID SEARCH")
 	})
 
 	t.Run("Drop", func(t *testing.T) {
