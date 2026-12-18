@@ -38,15 +38,25 @@ var hostileNames = []string{
 // from 2, after a plain text section 1, each under a hostile name and type.
 // It returns the encoded sections.
 func (f *forwardFixture) setParts(contents ...[]byte) []string {
-	children := []string{plainStructure("Hello")}
-	var sections, encoded []string
-	bodies := map[string]string{}
+	encoded := make([]string, len(contents))
 	for index, content := range contents {
-		body := wrappedBase64(content)
+		encoded[index] = wrappedBase64(content)
+	}
+	f.setEncodedParts(encoded...)
+	return encoded
+}
+
+// setEncodedParts serves each base64 body as its own attachment section from
+// 2, after a plain text section 1, each under a hostile name and type.
+func (f *forwardFixture) setEncodedParts(encoded ...string) {
+	children := []string{plainStructure("Hello")}
+	var sections []string
+	bodies := map[string]string{}
+	for index, body := range encoded {
 		name := hostileNames[index%len(hostileNames)]
 		children = append(children, fmt.Sprintf(`("application" "x-msdownload" ("name" "%s") NIL NIL "base64" %d NIL ("attachment" ("filename" "%s")) NIL NIL)`, name, len(body), name))
 		section := strconv.Itoa(index + 2)
-		sections, encoded = append(sections, section), append(encoded, body)
+		sections = append(sections, section)
 		bodies[section] = body
 	}
 	f.set(multiStructure("mixed", children...), sections[0], "", sections[1:]...)
@@ -54,7 +64,6 @@ func (f *forwardFixture) setParts(contents ...[]byte) []string {
 	f.bodies = bodies
 	f.mu.Unlock()
 	f.takeLog()
-	return encoded
 }
 
 // partIDs lists f's attachments over the read-only stdio client.

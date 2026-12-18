@@ -362,6 +362,71 @@ func TestCreateDraftParts(t *testing.T) {
 		}
 	})
 
+	t.Run("Reconnect", func(t *testing.T) {
+		payloads := [][]byte{exportPayload(600), exportPayload(900)}
+		f, encoded, ids := partsDraftFixture(t, payloads...)
+		session := seenClient(t, forwardEndpoint(t, f, newSMTPPeer(t, "", "").config, nil, authorizeGroupToken), "organize.test", "2026-07-28")
+		drop := func() {
+			f.mu.Lock()
+			f.dropFirst = 1
+			f.mu.Unlock()
+		}
+		// requireReplay requires the commands since the last check to be
+		// first on one connection, then all of replay on the next, and
+		// returns the literals appended.
+		requireReplay := func(first, replay []string) []string {
+			t.Helper()
+			log, appended := f.takeLog()
+			split := min(len(first), len(log))
+			if lines := commandLines(log); !slices.Equal(lines, slices.Concat(first, replay)) ||
+				slices.ContainsFunc(log[:split], func(c sessionCommand) bool { return c.session != log[0].session }) ||
+				slices.ContainsFunc(log[split:], func(c sessionCommand) bool { return c.session != log[split].session }) ||
+				log[0].session == log[split].session {
+				t.Fatalf("Bridge commands = %q, want %q and then on a new connection %q", lines, first, replay)
+			}
+			return appended
+		}
+
+		// Bridge drops the connection after the first file, so the retry
+		// starts again at EXAMINE on the new connection, reads every
+		// selected file there and saves on it.
+		drop()
+		requireRemoteOutcome(t, callTool(t, session, createDraftTool, partsDraftArgs(f.id, ids[1], ids[0])), "accepted")
+		peeks := []string{sectionPeek("3", len(encoded[1])), sectionPeek("2", len(encoded[0]))}
+		f.mu.Lock()
+		size := len(f.appended[0])
+		f.mu.Unlock()
+		appended := requireReplay(filesRead(peeks[0]), slices.Concat(filesRead(peeks...), []string{`LIST "" "*"`, fmt.Sprintf("%s%d}", draftAppendPrefix, size)}))
+		if decoded := decodeAttached(t, appended[0]); len(appended) != 1 || len(decoded.attachments) != 2 ||
+			!bytes.Equal(decoded.attachments[0], payloads[1]) || !bytes.Equal(decoded.attachments[1], payloads[0]) {
+			t.Fatal("the replayed draft differs from the selection")
+		}
+
+		// Both attempts share one encoded-byte budget. Two sections padded
+		// with line breaks fit it in one attempt, but not after the first
+		// is read twice: the replay stops before the second section.
+		size = 150000
+		sections := make([]string, len(payloads))
+		for index, content := range payloads {
+			body := wrappedBase64(content)
+			sections[index] = body + strings.Repeat("\r\n", (size-len(body))/2)
+			if len(sections[index]) != size {
+				t.Fatal("a padded section is not 150000 octets")
+			}
+		}
+		if 2*size > bridge.MaxAttachmentEncodedBytes || 3*size <= bridge.MaxAttachmentEncodedBytes {
+			t.Fatal("padded sections do not fit one attempt but not a replay")
+		}
+		f.setEncodedParts(sections...)
+		ids = f.partIDs(t)
+		peeks = []string{sectionPeek("2", size), sectionPeek("3", size)}
+		requireRemoteOutcome(t, callTool(t, session, createDraftTool, partsDraftArgs(f.id, ids[0], ids[1])), "accepted")
+		f.requirePartsAppend(t, filesRead(peeks...))
+		drop()
+		requireToolError(t, callTool(t, session, createDraftTool, partsDraftArgs(f.id, ids[0], ids[1])), errBoundsExceeded)
+		requireReplay(filesRead(peeks[0]), filesRead(peeks[0]))
+	})
+
 	t.Run("Outcome", func(t *testing.T) {
 		payloads := [][]byte{exportPayload(600), exportPayload(900)}
 		f, encoded, ids := partsDraftFixture(t, payloads...)
