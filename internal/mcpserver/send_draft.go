@@ -80,7 +80,9 @@ func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 	code := errInvalidArgument
 	if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && exactFields(args, "messageId", "to", "subject", "text", "attachments") &&
 		validMessageIdentifier(in.MessageID) {
-		message, code = draftMessage(args, createDraftInput{To: &in.To, Subject: in.Subject, Text: in.Text})
+		// send_draft takes one To mailbox, never an array.
+		to, _ := json.Marshal(in.To)
+		message, code = draftMessage(args, createDraftInput{To: to, Subject: in.Subject, Text: in.Text})
 	}
 	if code == "" {
 		code = approvedFiles(args, in.Attachments)

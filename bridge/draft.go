@@ -309,7 +309,9 @@ type DraftChoice struct {
 // refused for a multipart original; an empty one drops every file.
 // Before any Bridge command, each kept part must be of the selected original
 // and each added part of its Source, and no part may be chosen twice under
-// any spelling. compose returns the replacement's complete MIME for the
+// any spelling. Unless addressed, the replacement has no To, so an original
+// naming more than one To mailbox is refused: its recipients must be given
+// again explicitly. compose returns the replacement's complete MIME for the
 // decoded files in order. It runs inside this operation, so it must not call
 // the adapter.
 //
@@ -324,7 +326,7 @@ type DraftChoice struct {
 // nonempty Drafts and the UID, and the original must be read whole under the
 // rules of InspectDraftAttachments with at most maxFiles files and one
 // well-formed Message-ID, after BODYSTRUCTURE shows it is not multipart when
-// files is nil. checkTrashCopy must then find no copy of it in Trash. The kept and added files together may decode to at most maxBytes,
+// files is nil, and at most one To mailbox unless addressed. checkTrashCopy must then find no copy of it in Trash. The kept and added files together may decode to at most maxBytes,
 // and the composed message must fit MaxForwardMIMEBytes. Any failure so far
 // is returned and nothing is written.
 //
@@ -335,7 +337,7 @@ type DraftChoice struct {
 // COPYUID does not name the original as moved, is OutcomeUnknown, not a
 // refusal. Neither command is ever repeated, and a
 // lost APPEND completion leaves the original untouched.
-func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login string, closed <-chan struct{}, files []DraftChoice, maxFiles, maxBytes int, compose func([][]byte) string) (DraftEdit, error) {
+func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login string, closed <-chan struct{}, addressed bool, files []DraftChoice, maxFiles, maxBytes int, compose func([][]byte) string) (DraftEdit, error) {
 	if closed == nil || !ValidForwardMailbox(login) || compose == nil || len(files) > maxFiles {
 		return DraftEdit{}, errorCode(CodeInvalidRequest)
 	}
@@ -401,6 +403,10 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login string,
 				return nil, errorCode(CodeInvalidRequest)
 			}
 			whole, err = adapter.readWholeDraft(ctx, session, id, structure, &sectionBudget{remaining: MaxAttachmentEncodedBytes}, maxFiles, maxBytes)
+			// Several To mailboxes need an explicit replacement.
+			if err == nil && !addressed && !singleDraftTo(whole.raw) {
+				return nil, errorCode(CodeInvalidRequest)
+			}
 			return whole.raw, err
 		})
 		if err != nil {
@@ -464,6 +470,17 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login string,
 	}
 	edit.Original = adapter.trashDraft(ctx, session, id, trash)
 	return edit, nil
+}
+
+// singleDraftTo reports whether a draft's complete root header raw names at
+// most one To mailbox, in at most one To field that parses.
+func singleDraftTo(raw []byte) bool {
+	to := rawHeaderFields(raw, "To")
+	if len(to) == 0 {
+		return true
+	}
+	mailboxes, ok := replyAllMailboxes(to[0])
+	return len(to) == 1 && ok && len(mailboxes) <= 1
 }
 
 // draftChoices returns, in order, the part each of files chooses, checked

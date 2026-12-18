@@ -287,7 +287,7 @@ func TestEditDraftParts(t *testing.T) {
 		login, closed, err := f.store.adapter.Sender(t.Context())
 		requireForwardSetup(t, err)
 		f.takeLog()
-		_, err = f.store.adapter.EditDraft(t.Context(), id, login, closed, []bridge.DraftChoice{{Keep: kept[1]}}, maxComposeAttachments, maxComposeAttachmentBytes,
+		_, err = f.store.adapter.EditDraft(t.Context(), id, login, closed, false, []bridge.DraftChoice{{Keep: kept[1]}}, maxComposeAttachments, maxComposeAttachmentBytes,
 			func(files [][]byte) string {
 				return serializeForward(forwardPreview{From: login, Subject: "Files", Body: "New text",
 					Attachments: append(files, exportPayload(maxComposeAttachmentBytes), exportPayload(maxComposeAttachmentBytes))}, time.Now())

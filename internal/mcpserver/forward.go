@@ -45,6 +45,9 @@ type forwardPreview struct {
 	Omissions bridge.ForwardOmissions `json:"omissions"`
 	// Parent is the replied-to Message-ID, which only reply_mail sets.
 	Parent string `json:"-"`
+	// AlsoTo follows To in the one To field. Only create_draft and
+	// edit_draft set it.
+	AlsoTo []string `json:"-"`
 	// Cc and Bcc follow To in the envelope. Only send_mail and reply_mail
 	// set them, and the MIME never carries Bcc.
 	Cc, Bcc []string `json:"-"`
@@ -496,11 +499,11 @@ func (store *ForwardPreviews) reserve(ctx context.Context, cfg bridge.ForwardCon
 func serializeForward(preview forwardPreview, now time.Time) string {
 	var wire strings.Builder
 	fmt.Fprintf(&wire, "From: %s\r\n", preview.From)
-	// Only an unaddressed create_draft omits To.
+	// Only an unaddressed draft omits To. One mailbox per line keeps every
+	// line within 998 octets.
 	if preview.To != "" {
-		fmt.Fprintf(&wire, "To: %s\r\n", preview.To)
+		fmt.Fprintf(&wire, "To: %s\r\n", strings.Join(slices.Concat([]string{preview.To}, preview.AlsoTo), ",\r\n "))
 	}
-	// One mailbox per line keeps every line within 998 octets.
 	if len(preview.Cc) > 0 {
 		fmt.Fprintf(&wire, "Cc: %s\r\n", strings.Join(preview.Cc, ",\r\n "))
 	}

@@ -279,7 +279,6 @@ func TestCreateDraft(t *testing.T) {
 			{withField("to", nil), errInvalidArgument},
 			{withField("to", "Reviewer <"+forwardTo+">"), errInvalidArgument},
 			{withField("to", forwardTo+", trap@sender.test"), errInvalidArgument},
-			{withField("to", []string{forwardTo}), errInvalidArgument},
 			{withField("cc", "trap@sender.test"), errInvalidArgument},
 			{withField("mailbox", "Drafts"), errInvalidArgument},
 			// Keys match the schema exactly, not case-insensitively.
