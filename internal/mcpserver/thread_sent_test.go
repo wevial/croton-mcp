@@ -384,7 +384,6 @@ func TestThreadSent(t *testing.T) {
 
 		var armed atomic.Bool
 		var f *threadSentFixture
-		var server atomic.Pointer[testkit.Server]
 		options := &testkit.StatefulOptions{Mailboxes: threadSentMailboxes([]string{`\Sent`})}
 		options.BeforeUIDFetch = func() {
 			// After the anchor's header read, the INBOX link search's reply
@@ -395,13 +394,12 @@ func TestThreadSent(t *testing.T) {
 				if err := f.login("other@croton.test"); err != nil {
 					panic(err)
 				}
-				if _, err := server.Load().InjectFault(testkit.MutationFault{Command: "UID SEARCH", Truncate: true}); err != nil {
+				if _, err := f.server.InjectFault(testkit.MutationFault{Command: "UID SEARCH", Truncate: true}); err != nil {
 					panic(err)
 				}
 			}
 		}
 		f = newThreadSentFixture(t, options, bridge.BoundsPatch{})
-		server.Store(f.server)
 		session := connectTestClient(t, Options{Mail: f.adapter})
 		call := func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }
 		anchor := threadSentIDs(t, call, "INBOX")["INBOX"][7]
@@ -431,20 +429,18 @@ func TestThreadSent(t *testing.T) {
 		// search itself replays under the other login and refuses.
 		var listedOnce atomic.Bool
 		var sent *threadSentFixture
-		var sentServer atomic.Pointer[testkit.Server]
 		sentOptions := &testkit.StatefulOptions{Mailboxes: threadSentMailboxes([]string{`\Sent`})}
 		sentOptions.BeforeList = func() {
 			if listedOnce.CompareAndSwap(false, true) {
 				if err := sent.login("other@croton.test"); err != nil {
 					panic(err)
 				}
-				if _, err := sentServer.Load().InjectFault(testkit.MutationFault{Command: "EXAMINE"}); err != nil {
+				if _, err := sent.server.InjectFault(testkit.MutationFault{Command: "EXAMINE"}); err != nil {
 					panic(err)
 				}
 			}
 		}
 		sent = newThreadSentFixture(t, sentOptions, bridge.BoundsPatch{})
-		sentServer.Store(sent.server)
 		sentSession := connectTestClient(t, Options{Mail: sent.adapter})
 		sentAnchor := threadSentIDs(t, func(name string, arguments map[string]any, target any) {
 			callJSON(t, sentSession, name, arguments, target)
