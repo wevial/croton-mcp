@@ -102,6 +102,13 @@ type forwardFixture struct {
 	moveReply                                string
 	afterAppend, afterTrashSearch            func()
 
+	// sourceStructure and sourceBodies, when set, answer BODYSTRUCTURE and
+	// numbered PEEKs in place of the message while INBOX is the mailbox
+	// last examined or selected, as for another message there.
+	sourceStructure string
+	sourceBodies    map[string]string
+	selected        string
+
 	// seen is the message's \Seen flag, reported in its FLAGS. A FETCH of
 	// a section without PEEK, even under EXAMINE, or a STORE adding \Seen
 	// sets it.
@@ -439,6 +446,10 @@ func (f *forwardFixture) reply(command string) string {
 	if seenSetter.MatchString(command) {
 		f.seen = true
 	}
+	if verb, mailbox, ok := strings.Cut(command, " "); ok && (verb == "EXAMINE" || verb == "SELECT") {
+		f.selected = strings.Trim(mailbox, `"`)
+	}
+	source := strings.EqualFold(f.selected, "INBOX") && f.sourceStructure != ""
 	switch {
 	case command == "NOOP":
 		return ""
@@ -468,6 +479,8 @@ func (f *forwardFixture) reply(command string) string {
 			return "* SEARCH\r\n"
 		}
 		return "* SEARCH 1\r\n"
+	case command == "UID FETCH 1 (UID BODYSTRUCTURE)" && source:
+		return "* 1 FETCH (UID 1 BODYSTRUCTURE " + f.sourceStructure + ")\r\n"
 	case command == "UID FETCH 1 (UID BODYSTRUCTURE)":
 		return "* 1 FETCH (UID 1 BODYSTRUCTURE " + f.structure + ")\r\n"
 	case command == "UID FETCH 1 (UID FLAGS RFC822.SIZE BODY.PEEK[HEADER])",
@@ -505,6 +518,14 @@ func (f *forwardFixture) reply(command string) string {
 	}
 
 	match := forwardPeek.FindStringSubmatch(command)
+	if match != nil && source {
+		body, ok := f.sourceBodies[match[1]]
+		if !ok {
+			return "BAD"
+		}
+		n, _ := strconv.Atoi(match[2])
+		return body[:min(n, len(body))]
+	}
 	if match == nil || !slices.Contains(f.sections, match[1]) {
 		return "BAD"
 	}

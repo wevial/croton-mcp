@@ -119,48 +119,59 @@ func (adapter *Adapter) ReadSelectedFiles(ctx context.Context, identifier string
 	budget := &sectionBudget{remaining: MaxAttachmentEncodedBytes}
 	var selected SelectedFiles
 	err = adapter.execute(ctx, "read_selected_files", func(ctx context.Context, session bridgeSession) error {
-		// This session may have reopened as another login since the ID was issued.
-		if id.Account != adapter.account {
-			return errorCode(CodeStaleMessageID)
-		}
-		if err := id.checkUID(ctx, session); err != nil {
-			return err
-		}
-
-		structure, err := session.fetchUIDStructure(ctx, id.UID)
+		files, err := adapter.readSelectedFiles(ctx, session, id, sections, budget, maxBytes)
 		if err != nil {
 			return err
-		}
-		projector, err := projectAttachments(structure, adapter.config.Bounds)
-		if err != nil {
-			return errorCode(CodeUnsupported)
-		}
-		leaves := make([]*attachmentLeaf, 0, len(sections))
-		for _, section := range sections {
-			leaf, err := projector.leaf(section)
-			if err != nil {
-				return err
-			}
-			leaves = append(leaves, leaf)
-		}
-
-		files := make([][]byte, 0, len(leaves))
-		total := 0
-		for _, leaf := range leaves {
-			content, err := leaf.read(ctx, session, id.UID, budget)
-			if err != nil {
-				return err
-			}
-			if total += len(content); total > maxBytes {
-				return errPreflightBounds
-			}
-			files = append(files, content)
 		}
 		selected = SelectedFiles{Login: adapter.login, Files: files, ConnectionClosed: adapter.connectionClosed}
 		return nil
 	})
 
 	return selected, err
+}
+
+// readSelectedFiles decodes, in order and on session, the sections of the
+// message id names under the rules of ReadSelectedFiles, charging the reads
+// to budget.
+func (adapter *Adapter) readSelectedFiles(ctx context.Context, session bridgeSession, id messageIDPayload, sections []string, budget *sectionBudget, maxBytes int) ([][]byte, error) {
+	// This session may have reopened as another login since the ID was issued.
+	if id.Account != adapter.account {
+		return nil, errorCode(CodeStaleMessageID)
+	}
+	if err := id.checkUID(ctx, session); err != nil {
+		return nil, err
+	}
+
+	structure, err := session.fetchUIDStructure(ctx, id.UID)
+	if err != nil {
+		return nil, err
+	}
+	projector, err := projectAttachments(structure, adapter.config.Bounds)
+	if err != nil {
+		return nil, errorCode(CodeUnsupported)
+	}
+	leaves := make([]*attachmentLeaf, 0, len(sections))
+	for _, section := range sections {
+		leaf, err := projector.leaf(section)
+		if err != nil {
+			return nil, err
+		}
+		leaves = append(leaves, leaf)
+	}
+
+	files := make([][]byte, 0, len(leaves))
+	total := 0
+	for _, leaf := range leaves {
+		content, err := leaf.read(ctx, session, id.UID, budget)
+		if err != nil {
+			return nil, err
+		}
+		if total += len(content); total > maxBytes {
+			return nil, errPreflightBounds
+		}
+		files = append(files, content)
+	}
+	return files, nil
 }
 
 // DraftFile is one file of a draft read for sending: its fingerprint and
@@ -204,13 +215,14 @@ func (adapter *Adapter) ReadDraftFiles(ctx context.Context, identifier string, m
 
 // wholeDraft is one selected draft read whole: its complete root header, as
 // read and as parsed, the header budget it was read under, its decoded text
-// and, in wire order, its files.
+// and, in wire order, its files and their sections.
 type wholeDraft struct {
-	raw   []byte
-	root  *mail.Message
-	limit int
-	text  string
-	files []DraftFile
+	raw      []byte
+	root     *mail.Message
+	limit    int
+	text     string
+	files    []DraftFile
+	sections []string
 }
 
 // readDraftFiles selects and reads, on session, the draft id names under
@@ -231,11 +243,19 @@ func (adapter *Adapter) readDraftFiles(ctx context.Context, session bridgeSessio
 	if err := id.checkUID(ctx, session); err != nil {
 		return wholeDraft{}, err
 	}
-
 	structure, err := session.fetchUIDStructure(ctx, id.UID)
 	if err != nil {
 		return wholeDraft{}, err
 	}
+	return adapter.readWholeDraft(ctx, session, id, structure, budget, maxFiles, maxBytes)
+}
+
+// readWholeDraft reads, on session, the draft at id's UID in the mailbox
+// already selected, whose structure was just fetched, under the structure,
+// size and read rules of InspectDraftAttachments, charging file reads to
+// budget.
+func (adapter *Adapter) readWholeDraft(ctx context.Context, session bridgeSession, id messageIDPayload, structure bodyStructure, budget *sectionBudget, maxFiles, maxBytes int) (wholeDraft, error) {
+	bounds := adapter.config.Bounds
 	plan, leaves, metadata, err := draftFiles(structure, bounds, maxFiles)
 	if err != nil {
 		return wholeDraft{}, err
@@ -311,6 +331,7 @@ func (adapter *Adapter) readDraftFiles(ctx context.Context, session bridgeSessio
 	}
 
 	whole.files = make([]DraftFile, 0, len(leaves))
+	whole.sections = make([]string, 0, len(leaves))
 	total := 0
 	for index, leaf := range leaves {
 		content, err := leaf.read(ctx, session, id.UID, budget)
@@ -323,6 +344,7 @@ func (adapter *Adapter) readDraftFiles(ctx context.Context, session bridgeSessio
 		sum := sha256.Sum256(content)
 		whole.files = append(whole.files, DraftFile{Content: content, DraftAttachment: DraftAttachment{PartID: partIDs[index],
 			Filename: metadata[index].Filename, ContentType: metadata[index].ContentType, DecodedSize: len(content), SHA256: hex.EncodeToString(sum[:])}})
+		whole.sections = append(whole.sections, leaf.section())
 	}
 	return whole, nil
 }
