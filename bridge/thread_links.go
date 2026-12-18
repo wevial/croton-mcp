@@ -68,8 +68,8 @@ type ThreadLinks struct {
 // descending UID window and no FETCH. IMAP matches substrings without
 // regard to case, so a candidate is only a claim to check against its exact
 // header tokens. An empty mailbox is not searched. A mailbox whose EXAMINE
-// is refused and that a fresh LIST no longer shows fails as
-// CodeMailboxNotFound.
+// is refused and that a fresh LIST does not show, because it no longer lists
+// it or stops at its bounds, fails as CodeMailboxNotFound.
 func (adapter *Adapter) SearchThreadLinks(ctx context.Context, query ThreadLinkQuery) (ThreadLinks, error) {
 	if query.Mailbox == "" {
 		return ThreadLinks{}, errorCode(CodeMailboxNotFound)
@@ -98,7 +98,13 @@ func (adapter *Adapter) SearchThreadLinks(ctx context.Context, query ThreadLinkQ
 			// A refused EXAMINE of a mailbox a fresh, bounded LIST no
 			// longer shows, as when it was renamed or removed after the
 			// caller found it, names a missing mailbox.
+			// A LIST cut at its bounds does not show it either, and leaves
+			// the session unusable.
 			listing, listErr := session.ListMailboxes(operationContext, adapter.config.Bounds.MaxFolderResults)
+			if CodeOf(listErr) == CodeBoundsExceeded {
+				adapter.invalidate(session)
+				return errorCode(CodeMailboxNotFound)
+			}
 			if listErr != nil {
 				return listErr
 			}

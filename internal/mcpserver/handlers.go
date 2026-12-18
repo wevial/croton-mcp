@@ -745,7 +745,7 @@ func (members *threadMembers) appendLinked(ctx context.Context, deps Options, ta
 		return threadSentSearched, ""
 	case bridge.CodeOf(err) == bridge.CodeMailboxNotFound:
 		// No single mailbox holds \Sent, or it was renamed or removed after
-		// the LIST.
+		// the LIST, or a second LIST cut at its bounds no longer shows it.
 		members.truncated = true
 		return threadSentUnavailable, ""
 	case timedOut(err):

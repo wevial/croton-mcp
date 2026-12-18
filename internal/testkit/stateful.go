@@ -393,6 +393,15 @@ func (server *Server) SetMailboxAttributes(name string, attributes ...string) er
 	})
 }
 
+// ListTwice makes LIST return an existing mailbox twice from now on, as
+// MailboxSeed.ListedTwice does from the start.
+func (server *Server) ListTwice(name string) error {
+	return server.withMailbox(name, func(mailbox *statefulMailbox) error {
+		mailbox.listedTwice = true
+		return nil
+	})
+}
+
 // ReplaceUIDValidity gives an existing mailbox a new nonzero generation. UIDs
 // and messages are retained so tests can witness stale-generation handling.
 func (server *Server) ReplaceUIDValidity(name string, uidValidity uint32) error {

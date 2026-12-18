@@ -292,6 +292,10 @@ func TestThreadSent(t *testing.T) {
 			{"ambiguous", [][]string{{`\Sent`}, {`\Sent`}}, threadSentUnavailable, false, 0},
 			{"timed_out", [][]string{{`\Sent`}}, threadSentTimedOut, false, 0},
 			{"vanished", [][]string{{`\Sent`}}, threadSentUnavailable, true, 0},
+			// The first LIST names INBOX, Sent and Gesendet; once Gesendet
+			// vanishes, the second names INBOX and Sent twice each, past
+			// three.
+			{"vanished_overlisted", [][]string{{`\Sent`}}, threadSentUnavailable, true, 3},
 			// The Sent LIST names INBOX, Sent and Gesendet, past two.
 			{"overlisted", [][]string{{`\Sent`}}, threadSentUnavailable, false, 2},
 		} {
@@ -313,6 +317,9 @@ func TestThreadSent(t *testing.T) {
 					options.BeforeExamine = func() {
 						if listedSent.CompareAndSwap(true, false) {
 							removed.Store(f.server.RemoveMailbox("Gesendet") == nil)
+							if tc.maxFolders > 0 && (f.server.ListTwice("INBOX") != nil || f.server.ListTwice("Sent") != nil) {
+								removed.Store(false)
+							}
 						}
 					}
 				}

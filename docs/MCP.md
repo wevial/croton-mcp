@@ -1749,7 +1749,8 @@ has no usable ID or no read is left for Sent, `unavailable` when no single
 selectable mailbox holds `\Sent` (Croton never guesses a name such as
 `Sent`), the `LIST` exceeds `maxFolderResults` or its size cap, or it
 vanishes before its search, so that its `EXAMINE` is refused
-and a second `LIST` no longer shows it, or `timed_out`. Each folder's
+and a second `LIST` no longer shows it or exceeds those bounds, or
+`timed_out`. Each folder's
 lookup is capped at 4 seconds inside the call's one read budget; a cap or the
 budget running out keeps what was read. Every case but `searched` sets
 `truncated`. The caller's cancellation fails the call. A message stored in
