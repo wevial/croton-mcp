@@ -400,6 +400,9 @@ func TestDraftUpload(t *testing.T) {
 		// A preamble of short lines takes a 96 KiB file past 104 KiB.
 		contentType, body = form("exact.bin", exact)
 		over("a chunked request over 104 KiB", io.MultiReader(strings.NewReader(strings.Repeat(strings.Repeat("p", 78)+"\r\n", 128)), bytes.NewReader(body)), contentType)
+		// Bytes after the closing boundary still count toward 104 KiB.
+		contentType, body = form("small.bin", exportPayload(10))
+		over("a chunked epilogue past 104 KiB", io.MultiReader(bytes.NewReader(body), strings.NewReader(strings.Repeat("e", 104<<10))), contentType)
 
 		status, _ := x.upload(t, "empty.bin", nil)
 		refuse("an empty file", http.StatusBadRequest, status)

@@ -85,9 +85,9 @@ func (a *Authority) routeUpload(w http.ResponseWriter, r *http.Request, uploads 
 	renderPage(w, http.StatusOK, uploadedPage, pageData{Upload: upload})
 }
 
-// readUpload reads, within maxUploadRequestBytes, a multipart form of exactly
-// one part: the file field, named by a safe basename and holding 1 to
-// maxUploadBytes bytes. It returns a refusal's HTTP status, or zero.
+// readUpload reads, within maxUploadRequestBytes for the whole body, a
+// multipart form of exactly one part: the file field, named by a safe
+// basename and holding 1 to maxUploadBytes bytes. It returns a refusal's HTTP status, or zero.
 func readUpload(w http.ResponseWriter, r *http.Request) (string, []byte, int) {
 	media, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || media != "multipart/form-data" || params["boundary"] == "" || r.URL.RawQuery != "" {
@@ -101,7 +101,8 @@ func readUpload(w http.ResponseWriter, r *http.Request) (string, []byte, int) {
 		return http.StatusBadRequest
 	}
 
-	form := multipart.NewReader(http.MaxBytesReader(w, r.Body, maxUploadRequestBytes), params["boundary"])
+	body := http.MaxBytesReader(w, r.Body, maxUploadRequestBytes)
+	form := multipart.NewReader(body, params["boundary"])
 	part, err := form.NextRawPart()
 	if err != nil {
 		return "", nil, refused(err)
@@ -120,6 +121,11 @@ func readUpload(w http.ResponseWriter, r *http.Request) (string, []byte, int) {
 		return "", nil, http.StatusBadRequest
 	}
 	if _, err := form.NextRawPart(); err != io.EOF {
+		return "", nil, refused(err)
+	}
+	// The closing boundary ends the form, not the request: what follows it
+	// still counts toward the limit.
+	if _, err := io.Copy(io.Discard, body); err != nil {
 		return "", nil, refused(err)
 	}
 	return fields["filename"], content, 0

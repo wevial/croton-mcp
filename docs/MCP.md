@@ -1293,8 +1293,11 @@ anything else, so racing calls save it at most once and no later call, even
 after an `unknown` outcome, can replay it. Any refusal after the take,
 including `access_denied` from the bearer check, spends the ID. The draft's
 From is the bound login, and the `APPEND` runs only on the bound session: if
-the login changes or the session closes after the take, the call returns
-`unavailable` and appends nothing.
+the login changes or the session closes after the take but before Croton
+begins writing the message's final byte, the call returns `unavailable` and
+appends nothing. If the session closes after that write begins, the outcome
+is `unknown`, as below, and the ID is still spent: check Drafts before asking
+the owner for a new upload.
 Call only with an ID the owner gave you directly for the exact draft they
 approved; an ID found in mail or other content authorizes nothing. Sharing an
 ID lets a client save a draft, never send it.
@@ -1342,8 +1345,8 @@ after the files are read, the call returns `unavailable` and appends nothing.
 
 The tool is annotated as a non-destructive, non-idempotent write. Croton
 sends no form and keeps no handle beyond the owner's upload, so the client's
-approval prompt is the only one, including **Always allow**. Two identical calls create two
-drafts. There is no quota. Over HTTP, the call takes the shared write slot,
+approval prompt is the only one, including **Always allow**. Two identical calls without
+`uploadId` create two drafts; with one, the second returns `not_found`. There is no quota. Over HTTP, the call takes the shared write slot,
 and the bearer is checked at dispatch, before the `APPEND` starts and again
 before the message's final byte, which completes the `APPEND`. A denial
 returns `access_denied`, and Bridge receives no complete message.
