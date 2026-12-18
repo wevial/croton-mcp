@@ -359,8 +359,10 @@ func TestThreadSent(t *testing.T) {
 		var server atomic.Pointer[testkit.Server]
 		options := &testkit.StatefulOptions{Mailboxes: threadSentMailboxes([]string{`\Sent`})}
 		options.BeforeUIDFetch = func() {
-			// After the anchor's header read, Bridge reopens as another
-			// login at the next UID SEARCH.
+			// After the anchor's header read, the INBOX link search's reply
+			// is cut and the connection dropped, so Bridge reopens as
+			// another login at the first candidate read, and the Sent LIST
+			// runs under it too.
 			if armed.CompareAndSwap(true, false) {
 				if err := os.WriteFile(f.credentials, []byte(`{"username":"other@croton.test","password":"synthetic"}`), 0600); err != nil {
 					panic(err)
@@ -394,6 +396,50 @@ func TestThreadSent(t *testing.T) {
 		}
 		if logins != 1 {
 			t.Fatalf("LOGINs = %d, want the other login once", logins)
+		}
+
+		// Bridge reopens as another login when the connection drops at the
+		// Sent link search's EXAMINE, after the old login's LIST, so the
+		// search itself replays under the other login and refuses.
+		var listedOnce atomic.Bool
+		var sent *threadSentFixture
+		var sentServer atomic.Pointer[testkit.Server]
+		sentOptions := &testkit.StatefulOptions{Mailboxes: threadSentMailboxes([]string{`\Sent`})}
+		sentOptions.BeforeList = func() {
+			if listedOnce.CompareAndSwap(false, true) {
+				if err := os.WriteFile(sent.credentials, []byte(`{"username":"other@croton.test","password":"synthetic"}`), 0600); err != nil {
+					panic(err)
+				}
+				if _, err := sentServer.Load().InjectFault(testkit.MutationFault{Command: "EXAMINE"}); err != nil {
+					panic(err)
+				}
+			}
+		}
+		sent = newThreadSentFixture(t, sentOptions)
+		sentServer.Store(sent.server)
+		sentSession := connectTestClient(t, Options{Mail: sent.adapter})
+		sentAnchor := threadSentIDs(t, func(name string, arguments map[string]any, target any) {
+			callJSON(t, sentSession, name, arguments, target)
+		}, "INBOX")["INBOX"][7]
+		before = len(sent.server.Commands())
+		requireToolError(t, callTool(t, sentSession, "get_thread", map[string]any{"messageId": sentAnchor, "includeSent": true}), errStaleID)
+		var oldLogin []string
+		logins = 0
+		for _, command := range sent.server.Commands()[before:] {
+			switch {
+			case command.Name == "LOGIN":
+				logins++
+			case logins > 0 && (command.Name == "EXAMINE" || command.Name == "UID" || command.Name == "LIST"):
+				t.Fatalf("%q ran under the other login", command.Raw)
+			case command.Name == "LIST" || command.Name == "EXAMINE":
+				oldLogin = append(oldLogin, command.Name+" "+examinedMailbox(command))
+			}
+		}
+		if logins != 1 || len(oldLogin) < 2 || oldLogin[len(oldLogin)-1] != "EXAMINE Gesendet" || !strings.HasPrefix(oldLogin[len(oldLogin)-2], "LIST") {
+			t.Fatalf("old login ran %v then %d LOGINs; want the Sent LIST and EXAMINE, then the other login once", oldLogin, logins)
+		}
+		if searched := linkSearches(sent.server, before); fmt.Sprint(searched) != "[INBOX]" {
+			t.Fatalf("link searches ran in %v, want INBOX alone", searched)
 		}
 
 		// A stale anchor is refused before any link search.
