@@ -1226,8 +1226,8 @@ It never blocks or filters the sender, and there is no bulk input.
 single call over stdio or HTTP: plain text and, optionally, independent
 copies of one to three attachments of one message. It never sends it; see
 [`send_draft`](#send_draft), which sends a draft with files only against
-their approved fingerprints. [`edit_draft`](#edit_draft) returns
-`unsupported` for a draft with files. It needs
+their approved fingerprints. [`edit_draft`](#edit_draft) replaces one,
+keeping, replacing or removing its files. It needs
 writes on and `mail.organize` granted by the stdio `writes.groups` list or
 the HTTP grant. It needs no SMTP settings: `forward` settings and `mail.send`
 neither grant nor remove it. Otherwise the catalog omits
@@ -1322,9 +1322,9 @@ command runs under `imap.commandTimeoutMs`.
 
 ### `edit_draft`
 
-`edit_draft` replaces one selected plain-text draft in a single call over
-stdio or HTTP: it saves a complete replacement to Drafts, then moves the
-selected original to Trash. It is not an in-place or atomic edit, and it
+`edit_draft` replaces one selected draft in a single call over stdio or
+HTTP: it saves a complete replacement to Drafts, then moves the selected
+original to Trash. It is not an in-place or atomic edit, and it
 never sends. It needs writes on and `mail.organize` granted by the stdio
 `writes.groups` list or the HTTP grant. It needs no SMTP settings.
 Otherwise the catalog omits `edit_draft` and a call by name is refused
@@ -1337,31 +1337,58 @@ before Bridge: stdio returns an unknown tool error and HTTP returns
 | `subject` (required) | the replacement's subject, under the `create_draft` rules |
 | `text` (required) | the replacement's text, under the `create_draft` rules |
 | `to` (optional) | the replacement's one recipient, under the `create_draft` rules; omit it for an unaddressed draft |
+| `attachments` (optional) | the replacement's files in order: zero to three entries, each exactly `{"keep": partId}` or `{"add": {"messageId": messageId, "partId": partId}}`; required when the original is multipart |
 
 Malformed arguments, including any other field such as `cc`, `mailbox` or
 `MessageId`, return `invalid_argument`, and an oversize `subject` or `text`
 returns `bounds_exceeded`, both before any Bridge connection. The
-replacement is exactly these fields. Croton keeps nothing from the
-original: no recipient, Cc, subject, text, header, flag or MIME part.
+replacement is exactly these fields. Croton keeps nothing else from the
+original: no recipient, Cc, subject, text, header, flag, file name or other
+MIME part.
 
-Within the call, Croton fixes the replacement's MIME as `create_draft` does,
-with From the login on the current Bridge session. Everything else happens
-on that one session. If the server does not advertise `MOVE`, the call
-returns `unsupported` before any command. An ID issued before the session
-reopened as another login returns `stale_id` before any command. Croton
+`keep` names a file of the original by a `partId` that
+[`list_attachments`](#list_attachments) listed for it. `add` names a file of
+any message, by that message's `messageId` and a `partId` listed for it, as
+`create_draft` selects one, and is read as `create_draft` reads it even
+when that message is the original. An empty list removes every file and
+saves plain text. Without `attachments`, the original must not be
+multipart. An entry with both keys, neither, any other key or a malformed
+or empty ID, a `null` list or `attachments` naming the same part twice under
+any spelling, including a file both kept and added from the original,
+returns `invalid_argument`. So does a `keep` of another message's part or an
+`add` whose part is not of its `messageId`. More than three entries return
+`bounds_exceeded`, and an ID this Croton process did not issue, or a message
+ID used as a part ID, returns `stale_id`. These checks are local, so each of
+these refusals happens before any mailbox is selected or read.
+
+From is the login on the current Bridge session, and everything else
+happens on that one session. If the server does not advertise `MOVE`, the
+call returns `unsupported` before any command. An ID issued before the
+session reopened as another login returns `stale_id` before any command.
+Croton first reads each added file, in order, as `create_draft` reads a
+selected part: a fresh `EXAMINE` of its message, the UID check and
+`BODYSTRUCTURE`, then one `BODY.PEEK` of the part, with no retry on another
+session. A stale message returns `stale_id`, and a part that is no longer
+savable or does not decode returns `unsupported`. Croton
 then sends one fresh `LIST`. The ID must name the one selectable mailbox
 that the listing marks `\Drafts`, under the `create_draft` target rules, and
 the listing must also show one selectable mailbox marked `\Trash`, other
 than Drafts, under the `trash_mail` rules. Otherwise the call returns
 `unsupported` before `SELECT`. Croton then selects Drafts, confirms the
-UIDVALIDITY, that Drafts is not empty and the UID, and reads `BODYSTRUCTURE`, the root header and the
-whole body with bounded `BODY.PEEK` fetches. A stale ID returns `stale_id`.
-The original must be one complete `text/plain` entity under the `send_draft`
-structure, header, size and text decoding checks, but it may hold any
-recipients. A multipart original, a file, an attached message or a body
-that does not decode under its declarations returns `unsupported` or
-`bounds_exceeded`, and a body of another length than its declared size
-returns `unavailable`.
+UIDVALIDITY, that Drafts is not empty and the UID, and reads `BODYSTRUCTURE`.
+A stale ID returns `stale_id`, and a multipart original without
+`attachments` returns `invalid_argument`. Croton then reads the original
+whole with bounded `BODY.PEEK` fetches, as
+[`list_attachments`](#list_attachments) does with `draftFingerprints`: the
+one octet past 256 KiB, every header, the text and every file, even one it
+does not keep. The original must pass those `draftFingerprints` checks: one
+complete `text/plain` entity, alone or first in a `multipart/mixed` followed
+only by one to three named files that decode to at most 96 KiB together.
+It may hold any recipients. Any other structure, an attached message or a
+body or file that does not decode under its declarations returns
+`unsupported` or `bounds_exceeded`, and a section of another length than
+its declared size returns `unavailable`. A `keep` that is not one of the
+original's files returns `unsupported`.
 
 Gluon, Bridge's IMAP layer, drops a message's existing Trash membership
 before it moves that message to Trash, and Bridge can then delete the
@@ -1370,7 +1397,15 @@ message permanently. So the original must hold exactly one well-formed
 examines Trash and, unless it is empty, searches it for that `Message-ID`.
 Any match, even another message with the same `Message-ID`, returns
 `unsupported`. It then selects Drafts again; a changed UIDVALIDITY, an
-empty Drafts or a missing UID returns `stale_id`. Each of these refusals writes nothing.
+empty Drafts or a missing UID returns `stale_id`. The kept and added files
+must then decode to at most 96 KiB together, or the call returns
+`bounds_exceeded`. Croton then fixes the whole replacement's MIME as
+`create_draft` does: the text, followed in a `multipart/mixed` body by
+each chosen file in order, as base64 `application/octet-stream` under a
+generated name, `attachment-1.bin` to `attachment-3.bin`. A kept file keeps
+only its decoded bytes. A replacement over 256 KiB returns
+`bounds_exceeded`, though these limits keep every replacement under it.
+Each of these refusals writes nothing.
 
 This check sees only the memberships Bridge's local IMAP view shows when it
 runs. If another mail client copies the original to Trash after Croton's
@@ -1379,8 +1414,8 @@ permanently. Croton accepts this race only for an original that the call has
 just superseded with an acknowledged replacement, so do not edit a draft
 that another client may be moving at the same time.
 
-Croton then issues one `APPEND` of the replacement to Drafts, with only the
-`\Draft` flag, exactly as `create_draft` does. Only after Bridge's tagged
+Croton then issues one `APPEND` of the complete replacement to Drafts, with
+only the `\Draft` flag, exactly as `create_draft` does. Only after Bridge's tagged
 OK does it check again, on the same session, that the login and session
 are unchanged, that Trash still holds no copy of the original, that the
 original's UID is still present, and, from a fresh `LIST`, that the same
@@ -1424,8 +1459,9 @@ message and never compensates. A lost `APPEND` completion leaves the
 original untouched, but the replacement may also have been saved. After
 any outcome other than `accepted` with `applied`, check Drafts and Trash
 before retrying: a retry appends another replacement. Deadlines of
-`imap.commandTimeoutMs` cover groups of commands, not each one: the `LIST`,
-selections and reads of the original and Trash before the `APPEND` share one, the `APPEND` has its own, the Trash and
+`imap.commandTimeoutMs` cover groups of commands, not each one: the reads
+of the added files share one, the `LIST`,
+selections and reads of the original and Trash before the `APPEND` share another, the `APPEND` has its own, the Trash and
 source rechecks after it share another, the UID check and `LIST` before the
 `MOVE` share another, and the `MOVE` has its own. Set the timeout for the
 slowest group, such as a Trash search after the other reads.
@@ -2248,8 +2284,12 @@ login, including reopening a closed session, reading any selected files and
 fixing the MIME come earlier, so a failure there logs `error` with its code. An `APPEND` that fails
 otherwise before its final byte logs `not_saved`.
 
-`edit_draft` logs as `create_draft` does. Its line logs the replacement's
-outcome only; the original's outcome is not logged.
+`edit_draft` logs `error` with its code for malformed arguments and a failed
+login lookup, and `refused` with its code for every other refusal before the
+`APPEND` starts, including a refused choice of files, a file or original
+that cannot be read and an oversize replacement. Otherwise it logs as
+`create_draft` does. Its line logs the replacement's outcome only; the
+original's outcome is not logged.
 
 `unsubscribe` logs `error` with its code for a refusal before it chooses a
 method, such as malformed arguments, a stale ID, `unsupported` or

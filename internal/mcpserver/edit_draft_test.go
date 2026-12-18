@@ -25,13 +25,15 @@ const editDraftListing = draftListing +
 	"* LIST (\\HasNoChildren \\Trash) \"/\" \"Papierkorb\"\r\n" +
 	"* LIST (\\HasNoChildren) \"/\" \"Trash\"\r\n"
 
-// editReads returns the commands that select the served draft, read it whole
-// and look for a copy of it in Trash before its replacement is appended.
+// editReads returns the commands that select the served plain draft, read it
+// whole, after one octet past 256 KiB, and look for a copy of it in Trash
+// before its replacement is appended.
 func (f *forwardFixture) editReads() []string {
 	f.mu.Lock()
 	peek := fmt.Sprintf("UID FETCH 1 (UID BODY.PEEK[1]<0.%d>)", len(f.body)+1)
 	f.mu.Unlock()
-	return slices.Concat([]string{`LIST "" "*"`, `SELECT "Entw&APw-rfe"`, "UID SEARCH UID 1", "UID FETCH 1 (UID BODYSTRUCTURE)", "UID FETCH 1 (UID BODY.PEEK[HEADER])", peek}, f.trashCheck())
+	return slices.Concat([]string{`LIST "" "*"`, `SELECT "Entw&APw-rfe"`, "UID SEARCH UID 1", "UID FETCH 1 (UID BODYSTRUCTURE)",
+		"UID FETCH 1 (UID BODY.PEEK[]<262144.1>)", "UID FETCH 1 (UID BODY.PEEK[HEADER])", peek}, f.trashCheck())
 }
 
 // trashCheck returns the commands that look in Trash for the served draft's
@@ -342,16 +344,12 @@ func TestEditDraft(t *testing.T) {
 		f.emptyDrafts = false
 		f.mu.Unlock()
 
-		// An original that is not one complete plain-text entity is refused
-		// after the reads.
+		// A single-part original that is not plain text is refused after the
+		// reads.
 		const header = "From: owner@bridge.test\r\nTo: " + forwardTo + "\r\nSubject: Status\r\n"
 		plain := plainStructure("Hello")
 		html := textStructure("html", "8bit", utf8Params, 5)
-		file := `("application" "pdf" ("name" "file.pdf") NIL NIL "base64" 8 NIL ("attachment" ("filename" "file.pdf")) NIL NIL)`
-		const multi = header + "Content-Type: multipart/mixed; boundary=b\r\n\r\n"
 		for _, tc := range []struct{ header, structure string }{
-			{multi, multiStructure("mixed", plain, file)},
-			{multi, multiStructure("alternative", plain, html)},
 			{header + "Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n", html},
 			{header + plainMIME + "\r\n", textStructure("plain", "8bit", `("charset" "utf-8" "name" "note.txt")`, 5)},
 			{header + "Not a field\r\n" + plainMIME + "\r\n", plain},
@@ -377,7 +375,7 @@ func TestEditDraft(t *testing.T) {
 			f.takeLog()
 			requireToolError(t, callTool(t, session, editDraftTool, args), tc.want)
 			lines := f.requireNoEditWrite(t)
-			want := f.editReads()[:6]
+			want := f.editReads()[:7]
 			if tc.want == errUnavailable {
 				want[len(want)-1] = "UID FETCH 1 (UID BODY.PEEK[1]<0.11>)"
 			}
@@ -394,7 +392,7 @@ func TestEditDraft(t *testing.T) {
 			f.setRaw(header+id+plainMIME+"\r\n", plain, "Hello")
 			f.takeLog()
 			requireToolError(t, callTool(t, session, editDraftTool, args), errUnsupported)
-			if lines := f.requireNoEditWrite(t); !slices.Equal(lines, f.editReads()[:6]) {
+			if lines := f.requireNoEditWrite(t); !slices.Equal(lines, f.editReads()[:7]) {
 				t.Fatalf("an original without one Message-ID reached %q", lines)
 			}
 		}
@@ -407,7 +405,7 @@ func TestEditDraft(t *testing.T) {
 		}
 		set(true)
 		requireToolError(t, callTool(t, session, editDraftTool, args), errUnsupported)
-		if lines := f.requireNoEditWrite(t); !slices.Equal(lines, f.editReads()[:8]) {
+		if lines := f.requireNoEditWrite(t); !slices.Equal(lines, f.editReads()[:9]) {
 			t.Fatalf("an original with a copy in Trash reached %q", lines)
 		}
 		set(false)
@@ -424,7 +422,7 @@ func TestEditDraft(t *testing.T) {
 		f.expunged, f.afterTrashSearch = false, func() { f.emptyDrafts = true }
 		f.mu.Unlock()
 		requireToolError(t, callTool(t, session, editDraftTool, args), errStaleID)
-		if lines := f.requireNoEditWrite(t); !slices.Equal(lines, f.editReads()[:9]) {
+		if lines := f.requireNoEditWrite(t); !slices.Equal(lines, f.editReads()[:10]) {
 			t.Fatalf("a Drafts emptied during the Trash search reached %q", lines)
 		}
 		f.mu.Lock()
