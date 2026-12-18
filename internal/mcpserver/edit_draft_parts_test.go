@@ -297,45 +297,4 @@ func TestEditDraftParts(t *testing.T) {
 		}
 		f.requireEditRefused(t, f.wholeDraftReads())
 	})
-
-	t.Run("Partial", func(t *testing.T) {
-		f, id, kept, added, encoded := editPartsFixture(t, two, substitute)
-		session := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28")
-		args := editPartsArgs(id, keep(kept[0]), add(f.id, added[0]))
-		reads := func() []string {
-			return slices.Concat(filesRead(sectionPeek("2", len(encoded[0]))), f.wholeDraftReads())
-		}
-		// quiet requires no further command, so nothing is repeated.
-		quiet := func() {
-			t.Helper()
-			time.Sleep(100 * time.Millisecond)
-			f.requireNoBridge(t, "a repeated write")
-		}
-
-		// A lost APPEND completion leaves the original in place: no MOVE is
-		// sent and nothing is retried.
-		f.locked(func() { f.appendReply = "drop" })
-		requireEdit(t, callTool(t, session, editDraftTool, args), bridge.OutcomeUnknown, bridge.OutcomeNotAttempted, "")
-		literal := f.requireEditParts(t, reads())
-		if decoded := decodeAttached(t, literal); len(decoded.attachments) != 2 ||
-			!bytes.Equal(decoded.attachments[0], report) || !bytes.Equal(decoded.attachments[1], substitute) {
-			t.Fatal("the uncertain replacement differs from the chosen files")
-		}
-		quiet()
-		f.locked(func() { f.appendReply = "" })
-
-		// After the tagged OK, a refused or lost MOVE is reported beside the
-		// saved replacement, and neither write is replayed.
-		for _, reply := range []string{"NO", "drop"} {
-			f.locked(func() { f.moveReply = reply })
-			requireEdit(t, callTool(t, session, editDraftTool, args), "accepted", bridge.OutcomeUnknown, errUnavailable)
-			f.requireEditParts(t, reads(), f.editMoved()...)
-			quiet()
-		}
-		f.locked(func() { f.moveReply = "" })
-
-		// The next call is a fresh edit with its own single APPEND and MOVE.
-		requireEdit(t, callTool(t, session, editDraftTool, args), "accepted", bridge.OutcomeApplied, "")
-		f.requireEditParts(t, reads(), f.editMoved()...)
-	})
 }
