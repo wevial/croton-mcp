@@ -209,6 +209,23 @@ func pageUIDs(page SearchPage, mailbox string) ([]uint32, bool) {
 	return uids, true
 }
 
+// useLoginFile points adapter's credential helper, with any extra helper
+// arguments, at a file naming fixture-user and returns the function that
+// renames the login.
+func useLoginFile(t *testing.T, adapter *Adapter, extra ...string) func(login string) {
+	t.Helper()
+	account := filepath.Join(t.TempDir(), "login")
+	switchLogin := func(login string) {
+		if err := os.WriteFile(account, []byte(login), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	switchLogin("fixture-user")
+	helper := adapter.config.IMAP.CredentialCommand
+	adapter.config.IMAP.CredentialCommand = append(append(slices.Clip(helper[:len(helper)-1]), "login-file", account), extra...)
+	return switchLogin
+}
+
 func loginCount(commands []testkit.Command) int {
 	logins := 0
 	for _, command := range commands {
@@ -230,6 +247,9 @@ func TestReadPool(t *testing.T) {
 			{Name: "INBOX", UIDValidity: 7201, Messages: []testkit.MessageSeed{synthetic(11), synthetic(12)}},
 			{Name: "Archive", UIDValidity: 7202, Messages: []testkit.MessageSeed{synthetic(21), synthetic(22)}},
 		}
+	}
+	inbox := func(uidValidity uint32) []testkit.MailboxSeed {
+		return []testkit.MailboxSeed{{Name: "INBOX", UIDValidity: uidValidity, Messages: []testkit.MessageSeed{synthetic(11)}}}
 	}
 
 	t.Run("Overlap", func(t *testing.T) {
@@ -587,23 +607,18 @@ func TestReadPool(t *testing.T) {
 				if pause == "AtLogin" {
 					login = newFixtureBarrier(1)
 				}
-				_, adapter := startReadPool(t, BoundsPatch{ReadSessions: Int(2)}, testkit.StatefulOptions{BeforeLogin: login.before, Mailboxes: []testkit.MailboxSeed{
-					{Name: "INBOX", UIDValidity: 7351, Messages: []testkit.MessageSeed{synthetic(11)}},
-				}})
+				_, adapter := startReadPool(t, BoundsPatch{ReadSessions: Int(2)}, testkit.StatefulOptions{BeforeLogin: login.before, Mailboxes: inbox(7351)})
 				t.Cleanup(login.openAll)
 				records := &gateRecords{}
 				adapter.AuditGate(records.add)
 				dir := t.TempDir()
-				account, marker, gate := filepath.Join(dir, "login"), filepath.Join(dir, "snapshot"), filepath.Join(dir, "exit")
-				if err := os.WriteFile(account, []byte("fixture-user"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				helper := append(slices.Clip(adapter.config.IMAP.CredentialCommand[:len(adapter.config.IMAP.CredentialCommand)-1]), "login-file", account)
+				marker, gate := filepath.Join(dir, "snapshot"), filepath.Join(dir, "exit")
+				var extra []string
 				if pause == "InHelper" {
-					helper = append(helper, marker, gate)
+					extra = []string{marker, gate}
 					t.Cleanup(func() { _ = os.WriteFile(gate, nil, 0o600) })
 				}
-				adapter.config.IMAP.CredentialCommand = helper
+				switchLogin := useLoginFile(t, adapter, extra...)
 
 				slow := make(chan error, 1)
 				go func() {
@@ -618,9 +633,7 @@ func TestReadPool(t *testing.T) {
 				} else {
 					receive(t, login.arrived, "first worker's LOGIN")
 				}
-				if err := os.WriteFile(account, []byte("other-user"), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				switchLogin("other-user")
 				page, err := adapter.SearchMailPage(ctx, SearchQuery{Mailbox: "INBOX"})
 				if err != nil || len(page.Messages) != 1 || records.worker(t, "search_mail_page") != 2 {
 					t.Fatalf("search under the new login = %+v, %v", page, err)
@@ -654,22 +667,13 @@ func TestReadPool(t *testing.T) {
 		t.Run("QueuedWrite", func(t *testing.T) {
 			login := newFixtureBarrier(2)
 			login.open(0)
-			server, adapter := startReadPool(t, BoundsPatch{ReadSessions: Int(2)}, testkit.StatefulOptions{BeforeLogin: login.before, Mailboxes: []testkit.MailboxSeed{
-				{Name: "INBOX", UIDValidity: 7361, Messages: []testkit.MessageSeed{synthetic(11)}},
-			}})
+			server, adapter := startReadPool(t, BoundsPatch{ReadSessions: Int(2)}, testkit.StatefulOptions{BeforeLogin: login.before, Mailboxes: inbox(7361)})
 			t.Cleanup(login.openAll)
-			account := filepath.Join(t.TempDir(), "login")
-			if err := os.WriteFile(account, []byte("fixture-user"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			helper := adapter.config.IMAP.CredentialCommand
-			adapter.config.IMAP.CredentialCommand = append(slices.Clip(helper[:len(helper)-1]), "login-file", account)
+			switchLogin := useLoginFile(t, adapter)
 
 			first := holdRead(t, adapter)
 			receive(t, login.arrived, "first worker's LOGIN")
-			if err := os.WriteFile(account, []byte("other-user"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			switchLogin("other-user")
 			slow := make(chan error, 1)
 			go func() {
 				_, err := adapter.ListFolders(ctx)
@@ -707,20 +711,11 @@ func TestReadPool(t *testing.T) {
 		// A write whose own session reopens as another login is refused
 		// before any mailbox command under it.
 		t.Run("ReopenedWrite", func(t *testing.T) {
-			server, adapter := startReadPool(t, BoundsPatch{}, testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
-				{Name: "INBOX", UIDValidity: 7381, Messages: []testkit.MessageSeed{synthetic(11)}},
-			}})
-			account := filepath.Join(t.TempDir(), "login")
-			if err := os.WriteFile(account, []byte("fixture-user"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			helper := adapter.config.IMAP.CredentialCommand
-			adapter.config.IMAP.CredentialCommand = append(slices.Clip(helper[:len(helper)-1]), "login-file", account)
+			server, adapter := startReadPool(t, BoundsPatch{}, testkit.StatefulOptions{Mailboxes: inbox(7381)})
+			switchLogin := useLoginFile(t, adapter)
 
 			holdRead(t, adapter).end(t)
-			if err := os.WriteFile(account, []byte("other-user"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			switchLogin("other-user")
 			// The first worker's connection fails.
 			adapter.invalidate(adapter.workers[0].session)
 			mark := len(server.Commands())
@@ -743,21 +738,12 @@ func TestReadPool(t *testing.T) {
 		// A write queued after the login changed replaces the first worker's
 		// session from before the change instead of writing under it.
 		t.Run("LaggingWrite", func(t *testing.T) {
-			server, adapter := startReadPool(t, BoundsPatch{ReadSessions: Int(2)}, testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
-				{Name: "INBOX", UIDValidity: 7371, Messages: []testkit.MessageSeed{synthetic(11)}},
-			}})
-			account := filepath.Join(t.TempDir(), "login")
-			if err := os.WriteFile(account, []byte("fixture-user"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			helper := adapter.config.IMAP.CredentialCommand
-			adapter.config.IMAP.CredentialCommand = append(slices.Clip(helper[:len(helper)-1]), "login-file", account)
+			server, adapter := startReadPool(t, BoundsPatch{ReadSessions: Int(2)}, testkit.StatefulOptions{Mailboxes: inbox(7371)})
+			switchLogin := useLoginFile(t, adapter)
 
 			first := holdRead(t, adapter)
 			original := server.Commands()[len(server.Commands())-1].ConnectionID
-			if err := os.WriteFile(account, []byte("other-user"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			switchLogin("other-user")
 			second := holdRead(t, adapter)
 			if first.worker.login != "fixture-user" || second.worker.login != "other-user" {
 				t.Fatalf("workers logged in as %q and %q", first.worker.login, second.worker.login)
@@ -783,9 +769,7 @@ func TestReadPool(t *testing.T) {
 	})
 
 	t.Run("Lifecycle", func(t *testing.T) {
-		server, adapter := startReadPool(t, BoundsPatch{ReadSessions: Int(2)}, testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
-			{Name: "INBOX", UIDValidity: 7401, Messages: []testkit.MessageSeed{synthetic(11)}},
-		}})
+		server, adapter := startReadPool(t, BoundsPatch{ReadSessions: Int(2)}, testkit.StatefulOptions{Mailboxes: inbox(7401)})
 		records := &gateRecords{}
 		adapter.AuditGate(records.add)
 		// A preview names a mailbox login.
@@ -875,9 +859,7 @@ func TestReadPool(t *testing.T) {
 		// out both sessions.
 		for _, order := range [][2]int{{0, 1}, {1, 0}} {
 			t.Run("Close"+strconv.Itoa(order[0]+1)+strconv.Itoa(order[1]+1), func(t *testing.T) {
-				server, adapter := startReadPool(t, BoundsPatch{ReadSessions: Int(2)}, testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
-					{Name: "INBOX", UIDValidity: 7401, Messages: []testkit.MessageSeed{synthetic(11)}},
-				}})
+				server, adapter := startReadPool(t, BoundsPatch{ReadSessions: Int(2)}, testkit.StatefulOptions{Mailboxes: inbox(7401)})
 				held := []*heldRead{holdRead(t, adapter), holdRead(t, adapter)}
 				closing := []<-chan struct{}{held[0].worker.connectionClosed, held[1].worker.connectionClosed}
 				mark := len(server.Commands())
