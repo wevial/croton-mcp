@@ -55,7 +55,9 @@ func BenchmarkReadPoolBurst(b *testing.B) {
 					tally := runBursts(b, pool)
 					run.report(b, pool, tally)
 					requireBurstIsolation(b, pool, tally)
-					requireBurstSuccess(b, pool, tally)
+					if tally.ok == 0 {
+						b.Errorf("no synthetic search succeeded with a pool of %d", pool)
+					}
 				})
 			}
 		})
@@ -318,10 +320,9 @@ func crossedResult(index int, results []burstResult, owners map[string]int) stri
 // peak of open IMAP sessions; ReportAllocs adds bytes per operation.
 func reportBurstMetrics(b *testing.B, _ int, tally burstTally) {
 	b.ReportMetric(float64(tally.ok)/tally.elapsed.Seconds(), "searches/s")
-	latencies := slices.Clone(tally.latencies)
-	slices.Sort(latencies)
+	slices.Sort(tally.latencies)
 	for _, percentile := range []int{50, 95, 99} {
-		b.ReportMetric(float64(nearestRank(latencies, percentile))/float64(time.Millisecond), "p"+strconv.Itoa(percentile)+"-ms")
+		b.ReportMetric(float64(nearestRank(tally.latencies, percentile))/float64(time.Millisecond), "p"+strconv.Itoa(percentile)+"-ms")
 	}
 	b.ReportMetric(float64(tally.timeouts), "timeouts")
 	b.ReportMetric(float64(tally.busy), "busy")
@@ -359,13 +360,6 @@ func requireBurstIsolation(b *testing.B, pool int, tally burstTally) {
 	}
 	if tally.unaccounted != 0 {
 		b.Errorf("%d of %d requests accounted for and %d unaccounted, want all %d accounted for", tally.ok+tally.timeouts+tally.busy+len(tally.failures), tally.sent, tally.unaccounted, tally.sent)
-	}
-}
-
-// requireBurstSuccess fails unless a search succeeded at this pool size.
-func requireBurstSuccess(b *testing.B, pool int, tally burstTally) {
-	if tally.ok == 0 {
-		b.Errorf("no synthetic search succeeded with a pool of %d", pool)
 	}
 }
 
