@@ -75,7 +75,7 @@ func exportEndpoint(t *testing.T, mail Mail, writes bool, dir string, guard func
 			return true
 		}
 	}
-	handler, err := NewHTTP("http://"+s.Listener.Addr().String(), owneroauth.Settings{RemoteWrites: writes}, false, mail, dispatchWrite, nil, dir, nil, 10*time.Second, bridge.Bounds{}, authorizeGroupToken, http.NotFoundHandler())
+	handler, err := NewHTTP("http://"+s.Listener.Addr().String(), owneroauth.Settings{RemoteWrites: writes}, false, mail, dispatchWrite, nil, dir, nil, nil, 10*time.Second, bridge.Bounds{}, authorizeGroupToken, http.NotFoundHandler())
 	if err != nil {
 		t.Fatal(err)
 	}

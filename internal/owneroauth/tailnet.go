@@ -93,11 +93,18 @@ func (a *Authority) tailnetOwner(ctx context.Context, remote string) bool {
 		len(node.Tags) == 0 && node.Sharer == 0 && (node.Hostinfo == nil || !node.Hostinfo.ShareeNode) && t.Owner > 0 && node.User == t.Owner && whois.UserProfile.ID == t.Owner
 }
 
-// PrivateHandler serves approval on the dedicated tailnet listener. Each
-// request checks its peer, and only POST can approve.
-func (a *Authority) PrivateHandler() http.Handler {
+// PrivateHandler serves approval and, with uploads, the draft upload page on
+// the dedicated tailnet listener. Each request checks its peer, and only POST
+// can approve or upload.
+func (a *Authority) PrivateHandler(uploads DraftUploads) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		a.serve(w, r, a.routePrivate)
+		a.serve(w, r, func(w http.ResponseWriter, r *http.Request) error {
+			if r.URL.EscapedPath() == a.settings.BasePath+"/owner/draft-upload" {
+				a.routeUpload(w, r, uploads)
+				return nil
+			}
+			return a.routePrivate(w, r)
+		})
 	})
 }
 

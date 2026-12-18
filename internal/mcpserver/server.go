@@ -60,7 +60,10 @@ type Options struct {
 	// drafts registers the remote create_draft, edit_draft and
 	// discard_draft. Only NewHTTP sets it.
 	drafts *bridge.Adapter
-	Audit  *Auditor
+	// uploads lets the remote create_draft take the owner's uploaded file
+	// by uploadId. Only NewHTTP sets it, and only with drafts.
+	uploads *DraftUploads
+	Audit   *Auditor
 	// Writes is the owner's writes.enabled switch. Without it, neither Triage,
 	// create_draft, edit_draft, discard_draft nor a configured send_forward,
 	// send_mail, send_mail_with_attachments, reply_mail,
