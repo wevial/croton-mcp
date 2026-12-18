@@ -23,7 +23,8 @@ import (
 var publicReads = bridge.Bounds{ReadSessions: 1, ActiveReads: 3, WaitingReads: 8, QueueTimeoutMs: 10000, ReadTimeoutMs: 10000}
 
 // readQueue serves one adapter over a public endpoint. Each UID SEARCH and
-// UID STORE the fixture receives is reported and then waits for its gate.
+// UID STORE the fixture receives takes the current gate, is reported and then
+// waits for that gate.
 type readQueue struct {
 	adapter  *bridge.Adapter
 	endpoint *httptest.Server
@@ -59,12 +60,14 @@ func newReadQueue(t *testing.T, patch bridge.BoundsPatch, audit *Auditor) *readQ
 	server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{
 		Mailboxes: []testkit.MailboxSeed{{Name: "INBOX", UIDValidity: queueUIDValidity, Messages: []testkit.MessageSeed{{UID: 1, Body: "From: sender@example.test\r\nSubject: Queued\r\n\r\nSynthetic\r\n"}}}},
 		BeforeUIDSearch: func() {
+			gate := q.gate(&q.searchGate)
 			q.searched <- struct{}{}
-			<-q.gate(&q.searchGate)
+			<-gate
 		},
 		BeforeUIDStore: func() {
+			gate := q.gate(&q.storeGate)
 			q.stored <- struct{}{}
-			<-q.gate(&q.storeGate)
+			<-gate
 		},
 	}})
 	if err != nil {
@@ -344,13 +347,13 @@ func TestReadQueue(t *testing.T) {
 		queued := q.start(t.Context(), "queued.test")
 		q.dispatched(t, "queued.test")
 		time.Sleep(budget - time.Since(sent) - 500*time.Millisecond)
+		releaseQueued := q.hold(&q.searchGate)
 		release()
 		requireSearch(t, holder, ok)
 
-		release = q.hold(&q.searchGate)
 		receiveWithin(t, q.searched, "queued UID SEARCH")
 		time.Sleep(time.Until(sent.Add(budget + 200*time.Millisecond)))
-		release()
+		releaseQueued()
 		requireSearch(t, queued, ok)
 		if elapsed := time.Since(sent); elapsed <= budget {
 			t.Fatalf("queued search took %v, want more than its queue budget and the listener's timeout", elapsed)
