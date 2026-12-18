@@ -61,7 +61,7 @@ type Options struct {
 	// discard_draft. Only NewHTTP sets it.
 	drafts *bridge.Adapter
 	// uploads lets the remote create_draft take the owner's uploaded file
-	// by uploadId. Only NewHTTP sets it, and only with drafts.
+	// by uploadId. Only NewHTTP sets it.
 	uploads *DraftUploads
 	Audit   *Auditor
 	// Writes is the owner's writes.enabled switch. Without it, neither Triage,

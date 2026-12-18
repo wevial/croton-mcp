@@ -28,7 +28,7 @@ type DraftUpload struct {
 // fill.
 type DraftUploads interface {
 	Reserve() bool
-	Keep(ctx context.Context, filename string, content []byte) (DraftUpload, error)
+	Keep(ctx context.Context, filename string, content []byte) (DraftUpload, bool)
 	Release()
 }
 
@@ -76,8 +76,8 @@ func (a *Authority) routeUpload(w http.ResponseWriter, r *http.Request, uploads 
 		renderPage(w, status, uploadRefusedPage, pageData{})
 		return
 	}
-	upload, err := uploads.Keep(r.Context(), filename, content)
-	if err != nil {
+	upload, ok := uploads.Keep(r.Context(), filename, content)
+	if !ok {
 		renderPage(w, http.StatusServiceUnavailable, uploadRefusedPage, pageData{})
 		return
 	}

@@ -121,9 +121,6 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 		}
 	}
 
-	if drafts == nil {
-		uploads = nil
-	}
 	server := New(Options{Mail: mail, seen: seen, starrer: starrer, folders: folders, archiver: archiver, trasher: trasher, restorer: restorer, spammer: spammer, labeler: labeler, labelRemover: labelRemover, mailboxes: mailboxes, smtp: smtp, drafts: drafts, ExportDir: exportDir, attachments: attachments, uploads: uploads, Audit: audit})
 	// offered reports whether New registered a writer, so a cached call to one
 	// this configuration leaves out, such as archive_mail without the explicit

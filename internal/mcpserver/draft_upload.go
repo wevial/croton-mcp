@@ -8,7 +8,6 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
-	"errors"
 	"sync"
 	"time"
 
@@ -22,8 +21,6 @@ const (
 	draftUploadIDBytes  = 16
 	draftUploadIDLength = 22
 )
-
-var errUploadRefused = errors.New("upload refused")
 
 // DraftUploads holds, in memory only, at most one file the owner uploaded
 // from the private page for one HTTP create_draft. The file is bound to the
@@ -73,14 +70,14 @@ func (uploads *DraftUploads) Release() {
 
 // Keep fills the reserved slot with a copy of content under filename, sent as
 // application/octet-stream, bound to the current Bridge login and session.
-func (uploads *DraftUploads) Keep(ctx context.Context, filename string, content []byte) (owneroauth.DraftUpload, error) {
+func (uploads *DraftUploads) Keep(ctx context.Context, filename string, content []byte) (owneroauth.DraftUpload, bool) {
 	fields, ok := fileHeaders(filename, "application/octet-stream")
 	if !ok || len(content) == 0 || len(content) > maxComposeAttachmentBytes {
-		return owneroauth.DraftUpload{}, errUploadRefused
+		return owneroauth.DraftUpload{}, false
 	}
 	login, closed, err := uploads.mail.Sender(ctx)
 	if err != nil || !bridge.ValidForwardMailbox(login) {
-		return owneroauth.DraftUpload{}, errUploadRefused
+		return owneroauth.DraftUpload{}, false
 	}
 	id := make([]byte, draftUploadIDBytes)
 	_, _ = rand.Read(id)
@@ -90,10 +87,6 @@ func (uploads *DraftUploads) Keep(ctx context.Context, filename string, content 
 	}
 
 	uploads.mu.Lock()
-	if !uploads.reserved {
-		uploads.mu.Unlock()
-		return owneroauth.DraftUpload{}, errUploadRefused
-	}
 	held.expires = uploads.now().Add(draftUploadLifetime)
 	uploads.reserved, uploads.held = false, held
 	uploads.mu.Unlock()
@@ -111,7 +104,7 @@ func (uploads *DraftUploads) Keep(ctx context.Context, filename string, content 
 	}()
 
 	sum := sha256.Sum256(content)
-	return owneroauth.DraftUpload{ID: held.id, Filename: filename, DecodedSize: len(content), SHA256: hex.EncodeToString(sum[:]), Expires: held.expires}, nil
+	return owneroauth.DraftUpload{ID: held.id, Filename: filename, DecodedSize: len(content), SHA256: hex.EncodeToString(sum[:]), Expires: held.expires}, true
 }
 
 // take removes the file id names from the slot, so no other call can use it,
