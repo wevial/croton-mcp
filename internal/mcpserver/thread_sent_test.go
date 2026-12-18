@@ -73,7 +73,7 @@ type threadSentFixture struct {
 	credentials string
 }
 
-func newThreadSentFixture(t *testing.T, options *testkit.StatefulOptions) *threadSentFixture {
+func newThreadSentFixture(t *testing.T, options *testkit.StatefulOptions, bounds bridge.BoundsPatch) *threadSentFixture {
 	t.Helper()
 
 	server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: options})
@@ -103,7 +103,7 @@ func newThreadSentFixture(t *testing.T, options *testkit.StatefulOptions) *threa
 		CredentialCommand: []string{cat, f.credentials},
 		TLS:               bridge.TLSConfig{SPKISHA256: server.SPKISHA256()},
 		ConnectTimeoutMs:  2000,
-	}})
+	}, Bounds: bounds})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,11 +267,14 @@ func TestThreadSent(t *testing.T) {
 			attributes [][]string
 			status     string
 			vanish     bool
+			maxFolders int
 		}{
-			{"absent", nil, threadSentUnavailable, false},
-			{"ambiguous", [][]string{{`\Sent`}, {`\Sent`}}, threadSentUnavailable, false},
-			{"timed_out", [][]string{{`\Sent`}}, threadSentTimedOut, false},
-			{"vanished", [][]string{{`\Sent`}}, threadSentUnavailable, true},
+			{"absent", nil, threadSentUnavailable, false, 0},
+			{"ambiguous", [][]string{{`\Sent`}, {`\Sent`}}, threadSentUnavailable, false, 0},
+			{"timed_out", [][]string{{`\Sent`}}, threadSentTimedOut, false, 0},
+			{"vanished", [][]string{{`\Sent`}}, threadSentUnavailable, true, 0},
+			// The Sent LIST names INBOX, Sent and Gesendet, past two.
+			{"overlisted", [][]string{{`\Sent`}}, threadSentUnavailable, false, 2},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -294,7 +297,11 @@ func TestThreadSent(t *testing.T) {
 						}
 					}
 				}
-				f = newThreadSentFixture(t, options)
+				var bounds bridge.BoundsPatch
+				if tc.maxFolders > 0 {
+					bounds.MaxFolderResults = &tc.maxFolders
+				}
+				f = newThreadSentFixture(t, options, bounds)
 				t.Cleanup(func() { once.Do(func() { close(release) }) })
 				session := connectTestClient(t, Options{Mail: f.adapter, threadFolderTimeout: time.Second})
 				call := func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }
@@ -333,7 +340,7 @@ func TestThreadSent(t *testing.T) {
 	t.Run("Bounds", func(t *testing.T) {
 		t.Parallel()
 
-		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: threadSentMailboxes([]string{`\Sent`})})
+		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: threadSentMailboxes([]string{`\Sent`})}, bridge.BoundsPatch{})
 		session := connectTestClient(t, Options{Mail: f.adapter})
 		call := func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }
 		ids := threadSentIDs(t, call, "INBOX", "Gesendet")
@@ -393,7 +400,7 @@ func TestThreadSent(t *testing.T) {
 				}
 			}
 		}
-		f = newThreadSentFixture(t, options)
+		f = newThreadSentFixture(t, options, bridge.BoundsPatch{})
 		server.Store(f.server)
 		session := connectTestClient(t, Options{Mail: f.adapter})
 		call := func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }
@@ -436,7 +443,7 @@ func TestThreadSent(t *testing.T) {
 				}
 			}
 		}
-		sent = newThreadSentFixture(t, sentOptions)
+		sent = newThreadSentFixture(t, sentOptions, bridge.BoundsPatch{})
 		sentServer.Store(sent.server)
 		sentSession := connectTestClient(t, Options{Mail: sent.adapter})
 		sentAnchor := threadSentIDs(t, func(name string, arguments map[string]any, target any) {

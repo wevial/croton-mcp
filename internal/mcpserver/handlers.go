@@ -726,6 +726,10 @@ func (members *threadMembers) appendLinked(ctx context.Context, deps Options, ta
 	defer cancel()
 	sent, err := deps.Mail.SentMailbox(sentContext, target.Metadata.ID)
 	switch {
+	case bridge.CodeOf(err) == bridge.CodeBoundsExceeded:
+		// A LIST cut at its bounds cannot show one \Sent holder.
+		members.truncated = true
+		return threadSentUnavailable, ""
 	case err == nil && sent == target.Metadata.Mailbox && ownTimedOut:
 		return threadSentTimedOut, ""
 	case err == nil && sent == target.Metadata.Mailbox:
