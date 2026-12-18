@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"net/mail"
 	"strings"
 	"testing"
 	"time"
@@ -46,7 +47,19 @@ func TestStoryDraftToSend(t *testing.T) {
 					if got.to != rcptLines(to...) || p.data.Load() != 1 || p.connections.Load() != 1 {
 						t.Fatal("wrong SMTP envelope or duplicate submission")
 					}
-					requireDraftTo(t, got.message, to)
+					m, err := mail.ReadMessage(strings.NewReader(got.message))
+					if err != nil {
+						t.Fatal(err)
+					}
+					a, err := m.Header.AddressList("To")
+					if err != nil || len(a) != 4 || len(m.Header["To"]) != 1 || len(m.Header["Cc"]) != 0 || len(m.Header["Bcc"]) != 0 {
+						t.Fatal("wrong visible recipient roles")
+					}
+					for i, v := range a {
+						if v.Address != to[i] {
+							t.Fatal("wrong visible recipient")
+						}
+					}
 				case <-time.After(3 * time.Second):
 					t.Fatal("no SMTP delivery")
 				}
