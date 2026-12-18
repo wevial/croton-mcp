@@ -520,7 +520,7 @@ func TestReadQueue(t *testing.T) {
 		var log auditLog
 		q := newReadQueue(t, bridge.BoundsPatch{ReadSessions: bridge.Int(1), QueueTimeoutMs: bridge.Int(int(queue.Milliseconds()))}, log.Auditor(), 0)
 
-		// An expired search waited from its arrival for the whole queue budget.
+		// An expired search waited from its headers for the whole queue budget.
 		release := q.hold(&q.searchGate)
 		holder := q.start(t.Context(), "holder.test")
 		receiveWithin(t, q.searched, "holder UID SEARCH")

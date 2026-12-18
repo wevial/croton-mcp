@@ -42,8 +42,8 @@ type Bounds struct {
 	ReadSessions int
 	// ActiveReads caps the public HTTP reads holding a session, beneath
 	// ReadSessions, and WaitingReads how many more may wait for one.
-	// QueueTimeoutMs bounds a public read from its arrival to its session,
-	// and ReadTimeoutMs its Bridge work from then on.
+	// QueueTimeoutMs bounds a public read from when its headers were read to
+	// its session, and ReadTimeoutMs its Bridge work from then on.
 	ActiveReads    int
 	WaitingReads   int
 	QueueTimeoutMs int
