@@ -649,11 +649,66 @@ func TestReadPool(t *testing.T) {
 			})
 		}
 
-		// A write queued for one login's selection runs on the session that
-		// login holds, even after another worker logs in as another login.
+		// A write queued under one login is refused, before any LOGIN or
+		// SELECT, once another worker logs in as another login.
 		t.Run("QueuedWrite", func(t *testing.T) {
-			server, adapter := startReadPool(t, BoundsPatch{ReadSessions: Int(2)}, testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
+			login := newFixtureBarrier(2)
+			login.open(0)
+			server, adapter := startReadPool(t, BoundsPatch{ReadSessions: Int(2)}, testkit.StatefulOptions{BeforeLogin: login.before, Mailboxes: []testkit.MailboxSeed{
 				{Name: "INBOX", UIDValidity: 7361, Messages: []testkit.MessageSeed{synthetic(11)}},
+			}})
+			t.Cleanup(login.openAll)
+			account := filepath.Join(t.TempDir(), "login")
+			if err := os.WriteFile(account, []byte("fixture-user"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			helper := adapter.config.IMAP.CredentialCommand
+			adapter.config.IMAP.CredentialCommand = append(slices.Clip(helper[:len(helper)-1]), "login-file", account)
+
+			first := holdRead(t, adapter)
+			receive(t, login.arrived, "first worker's LOGIN")
+			if err := os.WriteFile(account, []byte("other-user"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			slow := make(chan error, 1)
+			go func() {
+				_, err := adapter.ListFolders(ctx)
+				slow <- err
+			}()
+			receive(t, login.arrived, "second worker's LOGIN")
+
+			queue := newQueueContext(ctx)
+			done := make(chan error, 1)
+			go func() {
+				results, err := adapter.SetSeen(queue, "INBOX", 7361, []uint32{11}, true)
+				if results != nil {
+					t.Errorf("SetSeen results = %+v", results)
+				}
+				done <- err
+			}()
+			receive(t, queue.queued, "Seen queued")
+			login.open(1)
+			if err := receive(t, slow, "read under the new login"); err != nil || first.worker.login != "fixture-user" {
+				t.Fatalf("read under the new login: %v; worker 1 %q", err, first.worker.login)
+			}
+			mark := len(server.Commands())
+			first.end(t)
+
+			if err := receive(t, done, "Seen result"); CodeOf(err) != CodeStaleMessageID {
+				t.Fatalf("SetSeen = %v, want %s", err, CodeStaleMessageID)
+			}
+			for _, command := range server.Commands()[mark:] {
+				if command.Name == "LOGIN" || command.Name == "SELECT" || command.Name == "UID" {
+					t.Fatalf("refused write sent %q", command.Raw)
+				}
+			}
+		})
+
+		// A write queued after the login changed replaces the first worker's
+		// session from before the change instead of writing under it.
+		t.Run("LaggingWrite", func(t *testing.T) {
+			server, adapter := startReadPool(t, BoundsPatch{ReadSessions: Int(2)}, testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
+				{Name: "INBOX", UIDValidity: 7371, Messages: []testkit.MessageSeed{synthetic(11)}},
 			}})
 			account := filepath.Join(t.TempDir(), "login")
 			if err := os.WriteFile(account, []byte("fixture-user"), 0o600); err != nil {
@@ -671,30 +726,21 @@ func TestReadPool(t *testing.T) {
 			if first.worker.login != "fixture-user" || second.worker.login != "other-user" {
 				t.Fatalf("workers logged in as %q and %q", first.worker.login, second.worker.login)
 			}
-			mark := len(server.Commands())
-
-			queue := newQueueContext(ctx)
-			done := make(chan []TriageResult, 1)
-			go func() {
-				results, err := adapter.SetSeen(queue, "INBOX", 7361, []uint32{11}, true)
-				if err != nil {
-					t.Errorf("SetSeen: %v", err)
-				}
-				done <- results
-			}()
-			receive(t, queue.queued, "Seen queued")
 			first.end(t)
 			second.end(t)
-			if results := receive(t, done, "Seen result"); len(results) != 1 || results[0] != (TriageResult{UID: 11, Outcome: OutcomeApplied}) {
-				t.Fatalf("SetSeen = %+v", results)
+			mark := len(server.Commands())
+
+			results, err := adapter.SetSeen(ctx, "INBOX", 7371, []uint32{11}, true)
+			if err != nil || len(results) != 1 || results[0] != (TriageResult{UID: 11, Outcome: OutcomeApplied}) {
+				t.Fatalf("SetSeen = %+v, %v", results, err)
 			}
 			commands := server.Commands()[mark:]
-			if loginCount(commands) != 0 || adapter.workers[0].login != "fixture-user" {
-				t.Fatalf("queued write reconnected worker 1 as %q: %+v", adapter.workers[0].login, commands)
+			if loginCount(commands) != 1 || adapter.workers[0].login != "other-user" {
+				t.Fatalf("write ran with worker 1 as %q: %+v", adapter.workers[0].login, commands)
 			}
 			for _, command := range commands {
-				if command.ConnectionID != original {
-					t.Fatalf("queued write sent %q on connection %d, want its approving login's connection %d", command.Raw, command.ConnectionID, original)
+				if command.ConnectionID == original {
+					t.Fatalf("write sent %q on the earlier login's connection", command.Raw)
 				}
 			}
 		})

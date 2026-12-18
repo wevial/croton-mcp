@@ -11,7 +11,8 @@ import (
 type sessionFactory func(context.Context, *bridgeWorker) (bridgeSession, error)
 
 // Adapter leases up to Bounds.ReadSessions authenticated IMAP sessions to
-// independent reads and runs every write alone on the first. Its only IMAP
+// independent reads and runs every write alone: on the session of the
+// preview it continues, or else on the first. Its only IMAP
 // writes are the opt-in, Seen-only SetSeen, Flagged-only SetFlagged, native
 // Move, the one label COPY of ApplyLabel, RemoveLabel's single-UID
 // \Deleted STORE and UID EXPUNGE in one label view, the \Drafts AppendDraft,
@@ -36,6 +37,8 @@ type Adapter struct {
 	// counts those queued, which keep new reads out.
 	writing bool
 	writers int
+	// writeAccount is the account count when the exclusive holder queued.
+	writeAccount uint64
 	// changed is closed and replaced whenever the gate frees up.
 	changed chan struct{}
 	closed  bool
@@ -204,9 +207,31 @@ func (adapter *Adapter) execute(ctx context.Context, name string, operation func
 }
 
 // sessionForOperation returns the first worker's session, opening it if
-// needed. Only a holder of acquire calls it.
+// needed, under the login that was current when the holder queued. A
+// session that logged in before the account last changed is replaced, and a
+// login that changed since the holder queued refuses it, so a write never
+// runs under a login other than the one its selection was approved under.
+// Only a holder of acquire calls it.
 func (adapter *Adapter) sessionForOperation(ctx context.Context) (bridgeSession, error) {
-	return adapter.connect(ctx, adapter.workers[0])
+	worker := adapter.workers[0]
+	adapter.mu.Lock()
+	if worker.session != nil && worker.account != adapter.account {
+		adapter.drop(worker)
+	}
+	current := adapter.account == adapter.writeAccount
+	adapter.mu.Unlock()
+	if !current {
+		return nil, errorCode(CodeStaleMessageID)
+	}
+
+	session, err := adapter.connect(ctx, worker)
+	if err != nil {
+		return nil, err
+	}
+	if worker.account != adapter.writeAccount {
+		return nil, errorCode(CodeStaleMessageID)
+	}
+	return session, nil
 }
 
 // connect returns worker's session, opening it if needed. Only the
@@ -272,6 +297,7 @@ func (adapter *Adapter) lease(ctx context.Context, operation string, exclusive b
 		slices.Reverse(adapter.workers)
 		adapter.changed = make(chan struct{})
 	}
+	account := adapter.account
 	if exclusive {
 		adapter.writers++
 	}
@@ -289,6 +315,7 @@ func (adapter *Adapter) lease(ctx context.Context, operation string, exclusive b
 		if exclusive && !adapter.writing && len(adapter.idle) == len(adapter.workers) {
 			adapter.writers--
 			adapter.writing = true
+			adapter.writeAccount = account
 			worker = adapter.workers[0]
 			if pin != nil {
 				index := slices.IndexFunc(adapter.workers, func(candidate *bridgeWorker) bool { return candidate.connectionClosed == pin })
@@ -315,9 +342,8 @@ func (adapter *Adapter) lease(ctx context.Context, operation string, exclusive b
 	number := 0
 	if worker != nil {
 		number = worker.number
-		// A write keeps its worker's session, whose login approved the
-		// write's selection, as the single session did; only a read
-		// replaces one that logged in before the account last changed.
+		// sessionForOperation replaces a write's stale session, so a write
+		// whose login changed while it queued is refused before it LOGINs.
 		if !exclusive && worker.session != nil && worker.account != adapter.account {
 			adapter.drop(worker)
 		}

@@ -2241,7 +2241,11 @@ Every Bridge operation takes the adapter's operation gate. Each read leases
 one of `bounds.readSessions` Bridge connections (default 1), so up to that
 many reads run at once, each with its own selected mailbox. A write waits
 for every read to finish and then runs alone, and once a write is queued,
-later reads queue behind it. With audit on, each operation also writes one line with
+later reads queue behind it. A write that does not continue a preview's
+session runs under the Bridge login that was current when it queued: if a
+connection has since logged in as another login, or the write's own session
+reopens as one, it fails with `stale_id` before any mailbox command. With
+audit on, each operation also writes one line with
 only `event` (`bridge_gate`), `operation`, `outcome`, `wait_us` and
 `hold_us`. `operation` is the fixed name of the Bridge method, such as
 `get_message`, `archive` or `set_seen`.
