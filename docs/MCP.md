@@ -2081,7 +2081,9 @@ The calls fail with `invalid_argument` before any `CREATE`, `RENAME` or
 The checks that names alone show run before any IMAP command. The others use
 one fresh `LIST "" "*"` and, for a folder `delete_mailbox`, one read-only
 `STATUS` of that folder, sent last before the `DELETE`. A `name` that the
-`LIST` does not show fails with `not_found`.
+`LIST` does not show fails with `not_found`. A Bridge login that changed
+since the call queued fails it with `stale_id` before the `LIST`, as for
+every write that does not continue a preview's session.
 
 `rename_mailbox` keeps a folder's messages and the folders below it, which
 Bridge renames with it, and keeps a label on its messages. `delete_mailbox`
@@ -2244,8 +2246,8 @@ for every read to finish and then runs alone, and once a write is queued,
 later reads queue behind it. A write that does not continue a preview's
 session runs under the Bridge login that was current when it queued: if a
 connection has since logged in as another login, or the write's own session
-reopens as one, it fails with `stale_id` before any mailbox command. With
-audit on, each operation also writes one line with
+reopens as one, it fails with `stale_id` before any mailbox command under
+that login. With audit on, each operation also writes one line with
 only `event` (`bridge_gate`), `operation`, `outcome`, `wait_us` and
 `hold_us`. `operation` is the fixed name of the Bridge method, such as
 `get_message`, `archive` or `set_seen`.

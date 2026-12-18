@@ -704,6 +704,42 @@ func TestReadPool(t *testing.T) {
 			}
 		})
 
+		// A write whose own session reopens as another login is refused
+		// before any mailbox command under it.
+		t.Run("ReopenedWrite", func(t *testing.T) {
+			server, adapter := startReadPool(t, BoundsPatch{}, testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
+				{Name: "INBOX", UIDValidity: 7381, Messages: []testkit.MessageSeed{synthetic(11)}},
+			}})
+			account := filepath.Join(t.TempDir(), "login")
+			if err := os.WriteFile(account, []byte("fixture-user"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			helper := adapter.config.IMAP.CredentialCommand
+			adapter.config.IMAP.CredentialCommand = append(slices.Clip(helper[:len(helper)-1]), "login-file", account)
+
+			holdRead(t, adapter).end(t)
+			if err := os.WriteFile(account, []byte("other-user"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// The first worker's connection fails.
+			adapter.invalidate(adapter.workers[0].session)
+			mark := len(server.Commands())
+
+			results, err := adapter.SetSeen(ctx, "INBOX", 7381, []uint32{11}, true)
+			if results != nil || CodeOf(err) != CodeStaleMessageID {
+				t.Fatalf("SetSeen = %+v, %v, want %s", results, err, CodeStaleMessageID)
+			}
+			commands := server.Commands()[mark:]
+			if loginCount(commands) != 1 || adapter.workers[0].login != "other-user" {
+				t.Fatalf("write reopened worker 1 as %q: %+v", adapter.workers[0].login, commands)
+			}
+			for _, command := range commands {
+				if command.Name == "SELECT" || command.Name == "UID" {
+					t.Fatalf("refused write sent %q", command.Raw)
+				}
+			}
+		})
+
 		// A write queued after the login changed replaces the first worker's
 		// session from before the change instead of writing under it.
 		t.Run("LaggingWrite", func(t *testing.T) {
