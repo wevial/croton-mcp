@@ -136,16 +136,16 @@ func TestGateTiming(t *testing.T) {
 			t.Fatalf("queued error = %v, want %q", err, CodeOperationCanceled)
 		}
 		queued := receive(t, records, "cancelled record")
-		if queued.Operation != "queued" || queued.Outcome != GateCanceled || queued.Hold != 0 || queued.Wait < cancelledAt.Sub(queuedAt) {
-			t.Fatalf("cancelled record = %+v, want canceled with wait >= %v and no hold", queued, cancelledAt.Sub(queuedAt))
+		if queued.Operation != "queued" || queued.Outcome != GateCanceled || queued.Worker != 0 || queued.Hold != 0 || queued.Wait < cancelledAt.Sub(queuedAt) {
+			t.Fatalf("cancelled record = %+v, want canceled with wait >= %v and no worker or hold", queued, cancelledAt.Sub(queuedAt))
 		}
 
 		close(release)
 		if err := receive(t, holderDone, "holder result"); err != nil {
 			t.Fatalf("holder: %v", err)
 		}
-		if holder := receive(t, records, "holder record"); holder.Operation != "holder" {
-			t.Fatalf("record = %+v, want the holder's", holder)
+		if holder := receive(t, records, "holder record"); holder.Operation != "holder" || holder.Outcome != GateAcquired || holder.Worker != 1 {
+			t.Fatalf("record = %+v, want the holder's acquired on worker 1", holder)
 		}
 		select {
 		case extra := <-records:
