@@ -267,10 +267,12 @@ func TestThreadSent(t *testing.T) {
 			name       string
 			attributes [][]string
 			status     string
+			vanish     bool
 		}{
-			{"absent", nil, threadSentUnavailable},
-			{"ambiguous", [][]string{{`\Sent`}, {`\Sent`}}, threadSentUnavailable},
-			{"timed_out", [][]string{{`\Sent`}}, threadSentTimedOut},
+			{"absent", nil, threadSentUnavailable, false},
+			{"ambiguous", [][]string{{`\Sent`}, {`\Sent`}}, threadSentUnavailable, false},
+			{"timed_out", [][]string{{`\Sent`}}, threadSentTimedOut, false},
+			{"vanished", [][]string{{`\Sent`}}, threadSentUnavailable, true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -281,13 +283,26 @@ func TestThreadSent(t *testing.T) {
 				if tc.status == threadSentTimedOut {
 					options.BeforeList = func() { <-release }
 				}
-				f := newThreadSentFixture(t, options)
+				// Gesendet is removed after the Sent LIST names it and
+				// before its EXAMINE.
+				var armed, listedSent, removed atomic.Bool
+				var f *threadSentFixture
+				if tc.vanish {
+					options.BeforeList = func() { listedSent.Store(armed.Load()) }
+					options.BeforeExamine = func() {
+						if listedSent.CompareAndSwap(true, false) {
+							removed.Store(f.server.RemoveMailbox("Gesendet") == nil)
+						}
+					}
+				}
+				f = newThreadSentFixture(t, options)
 				t.Cleanup(func() { once.Do(func() { close(release) }) })
 				session := connectTestClient(t, Options{Mail: f.adapter, threadFolderTimeout: time.Second})
 				call := func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }
 				anchor := threadSentIDs(t, call, "INBOX")["INBOX"][7]
 
 				before := len(f.server.Commands())
+				armed.Store(true)
 				var thread getThreadResult
 				call("get_thread", map[string]any{"messageId": anchor, "includeSent": true}, &thread)
 				once.Do(func() { close(release) })
@@ -302,7 +317,14 @@ func TestThreadSent(t *testing.T) {
 				if searched := linkSearches(f.server, before); fmt.Sprint(searched) != "[INBOX]" {
 					t.Fatalf("link searches ran in %v, want INBOX alone", searched)
 				}
-				if names := examined(f.server, before); slices.Contains(names, "Sent") || slices.Contains(names, "Gesendet") || slices.Contains(names, "Enviados") {
+				names := examined(f.server, before)
+				if tc.vanish {
+					if !removed.Load() || names[len(names)-1] != "Gesendet" {
+						t.Fatalf("examined %v, removed %v; want Gesendet removed before its EXAMINE", names, removed.Load())
+					}
+					names = names[:len(names)-1]
+				}
+				if slices.Contains(names, "Sent") || slices.Contains(names, "Gesendet") || slices.Contains(names, "Enviados") {
 					t.Fatalf("examined %v after Sent could not be resolved", names)
 				}
 			})

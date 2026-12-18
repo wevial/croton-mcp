@@ -38,6 +38,8 @@ type StatefulOptions struct {
 	BeforeUIDFetch func()
 	// BeforeList runs before the fixture answers an authenticated LIST.
 	BeforeList func()
+	// BeforeExamine runs before the fixture answers an authenticated EXAMINE.
+	BeforeExamine func()
 	// BeforeUIDCopy runs before the fixture answers an authenticated UID COPY.
 	BeforeUIDCopy func()
 	// BeforeUIDStore runs before the fixture answers an authenticated UID STORE.
@@ -716,6 +718,10 @@ func (server *Server) statefulSelect(session *statefulSession, tag, name string,
 
 	if len(arguments) != 1 || arguments[0].isList {
 		return []string{tagged(tag, "BAD "+name+" requires exactly one mailbox")}
+	}
+
+	if before := server.options.Stateful.BeforeExamine; before != nil && name == "EXAMINE" {
+		before()
 	}
 
 	server.stateful.mu.Lock()

@@ -70,7 +70,9 @@ type ThreadLinks struct {
 // References header contains one of query.Seeds, with one UID SEARCH per
 // descending UID window and no FETCH. IMAP matches substrings without
 // regard to case, so a candidate is only a claim to check against its exact
-// header tokens. An empty mailbox is not searched.
+// header tokens. An empty mailbox is not searched. A mailbox whose EXAMINE
+// is refused and that a fresh LIST no longer shows fails as
+// CodeMailboxNotFound.
 func (adapter *Adapter) SearchThreadLinks(ctx context.Context, query ThreadLinkQuery) (ThreadLinks, error) {
 	if query.Mailbox == "" {
 		return ThreadLinks{}, errorCode(CodeMailboxNotFound)
@@ -95,6 +97,18 @@ func (adapter *Adapter) SearchThreadLinks(ctx context.Context, query ThreadLinkQ
 			return errorCode(CodeStaleMessageID)
 		}
 		snapshot, err := session.Examine(operationContext, query.Mailbox)
+		if CodeOf(mapIMAPError(operationContext, err)) == CodeIMAPCommand {
+			// A refused EXAMINE of a mailbox a fresh, bounded LIST no
+			// longer shows, as when it was renamed or removed after the
+			// caller found it, names a missing mailbox.
+			listing, listErr := session.ListMailboxes(operationContext, adapter.config.Bounds.MaxFolderResults)
+			if listErr != nil {
+				return listErr
+			}
+			if !slices.ContainsFunc(listing, func(entry listedMailbox) bool { return mailboxIdentityMatches(query.Mailbox, entry.Name) }) {
+				return errorCode(CodeMailboxNotFound)
+			}
+		}
 		if err != nil {
 			return err
 		}

@@ -1733,7 +1733,8 @@ Sent searches that mailbox once.
 `sentStatus` is `searched`, `skipped` when `maxMessages` is 1, the target
 has no usable ID or no read is left for Sent, `unavailable` when no single
 selectable mailbox holds `\Sent` (Croton never guesses a name such as
-`Sent`) or it vanishes before its search, or `timed_out`. Each folder's
+`Sent`) or it vanishes before its search, so that its `EXAMINE` is refused
+and a second `LIST` no longer shows it, or `timed_out`. Each folder's
 lookup is capped at 4 seconds inside the call's one read budget; a cap or the
 budget running out keeps what was read. Every case but `searched` sets
 `truncated`. The caller's cancellation fails the call. A message stored in
