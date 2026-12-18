@@ -64,11 +64,12 @@ func (adapter *Adapter) InspectDraftAttachments(ctx context.Context, identifier 
 	bounds := adapter.config.Bounds
 	budget := &sectionBudget{remaining: MaxAttachmentEncodedBytes}
 	var files []DraftAttachment
-	err = adapter.execute(ctx, "inspect_draft_attachments", func(ctx context.Context, session bridgeSession) error {
-		// This session may have reopened as another login since the ID was issued.
-		if id.Account != adapter.account {
+	err = adapter.execute(ctx, "inspect_draft_attachments", func(ctx context.Context, worker *bridgeWorker) error {
+		// This worker may have logged in as another login since the ID was issued.
+		if id.Account != worker.account {
 			return errorCode(CodeStaleMessageID)
 		}
+		session := worker.session
 		listing, err := session.ListMailboxes(ctx, bounds.MaxFolderResults)
 		if err != nil {
 			return err
@@ -76,7 +77,7 @@ func (adapter *Adapter) InspectDraftAttachments(ctx context.Context, identifier 
 		if target, ok := resolveAttributeDestination(listing, `\Drafts`); !ok || !mailboxIdentityMatches(id.Mailbox, target) {
 			return errorCode(CodeUnsupported)
 		}
-		if err := id.checkUID(ctx, session); err != nil {
+		if err := id.checkUID(ctx, worker); err != nil {
 			return err
 		}
 
