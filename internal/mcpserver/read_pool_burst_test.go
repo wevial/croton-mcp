@@ -295,17 +295,28 @@ func burstSearch(ctx context.Context, client *http.Client, endpoint, token, payl
 }
 
 // crossedResult describes how a search of mailbox index returned anything
-// but that mailbox's own messages, or is empty if it did not. owners records
-// each ID's mailbox across the run, so an ID is never another mailbox's.
+// but exactly that mailbox's own UIDs 1 to burstMessages under distinct,
+// nonempty IDs, or is empty if it did. owners records each ID's mailbox
+// across the run, so an ID is never another mailbox's.
 func crossedResult(index int, results []burstResult, owners map[string]int) string {
 	mailbox := burstMailbox(index)
 	if len(results) != burstMessages {
 		return fmt.Sprintf("%s: %d results, want %d", mailbox, len(results), burstMessages)
 	}
+	uids := map[uint32]bool{}
+	ids := map[string]bool{}
 	for _, result := range results {
 		if result.Mailbox != mailbox || result.UIDValidity != burstUIDValidity(index) || result.Subject != burstSubject(index, int(result.UID)) {
 			return fmt.Sprintf("%s: crossed result from %s, UIDVALIDITY %d", mailbox, result.Mailbox, result.UIDValidity)
 		}
+		if result.UID < 1 || result.UID > burstMessages || uids[result.UID] {
+			return fmt.Sprintf("%s: UID %d unexpected or repeated, want each of 1 to %d once", mailbox, result.UID, burstMessages)
+		}
+		if result.ID == "" || ids[result.ID] {
+			return fmt.Sprintf("%s: empty or repeated result ID for UID %d", mailbox, result.UID)
+		}
+		uids[result.UID] = true
+		ids[result.ID] = true
 		if owner, seen := owners[result.ID]; seen && owner != index {
 			return fmt.Sprintf("%s: crossed result ID also returned for %s", mailbox, burstMailbox(owner))
 		}
