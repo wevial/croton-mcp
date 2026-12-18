@@ -223,7 +223,7 @@ func readPlainDraft(ctx context.Context, session bridgeSession, uid uint32, boun
 	}
 
 	limit := min(bounds.MaxHeaderBytes, MaxForwardMIMEBytes-int(section.size)-1)
-	raw, err := readDraftHeader(ctx, session, uid, limit)
+	raw, err := readDraftHeader(ctx, session, uid, nil, limit)
 	if err != nil {
 		return plainDraft{}, err
 	}
@@ -235,11 +235,11 @@ func readPlainDraft(ctx context.Context, session bridgeSession, uid uint32, boun
 	return plainDraft{raw: raw, message: message, section: section, limit: limit}, nil
 }
 
-// readDraftHeader reads, by PEEK, the complete root header of the draft at
-// uid in the selected mailbox, in at most limit octets. Every line must be a
-// field or continuation.
-func readDraftHeader(ctx context.Context, session bridgeSession, uid uint32, limit int) ([]byte, error) {
-	raw, err := session.fetchMIMEHeader(ctx, uid, nil, limit)
+// readDraftHeader reads, by PEEK, the complete header of the draft at uid in
+// the selected mailbox, the root's when part is nil, in at most limit octets.
+// Every line must be a field or continuation.
+func readDraftHeader(ctx context.Context, session bridgeSession, uid uint32, part []int, limit int) ([]byte, error) {
+	raw, err := session.fetchMIMEHeader(ctx, uid, part, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -507,7 +507,7 @@ func (adapter *Adapter) selectTrashableDraft(ctx context.Context, session bridge
 			return "", "", "", err
 		}
 		raw = plain.raw
-	} else if raw, err = readDraftHeader(ctx, session, id.UID, adapter.config.Bounds.MaxHeaderBytes); err != nil {
+	} else if raw, err = readDraftHeader(ctx, session, id.UID, nil, adapter.config.Bounds.MaxHeaderBytes); err != nil {
 		return "", "", "", err
 	}
 	messageID, err := draftMessageID(raw)

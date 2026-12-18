@@ -72,6 +72,7 @@ type bridgeSession interface {
 	UIDFetchHeaders(context.Context, uint32, int) (MessageHeaders, error)
 	UIDFetchBody(context.Context, uint32, []int, int) ([]byte, error)
 	fetchMIMEHeader(context.Context, uint32, []int, int) ([]byte, error)
+	fetchBeyond(context.Context, uint32, int) (bool, error)
 	fetchExactBody(context.Context, uint32, []int, int, *sectionBudget) ([]byte, error)
 	fetchUIDStructure(context.Context, uint32) (bodyStructure, error)
 	StoreSeen(context.Context, uint32, bool) error
@@ -1149,6 +1150,19 @@ func (session *imapSession) UIDFetchBody(ctx context.Context, uid uint32, part [
 
 	section := &imap.FetchItemBodySection{Part: part, Peek: true, Partial: &imap.SectionPartial{Offset: 0, Size: int64(limit)}}
 	return session.fetchSection(ctx, uid, section, limit, nil)
+}
+
+// fetchBeyond reports whether the whole message at uid in the selected
+// mailbox is longer than size octets, by one BODY.PEEK[] partial of the one
+// octet just past them, which is empty for a message no longer.
+func (session *imapSession) fetchBeyond(ctx context.Context, uid uint32, size int) (bool, error) {
+	if size < 0 {
+		return false, errorCode(CodeBoundsExceeded)
+	}
+
+	section := &imap.FetchItemBodySection{Peek: true, Partial: &imap.SectionPartial{Offset: int64(size), Size: 1}}
+	octet, err := session.fetchSection(ctx, uid, section, 1, nil)
+	return len(octet) != 0, err
 }
 
 // sectionBudget is the section octets one attachment read may still take
