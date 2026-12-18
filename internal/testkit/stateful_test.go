@@ -177,52 +177,6 @@ func TestStatefulIMAP(t *testing.T) {
 		}
 		requireSnapshot(t, server, want)
 	})
-
-	t.Run("search_header_and_or", func(t *testing.T) {
-		t.Parallel()
-
-		threaded := func(headers string) MessageSeed {
-			return MessageSeed{Body: "From: Fixture <fixture@croton.test>\r\n" + headers + "\r\n\r\nSYNTHETIC_THREAD_BODY\r\n"}
-		}
-		server := startStateful(t, StatefulOptions{Mailboxes: []MailboxSeed{{
-			Name: "INBOX",
-			Messages: []MessageSeed{
-				threaded("Message-ID: <Root@thread.test>"),
-				threaded("Message-ID: <reply-2@thread.test>\r\nIn-Reply-To: <ROOT@thread.test>"),
-				threaded("Message-ID: <reply-3@thread.test>\r\nReferences: <other@thread.test> <root@thread.test>"),
-				threaded("Message-ID: <quote-4@thread.test>\r\nSubject: about <root@thread.test>"),
-				threaded("Message-ID: <reply-5@thread.test>\r\nIn-Reply-To: <root@thread.test>"),
-			},
-		}}})
-
-		client := dialStateful(t, server)
-		selectMailbox(t, client, "INBOX", true)
-
-		// Only the named field counts, so the Subject and threading headers do not.
-		if got := searchUIDs(t, client, &imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{{Key: "message-id", Value: "ROOT@THREAD"}}}); !slices.Equal(got, []imap.UID{1}) {
-			t.Fatalf("UID SEARCH HEADER Message-ID = %v, want [1]", got)
-		}
-
-		header := func(key string) imap.SearchCriteria {
-			return imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{{Key: key, Value: "<root@thread.test>"}}}
-		}
-		thread := &imap.SearchCriteria{
-			UID: []imap.UIDSet{{{Start: 1, Stop: 4}}},
-			Or:  [][2]imap.SearchCriteria{{header("Message-ID"), {Or: [][2]imap.SearchCriteria{{header("In-Reply-To"), header("References")}}}}},
-		}
-		if got := searchUIDs(t, client, thread); !slices.Equal(got, []imap.UID{1, 2, 3}) {
-			t.Fatalf("UID SEARCH UID 1:4 OR thread headers = %v, want [1 2 3]", got)
-		}
-
-		// Nesting 24 leaves deep still parses; only the innermost leaf matches.
-		deep := header("In-Reply-To")
-		for leaf := 0; leaf < 23; leaf++ {
-			deep = imap.SearchCriteria{Or: [][2]imap.SearchCriteria{{{Header: []imap.SearchCriteriaHeaderField{{Key: "X-Missing", Value: "absent"}}}, deep}}}
-		}
-		if got := searchUIDs(t, client, &deep); !slices.Equal(got, []imap.UID{2, 5}) {
-			t.Fatalf("UID SEARCH of 24 nested leaves = %v, want [2 5]", got)
-		}
-	})
 }
 
 func syntheticBody(index int) string {

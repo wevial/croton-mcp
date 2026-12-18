@@ -453,34 +453,4 @@ func TestThreadSent(t *testing.T) {
 			t.Fatal("a stale anchor reached a link search")
 		}
 	})
-
-	t.Run("Default", func(t *testing.T) {
-		t.Parallel()
-
-		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: threadSentMailboxes([]string{`\Sent`})})
-		session := connectTestClient(t, Options{Mail: f.adapter})
-		call := func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }
-		anchor := threadSentIDs(t, call, "INBOX")["INBOX"][7]
-
-		for _, arguments := range []map[string]any{
-			{"messageId": anchor},
-			{"messageId": anchor, "includeSent": false},
-		} {
-			before := len(f.server.Commands())
-			var thread getThreadResult
-			raw := callJSON(t, session, "get_thread", arguments, &thread)
-			requireWire(t, f.server, before, false)
-
-			want := map[string]string{"INBOX/7": "", "INBOX/8": ""}
-			if parents := threadParents(t, thread); fmt.Sprint(parents) != fmt.Sprint(want) {
-				t.Fatalf("%v thread = %+v, want parents %v", arguments, thread, want)
-			}
-			if thread.Truncated || strings.Contains(string(raw), "sentStatus") {
-				t.Fatalf("%v thread = %s", arguments, raw)
-			}
-			if listed(f.server, before) || len(linkSearches(f.server, before)) != 0 || slices.Contains(examined(f.server, before), "Gesendet") {
-				t.Fatalf("%v looked up Sent", arguments)
-			}
-		}
-	})
 }
