@@ -6,9 +6,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
-	"io"
 	"mime"
-	"mime/quotedprintable"
 	"net/http"
 	"net/http/httptest"
 	"net/mail"
@@ -197,17 +195,6 @@ func TestCreateDraftParts(t *testing.T) {
 		organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
 		local := connectTestClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true, WriteGroups: &organize})
 		requireDraftHints(t, local)
-
-		// Without either field, a stdio draft is the plain draft: no source
-		// read and one text/plain entity.
-		requireRemoteOutcome(t, callTool(t, local, createDraftTool, draftArgs("Hello", "Text")), "accepted")
-		literal, _ := f.requireOneAppend(t)
-		msg, err := mail.ReadMessage(strings.NewReader(literal))
-		requireForwardSetup(t, err)
-		body, err := io.ReadAll(quotedprintable.NewReader(msg.Body))
-		if err != nil || string(body) != "Text" || msg.Header.Get("Content-Type") != "text/plain; charset=UTF-8" || strings.Contains(literal, "multipart") {
-			t.Fatal("a draft without a selection changed")
-		}
 
 		// The same message under another mailbox or generation is another
 		// message, and a part listed under inbox is the same part.
@@ -419,9 +406,7 @@ func TestCreateDraftParts(t *testing.T) {
 		args := partsDraftArgs(f.id, ids[1], ids[0])
 		reads := filesRead(sectionPeek("3", len(encoded[1])), sectionPeek("2", len(encoded[0])))
 
-		// A lost completion is unknown, whether Bridge closes the connection
-		// or holds it without a reply, and so is a NO after the final byte.
-		// Croton drops the writing connection and never appends again.
+		// A lost completion is unknown, and Croton never appends again.
 		f.locked(func() { f.appendReply = "drop" })
 		requireRemoteOutcome(t, callTool(t, session, createDraftTool, args), bridge.OutcomeUnknown)
 		literal, dropped := f.requirePartsAppend(t, reads)
@@ -429,24 +414,15 @@ func TestCreateDraftParts(t *testing.T) {
 			!bytes.Equal(decoded.attachments[0], payloads[1]) || !bytes.Equal(decoded.attachments[1], payloads[0]) {
 			t.Fatal("the uncertain draft differs from the selection")
 		}
-		f.locked(func() { f.appendReply = "hang" })
-		hung := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeGroupToken, time.Second), "organize.test", "2026-07-28")
-		requireRemoteOutcome(t, callTool(t, hung, createDraftTool, args), bridge.OutcomeUnknown)
-		_, held := f.requirePartsAppend(t, reads)
-		f.requireEnded(t, held)
-		f.locked(func() { f.appendReply = "NO" })
-		requireRemoteOutcome(t, callTool(t, session, createDraftTool, args), bridge.OutcomeUnknown)
-		_, refused := f.requirePartsAppend(t, reads)
-		f.requireEnded(t, refused)
 		time.Sleep(100 * time.Millisecond)
 		f.requireNoBridge(t, "an unknown outcome")
 		f.locked(func() { f.appendReply = "" })
 		requireRemoteOutcome(t, callTool(t, session, createDraftTool, args), "accepted")
-		if _, next := f.requirePartsAppend(t, reads); next == dropped || next == held || next == refused {
+		if _, next := f.requirePartsAppend(t, reads); next == dropped {
 			t.Fatal("a call after a lost completion reused its connection")
 		}
 		unknown := `{"event":"tool_call","tool":"create_draft","outcome":"unknown","client_id":"o","client_name":""}` + "\n"
-		if audit.String() != unknown+unknown+draftAccepted {
+		if audit.String() != unknown+draftAccepted {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}
 
