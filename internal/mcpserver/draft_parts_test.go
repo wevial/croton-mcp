@@ -128,7 +128,7 @@ func beforeWriteEndpoint(t *testing.T, f *forwardFixture, before func()) *httpte
 		before()
 		send()
 		return true
-	}, nil, "", nil, 10*time.Second, authorizeGroupToken, http.NotFoundHandler())
+	}, nil, "", nil, 10*time.Second, bridge.Bounds{}, authorizeGroupToken, http.NotFoundHandler())
 	requireForwardSetup(t, err)
 	server.Config.Handler = handler
 	server.Start()

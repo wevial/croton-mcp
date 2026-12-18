@@ -55,7 +55,7 @@ func httpEndpoint(t *testing.T, mail Mail, settings owneroauth.Settings, forward
 		}
 	}
 
-	handler, err := NewHTTP("http://"+s.Listener.Addr().String(), settings, false, mail, dispatchWrite, forward, exportDir, audit, timeout, access, http.NotFoundHandler())
+	handler, err := NewHTTP("http://"+s.Listener.Addr().String(), settings, false, mail, dispatchWrite, forward, exportDir, audit, timeout, bridge.Bounds{}, access, http.NotFoundHandler())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -599,7 +599,7 @@ func TestGroupedMailPolicy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			handler, err := NewHTTP(origin, settings, false, f.store.adapter, a.DispatchWrite, nil, settings.SetExport(bridge.AttachmentsConfig{ExportDir: export}), nil, 10*time.Second, a.Access, a)
+			handler, err := NewHTTP(origin, settings, false, f.store.adapter, a.DispatchWrite, nil, settings.SetExport(bridge.AttachmentsConfig{ExportDir: export}), nil, 10*time.Second, bridge.Bounds{}, a.Access, a)
 			if err != nil {
 				t.Fatal(err)
 			}

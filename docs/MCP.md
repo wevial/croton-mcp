@@ -395,7 +395,8 @@ Host, any Origin header, bearer, and the 64 KiB JSON frame, or 80 KiB for an
 `apply_label` call with `messageIds`, before MCP dispatch.
 Tool calls share the configured IMAP command timeout across queuing and execution,
 except an `apply_label` call with `messageIds`, which shares more; see
-[`apply_label`](#apply_label).
+[`apply_label`](#apply_label), and a read behind the public listener, which
+has two budgets of its own; see [Public read queue](#public-read-queue).
 On shutdown, the listener
 cancels tool calls and allows one second for HTTP connections to drain
 before closing any remaining sockets. It then waits up to one second for owner
@@ -2377,13 +2378,18 @@ session runs under the Bridge login that was current when it queued: if a
 connection has since logged in as another login, or the write's own session
 reopens as one, it fails with `stale_id` before any mailbox command under
 that login. With audit on, each operation also writes one line with
-only `event` (`bridge_gate`), `operation`, `outcome`, `wait_us` and
-`hold_us`. `operation` is the fixed name of the Bridge method, such as
+only `event` (`bridge_gate`), `operation`, `outcome`, `wait_us`, `hold_us`
+and `worker`. `operation` is the fixed name of the Bridge method, such as
 `get_message`, `archive` or `set_seen`.
 `wait_us` is the time in microseconds from requesting the gate to acquiring
 it, and `hold_us` the time from acquiring it to releasing it. `outcome` is
 `acquired`, or `canceled` when the call was cancelled or timed out while
-queued; a `canceled` line has no `hold_us`. The line is queued after the
+queued; a `canceled` line has no `hold_us`. An `acquired` line's `worker` is
+the 1-based number of the Bridge connection the operation held, absent when it
+held none, as when its LOGIN failed; a `canceled` line never has one. For a
+read behind the public listener, the first operation's `wait_us` runs from the
+request's arrival, so it covers the whole admission once, and `hold_us` never
+includes queueing. The line is queued after the
 gate is released and written in order by a background writer, so a stalled
 stderr never lengthens a hold or delays a call, its cancellation or its
 timeout. `tool_call` lines join the same queue, even when it is empty, so a
@@ -2422,8 +2428,35 @@ Across public OAuth and MCP routes, requests without a verified client share
 30 requests per rolling minute. Each client identified by a valid bearer gets
 120 per rolling minute across token rotations. Public MCP access requires a
 bearer bound to a client. Forwarded headers and registration IDs grant no
-identity or quota. At most two MCP requests can be in flight, including work
-waiting for Bridge. Excess requests receive HTTP 429.
+identity or quota. MCP requests then pass the public read queue.
+
+#### Public read queue
+
+Each public MCP request takes a place before Croton reads its body. There are
+`bounds.activeReads` places for reads holding a Bridge connection, at most
+`bounds.readSessions` of them, and `bounds.waitingReads` more for requests
+waiting. With the defaults of 3 and 8 and three read sessions, twelve
+simultaneous searches run three at once, queue eight and refuse one. Once
+every place is taken, a request receives HTTP 429 at once, without waiting;
+with `bounds.waitingReads` 0, that happens whenever every active place is
+taken. Writes, discovery and other requests hold a place too, but only reads
+wait for a Bridge connection through it; writes keep their single write slot
+and its `busy` error.
+
+A read waits at most `bounds.queueTimeoutMs`, 10000 by default, from its
+arrival, the body read included, until a Bridge connection admits it, and
+fails with `timed_out` otherwise. Its time in the queue never shortens its
+execution: from admission, its Bridge work has `bounds.readTimeoutMs`, 10000
+by default. Within it, `imap.commandTimeoutMs` still bounds each Bridge
+operation, its connection and LOGIN included, so with the default of 5000
+that is the tighter limit. Work still running at either limit fails with
+`timed_out` and frees the connection. The
+whole request therefore ends within both budgets, or the client's own
+deadline if that is sooner. A read waiting behind a write or other reads
+leaves the queue without sending a command when it times out, its client
+disconnects or its bearer lapses: Croton checks the bearer again each time a
+Bridge connection admits the read, and refuses it with `access_denied`
+before any command.
 
 Croton writes no HTTP access log. Configure proxy logging to exclude
 credentials, cookies, query strings and request and response bodies.

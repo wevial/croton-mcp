@@ -211,7 +211,7 @@ func TestHTTPTransportDefaultStdioCatalogAndAudit(t *testing.T) {
 		}
 		for key := range event {
 			switch key {
-			case "event", "tool", "outcome", "code", "truncated", "operation", "wait_us", "hold_us":
+			case "event", "tool", "outcome", "code", "truncated", "operation", "wait_us", "hold_us", "worker":
 			default:
 				t.Fatalf("stderr audit key %q not allowlisted: %q", key, line)
 			}
@@ -420,7 +420,7 @@ func TestOversizeStdioFrameFailsClosedWithoutContentLeak(t *testing.T) {
 		}
 		for key := range event {
 			switch key {
-			case "event", "operation", "outcome", "wait_us", "hold_us":
+			case "event", "operation", "outcome", "wait_us", "hold_us", "worker":
 			default:
 				t.Fatalf("close gate key %q not allowlisted: %q", key, line)
 			}
