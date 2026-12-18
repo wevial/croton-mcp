@@ -234,9 +234,11 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 		started := time.Now()
 		work := timeout
 		if r.Method == http.MethodPost || r.ContentLength != 0 {
-			if public {
-				// A body still arriving when the queue budget ends gives up
-				// its place. Reaching the body's end clears the deadline.
+			// A body still arriving when the queue budget ends gives up its
+			// place. A budget no shorter than the listener's ReadTimeout,
+			// which counts from the request's first byte, leaves that earlier
+			// deadline in place. Reaching the body's end clears the deadline.
+			if server, _ := r.Context().Value(http.ServerContextKey).(*http.Server); public && (server == nil || server.ReadTimeout <= 0 || queue < server.ReadTimeout) {
 				_ = http.NewResponseController(w).SetReadDeadline(started.Add(queue))
 			}
 			// Only an apply_label call with messageIds may pass MaxFrameBytes.

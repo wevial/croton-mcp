@@ -47,7 +47,9 @@ const (
 	queueHTTPTimeout = 500 * time.Millisecond
 )
 
-func newReadQueue(t *testing.T, patch bridge.BoundsPatch, audit *Auditor) *readQueue {
+// newReadQueue's listener has readTimeout as its http.Server ReadTimeout, if
+// not zero.
+func newReadQueue(t *testing.T, patch bridge.BoundsPatch, audit *Auditor, readTimeout time.Duration) *readQueue {
 	t.Helper()
 	q := &readQueue{
 		searched: make(chan struct{}, 64), stored: make(chan struct{}, 4),
@@ -121,6 +123,7 @@ func newReadQueue(t *testing.T, patch bridge.BoundsPatch, audit *Auditor) *readQ
 		t.Fatal(err)
 	}
 	q.endpoint.Config.Handler = handler
+	q.endpoint.Config.ReadTimeout = readTimeout
 	q.endpoint.Start()
 	t.Cleanup(q.endpoint.Close)
 	return q
@@ -299,7 +302,7 @@ func TestReadQueue(t *testing.T) {
 			{"OneSession", 1, 9, 1},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				q := newReadQueue(t, bridge.BoundsPatch{ReadSessions: bridge.Int(tc.sessions)}, nil)
+				q := newReadQueue(t, bridge.BoundsPatch{ReadSessions: bridge.Int(tc.sessions)}, nil, 0)
 				release := q.hold(&q.searchGate)
 				var results []<-chan queuedSearch
 				for index := range tc.sent {
@@ -332,7 +335,7 @@ func TestReadQueue(t *testing.T) {
 
 	t.Run("Budgets", func(t *testing.T) {
 		const budget = 1500 * time.Millisecond
-		q := newReadQueue(t, bridge.BoundsPatch{ReadSessions: bridge.Int(1), QueueTimeoutMs: bridge.Int(int(budget.Milliseconds())), ReadTimeoutMs: bridge.Int(int(budget.Milliseconds()))}, nil)
+		q := newReadQueue(t, bridge.BoundsPatch{ReadSessions: bridge.Int(1), QueueTimeoutMs: bridge.Int(int(budget.Milliseconds())), ReadTimeoutMs: bridge.Int(int(budget.Milliseconds()))}, nil, 0)
 		// Log in first, so the holder's budget covers only its search.
 		requireSearch(t, q.start(t.Context(), "login.test"), ok)
 		<-q.searched
@@ -376,26 +379,38 @@ func TestReadQueue(t *testing.T) {
 	})
 
 	t.Run("Body", func(t *testing.T) {
-		const queue = 300 * time.Millisecond
-		q := newReadQueue(t, bridge.BoundsPatch{ActiveReads: bridge.Int(1), WaitingReads: bridge.Int(0), QueueTimeoutMs: bridge.Int(int(queue.Milliseconds()))}, nil)
+		const short, long = 300 * time.Millisecond, 10 * time.Second
+		for _, tc := range []struct {
+			name               string
+			queue, readTimeout time.Duration
+		}{
+			{"Queue", short, 0},
+			// The listener's read timeout counts from the request's first
+			// byte; a queue budget no shorter leaves it in place.
+			{"Listener", long, short},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				q := newReadQueue(t, bridge.BoundsPatch{ActiveReads: bridge.Int(1), WaitingReads: bridge.Int(0), QueueTimeoutMs: bridge.Int(int(tc.queue.Milliseconds()))}, nil, tc.readTimeout)
 
-		// The only place is taken by a search whose body stalls halfway.
-		body, stall := io.Pipe()
-		defer stall.Close()
-		go func() { _, _ = io.WriteString(stall, searchCall[:len(searchCall)/2]) }()
-		sent := time.Now()
-		slow := make(chan queuedSearch, 1)
-		go func() { slow <- q.send(t.Context(), "slow.test", body) }()
+				// The only place is taken by a search whose body stalls halfway.
+				body, stall := io.Pipe()
+				defer stall.Close()
+				go func() { _, _ = io.WriteString(stall, searchCall[:len(searchCall)/2]) }()
+				sent := time.Now()
+				slow := make(chan queuedSearch, 1)
+				go func() { slow <- q.send(t.Context(), "slow.test", body) }()
 
-		// It gives the place up when its queue budget ends, not when the
-		// body would finish, and then the next search runs.
-		requireSearch(t, slow, queuedSearch{status: http.StatusRequestTimeout})
-		if elapsed := time.Since(sent); elapsed < queue {
-			t.Fatalf("slow body refused after %v, want its %v queue budget", elapsed, queue)
+				// It gives the place up when the shorter deadline ends, not
+				// when the body would finish, and then the next search runs.
+				requireSearch(t, slow, queuedSearch{status: http.StatusRequestTimeout})
+				if elapsed := time.Since(sent); elapsed < short || elapsed >= long {
+					t.Fatalf("slow body refused after %v, want %v", elapsed, short)
+				}
+				q.quiet(t, "a stalled search")
+				requireSearch(t, q.start(t.Context(), "after.test"), ok)
+				receiveWithin(t, q.searched, "after UID SEARCH")
+			})
 		}
-		q.quiet(t, "a stalled search")
-		requireSearch(t, q.start(t.Context(), "after.test"), ok)
-		receiveWithin(t, q.searched, "after UID SEARCH")
 	})
 
 	t.Run("Drop", func(t *testing.T) {
@@ -407,7 +422,7 @@ func TestReadQueue(t *testing.T) {
 					queue = 500
 				}
 				var log auditLog
-				q := newReadQueue(t, bridge.BoundsPatch{ReadSessions: bridge.Int(3), QueueTimeoutMs: bridge.Int(queue)}, log.Auditor())
+				q := newReadQueue(t, bridge.BoundsPatch{ReadSessions: bridge.Int(3), QueueTimeoutMs: bridge.Int(queue)}, log.Auditor(), 0)
 
 				// The writer's checks run, then its STORE holds every session.
 				releaseWriter := q.hold(&q.storeGate)
@@ -452,7 +467,7 @@ func TestReadQueue(t *testing.T) {
 	})
 
 	t.Run("Config", func(t *testing.T) {
-		q := newReadQueue(t, bridge.BoundsPatch{ReadSessions: bridge.Int(1), WaitingReads: bridge.Int(0)}, nil)
+		q := newReadQueue(t, bridge.BoundsPatch{ReadSessions: bridge.Int(1), WaitingReads: bridge.Int(0)}, nil, 0)
 		release := q.hold(&q.searchGate)
 		holder := q.start(t.Context(), "holder.test")
 		receiveWithin(t, q.searched, "holder UID SEARCH")
@@ -503,7 +518,7 @@ func TestReadQueue(t *testing.T) {
 	t.Run("Audit", func(t *testing.T) {
 		const queue = time.Second
 		var log auditLog
-		q := newReadQueue(t, bridge.BoundsPatch{ReadSessions: bridge.Int(1), QueueTimeoutMs: bridge.Int(int(queue.Milliseconds()))}, log.Auditor())
+		q := newReadQueue(t, bridge.BoundsPatch{ReadSessions: bridge.Int(1), QueueTimeoutMs: bridge.Int(int(queue.Milliseconds()))}, log.Auditor(), 0)
 
 		// An expired search waited from its arrival for the whole queue budget.
 		release := q.hold(&q.searchGate)
