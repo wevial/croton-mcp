@@ -157,9 +157,6 @@ func sameFiles(files []bridge.DraftFile, approved []draftFingerprintResult) bool
 // MIME fields from its approved name and type, or refuses with unsupported
 // a file it cannot carry safely.
 func draftAttachments(files []bridge.DraftFile) ([][]byte, []string, string) {
-	if len(files) == 0 {
-		return nil, nil, ""
-	}
 	contents := make([][]byte, 0, len(files))
 	fields := make([]string, 0, len(files))
 	for _, file := range files {

@@ -195,9 +195,6 @@ func (adapter *Adapter) readDraftFiles(ctx context.Context, session bridgeSessio
 			whole.raw, whole.root, whole.limit = raw, message, limit
 		}
 	}
-	if whole.root == nil {
-		return wholeDraft{}, errorCode(CodeUnsupported)
-	}
 	partIDs := make([]string, 0, len(leaves))
 	for index, leaf := range leaves {
 		part := id
