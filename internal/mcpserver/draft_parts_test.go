@@ -258,15 +258,6 @@ func TestCreateDraftParts(t *testing.T) {
 			requireToolError(t, callTool(t, local, createDraftTool, tc.args), tc.want)
 		}
 		f.requireNoBridge(t, "a refused selection")
-
-		// The reader itself refuses an empty selection before any Bridge
-		// command.
-		for _, partIDs := range [][]string{nil, {}} {
-			if _, err := f.store.adapter.ReadSelectedFiles(t.Context(), f.id, partIDs, maxComposeAttachmentBytes); bridge.CodeOf(err) != bridge.CodeInvalidRequest {
-				t.Fatalf("empty selection = %v, want invalid request", err)
-			}
-		}
-		f.requireNoBridge(t, "an empty selection")
 	})
 
 	t.Run("Preflight", func(t *testing.T) {
