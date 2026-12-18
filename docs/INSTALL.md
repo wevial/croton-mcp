@@ -94,9 +94,9 @@ JSON: unknown, null, duplicate and case-folded-alias fields fail.
 | `bounds.maxBodyBytes` | 262144 | clamped to 1048576 |
 | `bounds.maxHeaderBytes` | 16384 | header-only reads; clamped to 65536 |
 | `bounds.readSessions` | 1 | Bridge connections that independent reads may use at once, each its own login; 1 to 4, other values fail |
-| `bounds.activeReads` | 3 | public HTTP reads that may hold a Bridge connection at once, at most `bounds.readSessions`; 1 to 4, other values fail |
+| `bounds.activeReads` | 3 | public HTTP reads that may hold a Bridge connection at once; a value above `bounds.readSessions` is accepted and capped at it; 1 to 4, other values fail |
 | `bounds.waitingReads` | 8 | further public HTTP requests that may wait; 0 to 8, other values fail |
-| `bounds.queueTimeoutMs` | 10000 | how long a public HTTP read may wait for a Bridge connection from its arrival, and how long any public MCP request's body may take to arrive before HTTP 408; 1 to 10000, other values fail |
+| `bounds.queueTimeoutMs` | 10000 | how long a public HTTP read may wait for a Bridge connection, counted from when its headers have been read, and how long any public MCP request's body may take to arrive after its headers before HTTP 408; 1 to 10000, other values fail |
 | `bounds.readTimeoutMs` | 10000 | how long a public HTTP read's Bridge work may run once admitted, with `imap.commandTimeoutMs` still bounding each operation within it; 1 to 10000, other values fail |
 | `audit.enabled` | false | tool-call, OAuth lifecycle and Bridge gate timing audit lines on stderr |
 | `writes.enabled` | true | mail writes over stdio and HTTP; see [Mail writes](#7-mail-writes) |

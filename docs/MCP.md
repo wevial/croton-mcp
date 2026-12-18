@@ -2387,8 +2387,8 @@ it, and `hold_us` the time from acquiring it to releasing it. `outcome` is
 queued; a `canceled` line has no `hold_us`. An `acquired` line's `worker` is
 the 1-based number of the Bridge connection the operation held, absent when it
 held none, as when its LOGIN failed; a `canceled` line never has one. For a
-read behind the public listener, the first operation's `wait_us` runs from the
-request's arrival, so it covers the whole admission once, and `hold_us` never
+read behind the public listener, the first operation's `wait_us` runs from when
+the request's headers were read, so it covers the whole admission once, and `hold_us` never
 includes queueing. The line is queued after the
 gate is released and written in order by a background writer, so a stalled
 stderr never lengthens a hold or delays a call, its cancellation or its
@@ -2442,12 +2442,12 @@ with `bounds.waitingReads` 0, that happens whenever every active place is
 taken. Writes, discovery and other requests hold a place too, but only reads
 wait for a Bridge connection through it; writes keep their single write slot
 and its `busy` error. A request whose body is still arriving when
-`bounds.queueTimeoutMs` has passed since its arrival receives HTTP 408 and
+`bounds.queueTimeoutMs` has passed since its headers were read receives HTTP 408 and
 gives up its place. At 10000, the default and the most allowed, the
 listener's limit of 10 seconds from the request's first byte applies instead.
 
-A read waits at most `bounds.queueTimeoutMs`, 10000 by default, from its
-arrival, the body read included, until a Bridge connection admits it, and
+A read waits at most `bounds.queueTimeoutMs`, 10000 by default, from when
+its headers were read, the body read included, until a Bridge connection admits it, and
 fails with `timed_out` otherwise. Its time in the queue never shortens its
 execution: from admission, its Bridge work has `bounds.readTimeoutMs`, 10000
 by default. Within it, `imap.commandTimeoutMs` still bounds each Bridge
