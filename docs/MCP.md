@@ -1225,8 +1225,9 @@ It never blocks or filters the sender, and there is no bulk input.
 `create_draft` saves one new message to the account's Drafts mailbox in a
 single call over stdio or HTTP: plain text and, optionally, independent
 copies of one to three attachments of one message. It never sends it; see
-[`send_draft`](#send_draft), which, like [`edit_draft`](#edit_draft),
-returns `unsupported` for a draft with files. It needs
+[`send_draft`](#send_draft), which sends a draft with files only against
+their approved fingerprints. [`edit_draft`](#edit_draft) returns
+`unsupported` for a draft with files. It needs
 writes on and `mail.organize` granted by the stdio `writes.groups` list or
 the HTTP grant. It needs no SMTP settings: `forward` settings and `mail.send`
 neither grant nor remove it. Otherwise the catalog omits
