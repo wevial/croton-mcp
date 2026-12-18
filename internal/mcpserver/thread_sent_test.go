@@ -103,6 +103,8 @@ func newThreadSentFixture(t *testing.T, options *testkit.StatefulOptions, bounds
 		CredentialCommand: []string{cat, f.credentials},
 		TLS:               bridge.TLSConfig{SPKISHA256: server.SPKISHA256()},
 		ConnectTimeoutMs:  2000,
+		// Far above any folder cap, so only that cap can end a held command.
+		CommandTimeoutMs: 30000,
 	}, Bounds: bounds})
 	if err != nil {
 		t.Fatal(err)
@@ -310,8 +312,13 @@ func TestThreadSent(t *testing.T) {
 				before := len(f.server.Commands())
 				armed.Store(true)
 				var thread getThreadResult
+				started := time.Now()
 				call("get_thread", map[string]any{"messageId": anchor, "includeSent": true}, &thread)
+				elapsed := time.Since(started)
 				once.Do(func() { close(release) })
+				if tc.status == threadSentTimedOut && elapsed > 4*time.Second {
+					t.Fatalf("get_thread took %v; the 1s Sent cap did not end the held LIST", elapsed)
+				}
 
 				want := map[string]string{"INBOX/6": "", "INBOX/7": "INBOX/6"}
 				if parents := threadParents(t, thread); fmt.Sprint(parents) != fmt.Sprint(want) {
