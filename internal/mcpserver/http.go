@@ -32,7 +32,7 @@ type httpDispatch struct {
 	parent context.Context
 	token  string
 	access owneroauth.BearerAccess // the caller admitted at HTTP, for its audit lines
-	// filed is when the request reached the listener. A call ends at work,
+	// filed is when the request's headers had been read. A call ends at work,
 	// except that a public read waits up to queue from filed for its Bridge
 	// session and then has run, both zero elsewhere.
 	filed      time.Time
