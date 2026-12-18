@@ -37,8 +37,8 @@ func (f *forwardFixture) setSendParts(header, text string, parts ...draftPart) {
 	f.header, f.message = header, strings.Replace(f.message, fingerprintHeader, header, 1)
 }
 
-// partsFixture serves one addressed draft of the two files under the
-// Drafts listing and returns the draft's ID.
+// partsFixture serves one addressed draft of parts under the Drafts listing
+// and returns the draft's ID.
 func partsFixture(t *testing.T, parts ...draftPart) (*forwardFixture, string) {
 	t.Helper()
 	f, id := fingerprintFixture(t, bridge.BoundsPatch{})
@@ -398,8 +398,8 @@ func TestSendDraftParts(t *testing.T) {
 	})
 
 	t.Run("Outcome", func(t *testing.T) {
-		// Plain stdio input sends a plain draft exactly as before and
-		// refuses a draft with files.
+		// Plain stdio input sends a plain draft as plain text and refuses a
+		// draft with files.
 		f, id := draftSendFixture(t, bridge.BoundsPatch{})
 		p := newSMTPPeer(t, "", "")
 		stdio := func(groups bridge.WriteGroups) *mcp.ClientSession {
