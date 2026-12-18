@@ -259,6 +259,23 @@ func TestThreadSent(t *testing.T) {
 				}
 			}
 		}
+
+		// \Sent is found by role alone, even under a name only a Bridge
+		// aggregate view would have elsewhere.
+		for _, name := range []string{"Starred", "All Mail"} {
+			mailboxes := threadSentMailboxes([]string{`\Sent`})
+			mailboxes[2].Name = name
+			f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: mailboxes}, bridge.BoundsPatch{})
+			session := connectTestClient(t, Options{Mail: f.adapter})
+			var thread getThreadResult
+			callJSON(t, session, "get_thread", map[string]any{"messageId": threadSentIDs(t, func(tool string, arguments map[string]any, target any) {
+				callJSON(t, session, tool, arguments, target)
+			}, "INBOX")["INBOX"][7], "includeSent": true}, &thread)
+			want := map[string]string{"INBOX/6": "", "INBOX/7": "INBOX/6", name + "/7": "INBOX/7"}
+			if parents := threadParents(t, thread); fmt.Sprint(parents) != fmt.Sprint(want) || thread.SentStatus != threadSentSearched {
+				t.Fatalf("thread with \\Sent named %q = %+v, want parents %v", name, thread, want)
+			}
+		}
 	})
 
 	t.Run("Partial", func(t *testing.T) {

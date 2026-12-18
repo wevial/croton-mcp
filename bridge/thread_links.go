@@ -179,7 +179,7 @@ func (adapter *Adapter) SentMailbox(ctx context.Context, sameLoginAs string) (st
 		if err != nil {
 			return err
 		}
-		holder := roleHolder(listing, `\Sent`)
+		holder := selectableRoleHolder(listing, `\Sent`)
 		if holder == nil {
 			return errorCode(CodeMailboxNotFound)
 		}

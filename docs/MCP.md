@@ -1734,7 +1734,7 @@ changed is found and an unrelated same-subject message is not. The seeds are
 the target's own `Message-ID`, `In-Reply-To` and `References`, nearest parent
 first, at most eight plain msg-ids of up to 256 bytes each. Croton searches
 the target mailbox, then the one selectable mailbox a fresh `LIST` marks
-`\Sent`, whatever its name, each once: one `UID SEARCH` per descending
+`\Sent`, whatever its name, even `Starred` or `All Mail`, each once: one `UID SEARCH` per descending
 window of 100 UIDs, at most eight windows, for messages whose `Message-ID`,
 `In-Reply-To` or `References` header contains a seed. IMAP matches
 substrings regardless of case, so each candidate's header is then read and

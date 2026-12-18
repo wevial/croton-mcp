@@ -379,10 +379,22 @@ func isRoleSource(listing []listedMailbox, mailbox, attribute string) bool {
 }
 
 // roleHolder returns the one selectable mailbox listing marks with the role
-// attribute, at any hierarchy level. Nonselectable holders are ignored and
-// several selectable ones are ambiguous. A Bridge aggregate view never holds
-// a role.
+// attribute, as selectableRoleHolder does, unless it is a Bridge aggregate
+// view, which never holds a role a move uses.
 func roleHolder(listing []listedMailbox, attribute string) *listedMailbox {
+	holder := selectableRoleHolder(listing, attribute)
+	if holder == nil || hasAttribute(holder.Attributes, refusedDestinationAttributes) || strings.EqualFold(holder.Name, "All Mail") || strings.EqualFold(holder.Name, "Starred") {
+		return nil
+	}
+
+	return holder
+}
+
+// selectableRoleHolder returns the one selectable mailbox listing marks with
+// the role attribute, at any hierarchy level and whatever its name.
+// Nonselectable holders are ignored and several selectable ones are
+// ambiguous.
+func selectableRoleHolder(listing []listedMailbox, attribute string) *listedMailbox {
 	var holder *listedMailbox
 	for index := range listing {
 		attributes := listing[index].Attributes
@@ -393,9 +405,6 @@ func roleHolder(listing []listedMailbox, attribute string) *listedMailbox {
 			return nil
 		}
 		holder = &listing[index]
-	}
-	if holder == nil || hasAttribute(holder.Attributes, refusedDestinationAttributes) || strings.EqualFold(holder.Name, "All Mail") || strings.EqualFold(holder.Name, "Starred") {
-		return nil
 	}
 
 	return holder
