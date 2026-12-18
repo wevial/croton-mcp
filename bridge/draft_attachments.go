@@ -188,8 +188,9 @@ type SelectedFiles struct {
 
 // ReadSelectedFiles decodes, in order, the attachment sections partIDs select
 // from the one message identifier names, for a new draft that holds copies of
-// them. Each part ID must name a distinct section of exactly that message,
-// checked before any Bridge command, and the selection must come from the
+// them. The selection must name at least one part, and each part ID a
+// distinct section of exactly that message, checked before any Bridge
+// command. It must also come from the
 // account still authenticated. A fresh EXAMINE confirms the UIDVALIDITY and
 // UID, and a fresh bounded BODYSTRUCTURE must still show every selected
 // section savable, as ReadAttachment saves it, before any section is read.
@@ -207,6 +208,9 @@ func (adapter *Adapter) ReadSelectedFiles(ctx context.Context, identifier string
 	sections, err := adapter.selectedSections(id, partIDs)
 	if err != nil {
 		return SelectedFiles{}, err
+	}
+	if len(sections) == 0 {
+		return SelectedFiles{}, errorCode(CodeInvalidRequest)
 	}
 
 	bounds := adapter.config.Bounds
