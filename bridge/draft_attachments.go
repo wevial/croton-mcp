@@ -61,113 +61,17 @@ func (adapter *Adapter) InspectDraftAttachments(ctx context.Context, identifier 
 		return DraftAttachments{}, err
 	}
 
-	bounds := adapter.config.Bounds
 	budget := &sectionBudget{remaining: MaxAttachmentEncodedBytes}
 	var files []DraftAttachment
 	err = adapter.execute(ctx, "inspect_draft_attachments", func(ctx context.Context, session bridgeSession) error {
-		// This session may have reopened as another login since the ID was issued.
-		if id.Account != adapter.account {
-			return errorCode(CodeStaleMessageID)
-		}
-		listing, err := session.ListMailboxes(ctx, bounds.MaxFolderResults)
+		whole, err := adapter.readDraftFiles(ctx, session, id, budget, maxFiles, maxBytes)
 		if err != nil {
 			return err
 		}
-		if target, ok := resolveAttributeDestination(listing, `\Drafts`); !ok || !mailboxIdentityMatches(id.Mailbox, target) {
-			return errorCode(CodeUnsupported)
+		files = make([]DraftAttachment, 0, len(whole.files))
+		for _, file := range whole.files {
+			files = append(files, file.DraftAttachment)
 		}
-		if err := id.checkUID(ctx, session); err != nil {
-			return err
-		}
-
-		structure, err := session.fetchUIDStructure(ctx, id.UID)
-		if err != nil {
-			return err
-		}
-		plan, leaves, metadata, err := draftFiles(structure, bounds, maxFiles)
-		if err != nil {
-			return err
-		}
-
-		// Reserve one octet to detect an underdeclared body.
-		remaining := MaxForwardMIMEBytes - 1 - int(plan.section.size)
-		for _, leaf := range leaves {
-			remaining -= int(leaf.size)
-		}
-		if remaining < 1 || uint64(plan.section.size) >= uint64(bounds.MaxBodyBytes) {
-			return errPreflightBounds
-		}
-		// The whole message, its delimiters, preamble and epilogue included,
-		// must fit too.
-		over, err := session.fetchBeyond(ctx, id.UID, MaxForwardMIMEBytes)
-		if err != nil {
-			return err
-		}
-		if over {
-			return errPreflightBounds
-		}
-
-		for _, entity := range plan.inline {
-			raw, err := readDraftHeader(ctx, session, id.UID, entity.part, min(bounds.MaxHeaderBytes, remaining))
-			if err != nil {
-				return err
-			}
-			if remaining -= len(raw); remaining < 1 {
-				return errPreflightBounds
-			}
-			message, err := mail.ReadMessage(bytes.NewReader(raw))
-			if err != nil || !entity.validHeader(message.Header, plan.section) {
-				return errorCode(CodeUnsupported)
-			}
-		}
-		partIDs := make([]string, 0, len(leaves))
-		for index, leaf := range leaves {
-			part := id
-			part.Part = leaf.section()
-			partID, err := adapter.sealPayload([]byte(attachmentPartDomain), part)
-			if err != nil {
-				return errPreflightBounds
-			}
-			partIDs = append(partIDs, partID)
-
-			raw, err := readDraftHeader(ctx, session, id.UID, leaf.part, min(bounds.MaxHeaderBytes, remaining))
-			if err != nil {
-				return err
-			}
-			if remaining -= len(raw); remaining < 1 {
-				return errPreflightBounds
-			}
-			if !validDraftFileHeader(raw, metadata[index], leaf.encoding) {
-				return errorCode(CodeUnsupported)
-			}
-		}
-
-		body, err := session.UIDFetchBody(ctx, id.UID, plan.section.part, int(plan.section.size)+1)
-		if err != nil {
-			return err
-		}
-		if len(body) != int(plan.section.size) {
-			return errorCode(CodeIMAPProtocol)
-		}
-		if _, err := decodeForwardText(body, plan.section); err != nil {
-			return err
-		}
-
-		inspected := make([]DraftAttachment, 0, len(leaves))
-		total := 0
-		for index, leaf := range leaves {
-			content, err := leaf.read(ctx, session, id.UID, budget)
-			if err != nil {
-				return err
-			}
-			if total += len(content); total > maxBytes {
-				return errPreflightBounds
-			}
-			sum := sha256.Sum256(content)
-			inspected = append(inspected, DraftAttachment{PartID: partIDs[index], Filename: metadata[index].Filename,
-				ContentType: metadata[index].ContentType, DecodedSize: len(content), SHA256: hex.EncodeToString(sum[:])})
-		}
-		files = inspected
 		return nil
 	})
 	if err != nil {
@@ -175,6 +79,173 @@ func (adapter *Adapter) InspectDraftAttachments(ctx context.Context, identifier 
 	}
 
 	return DraftAttachments{ID: identifier, Mailbox: id.Mailbox, UIDValidity: id.UIDValidity, UID: id.UID, Attachments: files}, nil
+}
+
+// DraftFile is one file of a draft read for sending: its fingerprint and
+// the decoded bytes it was computed from.
+type DraftFile struct {
+	DraftAttachment
+	Content []byte
+}
+
+// ReadDraftFiles reads one selected draft whole for send_draft with files.
+// It selects, checks and reads the draft as InspectDraftAttachments does,
+// with the same limits, then checks its root header as ReadDraft does. It
+// returns the decoded bytes of each file in wire order beside the
+// fingerprint recomputed from them, on the connection that read them. Every
+// fetch is a PEEK, and it never writes: the draft stays in place whatever
+// happens to the send.
+func (adapter *Adapter) ReadDraftFiles(ctx context.Context, identifier string, maxFiles, maxBytes int) (Draft, error) {
+	id, err := adapter.decodeMessageID(identifier)
+	if err != nil {
+		return Draft{}, err
+	}
+
+	budget := &sectionBudget{remaining: MaxAttachmentEncodedBytes}
+	var draft Draft
+	err = adapter.execute(ctx, "read_draft_files", func(ctx context.Context, session bridgeSession) error {
+		whole, err := adapter.readDraftFiles(ctx, session, id, budget, maxFiles, maxBytes)
+		if err != nil {
+			return err
+		}
+		to, subject, err := draftEnvelope(whole.raw, whole.root, whole.limit)
+		if err != nil {
+			return err
+		}
+		draft = Draft{Login: adapter.login, ConnectionClosed: adapter.connectionClosed,
+			To: to, Subject: subject, Text: strings.ReplaceAll(whole.text, "\r", "\n"), Files: whole.files}
+		return nil
+	})
+
+	return draft, err
+}
+
+// wholeDraft is one selected draft read whole: its complete root header, as
+// read and as parsed, the header budget it was read under, its decoded text
+// and, in wire order, its files.
+type wholeDraft struct {
+	raw   []byte
+	root  *mail.Message
+	limit int
+	text  string
+	files []DraftFile
+}
+
+// readDraftFiles selects and reads, on session, the draft id names under
+// the rules of InspectDraftAttachments, charging file reads to budget.
+func (adapter *Adapter) readDraftFiles(ctx context.Context, session bridgeSession, id messageIDPayload, budget *sectionBudget, maxFiles, maxBytes int) (wholeDraft, error) {
+	bounds := adapter.config.Bounds
+	// This session may have reopened as another login since the ID was issued.
+	if id.Account != adapter.account {
+		return wholeDraft{}, errorCode(CodeStaleMessageID)
+	}
+	listing, err := session.ListMailboxes(ctx, bounds.MaxFolderResults)
+	if err != nil {
+		return wholeDraft{}, err
+	}
+	if target, ok := resolveAttributeDestination(listing, `\Drafts`); !ok || !mailboxIdentityMatches(id.Mailbox, target) {
+		return wholeDraft{}, errorCode(CodeUnsupported)
+	}
+	if err := id.checkUID(ctx, session); err != nil {
+		return wholeDraft{}, err
+	}
+
+	structure, err := session.fetchUIDStructure(ctx, id.UID)
+	if err != nil {
+		return wholeDraft{}, err
+	}
+	plan, leaves, metadata, err := draftFiles(structure, bounds, maxFiles)
+	if err != nil {
+		return wholeDraft{}, err
+	}
+
+	// Reserve one octet to detect an underdeclared body.
+	remaining := MaxForwardMIMEBytes - 1 - int(plan.section.size)
+	for _, leaf := range leaves {
+		remaining -= int(leaf.size)
+	}
+	if remaining < 1 || uint64(plan.section.size) >= uint64(bounds.MaxBodyBytes) {
+		return wholeDraft{}, errPreflightBounds
+	}
+	// The whole message, its delimiters, preamble and epilogue included,
+	// must fit too.
+	over, err := session.fetchBeyond(ctx, id.UID, MaxForwardMIMEBytes)
+	if err != nil {
+		return wholeDraft{}, err
+	}
+	if over {
+		return wholeDraft{}, errPreflightBounds
+	}
+
+	var whole wholeDraft
+	for _, entity := range plan.inline {
+		limit := min(bounds.MaxHeaderBytes, remaining)
+		raw, err := readDraftHeader(ctx, session, id.UID, entity.part, limit)
+		if err != nil {
+			return wholeDraft{}, err
+		}
+		if remaining -= len(raw); remaining < 1 {
+			return wholeDraft{}, errPreflightBounds
+		}
+		message, err := mail.ReadMessage(bytes.NewReader(raw))
+		if err != nil || !entity.validHeader(message.Header, plan.section) {
+			return wholeDraft{}, errorCode(CodeUnsupported)
+		}
+		if entity.part == nil {
+			whole.raw, whole.root, whole.limit = raw, message, limit
+		}
+	}
+	if whole.root == nil {
+		return wholeDraft{}, errorCode(CodeUnsupported)
+	}
+	partIDs := make([]string, 0, len(leaves))
+	for index, leaf := range leaves {
+		part := id
+		part.Part = leaf.section()
+		partID, err := adapter.sealPayload([]byte(attachmentPartDomain), part)
+		if err != nil {
+			return wholeDraft{}, errPreflightBounds
+		}
+		partIDs = append(partIDs, partID)
+
+		raw, err := readDraftHeader(ctx, session, id.UID, leaf.part, min(bounds.MaxHeaderBytes, remaining))
+		if err != nil {
+			return wholeDraft{}, err
+		}
+		if remaining -= len(raw); remaining < 1 {
+			return wholeDraft{}, errPreflightBounds
+		}
+		if !validDraftFileHeader(raw, metadata[index], leaf.encoding) {
+			return wholeDraft{}, errorCode(CodeUnsupported)
+		}
+	}
+
+	body, err := session.UIDFetchBody(ctx, id.UID, plan.section.part, int(plan.section.size)+1)
+	if err != nil {
+		return wholeDraft{}, err
+	}
+	if len(body) != int(plan.section.size) {
+		return wholeDraft{}, errorCode(CodeIMAPProtocol)
+	}
+	if whole.text, err = decodeForwardText(body, plan.section); err != nil {
+		return wholeDraft{}, err
+	}
+
+	whole.files = make([]DraftFile, 0, len(leaves))
+	total := 0
+	for index, leaf := range leaves {
+		content, err := leaf.read(ctx, session, id.UID, budget)
+		if err != nil {
+			return wholeDraft{}, err
+		}
+		if total += len(content); total > maxBytes {
+			return wholeDraft{}, errPreflightBounds
+		}
+		sum := sha256.Sum256(content)
+		whole.files = append(whole.files, DraftFile{Content: content, DraftAttachment: DraftAttachment{PartID: partIDs[index],
+			Filename: metadata[index].Filename, ContentType: metadata[index].ContentType, DecodedSize: len(content), SHA256: hex.EncodeToString(sum[:])}})
+	}
+	return whole, nil
 }
 
 // draftFiles checks, from structure alone, that a draft is one text/plain

@@ -88,10 +88,12 @@ func (adapter *Adapter) appendDraft(ctx context.Context, session bridgeSession, 
 	}
 }
 
-// Draft is one complete plain-text draft read for sending, and the login and
-// lifetime of the authenticated connection that read it. To is canonical.
+// Draft is one complete plain-text draft read for sending, with any files in
+// wire order, and the login and lifetime of the authenticated connection
+// that read it. To is canonical.
 type Draft struct {
 	Login, To, Subject, Text string
+	Files                    []DraftFile
 	ConnectionClosed         <-chan struct{}
 }
 
@@ -133,37 +135,9 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 			return err
 		}
 
-		to := rawHeaderFields(plain.raw, "To")
-		if len(to) != 1 || len(rawHeaderFields(plain.raw, "Cc")) != 0 || len(rawHeaderFields(plain.raw, "Bcc")) != 0 {
-			return errorCode(CodeUnsupported)
-		}
-		mailboxes, ok := replyAllMailboxes(to[0])
-		if !ok || len(mailboxes) != 1 {
-			return errorCode(CodeUnsupported)
-		}
-		subject := ""
-		subjects := rawHeaderFields(plain.raw, "Subject")
-		if len(subjects) > 1 {
-			return errorCode(CodeUnsupported)
-		}
-		if len(subjects) == 1 {
-			// Unfold as get_message does, so the subject it shows matches.
-			parsed := plain.message.Header["Subject"]
-			if len(parsed) != 1 {
-				return errorCode(CodeUnsupported)
-			}
-			var truncated bool
-			subject, truncated, err = canonicalHeaderValue(plain.message.Header, "Subject", plain.limit)
-			// create_draft keeps every subject character but CR and LF, and
-			// the decoded subject is only compared, never sent.
-			if err != nil || !validDecodedHeader(parsed[0], subject) {
-				return errorCode(CodeUnsupported)
-			}
-			// A decoded prefix is not the stored subject, so it can never
-			// be approved in its place.
-			if truncated {
-				return errPreflightBounds
-			}
+		to, subject, err := draftEnvelope(plain.raw, plain.message, plain.limit)
+		if err != nil {
+			return err
 		}
 
 		// create_draft keeps every character but CR, so the text may hold a
@@ -177,11 +151,50 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 		text = strings.ReplaceAll(text, "\r", "\n")
 
 		draft = Draft{Login: adapter.login, ConnectionClosed: adapter.connectionClosed,
-			To: mailboxes[0], Subject: subject, Text: text}
+			To: to, Subject: subject, Text: text}
 		return nil
 	})
 
 	return draft, err
+}
+
+// draftEnvelope returns the one canonical To mailbox and the decoded subject
+// of a draft's complete root header raw, parsed as message and read under
+// limit. The header must hold exactly one To field naming one mailbox, no Cc
+// or Bcc field and at most one Subject field.
+func draftEnvelope(raw []byte, message *mail.Message, limit int) (string, string, error) {
+	to := rawHeaderFields(raw, "To")
+	if len(to) != 1 || len(rawHeaderFields(raw, "Cc")) != 0 || len(rawHeaderFields(raw, "Bcc")) != 0 {
+		return "", "", errorCode(CodeUnsupported)
+	}
+	mailboxes, ok := replyAllMailboxes(to[0])
+	if !ok || len(mailboxes) != 1 {
+		return "", "", errorCode(CodeUnsupported)
+	}
+	subjects := rawHeaderFields(raw, "Subject")
+	if len(subjects) > 1 {
+		return "", "", errorCode(CodeUnsupported)
+	}
+	if len(subjects) == 0 {
+		return mailboxes[0], "", nil
+	}
+	// Unfold as get_message does, so the subject it shows matches.
+	parsed := message.Header["Subject"]
+	if len(parsed) != 1 {
+		return "", "", errorCode(CodeUnsupported)
+	}
+	subject, truncated, err := canonicalHeaderValue(message.Header, "Subject", limit)
+	// create_draft keeps every subject character but CR and LF, and the
+	// decoded subject is only compared, never sent.
+	if err != nil || !validDecodedHeader(parsed[0], subject) {
+		return "", "", errorCode(CodeUnsupported)
+	}
+	// A decoded prefix is not the stored subject, so it can never be
+	// approved in its place.
+	if truncated {
+		return "", "", errPreflightBounds
+	}
+	return mailboxes[0], subject, nil
 }
 
 // plainDraft is the checked structure and complete root header of one
