@@ -260,9 +260,8 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 		defer stop()
 		work := operationContext
 		decide := func() {
-			if structure && !decided {
-				decided = true
-				work = reserved
+			if structure {
+				decided, work = true, reserved
 			}
 		}
 		// cutOff reports whether err is work's own cutoff and then drops
