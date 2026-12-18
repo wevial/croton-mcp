@@ -2,8 +2,15 @@ package mcpserver
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"maps"
+	"mime"
+	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
@@ -11,14 +18,24 @@ import (
 	"github.com/wevial/croton-mcp/internal/strictjson"
 )
 
-const sendDraftTool = "send_draft"
+const (
+	sendDraftTool = "send_draft"
+	// maxDraftFileFieldBytes bounds a sent file's name and media type, as
+	// the default attachment metadata limits do.
+	maxDraftFileFieldBytes = 255
+)
+
+// fingerprintKeys are the exact keys of one approved file.
+var fingerprintKeys = []string{"contentType", "decodedSize", "filename", "partId", "sha256"}
 
 // Absent keys stay nil; an explicit empty subject or text can match a draft.
+// Absent attachments approve a plain draft only.
 type sendDraftInput struct {
-	MessageID string  `json:"messageId"`
-	To        string  `json:"to"`
-	Subject   *string `json:"subject"`
-	Text      *string `json:"text"`
+	MessageID   string                   `json:"messageId"`
+	To          string                   `json:"to"`
+	Subject     *string                  `json:"subject"`
+	Text        *string                  `json:"text"`
+	Attachments []draftFingerprintResult `json:"attachments"`
 }
 
 // registerSendDraft adds send_draft on either transport. The client owns
@@ -27,12 +44,13 @@ type sendDraftInput struct {
 func registerSendDraft(server *mcp.Server, options Options, mail *bridge.Adapter, cfg bridge.ForwardConfig) {
 	server.AddTool(&mcp.Tool{
 		Name:        sendDraftTool,
-		Description: "Immediately send one selected plain-text draft from the Drafts mailbox from the Bridge login through local Bridge. to, subject and text must be exactly the draft's one To address, subject and text; Croton refuses any difference and never substitutes. The draft stays in Drafts. Call only for an exact draft the user approved.",
+		Description: "Immediately send one selected plain-text draft from the Drafts mailbox from the Bridge login through local Bridge. to, subject and text must be exactly the draft's one To address, subject and text; Croton refuses any difference and never substitutes. For a draft with files, attachments must be exactly the draft's list_attachments draftFingerprints entries, in order; without attachments only a draft with no file is sent. The draft stays in Drafts. Call only for an exact draft and files the user approved.",
 		InputSchema: objectSchema(map[string]json.RawMessage{
-			"messageId": stringSchema(maxMessageIDArgumentBytes),
-			"to":        stringSchema(bridge.MaxForwardAddressBytes),
-			"subject":   stringSchema(maxSendSubjectBytes),
-			"text":      stringSchema(maxSendTextBytes),
+			"messageId":   stringSchema(maxMessageIDArgumentBytes),
+			"to":          stringSchema(bridge.MaxForwardAddressBytes),
+			"subject":     stringSchema(maxSendSubjectBytes),
+			"text":        stringSchema(maxSendTextBytes),
+			"attachments": draftFilesSchema(),
 		}, []string{"messageId", "to", "subject", "text"}),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -40,16 +58,32 @@ func registerSendDraft(server *mcp.Server, options Options, mail *bridge.Adapter
 	})
 }
 
-// sendDraft checks the caller's explicit to, subject and text, then sends
-// them only if the selected draft holds exactly that payload. It never
-// changes or deletes the draft.
+// draftFilesSchema bounds one optional approval of a draft's files, each by
+// its list_attachments fingerprint.
+func draftFilesSchema() json.RawMessage {
+	file := objectSchema(map[string]json.RawMessage{
+		"partId":      stringSchema(maxMessageIDArgumentBytes),
+		"filename":    stringSchema(maxDraftFileFieldBytes),
+		"contentType": stringSchema(maxDraftFileFieldBytes),
+		"decodedSize": integerSchema(0, maxComposeAttachmentBytes),
+		"sha256":      stringSchema(2 * sha256.Size),
+	}, fingerprintKeys)
+	return json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(maxComposeAttachments) + `,"items":` + string(file) + `}`)
+}
+
+// sendDraft checks the caller's explicit to, subject, text and any files,
+// then sends them only if the selected draft holds exactly that payload. It
+// never changes or deletes the draft.
 func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConfig, args json.RawMessage, audit *Auditor) *mcp.CallToolResult {
 	var in sendDraftInput
 	var message forwardPreview
 	code := errInvalidArgument
-	if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && exactFields(args, "messageId", "to", "subject", "text") &&
+	if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && exactFields(args, "messageId", "to", "subject", "text", "attachments") &&
 		validMessageIdentifier(in.MessageID) {
 		message, code = draftMessage(args, createDraftInput{To: &in.To, Subject: in.Subject, Text: in.Text})
+	}
+	if code == "" {
+		code = approvedFiles(args, in.Attachments)
 	}
 	if code == "" && mail == nil {
 		code = errUnavailable
@@ -57,19 +91,51 @@ func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 
 	var closed <-chan struct{}
 	if code == "" {
-		draft, err := mail.ReadDraft(ctx, in.MessageID)
+		var draft bridge.Draft
+		var err error
+		if in.Attachments == nil {
+			draft, err = mail.ReadDraft(ctx, in.MessageID)
+		} else {
+			draft, err = mail.ReadDraftFiles(ctx, in.MessageID, maxComposeAttachments, maxComposeAttachmentBytes)
+		}
 		switch {
 		case err != nil:
 			code = mapAdapterError(err)
 		case !bridge.ValidForwardMailbox(draft.Login):
 			code = errUnsupported
-		case !sameDraft(draft, message):
+		case !sameDraft(draft, message) || !sameFiles(draft.Files, in.Attachments):
 			code = errInvalidArgument
 		default:
+			message.Attachments, message.FileHeaders, code = draftAttachments(draft.Files)
 			message.From, closed = draft.Login, draft.ConnectionClosed
 		}
 	}
 	return submitOnce(ctx, sendDraftTool, mail, cfg, message, closed, code, nil, audit)
+}
+
+// approvedFiles checks the files approved in args, already strictly decoded
+// into files, before any I/O. When present they are one to three objects,
+// each spelling exactly the fingerprint keys, with a well-formed partId, a
+// decodedSize within the schema's range and a 64-character sha256.
+func approvedFiles(args json.RawMessage, files []draftFingerprintResult) string {
+	var spelled struct {
+		Attachments []map[string]json.RawMessage `json:"attachments"`
+	}
+	switch {
+	case files == nil:
+		return ""
+	case len(files) == 0 || json.Unmarshal(args, &spelled) != nil:
+		return errInvalidArgument
+	case len(files) > maxComposeAttachments:
+		return errBoundsExceeded
+	}
+	for index, file := range spelled.Attachments {
+		if !slices.Equal(slices.Sorted(maps.Keys(file)), fingerprintKeys) || !validMessageIdentifier(files[index].PartID) ||
+			files[index].DecodedSize < 0 || files[index].DecodedSize > maxComposeAttachmentBytes || len(files[index].SHA256) != 2*sha256.Size {
+			return errInvalidArgument
+		}
+	}
+	return ""
 }
 
 // sameDraft reports whether message carries exactly the draft's To, under
@@ -79,4 +145,82 @@ func sameDraft(draft bridge.Draft, message forwardPreview) bool {
 	to, _ := bridge.CanonicalForwardMailbox(message.To)
 	return to == draft.To && strings.TrimSpace(message.Subject) == draft.Subject &&
 		strings.ReplaceAll(message.Body, "\r\n", "\n") == draft.Text
+}
+
+// sameFiles reports whether approved is exactly the fingerprint of each
+// file read, in order, with nothing missing or extra.
+func sameFiles(files []bridge.DraftFile, approved []draftFingerprintResult) bool {
+	return slices.EqualFunc(files, approved, func(file bridge.DraftFile, want draftFingerprintResult) bool {
+		return draftFingerprintResult(file.DraftAttachment) == want
+	})
+}
+
+// draftAttachments freezes the bytes of each matched file and encodes its
+// MIME fields from its approved name and type, or refuses with unsupported
+// a file it cannot carry safely.
+func draftAttachments(files []bridge.DraftFile) ([][]byte, []string, string) {
+	contents := make([][]byte, 0, len(files))
+	fields := make([]string, 0, len(files))
+	for _, file := range files {
+		encoded, ok := fileHeaders(file.Filename, file.ContentType)
+		if !ok {
+			return nil, nil, errUnsupported
+		}
+		contents = append(contents, file.Content)
+		fields = append(fields, encoded)
+	}
+	return contents, fields, ""
+}
+
+// fileHeaders encodes the Content-Type and Content-Disposition fields of one
+// file from its name and media type alone, never from a draft's MIME header.
+// The type must be one bare type/subtype, lowercase, that is neither
+// multipart nor message, and the name valid UTF-8, with no path separator,
+// control, format or line-separator character, and not "." or "..". Each is
+// at most maxDraftFileFieldBytes. A short printable ASCII name without a
+// quote is quoted; any other is sent as one RFC 2231 UTF-8 value or, when
+// longer, as sections, each on its own folded line and split only between
+// characters.
+func fileHeaders(filename, contentType string) (string, bool) {
+	kind, params, err := mime.ParseMediaType(contentType)
+	major, _, found := strings.Cut(kind, "/")
+	if err != nil || !found || len(params) != 0 || kind != contentType || len(contentType) > maxDraftFileFieldBytes ||
+		major == "multipart" || major == "message" {
+		return "", false
+	}
+	if filename == "" || filename == "." || filename == ".." || len(filename) > maxDraftFileFieldBytes ||
+		!utf8.ValidString(filename) || strings.ContainsFunc(filename, func(r rune) bool {
+		return r == '/' || r == '\\' || unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
+	}) {
+		return "", false
+	}
+
+	var fields strings.Builder
+	fmt.Fprintf(&fields, "Content-Type: %s\r\nContent-Disposition: attachment;", contentType)
+	if len(filename) <= 64 && !strings.ContainsFunc(filename, func(r rune) bool { return r < ' ' || r > '~' || r == '"' }) {
+		fmt.Fprintf(&fields, "\r\n filename=\"%s\"\r\n", filename)
+		return fields.String(), true
+	}
+	section, encoded := 0, "UTF-8''"
+	for _, r := range filename {
+		var escaped strings.Builder
+		for _, octet := range []byte(string(r)) {
+			if octet < 0x80 && (unicode.IsLetter(rune(octet)) || unicode.IsDigit(rune(octet)) || strings.IndexByte("!#$&+-.^_`|~", octet) >= 0) {
+				escaped.WriteByte(octet)
+			} else {
+				fmt.Fprintf(&escaped, "%%%02X", octet)
+			}
+		}
+		if len(encoded)+escaped.Len() > 60 {
+			fmt.Fprintf(&fields, "\r\n filename*%d*=%s;", section, encoded)
+			section, encoded = section+1, ""
+		}
+		encoded += escaped.String()
+	}
+	if section == 0 {
+		fmt.Fprintf(&fields, "\r\n filename*=%s\r\n", encoded)
+	} else {
+		fmt.Fprintf(&fields, "\r\n filename*%d*=%s\r\n", section, encoded)
+	}
+	return fields.String(), true
 }

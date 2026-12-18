@@ -49,9 +49,13 @@ type forwardPreview struct {
 	// set them, and the MIME never carries Bcc.
 	Cc, Bcc []string `json:"-"`
 	// Attachments are decoded bytes that only send_mail_with_attachments,
-	// reply_mail_with_attachments, forward_with_attachments and create_draft
-	// set. Each follows the text as an inert part under a generated name.
+	// reply_mail_with_attachments, forward_with_attachments, create_draft and
+	// send_draft set. Each follows the text as an inert part under a generated
+	// name, or under the matching FileHeaders entry when send_draft sets them.
 	Attachments [][]byte `json:"-"`
+	// FileHeaders are the Content-Type and Content-Disposition fields, each
+	// line ending in CRLF, that fileHeaders encoded for each attachment.
+	FileHeaders []string `json:"-"`
 }
 
 type forwardResult struct {
@@ -542,7 +546,11 @@ func serializeForward(preview forwardPreview, now time.Time) string {
 
 	// Each delimiter's leading CRLF belongs to the delimiter, not the part.
 	for index, content := range preview.Attachments {
-		fmt.Fprintf(&wire, "\r\n--%s\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"attachment-%d.bin\"\r\nContent-Transfer-Encoding: base64\r\n\r\n", boundary, index+1)
+		fields := fmt.Sprintf("Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"attachment-%d.bin\"\r\n", index+1)
+		if preview.FileHeaders != nil {
+			fields = preview.FileHeaders[index]
+		}
+		fmt.Fprintf(&wire, "\r\n--%s\r\n%sContent-Transfer-Encoding: base64\r\n\r\n", boundary, fields)
 		encoded := base64.StdEncoding.EncodeToString(content)
 		for len(encoded) > 76 {
 			wire.WriteString(encoded[:76] + "\r\n")
