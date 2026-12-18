@@ -72,6 +72,9 @@ type forwardFixture struct {
 
 	// bodies, when set, serves a section's own body in place of body.
 	bodies map[string]string
+	// message, when set, is the whole message that BODY.PEEK[] partials
+	// read; otherwise the root header fields, header and body are.
+	message string
 
 	// listing answers LIST "" "*". log keeps every authenticated command
 	// line on receipt, with its connection, and ended each connection the
@@ -254,7 +257,7 @@ func (f *forwardFixture) set(structure, section, body string, otherSections ...s
 	defer f.mu.Unlock()
 	f.structure, f.body = structure, body
 	f.sections = append([]string{section}, otherSections...)
-	f.bodies = nil
+	f.bodies, f.message = nil, ""
 	f.mimeFields = map[string]string{"HEADER": plainMIME}
 	f.commands = nil
 }
@@ -284,6 +287,8 @@ func (f *forwardFixture) setMIME(fields map[string]string) {
 var seenSetter = regexp.MustCompile(`^UID (FETCH .*(BODY\[|RFC822(\.TEXT)?[ )])|STORE .*\+FLAGS.*\\Seen)`)
 
 var forwardPeek = regexp.MustCompile(`^UID FETCH 1 \(UID BODY\.PEEK\[([.0-9]+)\]<0\.([0-9]+)>\)$`)
+
+var messagePeek = regexp.MustCompile(`^UID FETCH 1 \(UID BODY\.PEEK\[\]<([0-9]+)\.([0-9]+)>\)$`)
 
 func (f *forwardFixture) serve(conn net.Conn, session int) {
 	defer conn.Close()
@@ -472,6 +477,17 @@ func (f *forwardFixture) reply(command string) string {
 			flags = `\Seen`
 		}
 		return fmt.Sprintf("* 1 FETCH (UID 1 FLAGS (%s) RFC822.SIZE %d BODY[HEADER] {%d}\r\n%s)\r\n", flags, len(f.header)+len(f.body), len(f.header), f.header)
+	}
+
+	if match := messagePeek.FindStringSubmatch(command); match != nil {
+		message := f.message
+		if message == "" {
+			message = f.mimeFields["HEADER"] + f.header + f.body
+		}
+		offset, _ := strconv.Atoi(match[1])
+		n, _ := strconv.Atoi(match[2])
+		part := message[min(offset, len(message)):min(offset+n, len(message))]
+		return fmt.Sprintf("* 1 FETCH (UID 1 BODY[]<%d> {%d}\r\n%s)\r\n", offset, len(part), part)
 	}
 
 	if section, ok := strings.CutPrefix(command, "UID FETCH 1 (UID BODY.PEEK["); ok {
