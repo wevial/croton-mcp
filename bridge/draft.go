@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net/mail"
+	"slices"
 	"strings"
 )
 
@@ -291,20 +292,38 @@ type DraftEdit struct {
 	Original    TriageResult
 }
 
-// EditDraft saves message as a complete replacement of one selected draft,
-// then moves that draft to Trash. It is not an in-place or atomic edit, and it
-// never deletes, expunges or stores a flag on the original.
+// DraftChoice is one file of a replacement draft: Keep, a part ID of the
+// selected original, or Part, a part ID of the message Source names.
+type DraftChoice struct {
+	Keep, Source, Part string
+}
+
+// EditDraft saves a complete replacement of one selected draft, then moves
+// that draft to Trash. It is not an in-place or atomic edit, and it never
+// deletes, expunges or stores a flag on the original.
 //
-// login and closed are those that Sender returned when the message was
-// composed, and the ID must have been issued for the same account. On that
-// one session a fresh LIST must show a unique selectable \Drafts holder
-// holding the ID's mailbox and a different unique \Trash holder, under the
-// rules of resolveAttributeDestination, and the server must advertise native
-// MOVE. SELECT then confirms the UIDVALIDITY, a nonempty Drafts and the UID,
-// the original must be a complete plain-text draft whose whole body decodes,
-// under readPlainDraft and its text, with one well-formed Message-ID, and
-// checkTrashCopy must find no copy of it in Trash. Any failure so far is returned and nothing is
-// written.
+// files chooses, in order, at most maxFiles files of the replacement, each
+// exactly a Keep or a Source and Part. A nil files keeps nothing and is
+// refused for a multipart original; an empty one drops every file.
+// Before any Bridge command, each kept part must be of the selected original
+// and each added part of its Source, and no part may be chosen twice under
+// any spelling. compose returns the replacement's complete MIME for the
+// decoded files in order. It runs inside this operation, so it must not call
+// the adapter.
+//
+// login and closed are those that Sender returned for the From of compose,
+// and the IDs must have been issued for the same account. The server must
+// advertise native MOVE. On that one session, each added file is first read
+// in order under the rules of ReadSelectedFiles, with no replay. Then a fresh
+// LIST must show a unique selectable \Drafts holder holding the ID's mailbox
+// and a different unique \Trash holder, under the rules of
+// resolveAttributeDestination. SELECT then confirms the UIDVALIDITY, a
+// nonempty Drafts and the UID, and the original must be read whole under the
+// rules of InspectDraftAttachments with at most maxFiles files and one
+// well-formed Message-ID, after BODYSTRUCTURE shows it is not multipart when
+// files is nil. checkTrashCopy must then find no copy of it in Trash. The kept and added files together may decode to at most maxBytes,
+// and the composed message must fit MaxForwardMIMEBytes. Any failure so far
+// is returned and nothing is written.
 //
 // The single APPEND follows AppendDraft. Only after its tagged OK does
 // EditDraft recheck the session, login and account, Trash under
@@ -313,12 +332,15 @@ type DraftEdit struct {
 // COPYUID does not name the original as moved, is OutcomeUnknown, not a
 // refusal. Neither command is ever repeated, and a
 // lost APPEND completion leaves the original untouched.
-func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, message string, closed <-chan struct{}) (DraftEdit, error) {
-	if closed == nil || !ValidForwardMailbox(login) || message == "" ||
-		len(message) > MaxForwardMIMEBytes || !strings.HasSuffix(message, "\r\n") {
+func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login string, closed <-chan struct{}, files []DraftChoice, maxFiles, maxBytes int, compose func([][]byte) string) (DraftEdit, error) {
+	if closed == nil || !ValidForwardMailbox(login) || compose == nil || len(files) > maxFiles {
 		return DraftEdit{}, errorCode(CodeInvalidRequest)
 	}
 	id, err := adapter.decodeMessageID(identifier)
+	if err != nil {
+		return DraftEdit{}, err
+	}
+	parts, err := adapter.draftChoices(id, files)
 	if err != nil {
 		return DraftEdit{}, err
 	}
@@ -336,19 +358,77 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, messag
 	if id.Account != worker.account {
 		return DraftEdit{}, errorCode(CodeStaleMessageID)
 	}
-
-	readContext, cancel := adapter.operationContext(ctx)
-	drafts, trash, messageID, err := adapter.selectTrashableDraft(readContext, session, id, true)
-	if err == errPreflightBounds {
-		err = errorCode(CodeBoundsExceeded)
+	if !session.SupportsMove() {
+		return DraftEdit{}, errorCode(CodeUnsupported)
 	}
-	err = mapIMAPError(readContext, err)
-	cancel()
-	if err != nil {
-		if adapter.invalidatesSession(err) {
-			adapter.invalidate(session)
+
+	// Added files are read first, so the original is selected and checked
+	// last before the APPEND.
+	contents := make([][]byte, len(files))
+	total := 0
+	err = adapter.editRead(ctx, session, func(ctx context.Context) error {
+		budget := &sectionBudget{remaining: MaxAttachmentEncodedBytes}
+		for index, part := range parts {
+			if files[index].Keep != "" {
+				continue
+			}
+			added, err := adapter.readSelectedFiles(ctx, worker, part, []string{part.Part}, budget, maxBytes-total)
+			if err != nil {
+				return err
+			}
+			contents[index] = added[0]
+			total += len(added[0])
 		}
+		return nil
+	})
+	if err != nil {
 		return DraftEdit{}, err
+	}
+
+	var drafts, trash, messageID string
+	err = adapter.editRead(ctx, session, func(ctx context.Context) error {
+		var whole wholeDraft
+		drafts, trash, messageID, err = adapter.selectTrashableDraft(ctx, session, id, func(ctx context.Context, session bridgeSession) ([]byte, error) {
+			structure, err := session.fetchUIDStructure(ctx, id.UID)
+			if err != nil {
+				return nil, err
+			}
+			// A multipart original needs an explicit choice of files.
+			if _, multipart := structure.(*multiPartStructure); multipart && files == nil {
+				return nil, errorCode(CodeInvalidRequest)
+			}
+			whole, err = adapter.readWholeDraft(ctx, session, id, structure, &sectionBudget{remaining: MaxAttachmentEncodedBytes}, maxFiles, maxBytes)
+			return whole.raw, err
+		})
+		if err != nil {
+			return err
+		}
+		for index, part := range parts {
+			if files[index].Keep == "" {
+				continue
+			}
+			kept := slices.Index(whole.sections, part.Part)
+			if kept < 0 {
+				return errorCode(CodeUnsupported)
+			}
+			contents[index] = whole.files[kept].Content
+			total += len(contents[index])
+		}
+		if total > maxBytes {
+			return errPreflightBounds
+		}
+		return nil
+	})
+	if err != nil {
+		return DraftEdit{}, err
+	}
+
+	message := compose(contents)
+	if message == "" || !strings.HasSuffix(message, "\r\n") {
+		return DraftEdit{}, errorCode(CodeInvalidRequest)
+	}
+	if len(message) > MaxForwardMIMEBytes {
+		return DraftEdit{}, errorCode(CodeBoundsExceeded)
 	}
 
 	outcome, err := adapter.appendDraft(ctx, session, closed, drafts, message)
@@ -381,6 +461,58 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, messag
 	}
 	edit.Original = adapter.trashDraft(ctx, session, id, trash)
 	return edit, nil
+}
+
+// draftChoices returns, in order, the part each of files chooses, checked
+// before any Bridge command: a kept part of the original id names, or an
+// added part of its Source, each chosen once under any spelling.
+func (adapter *Adapter) draftChoices(id messageIDPayload, files []DraftChoice) ([]messageIDPayload, error) {
+	parts := make([]messageIDPayload, 0, len(files))
+	chosen := make([]messageIDPayload, 0, len(files))
+	for _, file := range files {
+		message, partID := id, file.Keep
+		switch {
+		case (file.Keep == "") == (file.Source == "" && file.Part == ""):
+			return nil, errorCode(CodeInvalidRequest)
+		case file.Keep == "":
+			source, err := adapter.decodeMessageID(file.Source)
+			if err != nil {
+				return nil, err
+			}
+			message, partID = source, file.Part
+		}
+		sections, err := adapter.selectedSections(message, []string{partID})
+		if err != nil {
+			return nil, err
+		}
+		part := message
+		part.Part = sections[0]
+		key := part
+		key.Mailbox = canonicalMailbox(key.Mailbox)
+		if slices.Contains(chosen, key) {
+			return nil, errorCode(CodeInvalidRequest)
+		}
+		parts, chosen = append(parts, part), append(chosen, key)
+	}
+	return parts, nil
+}
+
+// editRead runs one group of EditDraft reads on session under its own
+// command deadline, and drops the session after an error that leaves it
+// unusable. A local bounds refusal leaves no response pending, so it keeps
+// the session.
+func (adapter *Adapter) editRead(ctx context.Context, session bridgeSession, read func(context.Context) error) error {
+	readContext, cancel := adapter.operationContext(ctx)
+	defer cancel()
+	err := read(readContext)
+	if err == errPreflightBounds {
+		return errorCode(CodeBoundsExceeded)
+	}
+	err = mapIMAPError(readContext, err)
+	if err != nil && adapter.invalidatesSession(err) {
+		adapter.invalidate(session)
+	}
+	return err
 }
 
 // DiscardDraft moves one selected draft to Trash with one native UID MOVE.
@@ -429,7 +561,9 @@ func (adapter *Adapter) DiscardDraft(ctx context.Context, identifier string) (st
 			// This session may have reopened as another login since the ID was issued.
 			err = errorCode(CodeStaleMessageID)
 		default:
-			_, trash, _, err = adapter.selectTrashableDraft(readContext, session, id, false)
+			_, trash, _, err = adapter.selectTrashableDraft(readContext, session, id, func(ctx context.Context, session bridgeSession) ([]byte, error) {
+				return readDraftHeader(ctx, session, id.UID, nil, adapter.config.Bounds.MaxHeaderBytes)
+			})
 		}
 		err = mapIMAPError(readContext, err)
 		retry := attempt == 0 && adapter.canReplay(readContext, err)
@@ -479,11 +613,11 @@ func (adapter *Adapter) trashDraft(ctx context.Context, session bridgeSession, i
 // selectTrashableDraft requires native MOVE and, from a fresh LIST, the
 // draft's mailbox to be the one Drafts and a different mailbox the one Trash,
 // under draftEditRoles. It then selects Drafts read-write on session and
-// confirms the UIDVALIDITY, that Drafts is not empty and the UID. It reads the
-// draft's root header, or with whole the draft whole as readPlainDraft and its
-// text do, and runs checkTrashCopy. It returns the Drafts and Trash mailbox
-// names and the draft's Message-ID.
-func (adapter *Adapter) selectTrashableDraft(ctx context.Context, session bridgeSession, id messageIDPayload, whole bool) (string, string, string, error) {
+// confirms the UIDVALIDITY, that Drafts is not empty and the UID. It reads
+// the draft with read, which returns its complete root header, and runs
+// checkTrashCopy. It returns the Drafts and Trash mailbox names and the
+// draft's Message-ID.
+func (adapter *Adapter) selectTrashableDraft(ctx context.Context, session bridgeSession, id messageIDPayload, read func(context.Context, bridgeSession) ([]byte, error)) (string, string, string, error) {
 	if !session.SupportsMove() {
 		return "", "", "", errorCode(CodeUnsupported)
 	}
@@ -510,17 +644,8 @@ func (adapter *Adapter) selectTrashableDraft(ctx context.Context, session bridge
 		return "", "", "", err
 	}
 
-	var raw []byte
-	if whole {
-		plain, err := readPlainDraft(ctx, session, id.UID, adapter.config.Bounds)
-		if err != nil {
-			return "", "", "", err
-		}
-		if _, err := plain.text(ctx, session, id.UID); err != nil {
-			return "", "", "", err
-		}
-		raw = plain.raw
-	} else if raw, err = readDraftHeader(ctx, session, id.UID, nil, adapter.config.Bounds.MaxHeaderBytes); err != nil {
+	raw, err := read(ctx, session)
+	if err != nil {
 		return "", "", "", err
 	}
 	messageID, err := draftMessageID(raw)
