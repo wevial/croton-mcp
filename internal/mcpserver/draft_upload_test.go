@@ -188,7 +188,7 @@ var (
 // returns that ID. Bridge sees nothing but the login check.
 func (x *uploadFixture) share(t *testing.T, name string, content []byte) string {
 	t.Helper()
-	started := time.Now()
+	started := x.clock()
 	status, page := x.upload(t, name, content)
 	if status != http.StatusOK {
 		t.Fatalf("upload returned HTTP %d", status)
@@ -206,12 +206,26 @@ func (x *uploadFixture) share(t *testing.T, name string, content []byte) string 
 	requireForwardSetup(t, err)
 	id := field(sharedID)
 	if field(sharedName) != name || field(sharedSize) != strconv.Itoa(len(content)) || field(sharedDigest) != hex.EncodeToString(sum[:]) ||
-		expires.Before(started.Add(draftUploadLifetime).Truncate(time.Second)) || expires.After(time.Now().Add(draftUploadLifetime)) ||
+		expires.Before(started.Add(15*time.Minute).Truncate(time.Second)) || expires.After(x.clock().Add(15*time.Minute)) ||
 		!regexp.MustCompile(`^[A-Za-z0-9_-]{22}$`).MatchString(id) || !strings.Contains(page, "not permit sending") {
 		t.Fatal("the owner card differs from the upload")
 	}
 	x.requireNoBridge(t, "an upload")
 	return id
+}
+
+// clock reads the slot's clock.
+func (x *uploadFixture) clock() time.Time {
+	x.uploads.mu.Lock()
+	defer x.uploads.mu.Unlock()
+	return x.uploads.now()
+}
+
+// setClock makes the slot read the time as now.
+func (x *uploadFixture) setClock(now func() time.Time) {
+	x.uploads.mu.Lock()
+	defer x.uploads.mu.Unlock()
+	x.uploads.now = now
 }
 
 // requireEmpty requires the slot to hold no file and no reservation.
@@ -469,15 +483,23 @@ func TestDraftUpload(t *testing.T) {
 		requireToolError(t, callTool(t, restarted, createDraftTool, uploadArgs(id)), errNotFound)
 		x.requireNoBridge(t, "a redemption after a restart")
 
-		x.uploads.mu.Lock()
-		x.uploads.now = func() time.Time { return time.Now().Add(draftUploadLifetime) }
-		x.uploads.mu.Unlock()
+		x.uploads.take(id)
+
+		// Under a frozen clock, a file uploaded at uploaded saves a draft
+		// until just before 15 minutes have passed, and not at 15 minutes.
+		uploaded := time.Now()
+		x.setClock(func() time.Time { return uploaded })
+		id = x.share(t, "report.pdf", uploadedReport(4))
+		x.setClock(func() time.Time { return uploaded.Add(15*time.Minute - time.Nanosecond) })
+		requireRemoteOutcome(t, callTool(t, organize, createDraftTool, uploadArgs(id)), "accepted")
+		x.requireOneAppend(t)
+		x.setClock(func() time.Time { return uploaded })
+		id = x.share(t, "report.pdf", uploadedReport(5))
+		x.setClock(func() time.Time { return uploaded.Add(15 * time.Minute) })
 		requireToolError(t, callTool(t, organize, createDraftTool, uploadArgs(id)), errNotFound)
 		x.requireNoBridge(t, "an expired redemption")
 		x.requireEmpty(t, "an expired redemption")
-		x.uploads.mu.Lock()
-		x.uploads.now = time.Now
-		x.uploads.mu.Unlock()
+		x.setClock(time.Now)
 
 		// A login change after the file is taken, before the APPEND
 		// starts, saves nothing.
