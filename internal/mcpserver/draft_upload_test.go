@@ -1,0 +1,607 @@
+//go:build linux || darwin
+
+package mcpserver
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/wevial/croton-mcp/bridge"
+	"github.com/wevial/croton-mcp/internal/owneroauth"
+)
+
+// The fake Tailscale CLI reports a running daemon in the owner's tailnet and
+// answers whois from a file, by default the owner's other device.
+const (
+	uploadTailscale = `#!/bin/sh
+cd "${0%/*}"
+case "$*" in
+  'status --json --peers=false') exec cat status ;;
+  'whois --json '*) exec cat whois ;;
+  *) exit 2 ;;
+esac
+`
+	uploadStatus  = `{"BackendState":"Running","Self":{"ID":"nodeServer.test"},"CurrentTailnet":{"StableID":"Towner.test"}}`
+	ownerWhois    = `{"Node":{"StableID":"nodeLaptop.test","User":7},"UserProfile":{"ID":7}}`
+	strangerWhois = `{"Node":{"StableID":"nodeGuest.test","User":8},"UserProfile":{"ID":8}}`
+	uploadPath    = "/owner/draft-upload"
+)
+
+var uploadTo = []string{"a@example.test", "b@example.test", "c@example.test", "d@example.test"}
+
+// uploadFixture serves the private upload page and the HTTP MCP endpoint
+// over one synthetic TLS Bridge and one upload slot. The endpoint's OAuth
+// handler is the owner's authority.
+type uploadFixture struct {
+	*forwardFixture
+	uploads  *DraftUploads
+	cli      string
+	settings owneroauth.Settings
+	origin   string // the private HTTPS origin
+	private  *httptest.Server
+	public   *httptest.Server
+}
+
+func newUploadFixture(t *testing.T) *uploadFixture {
+	t.Helper()
+	f := draftFixture(t)
+	x := &uploadFixture{forwardFixture: f, uploads: NewDraftUploads(f.store.adapter), cli: t.TempDir()}
+	for name, data := range map[string]string{"tailscale": uploadTailscale, "status": uploadStatus, "whois": ownerWhois} {
+		x.write(t, name, data)
+	}
+	x.private = httptest.NewUnstartedServer(nil)
+	t.Cleanup(x.private.Close)
+	x.origin = "https://" + x.private.Listener.Addr().String()
+	x.settings = owneroauth.Defaults()
+	x.settings.SetWrites(bridge.WritesConfig{})
+	x.settings.Tailnet = owneroauth.Tailnet{Origin: x.origin, CLI: filepath.Join(x.cli, "tailscale"), TailnetID: "Towner.test", Owner: 7}
+
+	x.public = httptest.NewUnstartedServer(nil)
+	t.Cleanup(x.public.Close)
+	origin := "http://" + x.public.Listener.Addr().String()
+	a := x.authority(t, origin, x.settings)
+	x.private.Config.Handler = a.PrivateHandler(x.uploads)
+	x.private.StartTLS()
+	x.public.Config.Handler = x.handler(t, origin, x.uploads, nil, a)
+	x.public.Start()
+	return x
+}
+
+func (x *uploadFixture) write(t *testing.T, name, data string) {
+	t.Helper()
+	requireForwardSetup(t, os.WriteFile(filepath.Join(x.cli, name), []byte(data), 0700))
+}
+
+func (x *uploadFixture) authority(t *testing.T, origin string, settings owneroauth.Settings) *owneroauth.Authority {
+	t.Helper()
+	a, err := owneroauth.Open(ownerStateDir(t), origin, settings)
+	requireForwardSetup(t, err)
+	t.Cleanup(func() { _ = a.Close() })
+	return a
+}
+
+// handler serves HTTP MCP with writes on for the group tokens, over uploads.
+// Each write dispatch first asks before, when set, whether the bearer is
+// still authorized.
+func (x *uploadFixture) handler(t *testing.T, origin string, uploads *DraftUploads, before func() bool, oauth http.Handler) http.Handler {
+	t.Helper()
+	handler, err := NewHTTP(origin, x.settings, false, x.store.adapter, func(group, token string, send func()) bool {
+		grant, ok := authorizeGroupToken(token)
+		if before != nil && !before() || !ok || grant.Client == "" || !grant.Scopes.Has(group) {
+			return false
+		}
+		send()
+		return true
+	}, nil, "", uploads, nil, 10*time.Second, bridge.Bounds{}, authorizeGroupToken, oauth)
+	requireForwardSetup(t, err)
+	return handler
+}
+
+// endpoint serves handler on its own listener, with its own write slot.
+func (x *uploadFixture) endpoint(t *testing.T, uploads *DraftUploads, before func() bool) *httptest.Server {
+	t.Helper()
+	s := httptest.NewUnstartedServer(nil)
+	s.Config.Handler = x.handler(t, "http://"+s.Listener.Addr().String(), uploads, before, http.NotFoundHandler())
+	s.Start()
+	t.Cleanup(s.Close)
+	return s
+}
+
+// form is a multipart body holding name and content as the file field,
+// then each extra field.
+func form(name string, content []byte, extra ...string) (string, []byte) {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	file, _ := writer.CreateFormFile("file", name)
+	_, _ = file.Write(content)
+	for _, field := range extra {
+		_ = writer.WriteField(field, "synthetic")
+	}
+	_ = writer.Close()
+	return writer.FormDataContentType(), body.Bytes()
+}
+
+// send returns the status and page of r sent by the owner's browser, or zero
+// when the connection ended before a response.
+func send(t *testing.T, client *http.Client, r *http.Request) (int, string) {
+	t.Helper()
+	resp, err := client.Do(r)
+	if err != nil {
+		return 0, ""
+	}
+	defer resp.Body.Close()
+	page, err := io.ReadAll(resp.Body)
+	requireForwardSetup(t, err)
+	if resp.StatusCode != http.StatusNotFound && resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatal("the upload page may be stored")
+	}
+	return resp.StatusCode, string(page)
+}
+
+// request builds a request for the private page from the owner's origin.
+func (x *uploadFixture) request(t *testing.T, method, contentType string, body io.Reader) *http.Request {
+	t.Helper()
+	r, err := http.NewRequestWithContext(t.Context(), method, x.origin+uploadPath, body)
+	requireForwardSetup(t, err)
+	if method == http.MethodPost {
+		r.Header.Set("Origin", x.origin)
+		r.Header.Set("Content-Type", contentType)
+	}
+	return r
+}
+
+// upload posts name and content from the owner's device.
+func (x *uploadFixture) upload(t *testing.T, name string, content []byte, extra ...string) (int, string) {
+	t.Helper()
+	contentType, body := form(name, content, extra...)
+	return send(t, x.private.Client(), x.request(t, http.MethodPost, contentType, bytes.NewReader(body)))
+}
+
+var (
+	sharedID     = regexp.MustCompile(`<dt>Upload ID</dt><dd><code class="handle">([^<]+)</code>`)
+	sharedName   = regexp.MustCompile(`<dt>Filename</dt><dd><code>([^<]+)</code>`)
+	sharedSize   = regexp.MustCompile(`<dt>Decoded size</dt><dd><code>([0-9]+) bytes</code>`)
+	sharedDigest = regexp.MustCompile(`<dt>SHA-256</dt><dd><code>([0-9a-f]{64})</code>`)
+	sharedExpiry = regexp.MustCompile(`<dt>Expires</dt><dd><code>([^<]+)</code>`)
+)
+
+// share uploads name and content, requires the owner's card to show exactly
+// their name, size and digest, a 15-minute expiry and a selectable ID, and
+// returns that ID. Bridge sees nothing but the login check.
+func (x *uploadFixture) share(t *testing.T, name string, content []byte) string {
+	t.Helper()
+	started := x.clock()
+	status, page := x.upload(t, name, content)
+	if status != http.StatusOK {
+		t.Fatalf("upload returned HTTP %d", status)
+	}
+	field := func(pattern *regexp.Regexp) string {
+		t.Helper()
+		match := pattern.FindStringSubmatch(page)
+		if match == nil {
+			t.Fatalf("the owner card lacks %s", pattern)
+		}
+		return match[1]
+	}
+	sum := sha256.Sum256(content)
+	expires, err := time.Parse("2006-01-02 15:04:05 UTC", field(sharedExpiry))
+	requireForwardSetup(t, err)
+	id := field(sharedID)
+	if field(sharedName) != name || field(sharedSize) != strconv.Itoa(len(content)) || field(sharedDigest) != hex.EncodeToString(sum[:]) ||
+		expires.Before(started.Add(15*time.Minute).Truncate(time.Second)) || expires.After(x.clock().Add(15*time.Minute)) ||
+		!regexp.MustCompile(`^[A-Za-z0-9_-]{22}$`).MatchString(id) || !strings.Contains(page, "not permit sending") {
+		t.Fatal("the owner card differs from the upload")
+	}
+	x.requireNoBridge(t, "an upload")
+	return id
+}
+
+// clock reads the slot's clock.
+func (x *uploadFixture) clock() time.Time {
+	x.uploads.mu.Lock()
+	defer x.uploads.mu.Unlock()
+	return x.uploads.now()
+}
+
+// setClock makes the slot read the time as now.
+func (x *uploadFixture) setClock(now func() time.Time) {
+	x.uploads.mu.Lock()
+	defer x.uploads.mu.Unlock()
+	x.uploads.now = now
+}
+
+// requireEmpty requires the slot to hold no file and no reservation.
+func (x *uploadFixture) requireEmpty(t *testing.T, label string) {
+	t.Helper()
+	x.uploads.mu.Lock()
+	defer x.uploads.mu.Unlock()
+	if x.uploads.held != nil || x.uploads.reserved {
+		t.Fatalf("%s left the upload slot occupied", label)
+	}
+}
+
+// requireHeld requires the slot to still hold the file id names.
+func (x *uploadFixture) requireHeld(t *testing.T, id, label string) {
+	t.Helper()
+	x.uploads.mu.Lock()
+	defer x.uploads.mu.Unlock()
+	if x.uploads.held == nil || x.uploads.held.id != id {
+		t.Fatalf("%s spent the upload", label)
+	}
+}
+
+func uploadArgs(id string) map[string]any {
+	return map[string]any{"to": uploadTo, "subject": "Report", "text": "Attached", "uploadId": id}
+}
+
+// uploadedReport is the synthetic report.pdf of one upload.
+func uploadedReport(index int) []byte {
+	return append([]byte("%PDF-1.4\n% synthetic report "+strconv.Itoa(index)+"\n"), exportPayload(4000+index)...)
+}
+
+func TestDraftUpload(t *testing.T) {
+	// Two mail.organize clients, one after the other, each save a draft
+	// from their own upload. Bridge then serves each saved draft back over
+	// TLS IMAP with its four To addresses in order and the owner's file
+	// under its name, size and digest.
+	t.Run("RoundTrip", func(t *testing.T) {
+		x := newUploadFixture(t)
+		for index, token := range []string{"organize.test", "both.test"} {
+			report := uploadedReport(index)
+			id := x.share(t, "report.pdf", report)
+			session := seenClient(t, x.public, token, "2026-07-28")
+			if schema, _ := json.Marshal(listedTool(t, session, createDraftTool).InputSchema); !strings.Contains(string(schema), `"uploadId"`) {
+				t.Fatal("upload-enabled create_draft does not advertise uploadId")
+			}
+			requireRemoteOutcome(t, callTool(t, session, createDraftTool, uploadArgs(id)), "accepted")
+			literal, _ := x.requireOneAppend(t)
+			x.requireEmpty(t, "a saved draft")
+
+			x.serveSavedDraft(t, literal)
+			var found wireSearch
+			callJSON(t, x.client, "search_mail", map[string]any{"mailbox": draftsMailbox}, &found)
+			if len(found.Results) != 1 {
+				t.Fatal("saved draft not found")
+			}
+			var opened struct {
+				Headers struct {
+					To string `json:"to"`
+				} `json:"headers"`
+			}
+			callJSON(t, x.client, "get_message", map[string]any{"messageId": found.Results[0].ID}, &opened)
+			if opened.Headers.To != strings.Join(uploadTo, ", ") {
+				t.Fatalf("reopened To = %q, want all four addresses in order", opened.Headers.To)
+			}
+			requireFingerprints(t, x.client, found.Results[0].ID, []string{"report.pdf"}, []string{"application/octet-stream"}, report)
+			x.takeLog()
+		}
+	})
+
+	// Only the owner's own device, reaching the private origin's Host with
+	// exactly that Origin while writes are on, may upload.
+	t.Run("Owner", func(t *testing.T) {
+		x := newUploadFixture(t)
+		report := uploadedReport(0)
+		contentType, body := form("report.pdf", report)
+		status, page := send(t, x.private.Client(), x.request(t, http.MethodGet, "", nil))
+		if status != http.StatusOK || !strings.Contains(page, `<label for="file">File to attach</label>`) || !strings.Contains(page, `<input id="file" name="file" type="file" required>`) ||
+			!strings.Contains(page, `enctype="multipart/form-data"`) || !strings.Contains(page, "<button>Upload</button>") {
+			t.Fatal("the upload page lacks its labelled picker and Upload button")
+		}
+
+		refuse := func(label string, want int, r *http.Request, client *http.Client) {
+			t.Helper()
+			if status, _ := send(t, client, r); status != want {
+				t.Fatalf("%s returned HTTP %d, want %d", label, status, want)
+			}
+			x.requireEmpty(t, label)
+			x.requireNoBridge(t, label)
+		}
+		// The public listener serves no upload route.
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			r, err := http.NewRequestWithContext(t.Context(), method, x.public.URL+uploadPath, bytes.NewReader(body))
+			requireForwardSetup(t, err)
+			r.Header.Set("Origin", x.public.URL)
+			r.Header.Set("Content-Type", contentType)
+			refuse("the public "+method, http.StatusNotFound, r, x.public.Client())
+		}
+		wrongHost := x.request(t, http.MethodPost, contentType, bytes.NewReader(body))
+		_, port, _ := net.SplitHostPort(x.private.Listener.Addr().String())
+		wrongHost.Host = "croton.test:" + port
+		refuse("another Host", http.StatusForbidden, wrongHost, x.private.Client())
+		missing := x.request(t, http.MethodPost, contentType, bytes.NewReader(body))
+		missing.Header.Del("Origin")
+		refuse("a missing Origin", http.StatusForbidden, missing, x.private.Client())
+		for _, origin := range []string{"https://sender.test", x.public.URL, strings.Replace(x.origin, "https", "http", 1)} {
+			foreign := x.request(t, http.MethodPost, contentType, bytes.NewReader(body))
+			foreign.Header.Set("Origin", origin)
+			refuse("a foreign Origin", http.StatusForbidden, foreign, x.private.Client())
+		}
+		twice := x.request(t, http.MethodPost, contentType, bytes.NewReader(body))
+		twice.Header.Add("Origin", x.origin)
+		refuse("a repeated Origin", http.StatusForbidden, twice, x.private.Client())
+
+		x.write(t, "whois", strangerWhois)
+		refuse("another tailnet user's GET", http.StatusForbidden, x.request(t, http.MethodGet, "", nil), x.private.Client())
+		refuse("another tailnet user", http.StatusForbidden, x.request(t, http.MethodPost, contentType, bytes.NewReader(body)), x.private.Client())
+		x.write(t, "whois", ownerWhois)
+
+		// With writes off, the private listener serves no upload route.
+		off := x.settings
+		off.SetWrites(bridge.WritesConfig{Enabled: new(false)})
+		closed := httptest.NewUnstartedServer(nil)
+		t.Cleanup(closed.Close)
+		off.Tailnet.Origin = "https://" + closed.Listener.Addr().String()
+		closed.Config.Handler = x.authority(t, x.public.URL, off).PrivateHandler(x.uploads)
+		closed.StartTLS()
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			r, err := http.NewRequestWithContext(t.Context(), method, closed.URL+uploadPath, bytes.NewReader(body))
+			requireForwardSetup(t, err)
+			r.Header.Set("Origin", off.Tailnet.Origin)
+			r.Header.Set("Content-Type", contentType)
+			refuse("disabled writes", http.StatusNotFound, r, closed.Client())
+		}
+
+		x.share(t, "report.pdf", report)
+	})
+
+	// One file of 1 to 96 KiB under a safe basename, alone in a request of
+	// at most 104 KiB, fills a free slot; anything else keeps nothing.
+	t.Run("Bounds", func(t *testing.T) {
+		x := newUploadFixture(t)
+		exact := exportPayload(96 << 10)
+		id := x.share(t, "exact.bin", exact)
+		if status, _ := x.upload(t, "other.bin", exportPayload(10)); status != http.StatusConflict {
+			t.Fatalf("an occupied slot returned HTTP %d", status)
+		}
+		x.requireHeld(t, id, "a refused second upload")
+		x.requireNoBridge(t, "a refused second upload")
+		held, ok := x.uploads.take(id)
+		if !ok || !bytes.Equal(held.content, exact) {
+			t.Fatal("a second upload replaced the first")
+		}
+
+		refuse := func(label string, want int, status int) {
+			t.Helper()
+			if status != want && !(want == http.StatusRequestEntityTooLarge && status == 0) {
+				t.Fatalf("%s returned HTTP %d, want %d", label, status, want)
+			}
+			x.requireEmpty(t, label)
+			x.requireNoBridge(t, label)
+		}
+		over := func(label string, body io.Reader, contentType string) {
+			t.Helper()
+			// Neither reader declares a length, so the body is chunked.
+			status, _ := send(t, x.private.Client(), x.request(t, http.MethodPost, contentType, io.MultiReader(body)))
+			refuse(label, http.StatusRequestEntityTooLarge, status)
+		}
+		contentType, body := form("big.bin", exportPayload(96<<10+1))
+		over("a chunked file one byte over 96 KiB", bytes.NewReader(body), contentType)
+		contentType, body = form("big.bin", exportPayload(200<<10))
+		over("a chunked 200 KiB file", bytes.NewReader(body), contentType)
+		// A preamble of short lines takes a 96 KiB file past 104 KiB.
+		contentType, body = form("exact.bin", exact)
+		over("a chunked request over 104 KiB", io.MultiReader(strings.NewReader(strings.Repeat(strings.Repeat("p", 78)+"\r\n", 128)), bytes.NewReader(body)), contentType)
+		// Bytes after the closing boundary still count toward 104 KiB.
+		contentType, body = form("small.bin", exportPayload(10))
+		over("a chunked epilogue past 104 KiB", io.MultiReader(bytes.NewReader(body), strings.NewReader(strings.Repeat("e", 104<<10))), contentType)
+
+		status, _ := x.upload(t, "empty.bin", nil)
+		refuse("an empty file", http.StatusBadRequest, status)
+		for _, name := range []string{"../report.pdf", "dir/report.pdf", `dir\report.pdf`, ".report.pdf", "-report.pdf", "report pdf", "rapport-é.pdf", "report.pdf\x00", strings.Repeat("a", 101), ""} {
+			status, _ := x.upload(t, name, exportPayload(10))
+			refuse(fmt.Sprintf("the name %q", name), http.StatusBadRequest, status)
+		}
+		status, _ = x.upload(t, "report.pdf", exportPayload(10), "note")
+		refuse("a second part", http.StatusBadRequest, status)
+		var two bytes.Buffer
+		writer := multipart.NewWriter(&two)
+		for _, name := range []string{"one.bin", "two.bin"} {
+			file, _ := writer.CreateFormFile("file", name)
+			_, _ = file.Write(exportPayload(10))
+		}
+		requireForwardSetup(t, writer.Close())
+		status, _ = send(t, x.private.Client(), x.request(t, http.MethodPost, writer.FormDataContentType(), &two))
+		refuse("a second file", http.StatusBadRequest, status)
+		status, _ = send(t, x.private.Client(), x.request(t, http.MethodPost, "application/octet-stream", bytes.NewReader(exportPayload(10))))
+		refuse("a bare body", http.StatusBadRequest, status)
+
+		// The longest safe name is 100 characters.
+		x.share(t, "a"+strings.Repeat("b", 98)+".", exportPayload(1))
+	})
+
+	// The file is bound to the Bridge login and session it was uploaded
+	// under, not to any bearer, and only an upload-enabled HTTP create_draft
+	// with a mail.organize grant takes it.
+	t.Run("Binding", func(t *testing.T) {
+		x := newUploadFixture(t)
+		id := x.share(t, "report.pdf", uploadedReport(0))
+		organize := seenClient(t, x.public, "organize.test", "2026-07-28")
+
+		requireToolError(t, callTool(t, seenClient(t, x.public, "reader.test", "2026-07-28"), createDraftTool, uploadArgs(id)), errAccessDenied)
+		local := connectTestClient(t, Options{Mail: x.store.adapter, Forward: x.store, Writes: true})
+		if schema, _ := json.Marshal(listedTool(t, local, createDraftTool).InputSchema); strings.Contains(string(schema), "uploadId") {
+			t.Fatal("stdio create_draft advertises uploadId")
+		}
+		requireToolError(t, callTool(t, local, createDraftTool, uploadArgs(id)), errInvalidArgument)
+		with := func(change func(map[string]any)) map[string]any {
+			args := uploadArgs(id)
+			change(args)
+			return args
+		}
+		for _, args := range []map[string]any{
+			with(func(args map[string]any) { args["messageId"], args["partIds"] = x.id, []string{x.id} }),
+			with(func(args map[string]any) { args["messageId"] = x.id }),
+			with(func(args map[string]any) { args["partIds"] = []string{x.id} }),
+			with(func(args map[string]any) { args["uploadId"] = id + "A" }),
+			with(func(args map[string]any) { args["uploadId"] = id[:21] }),
+			with(func(args map[string]any) { args["uploadId"] = id + "==" }),
+			with(func(args map[string]any) { args["uploadId"] = "" }),
+			with(func(args map[string]any) { args["uploadId"] = nil }),
+			with(func(args map[string]any) { args["uploadId"] = []string{id} }),
+			with(func(args map[string]any) { args["UploadId"] = id; delete(args, "uploadId") }),
+		} {
+			requireToolError(t, callTool(t, organize, createDraftTool, args), errInvalidArgument)
+		}
+		x.requireNoBridge(t, "a refused redemption")
+		x.requireHeld(t, id, "a refused redemption")
+
+		// A bearer revoked by its write dispatch saves nothing.
+		revoked := seenClient(t, x.endpoint(t, x.uploads, func() bool { return false }), "organize.test", "2026-07-28")
+		requireToolError(t, callTool(t, revoked, createDraftTool, uploadArgs(id)), errAccessDenied)
+		x.requireNoAppend(t, []string{`LIST "" "*"`})
+		x.requireEmpty(t, "a revoked redemption")
+
+		// A file outlives neither its session nor its process nor its 15
+		// minutes.
+		id = x.share(t, "report.pdf", uploadedReport(1))
+		_, closed, err := x.store.adapter.Sender(t.Context())
+		requireForwardSetup(t, err)
+		x.locked(func() { x.conn.Close() })
+		waitFor(t, closed, "the Bridge client closing its session")
+		requireToolError(t, callTool(t, organize, createDraftTool, uploadArgs(id)), errNotFound)
+		x.requireNoBridge(t, "a redemption after reconnecting")
+		x.requireEmpty(t, "a reconnect")
+
+		id = x.share(t, "report.pdf", uploadedReport(2))
+		restarted := seenClient(t, x.endpoint(t, NewDraftUploads(x.store.adapter), nil), "organize.test", "2026-07-28")
+		requireToolError(t, callTool(t, restarted, createDraftTool, uploadArgs(id)), errNotFound)
+		x.requireNoBridge(t, "a redemption after a restart")
+
+		x.uploads.take(id)
+
+		// Under a frozen clock, a file uploaded at uploaded saves a draft
+		// until just before 15 minutes have passed, and not at 15 minutes.
+		uploaded := time.Now()
+		x.setClock(func() time.Time { return uploaded })
+		id = x.share(t, "report.pdf", uploadedReport(4))
+		x.setClock(func() time.Time { return uploaded.Add(15*time.Minute - time.Nanosecond) })
+		requireRemoteOutcome(t, callTool(t, organize, createDraftTool, uploadArgs(id)), "accepted")
+		x.requireOneAppend(t)
+		x.setClock(func() time.Time { return uploaded })
+		id = x.share(t, "report.pdf", uploadedReport(5))
+		x.setClock(func() time.Time { return uploaded.Add(15 * time.Minute) })
+		requireToolError(t, callTool(t, organize, createDraftTool, uploadArgs(id)), errNotFound)
+		x.requireNoBridge(t, "an expired redemption")
+		x.requireEmpty(t, "an expired redemption")
+		x.setClock(time.Now)
+
+		// A login change after the file is taken, before the APPEND
+		// starts, saves nothing.
+		id = x.share(t, "report.pdf", uploadedReport(3))
+		_, closing, err := x.store.adapter.Sender(t.Context())
+		requireForwardSetup(t, err)
+		x.takeLog()
+		switched := seenClient(t, x.endpoint(t, x.uploads, func() bool {
+			x.login(t, "other@bridge.test")
+			x.locked(func() { x.conn.Close() })
+			<-closing
+			return true
+		}), "organize.test", "2026-07-28")
+		requireToolError(t, callTool(t, switched, createDraftTool, uploadArgs(id)), errUnavailable)
+		x.requireNoAppend(t, []string{`LIST "" "*"`})
+		x.requireEmpty(t, "a redemption across a login change")
+
+		// A session that closes once the APPEND starts, before its final
+		// byte, saves nothing either.
+		id = x.share(t, "report.pdf", uploadedReport(6))
+		_, closing, err = x.store.adapter.Sender(t.Context())
+		requireForwardSetup(t, err)
+		x.takeLog()
+		dispatches := 0
+		dropped := seenClient(t, x.endpoint(t, x.uploads, func() bool {
+			if dispatches++; dispatches == 2 {
+				x.locked(func() { x.conn.Close() })
+				<-closing
+			}
+			return true
+		}), "organize.test", "2026-07-28")
+		requireToolError(t, callTool(t, dropped, createDraftTool, uploadArgs(id)), errUnavailable)
+		x.requireIncompleteAppend(t)
+		x.requireEmpty(t, "a redemption across a closed session")
+	})
+
+	// Taking the file is atomic and comes before the APPEND, so racing
+	// calls save it once, and an unconfirmed save is never replayed.
+	t.Run("Once", func(t *testing.T) {
+		x := newUploadFixture(t)
+		id := x.share(t, "report.pdf", uploadedReport(0))
+		taken := make(chan bool, 8)
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				_, ok := x.uploads.take(id)
+				taken <- ok
+			})
+		}
+		wg.Wait()
+		close(taken)
+		wins := 0
+		for ok := range taken {
+			if ok {
+				wins++
+			}
+		}
+		if wins != 1 {
+			t.Fatalf("%d racing takes won, want 1", wins)
+		}
+
+		// Two listeners, each with its own write slot, race to redeem one
+		// file: one saves it and the other is refused before Bridge.
+		id = x.share(t, "report.pdf", uploadedReport(1))
+		sessions := []*mcp.ClientSession{
+			seenClient(t, x.public, "organize.test", "2026-07-28"),
+			seenClient(t, x.endpoint(t, x.uploads, nil), "both.test", "2026-07-28"),
+		}
+		texts := make([]string, len(sessions))
+		start := make(chan struct{})
+		for index, session := range sessions {
+			wg.Go(func() {
+				<-start
+				result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: createDraftTool, Arguments: uploadArgs(id)})
+				if err == nil && len(result.Content) == 1 {
+					texts[index] = result.Content[0].(*mcp.TextContent).Text
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
+		slices.Sort(texts)
+		if !slices.Equal(texts, []string{`{"error":{"code":"not_found"}}`, `{"outcome":"accepted"}`}) {
+			t.Fatalf("racing redemptions = %q, want one accepted and one not_found", texts)
+		}
+		x.requireOneAppend(t)
+		x.requireEmpty(t, "racing redemptions")
+
+		// A save whose completion is lost is unknown, and the file is gone.
+		id = x.share(t, "report.pdf", uploadedReport(2))
+		x.locked(func() { x.appendReply = "drop" })
+		session := seenClient(t, x.public, "organize.test", "2026-07-28")
+		requireRemoteOutcome(t, callTool(t, session, createDraftTool, uploadArgs(id)), "unknown")
+		if _, appended := x.takeLog(); len(appended) != 1 {
+			t.Fatalf("%d complete APPENDs, want 1", len(appended))
+		}
+		x.locked(func() { x.appendReply = "" })
+		requireToolError(t, callTool(t, session, createDraftTool, uploadArgs(id)), errNotFound)
+		x.requireNoBridge(t, "a retry after an unknown save")
+		x.requireEmpty(t, "an unknown save")
+	})
+}

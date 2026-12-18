@@ -74,7 +74,7 @@ func (adapter *Adapter) appendDraft(ctx context.Context, session bridgeSession, 
 	if !live {
 		return "", errorCode(CodeAuthentication)
 	}
-	final, err := session.AppendDraft(appendContext, target, message)
+	final, err := session.AppendDraft(appendContext, target, message, closed)
 	if err == nil {
 		return "accepted", nil
 	}
@@ -82,7 +82,7 @@ func (adapter *Adapter) appendDraft(ctx context.Context, session bridgeSession, 
 	// Never reuse a session with an APPEND that failed or may be in flight.
 	adapter.invalidate(session)
 	switch {
-	case CodeOf(err) == CodeAccessDenied:
+	case CodeOf(err) == CodeAccessDenied, CodeOf(err) == CodeAuthentication:
 		return "", err
 	case !final:
 		return DraftNotSaved, nil

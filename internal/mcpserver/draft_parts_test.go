@@ -73,7 +73,7 @@ func (f *forwardFixture) requireNoAppend(t *testing.T, want []string) {
 }
 
 // serveSavedDraft replaces the source, and everything else f serves, with
-// literal as the one message.
+// literal as the one message, each file listed under its own name.
 func (f *forwardFixture) serveSavedDraft(t *testing.T, literal string) {
 	t.Helper()
 	header, body, _ := strings.Cut(literal, "\r\n\r\n")
@@ -99,7 +99,11 @@ func (f *forwardFixture) serveSavedDraft(t *testing.T, literal string) {
 			children = append(children, textStructure("plain", "quoted-printable", `("charset" "UTF-8")`, len(content)))
 			continue
 		}
-		children = append(children, fmt.Sprintf(`("application" "octet-stream" NIL NIL NIL "base64" %d NIL ("attachment" ("filename" "attachment-%d.bin")) NIL NIL)`, len(content), index))
+		part, err := mail.ReadMessage(strings.NewReader(partFields + "\r\n\r\n"))
+		requireForwardSetup(t, err)
+		_, disposition, err := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
+		requireForwardSetup(t, err)
+		children = append(children, fmt.Sprintf(`("application" "octet-stream" NIL NIL NIL "base64" %d NIL ("attachment" ("filename" %q)) NIL NIL)`, len(content), disposition["filename"]))
 	}
 	f.set("("+strings.Join(children, " ")+fmt.Sprintf(` "mixed" ("boundary" %q) NIL NIL NIL)`, params["boundary"]), sections[0], bodies["1"], sections[1:]...)
 	f.mu.Lock()
@@ -128,7 +132,7 @@ func beforeWriteEndpoint(t *testing.T, f *forwardFixture, before func()) *httpte
 		before()
 		send()
 		return true
-	}, nil, "", nil, 10*time.Second, bridge.Bounds{}, authorizeGroupToken, http.NotFoundHandler())
+	}, nil, "", nil, nil, 10*time.Second, bridge.Bounds{}, authorizeGroupToken, http.NotFoundHandler())
 	requireForwardSetup(t, err)
 	server.Config.Handler = handler
 	server.Start()

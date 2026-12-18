@@ -1660,7 +1660,7 @@ func unlabelEndpoint(t *testing.T, adapter *bridge.Adapter, allow int32, hold fu
 		}
 		send()
 		return true
-	}, nil, "", nil, 10*time.Second, bridge.Bounds{}, authorizeGroupToken, http.NotFoundHandler())
+	}, nil, "", nil, nil, 10*time.Second, bridge.Bounds{}, authorizeGroupToken, http.NotFoundHandler())
 	if err != nil {
 		t.Fatal(err)
 	}

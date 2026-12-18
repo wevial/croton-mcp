@@ -259,7 +259,8 @@ with kernel-mode Tailscale on the serving node. Add these flags to `serve`:
 | `--tailnet-id` | `CurrentTailnet.StableID` from `tailscale status --json` |
 | `--tailnet-owner` | Your numeric Tailscale user ID: `UserProfile.ID` from `tailscale whois --json` for one of your devices |
 
-Croton serves only `/owner/approve` (after any base path) on that dedicated
+Croton serves only `/owner/approve` and, while mail writes are on,
+`/owner/draft-upload` (after any base path) on that dedicated
 listener, never through Serve or Funnel, and changes no Tailscale route or
 certificate. For each request, it asks the local Tailscale daemon who owns
 the connecting address, with a two-second limit. It refuses unless the daemon
@@ -299,6 +300,22 @@ approved in a terminal window is recorded at approval, as with
 Opening the page approves nothing. A request for `mail.organize`
 needs a terminal window and terminal approval even when remote writes are
 enabled.
+
+**Optionally attach a file to a draft from your browser.** With these flags
+and mail writes on, open `/owner/draft-upload` (after any base path) on the
+private origin, for example `https://croton.tail.test:8443/owner/draft-upload`,
+from another of your own tailnet devices. Choose one file of up to 96 KiB,
+named only with letters, digits, dots, hyphens and underscores and starting
+with a letter or digit, then select **Upload**. The page shows the file name,
+its decoded size, its SHA-256, when it expires and an upload ID. Give that ID
+to your MCP client yourself, with the exact draft you approve: one client with
+`mail.organize` can then save the file in one new draft with `create_draft`
+(see [MCP.md](MCP.md#create_draft)). The ID cannot send the draft. Croton
+checks the Host, TLS, your device and the page's exact `Origin` on every
+upload, keeps the file only in memory and holds one at a time: another upload
+is refused, not swapped in, until the waiting file is used, expires after 15
+minutes, or is dropped because Bridge disconnects or `serve` restarts. Croton
+never logs the file's name, ID, digest or bytes.
 
 **State and lifetimes.** Use the same absolute, symlink-free `--state-dir`
 for every command. Croton creates it with mode `0700` and stores paired

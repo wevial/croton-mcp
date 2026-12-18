@@ -63,7 +63,7 @@ func TestGroupedMailOAuth(t *testing.T) {
 					}
 				}
 
-				handler, err := mcpserver.NewHTTP(origin, settings, false, nil, nil, nil, "", nil, time.Second, bridge.Bounds{}, a.Access, a)
+				handler, err := mcpserver.NewHTTP(origin, settings, false, nil, nil, nil, "", nil, nil, time.Second, bridge.Bounds{}, a.Access, a)
 				if err != nil {
 					t.Fatal(err)
 				}
