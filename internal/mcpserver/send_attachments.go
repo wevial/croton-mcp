@@ -44,7 +44,7 @@ func registerSendAttachments(server *mcp.Server, options Options, mail *bridge.A
 	})
 }
 
-// partIDsSchema bounds one required selection of part IDs.
+// partIDsSchema bounds one selection of part IDs.
 func partIDsSchema() json.RawMessage {
 	return json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(maxComposeAttachments) +
 		`,"items":` + string(stringSchema(maxMessageIDArgumentBytes)) + `}`)

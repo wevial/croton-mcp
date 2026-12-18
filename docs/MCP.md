@@ -1222,9 +1222,12 @@ It never blocks or filters the sender, and there is no bulk input.
 
 ### `create_draft`
 
-`create_draft` saves one new plain-text message to the account's Drafts
-mailbox in a single call over stdio or HTTP. It never sends it; see
-[`send_draft`](#send_draft). It needs
+`create_draft` saves one new message to the account's Drafts mailbox in a
+single call over stdio or HTTP: plain text and, optionally, independent
+copies of one to three attachments of one message. It never sends it; see
+[`send_draft`](#send_draft), which sends a draft with files only against
+their approved fingerprints. [`edit_draft`](#edit_draft) returns
+`unsupported` for a draft with files. It needs
 writes on and `mail.organize` granted by the stdio `writes.groups` list or
 the HTTP grant. It needs no SMTP settings: `forward` settings and `mail.send`
 neither grant nor remove it. Otherwise the catalog omits
@@ -1236,20 +1239,56 @@ unknown tool error and HTTP returns `access_denied`.
 | `subject` (required) | 0 to 512 bytes of UTF-8 with no CR or LF |
 | `text` (required) | 0 to 16 384 bytes of UTF-8, counted as received; CR, CRLF and LF each end one line |
 | `to` (optional) | one bare mailbox address, as for `send_mail`; omit it to leave the draft unaddressed |
+| `messageId` (optional) | the one message whose attachments the draft copies, at most 1366 bytes; only with `partIds` |
+| `partIds` (optional) | one to three distinct `partId` values that [`list_attachments`](#list_attachments) listed for that message, each at most 1366 bytes; only with `messageId` |
 
 `subject` and `text` must be present, but either may be the empty string.
 Malformed arguments return `invalid_argument` and an oversize `subject` or
 `text` returns `bounds_exceeded`, both before any Bridge connection. This
 includes a missing `subject` or `text`, an empty or null `to`, a list, and
-any other field such as `cc`, `mailbox` or `To`. Field names are case-sensitive. There is no CC, BCC, HTML, attachment or folder input, and no way
+any other field such as `cc`, `mailbox` or `To`. Field names are case-sensitive. There is no CC, BCC, HTML, inline media or folder input, no
+attachment from a host path, URL or the caller's bytes, and no way
 to delete a draft; [`edit_draft`](#edit_draft) replaces one and
 [`discard_draft`](#discard_draft) moves one to Trash. Only the caller supplies the
 recipient. Croton never takes one from mail.
 
+`messageId` and `partIds` select files only together. Either one alone, an
+empty or null value, the same part named twice under any spelling, such as
+part IDs listed from one message found under both `INBOX` and `inbox`, or a
+part of another message, including the same message under another mailbox
+or UIDVALIDITY, returns `invalid_argument`. More than three parts return
+`bounds_exceeded`, and a message ID used as a part ID, or an ID this Croton
+process did not issue, returns `stale_id`. These checks are local, so each of
+these refusals happens before any Bridge command.
+
 From is the login authenticated on the current Bridge session. A session
-that Bridge already closed is reopened first. Within the call, Croton fixes
+that Bridge already closed is reopened first. With a selection, that is the
+session that reads the files. The selection must have been issued for the
+login still authenticated, or the call returns `stale_id` before any
+section is read. A fresh `EXAMINE` confirms the generation and UID, returning
+`stale_id` otherwise, and a fresh `BODYSTRUCTURE` must still show every
+selected part savable before any is read; one no longer savable returns
+`unsupported`. Croton then reads each selected part, in the order given,
+with the reader and checks of [`save_attachment`](#save_attachment), only by
+`BODY.PEEK`, so Seen state is unchanged, within one 384 KiB section total
+for the call. A part that does not decode returns `unsupported`, and decoded
+parts over 96 KiB together return `bounds_exceeded`; Croton stops reading at
+the part that exceeds it. A transport retry reads every part again on the
+new session. Any of these refusals appends nothing.
+
+Within the call, Croton fixes
 the MIME of `send_mail`: From, To only when given, Date, a fresh
-`Message-ID`, the encoded subject and the quoted-printable text. It then
+`Message-ID`, the encoded subject and the quoted-printable text. With a
+selection, that text is the first part of a `multipart/mixed` body, followed
+by each file in order as base64 `application/octet-stream` with
+`Content-Disposition: attachment` and a generated file name,
+`attachment-1.bin` to `attachment-3.bin`, as for
+[`send_mail_with_attachments`](#send_mail_with_attachments). The draft holds
+its own copies of the decoded bytes, so it no longer depends on the source
+message, and [`list_attachments`](#list_attachments) with
+`draftFingerprints` identifies them by their bytes. The sender's file names,
+types and other part headers are never copied, logged or returned. These
+limits keep every draft under 256 KiB. It then
 sends one fresh `LIST` on that same session. The target is the one
 selectable mailbox that the listing marks `\Drafts`, whatever its name. The
 holder must pass the shared destination rules in step 4 under **Triage
@@ -1257,8 +1296,8 @@ writes**, as for `archive_mail`. If the listing shows only a mailbox named
 Drafts, several `\Drafts` holders, a nonselectable one or a refused holder,
 the call returns `unsupported` and appends nothing. Croton then issues one
 `APPEND` of the fixed message to that mailbox, with only the `\Draft` flag
-and no date. If the login changes, or the session closes first, the call
-returns `unavailable` and appends nothing.
+and no date. If the login changes, or the session closes first, including
+after the files are read, the call returns `unavailable` and appends nothing.
 
 The tool is annotated as a non-destructive, non-idempotent write. Croton
 sends no form and keeps no handle, so the client's approval prompt is the
@@ -2205,8 +2244,8 @@ the line logs `not_submitted` without a code.
 For `create_draft`, an access denial and, once From and the MIME are fixed, a
 failure before the `APPEND` starts, such as a changed login, a closed session
 or an unusable Drafts target, log `refused` with its code. Looking up the
-login, including reopening a closed session, and fixing the MIME come
-earlier, so a failure there logs `error` with its code. An `APPEND` that fails
+login, including reopening a closed session, reading any selected files and
+fixing the MIME come earlier, so a failure there logs `error` with its code. An `APPEND` that fails
 otherwise before its final byte logs `not_saved`.
 
 `edit_draft` logs as `create_draft` does. Its line logs the replacement's

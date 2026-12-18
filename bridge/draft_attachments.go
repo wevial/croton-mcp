@@ -81,6 +81,88 @@ func (adapter *Adapter) InspectDraftAttachments(ctx context.Context, identifier 
 	return DraftAttachments{ID: identifier, Mailbox: id.Mailbox, UIDValidity: id.UIDValidity, UID: id.UID, Attachments: files}, nil
 }
 
+// SelectedFiles is, in the order selected, the decoded files selected from
+// one message, and the login and lifetime of the authenticated connection
+// that read them.
+type SelectedFiles struct {
+	Login            string
+	Files            [][]byte
+	ConnectionClosed <-chan struct{}
+}
+
+// ReadSelectedFiles decodes, in order, the attachment sections partIDs select
+// from the one message identifier names, for a new draft that holds copies of
+// them. The selection must name at least one part, and each part ID a
+// distinct section of exactly that message, checked before any Bridge
+// command. It must also come from the account still authenticated. A fresh
+// EXAMINE confirms the UIDVALIDITY and UID, and a fresh bounded BODYSTRUCTURE
+// must still show every selected section savable, as ReadAttachment saves it,
+// before any section is read. Each is then read with BODY.PEEK, so Seen is
+// unchanged. The reads share one MaxAttachmentEncodedBytes section budget, a
+// replay's included, and their decoded total may be at most maxBytes; reading
+// stops at the section that exceeds it. A transport retry starts again at
+// EXAMINE on the new authenticated session, so every section is read on the
+// one session whose login and lifetime it returns. It never writes.
+func (adapter *Adapter) ReadSelectedFiles(ctx context.Context, identifier string, partIDs []string, maxBytes int) (SelectedFiles, error) {
+	id, err := adapter.decodeMessageID(identifier)
+	if err != nil {
+		return SelectedFiles{}, err
+	}
+	sections, err := adapter.selectedSections(id, partIDs)
+	if err != nil {
+		return SelectedFiles{}, err
+	}
+	if len(sections) == 0 {
+		return SelectedFiles{}, errorCode(CodeInvalidRequest)
+	}
+
+	budget := &sectionBudget{remaining: MaxAttachmentEncodedBytes}
+	var selected SelectedFiles
+	err = adapter.execute(ctx, "read_selected_files", func(ctx context.Context, session bridgeSession) error {
+		// This session may have reopened as another login since the ID was issued.
+		if id.Account != adapter.account {
+			return errorCode(CodeStaleMessageID)
+		}
+		if err := id.checkUID(ctx, session); err != nil {
+			return err
+		}
+
+		structure, err := session.fetchUIDStructure(ctx, id.UID)
+		if err != nil {
+			return err
+		}
+		projector, err := projectAttachments(structure, adapter.config.Bounds)
+		if err != nil {
+			return errorCode(CodeUnsupported)
+		}
+		leaves := make([]*attachmentLeaf, 0, len(sections))
+		for _, section := range sections {
+			leaf, err := projector.leaf(section)
+			if err != nil {
+				return err
+			}
+			leaves = append(leaves, leaf)
+		}
+
+		files := make([][]byte, 0, len(leaves))
+		total := 0
+		for _, leaf := range leaves {
+			content, err := leaf.read(ctx, session, id.UID, budget)
+			if err != nil {
+				return err
+			}
+			if total += len(content); total > maxBytes {
+				return errPreflightBounds
+			}
+			files = append(files, content)
+		}
+		selected = SelectedFiles{Login: adapter.login, Files: files, ConnectionClosed: adapter.connectionClosed}
+		return nil
+	})
+
+	return selected, err
+}
+
 // DraftFile is one file of a draft read for sending: its fingerprint and
 // the decoded bytes it was computed from.
 type DraftFile struct {

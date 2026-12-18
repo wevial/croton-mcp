@@ -61,7 +61,7 @@ func editDraft(ctx context.Context, mail *bridge.Adapter, args json.RawMessage, 
 	var wire string
 	var closed <-chan struct{}
 	if code == "" {
-		wire, closed, code = composeDraft(ctx, mail, &message)
+		wire, closed, code = composeDraft(ctx, mail, &message, "", nil)
 	}
 	if code != "" {
 		audit.ToolCall(ctx, editDraftTool, "error", code, false)
