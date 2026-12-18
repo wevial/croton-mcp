@@ -87,8 +87,9 @@ type messageIDPayload struct {
 // whose HasAttachments is known and equal to it; IMAP SEARCH has no such key,
 // so the filter runs after those FETCHes. A structure FETCH that fails
 // leaves HasAttachments nil and ends the page just below that result. Those
-// FETCHes share the command timeout with the walk, so once one has run the
-// page also ends, with a cursor, before the timeout would cut it.
+// FETCHes share the command timeout with the walk, so once one has run, or
+// one window was searched, the page also ends, with a cursor, before the
+// timeout would cut it.
 type SearchQuery struct {
 	Mailbox        string
 	Since          time.Time
@@ -123,6 +124,10 @@ type SearchQuery struct {
 // searchCursorDomain separates cursor MACs from message-ID MACs under the
 // same key, so neither value is accepted as the other.
 const searchCursorDomain = "search-cursor\x00"
+
+// searchResponseReserve is the time a structure search keeps, once it has
+// made progress, to return its page before the operation deadline.
+const searchResponseReserve = 250 * time.Millisecond
 
 // MessageMetadata is bounded metadata for one message. ID is an adapter-scoped
 // opaque identifier that binds the mailbox, UIDVALIDITY and UID. UIDValidity
@@ -241,13 +246,36 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 		if query.Cursor != "" && cursor.UID < remaining {
 			remaining = cursor.UID
 		}
-		// Once one structure was read, the page may end early and still
-		// advance, so the walk stops while twice its slowest step of that
-		// kind is left before the deadline.
+		// Once a structure search read one structure or searched one window,
+		// the page may end early and still advance, so the walk stops while
+		// twice its slowest step of that kind is left before the deadline.
+		// Its later Bridge work runs under work, which ends
+		// searchResponseReserve earlier, and work's own cutoff alone ends
+		// the page at the last result or window it finished.
 		deadline, bounded := operationContext.Deadline()
 		timeLeft := func(cost time.Duration) bool { return !bounded || time.Until(deadline) > 2*cost }
 		var slowestWindow, slowestStructure time.Duration
 		ended, decided := false, false
+		reserved, stop := context.WithDeadline(operationContext, deadline.Add(-searchResponseReserve))
+		defer stop()
+		work := operationContext
+		decide := func() {
+			if structure && !decided {
+				decided = true
+				if bounded {
+					work = reserved
+				}
+			}
+		}
+		// cutOff reports whether err is work's own cutoff and then drops
+		// the session the interrupted command left unusable.
+		cutOff := func(err error) bool {
+			if CodeOf(err) != CodeCommandTimedOut || work.Err() != context.DeadlineExceeded || operationContext.Err() != nil {
+				return false
+			}
+			adapter.invalidate(session)
+			return true
+		}
 		for windows := 0; !ended && remaining > 1 && windows < maxSearchWindows && len(attemptResults) < budget; windows++ {
 			if decided && !timeLeft(slowestWindow) {
 				break
@@ -258,7 +286,10 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 				start = remaining - searchWindowWidth
 			}
 			window := uidWindow{Start: start, End: remaining - 1}
-			uids, err := session.UIDSearchWindow(operationContext, query, window, window.width())
+			uids, err := session.UIDSearchWindow(work, query, window, window.width())
+			if cutOff(err) {
+				break
+			}
 			if err != nil {
 				return err
 			}
@@ -272,7 +303,10 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 				start = selected[len(selected)-1]
 			}
 
-			metadata, err := session.UIDFetchMetadata(operationContext, query.Mailbox, selected, adapter.config.Bounds.MaxHeaderBytes)
+			metadata, err := session.UIDFetchMetadata(work, query.Mailbox, selected, adapter.config.Bounds.MaxHeaderBytes)
+			if cutOff(err) {
+				break
+			}
 			if err != nil {
 				return err
 			}
@@ -283,7 +317,15 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 			slowestWindow = max(slowestWindow, time.Since(began))
 
 			for index := 0; structure && index < len(metadata); index++ {
-				if decided && !timeLeft(slowestStructure) {
+				var parsed bodyStructure
+				cut := decided && !timeLeft(slowestStructure)
+				if !cut {
+					began := time.Now()
+					parsed, err = session.fetchUIDStructure(work, metadata[index].uid)
+					slowestStructure = max(slowestStructure, time.Since(began))
+					cut = cutOff(err)
+				}
+				if cut {
 					start = window.End + 1
 					if index > 0 {
 						start = metadata[index-1].uid
@@ -291,9 +333,7 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 					metadata, ended = metadata[:index], true
 					break
 				}
-				began := time.Now()
-				parsed, err := session.fetchUIDStructure(operationContext, metadata[index].uid)
-				slowestStructure, decided = max(slowestStructure, time.Since(began)), true
+				decide()
 				if code := CodeOf(err); code == CodeBoundsExceeded || code == CodeIMAPProtocol || code == CodeIMAPCommand {
 					// GetMessageAttachmentStructure fails on this structure
 					// too. The failed FETCH leaves the session unusable, so
@@ -340,6 +380,7 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 				resume = append(resume, next)
 			}
 			remaining = start
+			decide()
 		}
 
 		page = SearchPage{Messages: attemptResults, Truncated: remaining > 1, Resume: resume}
