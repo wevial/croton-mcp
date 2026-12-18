@@ -57,17 +57,9 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 	if err != nil {
 		return ForwardSource{}, err
 	}
-	sections := make([]string, 0, len(partIDs))
-	for _, partID := range partIDs {
-		part, ok := adapter.openPayload([]byte(attachmentPartDomain), partID)
-		switch {
-		case !ok || part.Part == "" || part.Account != id.Account:
-			return ForwardSource{}, errorCode(CodeStaleMessageID)
-		case canonicalMailbox(part.Mailbox) != canonicalMailbox(id.Mailbox) || part.UIDValidity != id.UIDValidity ||
-			part.UID != id.UID || slices.Contains(sections, part.Part):
-			return ForwardSource{}, errorCode(CodeInvalidRequest)
-		}
-		sections = append(sections, part.Part)
+	sections, err := adapter.selectedSections(id, partIDs)
+	if err != nil {
+		return ForwardSource{}, err
 	}
 
 	bounds := adapter.config.Bounds
@@ -144,6 +136,25 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 	})
 
 	return source, err
+}
+
+// selectedSections returns, in order, the sections partIDs select. Each part
+// ID must name a distinct section of exactly the message id names, checked
+// before any Bridge command.
+func (adapter *Adapter) selectedSections(id messageIDPayload, partIDs []string) ([]string, error) {
+	sections := make([]string, 0, len(partIDs))
+	for _, partID := range partIDs {
+		part, ok := adapter.openPayload([]byte(attachmentPartDomain), partID)
+		switch {
+		case !ok || part.Part == "" || part.Account != id.Account:
+			return nil, errorCode(CodeStaleMessageID)
+		case canonicalMailbox(part.Mailbox) != canonicalMailbox(id.Mailbox) || part.UIDValidity != id.UIDValidity ||
+			part.UID != id.UID || slices.Contains(sections, part.Part):
+			return nil, errorCode(CodeInvalidRequest)
+		}
+		sections = append(sections, part.Part)
+	}
+	return sections, nil
 }
 
 // selectFiles returns, in order, the savable leaves at sections, each one

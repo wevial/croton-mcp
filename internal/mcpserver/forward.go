@@ -49,9 +49,9 @@ type forwardPreview struct {
 	// set them, and the MIME never carries Bcc.
 	Cc, Bcc []string `json:"-"`
 	// Attachments are decoded bytes that only send_mail_with_attachments,
-	// reply_mail_with_attachments, forward_with_attachments and send_draft
-	// set. Each follows the text as an inert part under a generated name, or
-	// under the matching FileHeaders entry when send_draft sets them.
+	// reply_mail_with_attachments, forward_with_attachments, create_draft and
+	// send_draft set. Each follows the text as an inert part under a generated
+	// name, or under the matching FileHeaders entry when send_draft sets them.
 	Attachments [][]byte `json:"-"`
 	// FileHeaders are the Content-Type and Content-Disposition fields, each
 	// line ending in CRLF, that fileHeaders encoded for each attachment.
