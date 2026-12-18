@@ -68,19 +68,19 @@ type sentFile struct {
 }
 
 // requireSentParts parses one submitted message, requires it to carry only
-// the approved To and plain text first, and returns its files in order.
-func requireSentParts(t *testing.T, got smtpDelivery) []sentFile {
+// the approved To, in order, and plain text first, and returns its files in
+// order.
+func requireSentParts(t *testing.T, got smtpDelivery, to ...string) []sentFile {
 	t.Helper()
-	if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != rcptLines(forwardTo) {
+	if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != rcptLines(to...) {
 		t.Fatalf("SMTP envelope %q, %q differs from the approved To", got.from, got.to)
 	}
+	requireDraftTo(t, got.message, to)
 	msg, err := mail.ReadMessage(strings.NewReader(got.message))
 	requireForwardSetup(t, err)
-	_, cc := msg.Header["Cc"]
-	_, bcc := msg.Header["Bcc"]
 	subject, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject"))
 	requireForwardSetup(t, err)
-	if msg.Header.Get("From") != forwardLogin || msg.Header.Get("To") != forwardTo || cc || bcc || subject != partsSubject ||
+	if msg.Header.Get("From") != forwardLogin || subject != partsSubject ||
 		strings.Contains(got.message, "files@bridge.test") {
 		t.Fatal("MIME header differs from the approved payload")
 	}
@@ -148,7 +148,7 @@ func TestSendDraftParts(t *testing.T) {
 			t.Fatal("send_draft changed the draft")
 		}
 
-		sent := requireSentParts(t, <-p.deliveries)
+		sent := requireSentParts(t, <-p.deliveries, forwardTo)
 		want := []sentFile{{"report.pdf", "application/pdf", report}, {"notes.txt", "text/plain", notes}}
 		if !slices.EqualFunc(sent, want, func(a, b sentFile) bool {
 			return a.filename == b.filename && a.contentType == b.contentType && string(a.content) == string(b.content)
@@ -171,7 +171,7 @@ func TestSendDraftParts(t *testing.T) {
 		f.takeLog()
 		requireRemoteOutcome(t, callTool(t, session, sendDraftTool, sendPartsArgs(id, listFingerprints(t, session, id))), "accepted")
 		got := <-p.deliveries
-		sent = requireSentParts(t, got)
+		sent = requireSentParts(t, got, forwardTo)
 		if len(sent) != 1 || sent[0].filename != long || sent[0].contentType != "application/pdf" || string(sent[0].content) != string(report) ||
 			!strings.Contains(got.message, "filename*0*=UTF-8''synthetic%20") || strings.Contains(got.message, "; name=") {
 			t.Fatalf("sent files = %+v", sent)
@@ -306,7 +306,7 @@ func TestSendDraftParts(t *testing.T) {
 
 		// No refusal spent the one slot.
 		requireRemoteOutcome(t, callTool(t, session, sendDraftTool, sendPartsArgs(id, files)), "accepted")
-		if sent := requireSentParts(t, <-p.deliveries); len(sent) != 2 {
+		if sent := requireSentParts(t, <-p.deliveries, forwardTo); len(sent) != 2 {
 			t.Fatalf("sent files = %+v", sent)
 		}
 		f.requireNoWrite(t)
@@ -448,7 +448,7 @@ func TestSendDraftParts(t *testing.T) {
 		var audit auditLog
 		session := seenClient(t, forwardEndpoint(t, f, lost.config, audit.Auditor(), authorizeGroupToken), "all.test", "2026-07-28")
 		requireRemoteOutcome(t, callTool(t, session, sendDraftTool, sendPartsArgs(id, files)), "unknown")
-		if sent := requireSentParts(t, <-lost.deliveries); len(sent) != 2 {
+		if sent := requireSentParts(t, <-lost.deliveries, forwardTo); len(sent) != 2 {
 			t.Fatalf("sent files = %+v", sent)
 		}
 		f.requireInspectionReads(t, "1", "2", "3")
