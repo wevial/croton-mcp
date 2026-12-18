@@ -40,6 +40,10 @@ type readQueue struct {
 const (
 	queueUIDValidity    = 7
 	queueCommandTimeout = 30 * time.Second
+	// queueHTTPTimeout is the listener's timeout for calls other than public
+	// reads. It is shorter than every read budget here, so a read held to it
+	// rather than to its own budgets fails.
+	queueHTTPTimeout = 500 * time.Millisecond
 )
 
 func newReadQueue(t *testing.T, patch bridge.BoundsPatch, audit *Auditor) *readQueue {
@@ -109,7 +113,7 @@ func newReadQueue(t *testing.T, patch bridge.BoundsPatch, audit *Auditor) *readQ
 		return owneroauth.BearerAccess{Client: "queue-client.test", Scopes: []string{owneroauth.ScopeRead}}, strings.HasSuffix(token, ".test") && !q.revoked[token]
 	}
 	q.endpoint = httptest.NewUnstartedServer(nil)
-	handler, err := NewHTTP("http://"+q.endpoint.Listener.Addr().String(), owneroauth.Settings{}, true, q.adapter, nil, nil, "", audit, 5*time.Second, validated.Bounds, access, http.NotFoundHandler())
+	handler, err := NewHTTP("http://"+q.endpoint.Listener.Addr().String(), owneroauth.Settings{}, true, q.adapter, nil, nil, "", audit, queueHTTPTimeout, validated.Bounds, access, http.NotFoundHandler())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,19 +348,19 @@ func TestReadQueue(t *testing.T) {
 		release()
 		requireSearch(t, queued, ok)
 		if elapsed := time.Since(sent); elapsed <= budget {
-			t.Fatalf("queued search took %v, want more than one budget", elapsed)
+			t.Fatalf("queued search took %v, want more than its queue budget and the listener's timeout", elapsed)
 		}
 
-		// Held past its own budget, long before the command timeout, the
-		// search times out and frees the only session while its SEARCH is
-		// still held.
+		// Held past its own budget, the search times out then, not at the
+		// listener's timeout, its two budgets together or the command
+		// timeout, and frees the only session while its SEARCH is still held.
 		release = q.hold(&q.searchGate)
 		defer release()
 		started := time.Now()
 		overrun := q.start(t.Context(), "overrun.test")
 		receiveWithin(t, q.searched, "overrun UID SEARCH")
 		requireSearch(t, overrun, queuedSearch{status: http.StatusOK, code: errTimedOut})
-		if elapsed := time.Since(started); elapsed < budget || elapsed >= queueCommandTimeout/2 {
+		if elapsed := time.Since(started); elapsed < budget || elapsed >= 2*budget {
 			t.Fatalf("overrun search ended after %v, want its %v read budget", elapsed, budget)
 		}
 		q.pass(&q.searchGate)
