@@ -173,17 +173,15 @@ func newHeaderAdapter(key byte, sessions ...bridgeSession) (*Adapter, *int) {
 			IMAP:   IMAPConfig{CommandTimeoutMs: 2000},
 			Bounds: Bounds{MaxHeaderBytes: headerTestLimit, MaxBodyBytes: defaultMaxBodyBytes, MaxOutputBytes: defaultMaxOutputBytes},
 		},
-		gate: make(chan struct{}, 1),
 	}
 	adapter.idKey[0] = key
-	adapter.factory = func(context.Context) (bridgeSession, error) {
+	adapter.factory = func(context.Context, *bridgeWorker) (bridgeSession, error) {
 		if opened >= len(sessions) {
 			return nil, errorCode(CodeBridgeUnreachable)
 		}
 		opened++
 		return sessions[opened-1], nil
 	}
-	adapter.gate <- struct{}{}
 
 	return adapter, &opened
 }
@@ -191,7 +189,7 @@ func newHeaderAdapter(key byte, sessions ...bridgeSession) (*Adapter, *int) {
 func headerTestID(t *testing.T, adapter *Adapter, uidValidity, uid uint32) string {
 	t.Helper()
 
-	identifier, err := adapter.encodeMessageID(messageIDPayload{Mailbox: "INBOX", UIDValidity: uidValidity, UID: uid})
+	identifier, err := adapter.encodeMessageID(messageIDPayload{Account: adapter.account, Mailbox: "INBOX", UIDValidity: uidValidity, UID: uid})
 	if err != nil {
 		t.Fatalf("encodeMessageID: %v", err)
 	}

@@ -383,14 +383,13 @@ func TestSaveAttachment(t *testing.T) {
 		conn := f.conn
 		f.mu.Unlock()
 		_ = conn.Close()
-		if _, err := f.store.adapter.GetMessageMetadata(t.Context(), f.id); err != nil {
-			t.Fatal(err)
+		if _, err := f.store.adapter.GetMessageMetadata(t.Context(), f.id); bridge.CodeOf(err) != bridge.CodeStaleMessageID {
+			t.Fatalf("previous login's message ID = %v, want %s", err, bridge.CodeStaleMessageID)
 		}
-		// The previous login's message ID still lists, without part IDs.
-		if parts := listParts(t, session, f.id); len(parts) != 1 || parts[0].PartID != "" {
-			t.Fatalf("previous login's attachments = %+v, want no part ID", parts)
-		}
+		// The previous login's message ID no longer lists either.
 		f.takeLog()
+		requireToolError(t, callTool(t, session, "list_attachments", map[string]any{"messageId": f.id}), errStaleID)
+		requireCommands("a previous login's listing")
 		requireToolError(t, save(partID), errStaleID)
 		requireCommands("a previous login")
 		requireNoExport(t, dir, "a previous login")

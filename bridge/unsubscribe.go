@@ -24,11 +24,9 @@ func (adapter *Adapter) ReadListUnsubscribe(ctx context.Context, identifier stri
 	}
 
 	var offer ListUnsubscribe
-	err = adapter.execute(ctx, "read_list_unsubscribe", func(ctx context.Context, session bridgeSession) error {
-		if id.Account != adapter.account {
-			return errorCode(CodeStaleMessageID)
-		}
-		if err := id.checkUID(ctx, session); err != nil {
+	err = adapter.execute(ctx, "read_list_unsubscribe", func(ctx context.Context, worker *bridgeWorker) error {
+		session := worker.session
+		if err := id.checkUID(ctx, worker); err != nil {
 			return err
 		}
 
@@ -46,7 +44,7 @@ func (adapter *Adapter) ReadListUnsubscribe(ctx context.Context, identifier stri
 			return errorCode(CodeUnsupported)
 		}
 
-		offer = ListUnsubscribe{Login: adapter.login, ConnectionClosed: adapter.connectionClosed,
+		offer = ListUnsubscribe{Login: worker.login, ConnectionClosed: worker.connectionClosed,
 			Targets: rawHeaderFields(raw, "List-Unsubscribe"), Post: rawHeaderFields(raw, "List-Unsubscribe-Post")}
 		return nil
 	})

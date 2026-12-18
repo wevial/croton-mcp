@@ -40,6 +40,10 @@ type StatefulOptions struct {
 	BeforeList func()
 	// BeforeUIDCopy runs before the fixture answers an authenticated UID COPY.
 	BeforeUIDCopy func()
+	// BeforeUIDStore runs before the fixture answers an authenticated UID STORE.
+	BeforeUIDStore func()
+	// BeforeLogin runs before the fixture answers a LOGIN over TLS.
+	BeforeLogin func()
 	// BeforeUIDExpunge runs before the fixture answers an authenticated UID
 	// EXPUNGE. The untagged lines it returns, such as another session's
 	// EXPUNGE, lead the reply.
@@ -814,6 +818,9 @@ func (server *Server) statefulUID(session *statefulSession, tag string, argument
 			before()
 		}
 	case "STORE":
+		if before := server.options.Stateful.BeforeUIDStore; before != nil {
+			before()
+		}
 	case "MOVE":
 		if !server.stateful.move {
 			return []string{tagged(tag, "BAD MOVE is not enabled")}
@@ -1018,10 +1025,11 @@ func statefulSearch(mailbox *statefulMailbox, tag string, arguments []imapToken)
 	return []string{response, tagged(tag, "OK SEARCH completed")}
 }
 
-var bodyPeekItem = regexp.MustCompile(`^BODY\.PEEK\[(|HEADER|TEXT)\](?:<([0-9]+)\.([0-9]+)>)?$`)
+var bodyPeekItem = regexp.MustCompile(`^BODY\.PEEK\[(|HEADER|TEXT|[1-9][0-9]*(?:\.[1-9][0-9]*)*)\](?:<([0-9]+)\.([0-9]+)>)?$`)
 
 // statefulFetch supports UID, FLAGS, RFC822.SIZE, INTERNALDATE and
-// BODY.PEEK of the whole message, HEADER or TEXT with an optional partial.
+// BODY.PEEK of the whole message, HEADER, TEXT or a numbered MIME section,
+// with an optional partial.
 // BODYSTRUCTURE is rendered from the message's own MIME headers. Non-peek
 // body items are refused because they would implicitly set \Seen.
 func statefulFetch(mailbox *statefulMailbox, tag string, arguments []imapToken) []string {
@@ -1092,6 +1100,9 @@ func bodyPeekResponse(body string, match []string) string {
 		if found {
 			literal = text
 		}
+	case "":
+	default:
+		literal = sectionContent(body, match[1])
 	}
 
 	label := "BODY[" + match[1] + "]"

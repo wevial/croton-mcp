@@ -589,7 +589,7 @@ func appendThreadSiblings(ctx context.Context, deps Options, members []bridge.Th
 		return members, nil, false, ""
 	}
 
-	page, err := deps.Mail.SearchMailPage(ctx, bridge.SearchQuery{Mailbox: target.Mailbox, Subject: subject})
+	page, err := deps.Mail.SearchMailPage(ctx, bridge.SearchQuery{Mailbox: target.Mailbox, Subject: subject, SameLoginAs: target.ID})
 	if err != nil {
 		return nil, nil, false, mapAdapterError(err)
 	}

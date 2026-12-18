@@ -43,8 +43,8 @@ type AttachmentStructureEntry struct {
 // fresh read-only EXAMINE confirms its UIDVALIDITY generation and UID, then
 // projects the structure of one bounded UID FETCH. The body is never read.
 // Each part ID binds the login generation, mailbox, UIDVALIDITY, UID and
-// exact MIME section. A message ID from a previous login still lists, but
-// gets no part IDs: its structure is the current login's.
+// exact MIME section. A message ID from a previous login is refused before
+// EXAMINE.
 func (adapter *Adapter) GetMessageAttachmentStructure(ctx context.Context, identifier string) (MessageAttachmentStructure, error) {
 	payload, err := adapter.decodeMessageID(identifier)
 	if err != nil {
@@ -52,21 +52,12 @@ func (adapter *Adapter) GetMessageAttachmentStructure(ctx context.Context, ident
 	}
 
 	var structure bodyStructure
-	current := false
-	err = adapter.execute(ctx, "get_message_attachment_structure", func(operationContext context.Context, session bridgeSession) error {
-		current = payload.Account == adapter.account
-		snapshot, err := session.Examine(operationContext, payload.Mailbox)
-		if err != nil {
-			return err
-		}
-		if snapshot.UIDValidity != payload.UIDValidity {
-			return errorCode(CodeStaleMessageID)
-		}
-		if err := requireMessageUID(operationContext, session, payload.UID); err != nil {
+	err = adapter.execute(ctx, "get_message_attachment_structure", func(operationContext context.Context, worker *bridgeWorker) error {
+		if err := payload.checkUID(operationContext, worker); err != nil {
 			return err
 		}
 
-		structure, err = session.fetchUIDStructure(operationContext, payload.UID)
+		structure, err = worker.session.fetchUIDStructure(operationContext, payload.UID)
 		return err
 	})
 	if err != nil {
@@ -78,7 +69,7 @@ func (adapter *Adapter) GetMessageAttachmentStructure(ctx context.Context, ident
 		return MessageAttachmentStructure{}, err
 	}
 	for index, leaf := range projector.leaves {
-		if leaf == nil || !current {
+		if leaf == nil {
 			continue
 		}
 		part := payload
@@ -120,12 +111,9 @@ func (adapter *Adapter) ReadAttachment(ctx context.Context, partID string) ([]by
 
 	budget := &sectionBudget{remaining: MaxAttachmentEncodedBytes}
 	var content []byte
-	err := adapter.execute(ctx, "read_attachment", func(ctx context.Context, session bridgeSession) error {
-		// This session may have reopened as another login since the ID was issued.
-		if id.Account != adapter.account {
-			return errorCode(CodeStaleMessageID)
-		}
-		if err := id.checkUID(ctx, session); err != nil {
+	err := adapter.execute(ctx, "read_attachment", func(ctx context.Context, worker *bridgeWorker) error {
+		session := worker.session
+		if err := id.checkUID(ctx, worker); err != nil {
 			return err
 		}
 

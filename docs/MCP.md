@@ -422,10 +422,11 @@ configured `bounds.maxSearchResults`.
 ### Message identity
 
 The `messageId` argument, every returned `id` and each thread node `key` are
-opaque, HMAC-bound to the mailbox, UIDVALIDITY and UID, not to the account.
-Every use re-checks the current UIDVALIDITY; a stale or forged ID fails with
-`stale_id`. If the helper switches accounts, an old ID can reach a different
-message with the same tuple, so run a fresh read after any account change.
+opaque, HMAC-bound to the mailbox, UIDVALIDITY, UID and the Bridge login
+generation that issued them. Every use re-checks the current UIDVALIDITY; a stale or
+forged ID, or one issued before the Bridge session reopened as another login,
+fails with `stale_id` before any command reads the message, so run a fresh
+read after any account change.
 
 Search results, digest candidates, `get_thread` nodes and the parent of
 `get_message` and `list_attachments` also carry the exact `mailbox` and
@@ -501,11 +502,13 @@ examined.
 with the same `mailbox`, `since`, `before`, `sender`, `subject`, `text`,
 `to`, `cc`, `unreadOnly` and `hasAttachments` to get the next older page;
 `limit` may change between pages. Each match appears on exactly one page. The
-cursor is opaque and HMAC-bound to the mailbox, UIDVALIDITY, the filters and
-the page's exclusive upper UID.
+cursor is opaque and HMAC-bound to the mailbox, UIDVALIDITY, the filters,
+the page's exclusive upper UID and the Bridge login generation that issued it.
 A cursor reused with another mailbox or other filters, or a forged one, fails
-with `invalid_argument` before any IMAP command; a UIDVALIDITY change fails
-with `stale_id`. When output shrinking drops results, `nextCursor` resumes
+with `invalid_argument` before any IMAP command; a cursor issued before the
+Bridge session reopened as another login fails with `stale_id` before the
+mailbox is examined under the new login, and a UIDVALIDITY change fails with
+`stale_id`. When output shrinking drops results, `nextCursor` resumes
 just below the last result kept.
 
 ### `get_message`
@@ -774,8 +777,8 @@ The selected message supplies only threading context. Croton confirms its
 UIDVALIDITY and UID with `EXAMINE`, then reads only its root header with one
 bounded `BODY.PEEK[HEADER]`. It reads no body and changes no flags, so the
 message's Seen state is unchanged. A stale ID returns `stale_id`, as does an
-ID issued before the Bridge session reopened as another login. Forwards
-refuse such an ID too; other tools still accept it. The header must be complete and within
+ID issued before the Bridge session reopened as another login, as for
+every tool that takes a message ID. The header must be complete and within
 `bounds.maxHeaderBytes` and the header count limit, or the call returns
 `bounds_exceeded` or `unavailable`. The whole header must contain exactly
 one `Message-ID` field, counting the obsolete spelling with whitespace
@@ -1563,7 +1566,7 @@ named or `attachment` container, and its contents are left out without a
 truncation reason. Any other embedded message is not listed and sets the
 `mimeDepth` truncation reason. A part ID that would exceed the message ID length bound
 is left out, and a message ID issued before the Bridge session reopened as
-another login still lists, but with no `partId`. Only an entry with a `partId`
+another login is stale. Only an entry with a `partId`
 can be selected for
 [`send_mail_with_attachments`](#send_mail_with_attachments),
 [`reply_mail_with_attachments`](#reply_mail_with_attachments) or, from its
@@ -1720,9 +1723,10 @@ A sibling that is stale, lacks a positive tuple or has a malformed RFC 2047
 header is omitted and reported only as `{"reason": "stale_id" |
 "invalid_identity" | "malformed_header"}` in `unavailableMembers`. `truncated`
 is set when a node hit a header limit, a sibling was omitted, or eligible
-siblings were not attempted. A target that is stale fails with `stale_id`;
-one with a malformed encoded word or no positive tuple fails with
-`unavailable`.
+siblings were not attempted. A target that is stale fails with `stale_id`,
+as does the whole call when the sibling search would run under another
+Bridge login than the one that issued the target's ID; a target with a
+malformed encoded word or no positive tuple fails with `unavailable`.
 
 ### `select_digest_candidates`
 
@@ -2199,7 +2203,9 @@ The calls fail with `invalid_argument` before any `CREATE`, `RENAME` or
 The checks that names alone show run before any IMAP command. The others use
 one fresh `LIST "" "*"` and, for a folder `delete_mailbox`, one read-only
 `STATUS` of that folder, sent last before the `DELETE`. A `name` that the
-`LIST` does not show fails with `not_found`.
+`LIST` does not show fails with `not_found`. A Bridge login that changed
+since the call queued fails it with `stale_id` before the `LIST`, as for
+every write that does not continue a preview's session.
 
 `rename_mailbox` keeps a folder's messages and the folders below it, which
 Bridge renames with it, and keeps a label on its messages. `delete_mailbox`
@@ -2362,8 +2368,15 @@ refuses with HTTP 429 writes its `oauth_register`, `oauth_authorize` or
 since the limit reads nothing of the request. An `unpair` run while the
 server is stopped writes no line.
 
-Every Bridge operation takes the adapter's one-slot operation gate, so reads
-queue behind writes. With audit on, each operation also writes one line with
+Every Bridge operation takes the adapter's operation gate. Each read leases
+one of `bounds.readSessions` Bridge connections (default 1), so up to that
+many reads run at once, each with its own selected mailbox. A write waits
+for every read to finish and then runs alone, and once a write is queued,
+later reads queue behind it. A write that does not continue a preview's
+session runs under the Bridge login that was current when it queued: if a
+connection has since logged in as another login, or the write's own session
+reopens as one, it fails with `stale_id` before any mailbox command under
+that login. With audit on, each operation also writes one line with
 only `event` (`bridge_gate`), `operation`, `outcome`, `wait_us` and
 `hold_us`. `operation` is the fixed name of the Bridge method, such as
 `get_message`, `archive` or `set_seen`.

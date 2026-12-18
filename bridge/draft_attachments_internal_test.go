@@ -10,7 +10,7 @@ func TestReadSelectedFilesEmpty(t *testing.T) {
 	adapter, _ := newHeaderAdapter(1)
 	identifier := headerTestID(t, adapter, headerTestUIDValidity, headerTestUID)
 	dials := 0
-	adapter.factory = func(context.Context) (bridgeSession, error) {
+	adapter.factory = func(context.Context, *bridgeWorker) (bridgeSession, error) {
 		dials++
 		return nil, errorCode(CodeBridgeUnreachable)
 	}

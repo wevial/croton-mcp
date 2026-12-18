@@ -63,8 +63,8 @@ func (adapter *Adapter) InspectDraftAttachments(ctx context.Context, identifier 
 
 	budget := &sectionBudget{remaining: MaxAttachmentEncodedBytes}
 	var files []DraftAttachment
-	err = adapter.execute(ctx, "inspect_draft_attachments", func(ctx context.Context, session bridgeSession) error {
-		whole, err := adapter.readDraftFiles(ctx, session, id, budget, maxFiles, maxBytes)
+	err = adapter.execute(ctx, "inspect_draft_attachments", func(ctx context.Context, worker *bridgeWorker) error {
+		whole, err := adapter.readDraftFiles(ctx, worker, id, budget, maxFiles, maxBytes)
 		if err != nil {
 			return err
 		}
@@ -118,29 +118,26 @@ func (adapter *Adapter) ReadSelectedFiles(ctx context.Context, identifier string
 
 	budget := &sectionBudget{remaining: MaxAttachmentEncodedBytes}
 	var selected SelectedFiles
-	err = adapter.execute(ctx, "read_selected_files", func(ctx context.Context, session bridgeSession) error {
-		files, err := adapter.readSelectedFiles(ctx, session, id, sections, budget, maxBytes)
+	err = adapter.execute(ctx, "read_selected_files", func(ctx context.Context, worker *bridgeWorker) error {
+		files, err := adapter.readSelectedFiles(ctx, worker, id, sections, budget, maxBytes)
 		if err != nil {
 			return err
 		}
-		selected = SelectedFiles{Login: adapter.login, Files: files, ConnectionClosed: adapter.connectionClosed}
+		selected = SelectedFiles{Login: worker.login, Files: files, ConnectionClosed: worker.connectionClosed}
 		return nil
 	})
 
 	return selected, err
 }
 
-// readSelectedFiles decodes, in order and on session, the sections of the
-// message id names under the rules of ReadSelectedFiles, charging the reads
-// to budget.
-func (adapter *Adapter) readSelectedFiles(ctx context.Context, session bridgeSession, id messageIDPayload, sections []string, budget *sectionBudget, maxBytes int) ([][]byte, error) {
-	// This session may have reopened as another login since the ID was issued.
-	if id.Account != adapter.account {
-		return nil, errorCode(CodeStaleMessageID)
-	}
-	if err := id.checkUID(ctx, session); err != nil {
+// readSelectedFiles decodes, in order and on worker's session, the sections
+// of the message id names under the rules of ReadSelectedFiles, charging the
+// reads to budget.
+func (adapter *Adapter) readSelectedFiles(ctx context.Context, worker *bridgeWorker, id messageIDPayload, sections []string, budget *sectionBudget, maxBytes int) ([][]byte, error) {
+	if err := id.checkUID(ctx, worker); err != nil {
 		return nil, err
 	}
+	session := worker.session
 
 	structure, err := session.fetchUIDStructure(ctx, id.UID)
 	if err != nil {
@@ -196,8 +193,8 @@ func (adapter *Adapter) ReadDraftFiles(ctx context.Context, identifier string, m
 
 	budget := &sectionBudget{remaining: MaxAttachmentEncodedBytes}
 	var draft Draft
-	err = adapter.execute(ctx, "read_draft_files", func(ctx context.Context, session bridgeSession) error {
-		whole, err := adapter.readDraftFiles(ctx, session, id, budget, maxFiles, maxBytes)
+	err = adapter.execute(ctx, "read_draft_files", func(ctx context.Context, worker *bridgeWorker) error {
+		whole, err := adapter.readDraftFiles(ctx, worker, id, budget, maxFiles, maxBytes)
 		if err != nil {
 			return err
 		}
@@ -205,7 +202,7 @@ func (adapter *Adapter) ReadDraftFiles(ctx context.Context, identifier string, m
 		if err != nil {
 			return err
 		}
-		draft = Draft{Login: adapter.login, ConnectionClosed: adapter.connectionClosed,
+		draft = Draft{Login: worker.login, ConnectionClosed: worker.connectionClosed,
 			To: to, Subject: subject, Text: strings.ReplaceAll(whole.text, "\r", "\n"), Files: whole.files}
 		return nil
 	})
@@ -225,14 +222,15 @@ type wholeDraft struct {
 	sections []string
 }
 
-// readDraftFiles selects and reads, on session, the draft id names under
-// the rules of InspectDraftAttachments, charging file reads to budget.
-func (adapter *Adapter) readDraftFiles(ctx context.Context, session bridgeSession, id messageIDPayload, budget *sectionBudget, maxFiles, maxBytes int) (wholeDraft, error) {
+// readDraftFiles selects and reads, on worker's session, the draft id names
+// under the rules of InspectDraftAttachments, charging file reads to budget.
+func (adapter *Adapter) readDraftFiles(ctx context.Context, worker *bridgeWorker, id messageIDPayload, budget *sectionBudget, maxFiles, maxBytes int) (wholeDraft, error) {
 	bounds := adapter.config.Bounds
-	// This session may have reopened as another login since the ID was issued.
-	if id.Account != adapter.account {
+	// This worker may have logged in as another login since the ID was issued.
+	if id.Account != worker.account {
 		return wholeDraft{}, errorCode(CodeStaleMessageID)
 	}
+	session := worker.session
 	listing, err := session.ListMailboxes(ctx, bounds.MaxFolderResults)
 	if err != nil {
 		return wholeDraft{}, err
@@ -240,7 +238,7 @@ func (adapter *Adapter) readDraftFiles(ctx context.Context, session bridgeSessio
 	if target, ok := resolveAttributeDestination(listing, `\Drafts`); !ok || !mailboxIdentityMatches(id.Mailbox, target) {
 		return wholeDraft{}, errorCode(CodeUnsupported)
 	}
-	if err := id.checkUID(ctx, session); err != nil {
+	if err := id.checkUID(ctx, worker); err != nil {
 		return wholeDraft{}, err
 	}
 	structure, err := session.fetchUIDStructure(ctx, id.UID)

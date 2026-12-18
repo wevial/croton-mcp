@@ -53,14 +53,12 @@ func newPublicIdentityAdapter(sessions ...bridgeSession) *Adapter {
 			IMAP:   IMAPConfig{CommandTimeoutMs: 1000},
 			Bounds: Bounds{MaxSearchResults: 10, MaxHeaderBytes: 4096, MaxOutputBytes: defaultMaxOutputBytes},
 		},
-		factory: func(context.Context) (bridgeSession, error) {
+		factory: func(context.Context, *bridgeWorker) (bridgeSession, error) {
 			session := sessions[factoryCalls]
 			factoryCalls++
 			return session, nil
 		},
-		gate: make(chan struct{}, 1),
 	}
-	adapter.gate <- struct{}{}
 	return adapter
 }
 

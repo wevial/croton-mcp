@@ -16,17 +16,18 @@ import (
 
 const forwardNotSubmitted = "not_submitted"
 
-// Sender returns the login authenticated on the current Bridge session and
-// that session's lifetime. A session Bridge already closed is reopened first.
-// SubmitForward refuses a message composed for them once either has changed.
+// Sender returns the login authenticated on a leased Bridge session and that
+// session's lifetime. A session Bridge already closed is reopened first.
+// SubmitForward, AppendDraft and EditDraft run on that same session and
+// refuse a message composed for them once either has changed.
 func (adapter *Adapter) Sender(ctx context.Context) (string, <-chan struct{}, error) {
 	var login string
 	var closed <-chan struct{}
-	err := adapter.execute(ctx, "sender", func(context.Context, bridgeSession) error {
-		if !sessionOpen(adapter.connectionClosed) {
+	err := adapter.execute(ctx, "sender", func(_ context.Context, worker *bridgeWorker) error {
+		if !sessionOpen(worker.connectionClosed) {
 			return errorCode(CodeBridgeUnreachable)
 		}
-		login, closed = adapter.login, adapter.connectionClosed
+		login, closed = worker.login, worker.connectionClosed
 		return nil
 	})
 	return login, closed, err
@@ -76,13 +77,13 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 
 	ctx, cancel := adapter.operationContext(ctx)
 	defer cancel()
-	release, err := adapter.acquire(ctx, "submit_forward")
+	worker, release, err := adapter.lease(ctx, "submit_forward", true, closed)
 	if err != nil {
 		return "", err
 	}
 	defer release()
 
-	if adapter.closed || adapter.session == nil || adapter.connectionClosed != closed || adapter.login != login {
+	if adapter.closed || worker == nil || worker.session == nil || worker.login != login {
 		return "", errorCode(CodeAuthentication)
 	}
 

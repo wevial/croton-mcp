@@ -102,6 +102,11 @@ type SearchQuery struct {
 	HasAttachments *bool
 	Attachments    bool
 	Cursor         string
+	// SameLoginAs, when set, is a message ID from this adapter. The search
+	// is refused as stale before EXAMINE unless it runs under the login
+	// generation that issued it, so get_thread never mixes another login's
+	// messages into a thread rooted in one.
+	SameLoginAs string
 	// SkipEmptyMailbox returns an empty page, sending no UID SEARCH, when
 	// EXAMINE reports no messages, since Bridge refuses a UID SEARCH in an
 	// empty mailbox. Only search_mail sets it.
@@ -198,12 +203,25 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 		}
 	}
 
+	var root messageIDPayload
+	if query.SameLoginAs != "" {
+		if root, err = adapter.decodeMessageID(query.SameLoginAs); err != nil {
+			return SearchPage{}, err
+		}
+	}
+
 	var page SearchPage
-	err = adapter.execute(ctx, "search_mail_page", func(operationContext context.Context, session bridgeSession) error {
+	err = adapter.execute(ctx, "search_mail_page", func(operationContext context.Context, worker *bridgeWorker) error {
+		session := worker.session
 		attemptResults := make([]MessageMetadata, 0)
 		resume := make([]string, 0)
 		bytesLeft := adapter.config.Bounds.MaxOutputBytes - 2 // JSON array brackets.
 
+		// A cursor resumes, and a bound search runs, only under the login
+		// that issued it.
+		if query.Cursor != "" && cursor.Account != worker.account || query.SameLoginAs != "" && root.Account != worker.account {
+			return errorCode(CodeStaleMessageID)
+		}
 		snapshot, err := session.Examine(operationContext, query.Mailbox)
 		if err != nil {
 			return err
@@ -291,7 +309,7 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 				if query.HasAttachments != nil && (item.HasAttachments == nil || *item.HasAttachments != *query.HasAttachments) {
 					continue
 				}
-				payload := messageIDPayload{Mailbox: query.Mailbox, UIDValidity: snapshot.UIDValidity, UID: item.uid}
+				payload := messageIDPayload{Mailbox: query.Mailbox, UIDValidity: snapshot.UIDValidity, UID: item.uid, Account: worker.account}
 				identifier, err := adapter.encodeMessageID(payload)
 				if err != nil {
 					return err
@@ -322,7 +340,7 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 
 		page = SearchPage{Messages: attemptResults, Truncated: remaining > 1, Resume: resume}
 		if page.Truncated {
-			next := messageIDPayload{Mailbox: query.Mailbox, UIDValidity: snapshot.UIDValidity, UID: remaining}
+			next := messageIDPayload{Mailbox: query.Mailbox, UIDValidity: snapshot.UIDValidity, UID: remaining, Account: worker.account}
 			page.NextCursor, err = adapter.sealPayload(filters, next)
 		}
 		return err
@@ -370,9 +388,8 @@ func searchFilterHash(query SearchQuery) ([]byte, error) {
 	return append([]byte(searchCursorDomain), sum[:]...), nil
 }
 
-// encodeMessageID runs while the operation gate is held.
+// encodeMessageID seals payload, which carries the issuing worker's account.
 func (adapter *Adapter) encodeMessageID(payload messageIDPayload) (string, error) {
-	payload.Account = adapter.account
 	return adapter.sealPayload(nil, payload)
 }
 

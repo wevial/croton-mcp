@@ -16,7 +16,9 @@ const DraftNotSaved = "not_saved"
 // fresh LIST on the writing session marks \Drafts, under the rules of
 // resolveAttributeDestination. login and closed are the Bridge login and
 // session lifetime that Sender returned when the message was composed; a
-// message composed for another login or session is refused before LIST. It
+// message composed for another login or session, or on a session whose login
+// is no longer current or changed while the write queued, is refused before
+// LIST. It
 // issues one APPEND with only the \Draft flag and never submits, replays or
 // cleans up. "accepted" is Bridge's tagged OK only: it carries no message ID
 // and does not promise that the draft has synced. Once the final write has
@@ -28,16 +30,16 @@ func (adapter *Adapter) AppendDraft(ctx context.Context, login, message string, 
 		return "", errorCode(CodeInvalidRequest)
 	}
 
-	release, err := adapter.acquire(ctx, "append_draft")
+	worker, release, err := adapter.lease(ctx, "append_draft", true, closed)
 	if err != nil {
 		return "", err
 	}
 	defer release()
 
-	session := adapter.session
-	if adapter.closed || session == nil || adapter.connectionClosed != closed || adapter.login != login || !sessionOpen(closed) {
+	if adapter.closed || !adapter.pinnedCurrent(worker) || worker.session == nil || worker.login != login || !sessionOpen(closed) {
 		return "", errorCode(CodeAuthentication)
 	}
+	session := worker.session
 
 	listContext, cancel := adapter.operationContext(ctx)
 	listing, err := session.ListMailboxes(listContext, adapter.config.Bounds.MaxFolderResults)
@@ -115,9 +117,10 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 
 	bounds := adapter.config.Bounds
 	var draft Draft
-	err = adapter.execute(ctx, "read_draft", func(ctx context.Context, session bridgeSession) error {
+	err = adapter.execute(ctx, "read_draft", func(ctx context.Context, worker *bridgeWorker) error {
+		session := worker.session
 		// This session may have reopened as another login since the ID was issued.
-		if id.Account != adapter.account {
+		if id.Account != worker.account {
 			return errorCode(CodeStaleMessageID)
 		}
 		listing, err := session.ListMailboxes(ctx, bounds.MaxFolderResults)
@@ -127,7 +130,7 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 		if target, ok := resolveAttributeDestination(listing, `\Drafts`); !ok || !mailboxIdentityMatches(id.Mailbox, target) {
 			return errorCode(CodeUnsupported)
 		}
-		if err := id.checkUID(ctx, session); err != nil {
+		if err := id.checkUID(ctx, worker); err != nil {
 			return err
 		}
 
@@ -151,7 +154,7 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 		// CRLF and LF each end one line.
 		text = strings.ReplaceAll(text, "\r", "\n")
 
-		draft = Draft{Login: adapter.login, ConnectionClosed: adapter.connectionClosed,
+		draft = Draft{Login: worker.login, ConnectionClosed: worker.connectionClosed,
 			To: to, Subject: subject, Text: text}
 		return nil
 	})
@@ -311,7 +314,8 @@ type DraftChoice struct {
 // the adapter.
 //
 // login and closed are those that Sender returned for the From of compose,
-// and the IDs must have been issued for the same account. The server must
+// and the IDs must have been issued for the same account, which must still be
+// current and unchanged since the edit queued. The server must
 // advertise native MOVE. On that one session, each added file is first read
 // in order under the rules of ReadSelectedFiles, with no replay. Then a fresh
 // LIST must show a unique selectable \Drafts holder holding the ID's mailbox
@@ -344,17 +348,17 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login string,
 		return DraftEdit{}, err
 	}
 
-	release, err := adapter.acquire(ctx, "edit_draft")
+	worker, release, err := adapter.lease(ctx, "edit_draft", true, closed)
 	if err != nil {
 		return DraftEdit{}, err
 	}
 	defer release()
 
-	session := adapter.session
-	if adapter.closed || session == nil || adapter.connectionClosed != closed || adapter.login != login || !sessionOpen(closed) {
+	if adapter.closed || !adapter.pinnedCurrent(worker) || worker.session == nil || worker.login != login || !sessionOpen(closed) {
 		return DraftEdit{}, errorCode(CodeAuthentication)
 	}
-	if id.Account != adapter.account {
+	session := worker.session
+	if id.Account != worker.account {
 		return DraftEdit{}, errorCode(CodeStaleMessageID)
 	}
 	if !session.SupportsMove() {
@@ -371,7 +375,7 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login string,
 			if files[index].Keep != "" {
 				continue
 			}
-			added, err := adapter.readSelectedFiles(ctx, session, part, []string{part.Part}, budget, maxBytes-total)
+			added, err := adapter.readSelectedFiles(ctx, worker, part, []string{part.Part}, budget, maxBytes-total)
 			if err != nil {
 				return err
 			}
@@ -441,7 +445,7 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login string,
 	}
 
 	// Tagged OK is not sync. The replacement is saved whatever happens next.
-	if adapter.session != session || adapter.login != login || adapter.account != id.Account || !sessionOpen(closed) {
+	if worker.session != session || worker.login != login || worker.account != id.Account || !sessionOpen(closed) {
 		edit.Original.Code = CodeAuthentication
 		return edit, nil
 	}
@@ -553,10 +557,10 @@ func (adapter *Adapter) DiscardDraft(ctx context.Context, identifier string) (st
 		session, err = adapter.sessionForOperation(readContext)
 		switch {
 		case err != nil:
-		case !sessionOpen(adapter.connectionClosed):
+		case !sessionOpen(adapter.workers[0].connectionClosed):
 			// A session Bridge already closed no longer reports MOVE.
 			err = errorCode(CodeBridgeUnreachable)
-		case id.Account != adapter.account:
+		case id.Account != adapter.workers[0].account:
 			// This session may have reopened as another login since the ID was issued.
 			err = errorCode(CodeStaleMessageID)
 		default:

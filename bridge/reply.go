@@ -56,12 +56,9 @@ func (adapter *Adapter) readReplyParent(ctx context.Context, operation, identifi
 
 	limit := adapter.config.Bounds.MaxHeaderBytes
 	var parent ReplyParent
-	err = adapter.execute(ctx, operation, func(ctx context.Context, session bridgeSession) error {
-		// This session may have reopened as another login since the ID was issued.
-		if id.Account != adapter.account {
-			return errorCode(CodeStaleMessageID)
-		}
-		if err := id.checkUID(ctx, session); err != nil {
+	err = adapter.execute(ctx, operation, func(ctx context.Context, worker *bridgeWorker) error {
+		session := worker.session
+		if err := id.checkUID(ctx, worker); err != nil {
 			return err
 		}
 
@@ -92,10 +89,10 @@ func (adapter *Adapter) readReplyParent(ctx context.Context, operation, identifi
 			}
 		}
 
-		parent = ReplyParent{Login: adapter.login, ConnectionClosed: adapter.connectionClosed,
+		parent = ReplyParent{Login: worker.login, ConnectionClosed: worker.connectionClosed,
 			Subject: subject, MessageID: messageID}
 		if all {
-			if parent.To, parent.Cc, ok = replyAllEnvelope(raw, adapter.login); !ok {
+			if parent.To, parent.Cc, ok = replyAllEnvelope(raw, worker.login); !ok {
 				return errorCode(CodeUnsupported)
 			}
 		}

@@ -40,10 +40,8 @@ func newBoundedSearchAdapter(session bridgeSession, maxOutputBytes int) *Adapter
 				MaxOutputBytes:   maxOutputBytes,
 			},
 		},
-		factory: func(context.Context) (bridgeSession, error) { return session, nil },
-		gate:    make(chan struct{}, 1),
+		factory: func(context.Context, *bridgeWorker) (bridgeSession, error) { return session, nil },
 	}
-	adapter.gate <- struct{}{}
 	return adapter
 }
 

@@ -34,15 +34,13 @@ func gateTimingAdapter(factoryErr error) (*Adapter, chan GateTiming) {
 	records := make(chan GateTiming, 8)
 	adapter := &Adapter{
 		config: ValidatedConfig{IMAP: IMAPConfig{CommandTimeoutMs: 10000}},
-		factory: func(context.Context) (bridgeSession, error) {
+		factory: func(context.Context, *bridgeWorker) (bridgeSession, error) {
 			if factoryErr != nil {
 				return nil, factoryErr
 			}
 			return &oversizedListSession{}, nil
 		},
-		gate: make(chan struct{}, 1),
 	}
-	adapter.gate <- struct{}{}
 	adapter.AuditGate(func(timing GateTiming) { records <- timing })
 	return adapter, records
 }
@@ -67,7 +65,7 @@ func hold(t *testing.T, adapter *Adapter, release <-chan struct{}) (time.Time, <
 	started := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- adapter.execute(context.Background(), "holder", func(context.Context, bridgeSession) error {
+		done <- adapter.execute(context.Background(), "holder", func(context.Context, *bridgeWorker) error {
 			startedAt = time.Now()
 			close(started)
 			<-release
@@ -87,7 +85,7 @@ func TestGateTiming(t *testing.T) {
 		queue := newQueueContext(context.Background())
 		queuedDone := make(chan error, 1)
 		go func() {
-			queuedDone <- adapter.execute(queue, "queued", func(context.Context, bridgeSession) error { return nil })
+			queuedDone <- adapter.execute(queue, "queued", func(context.Context, *bridgeWorker) error { return nil })
 		}()
 		receive(t, queue.queued, "queue point")
 		queuedAt := queue.queuedAt
@@ -124,7 +122,7 @@ func TestGateTiming(t *testing.T) {
 		queue := newQueueContext(parent)
 		queuedDone := make(chan error, 1)
 		go func() {
-			queuedDone <- adapter.execute(queue, "queued", func(context.Context, bridgeSession) error {
+			queuedDone <- adapter.execute(queue, "queued", func(context.Context, *bridgeWorker) error {
 				t.Error("cancelled operation acquired the gate")
 				return nil
 			})
@@ -138,21 +136,46 @@ func TestGateTiming(t *testing.T) {
 			t.Fatalf("queued error = %v, want %q", err, CodeOperationCanceled)
 		}
 		queued := receive(t, records, "cancelled record")
-		if queued.Operation != "queued" || queued.Outcome != GateCanceled || queued.Hold != 0 || queued.Wait < cancelledAt.Sub(queuedAt) {
-			t.Fatalf("cancelled record = %+v, want canceled with wait >= %v and no hold", queued, cancelledAt.Sub(queuedAt))
+		if queued.Operation != "queued" || queued.Outcome != GateCanceled || queued.Worker != 0 || queued.Hold != 0 || queued.Wait < cancelledAt.Sub(queuedAt) {
+			t.Fatalf("cancelled record = %+v, want canceled with wait >= %v and no worker or hold", queued, cancelledAt.Sub(queuedAt))
 		}
 
 		close(release)
 		if err := receive(t, holderDone, "holder result"); err != nil {
 			t.Fatalf("holder: %v", err)
 		}
-		if holder := receive(t, records, "holder record"); holder.Operation != "holder" {
-			t.Fatalf("record = %+v, want the holder's", holder)
+		if holder := receive(t, records, "holder record"); holder.Operation != "holder" || holder.Outcome != GateAcquired || holder.Worker != 1 {
+			t.Fatalf("record = %+v, want the holder's acquired on worker 1", holder)
 		}
 		select {
 		case extra := <-records:
 			t.Fatalf("extra record %+v", extra)
 		default:
+		}
+	})
+
+	t.Run("Worker", func(t *testing.T) {
+		// A read whose LOGIN fails held no session.
+		adapter, records := gateTimingAdapter(errorCode(CodeAuthentication))
+		if err := adapter.execute(context.Background(), "refused", func(context.Context, *bridgeWorker) error {
+			t.Error("operation ran without a session")
+			return nil
+		}); CodeOf(err) != CodeAuthentication {
+			t.Fatalf("refused error = %v, want %q", err, CodeAuthentication)
+		}
+		if refused := receive(t, records, "refused record"); refused.Outcome != GateAcquired || refused.Worker != 0 {
+			t.Fatalf("refused record = %+v, want acquired on no worker", refused)
+		}
+
+		// A read whose session failed and was dropped still held it.
+		adapter, records = gateTimingAdapter(nil)
+		if err := adapter.execute(context.Background(), "failed", func(context.Context, *bridgeWorker) error {
+			return errorCode(CodeIMAPProtocol)
+		}); CodeOf(err) != CodeIMAPProtocol {
+			t.Fatalf("failed error = %v, want %q", err, CodeIMAPProtocol)
+		}
+		if failed := receive(t, records, "failed record"); failed.Worker != 1 || adapter.workers[0].session != nil {
+			t.Fatalf("failed record = %+v, want worker 1 with its session dropped", failed)
 		}
 	})
 
@@ -205,9 +228,10 @@ func TestGateTiming(t *testing.T) {
 			"Outcome":   reflect.TypeOf(""),
 			"Wait":      reflect.TypeOf(time.Duration(0)),
 			"Hold":      reflect.TypeOf(time.Duration(0)),
+			"Worker":    reflect.TypeOf(0),
 		}
 		if !reflect.DeepEqual(fields, want) {
-			t.Fatalf("GateTiming fields = %v, want only operation, outcome and durations", fields)
+			t.Fatalf("GateTiming fields = %v, want only operation, outcome, durations and worker", fields)
 		}
 	})
 }

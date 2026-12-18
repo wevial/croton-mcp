@@ -109,9 +109,9 @@ func TestAttachmentStructureAdapter(t *testing.T) {
 		})
 		ctx := context.Background()
 		opened := 0
-		adapter.factory = func(ctx context.Context) (bridgeSession, error) {
+		adapter.factory = func(ctx context.Context, worker *bridgeWorker) (bridgeSession, error) {
 			opened++
-			return adapter.openSession(ctx)
+			return adapter.openSession(ctx, worker)
 		}
 
 		identifier := headerTestID(t, adapter, 9001, 102)
