@@ -109,6 +109,15 @@ func (f *forwardFixture) serveSavedDraft(t *testing.T, literal string) {
 	f.bodies, f.mimeFields, f.header, f.message = bodies, fields, header+"\r\n\r\n", literal
 }
 
+// locked runs change while holding f's lock.
+func (f *forwardFixture) locked(change func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change()
+}
+
+const draftAccepted = `{"event":"tool_call","tool":"create_draft","outcome":"accepted","client_id":"o","client_name":""}` + "\n"
+
 // beforeWriteEndpoint serves HTTP with remote writes, calling before before
 // each write dispatch it allows.
 func beforeWriteEndpoint(t *testing.T, f *forwardFixture, before func()) *httptest.Server {
@@ -143,9 +152,8 @@ func TestCreateDraftParts(t *testing.T) {
 		// connection.
 		requireRemoteOutcome(t, callTool(t, session, createDraftTool, partsDraftArgs(f.id, ids[2], ids[0])), "accepted")
 		literal, _ := f.requirePartsAppend(t, filesRead(sectionPeek("4", len(encoded[2])), sectionPeek("2", len(encoded[0]))))
-		f.mu.Lock()
-		seen := f.seen
-		f.mu.Unlock()
+		var seen bool
+		f.locked(func() { seen = f.seen })
 		if seen {
 			t.Fatal("reading the attachments set \\Seen")
 		}
@@ -164,8 +172,7 @@ func TestCreateDraftParts(t *testing.T) {
 		if strings.Contains(literal, "not selected") || strings.Contains(literal, base64.StdEncoding.EncodeToString(payloads[1])) {
 			t.Fatal("an unselected attachment was saved")
 		}
-		const event = `{"event":"tool_call","tool":"create_draft","outcome":"accepted","client_id":"o","client_name":""}` + "\n"
-		if audit.String() != event {
+		if audit.String() != draftAccepted {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}
 		if p.connections.Load() != 0 {
@@ -206,13 +213,9 @@ func TestCreateDraftParts(t *testing.T) {
 		// message, and a part listed under inbox is the same part.
 		var sent, regenerated, lower wireSearch
 		callJSON(t, f.client, "search_mail", map[string]any{"mailbox": "Sent"}, &sent)
-		f.mu.Lock()
-		f.generation++
-		f.mu.Unlock()
+		f.locked(func() { f.generation++ })
 		callJSON(t, f.client, "search_mail", map[string]any{"mailbox": "INBOX"}, &regenerated)
-		f.mu.Lock()
-		f.generation--
-		f.mu.Unlock()
+		f.locked(func() { f.generation-- })
 		callJSON(t, f.client, "search_mail", map[string]any{"mailbox": "inbox"}, &lower)
 		if len(sent.Results) != 1 || len(regenerated.Results) != 1 || len(lower.Results) != 1 {
 			t.Fatal("expected the synthetic message in each listing")
@@ -270,11 +273,6 @@ func TestCreateDraftParts(t *testing.T) {
 		f, encoded, ids := partsDraftFixture(t, payloads...)
 		p := newSMTPPeer(t, "", "")
 		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "organize.test", "2026-07-28")
-		set := func(change func()) {
-			f.mu.Lock()
-			change()
-			f.mu.Unlock()
-		}
 		peeks := make([]string, len(encoded))
 		for index, section := range encoded {
 			peeks[index] = sectionPeek(strconv.Itoa(index+2), len(section))
@@ -296,16 +294,16 @@ func TestCreateDraftParts(t *testing.T) {
 		f.requireNoAppend(t, filesRead(peeks[0], peeks[3]))
 
 		// A changed generation is stale after EXAMINE.
-		set(func() { f.generation++ })
+		f.locked(func() { f.generation++ })
 		requireToolError(t, callTool(t, session, createDraftTool, partsDraftArgs(f.id, ids[0], ids[1])), errStaleID)
-		set(func() { f.generation-- })
+		f.locked(func() { f.generation-- })
 		f.requireNoAppend(t, []string{"EXAMINE INBOX"})
 
 		// A second file that does not decode saves nothing, though the first
 		// was read.
-		set(func() { f.bodies["3"] = "!" + encoded[1][1:] })
+		f.locked(func() { f.bodies["3"] = "!" + encoded[1][1:] })
 		requireToolError(t, callTool(t, session, createDraftTool, partsDraftArgs(f.id, ids[0], ids[1])), errUnsupported)
-		set(func() { f.bodies["3"] = encoded[1] })
+		f.locked(func() { f.bodies["3"] = encoded[1] })
 		f.requireNoAppend(t, filesRead(peeks[0], peeks[1]))
 
 		// Those limits keep every draft under 256 KiB, so the adapter's own
@@ -327,7 +325,7 @@ func TestCreateDraftParts(t *testing.T) {
 		// After Bridge reopens as another login, the earlier IDs are stale
 		// before any section is read.
 		f.login(t, "other@bridge.test")
-		set(func() { f.conn.Close() })
+		f.locked(func() { f.conn.Close() })
 		waitFor(t, closed, "the Bridge client closing its session")
 		requireToolError(t, callTool(t, session, createDraftTool, partsDraftArgs(f.id, ids[0])), errStaleID)
 		f.requireNoAppend(t, nil)
@@ -343,7 +341,7 @@ func TestCreateDraftParts(t *testing.T) {
 		f.takeLog()
 		switched := beforeWriteEndpoint(t, f, func() {
 			f.login(t, forwardLogin)
-			set(func() { f.conn.Close() })
+			f.locked(func() { f.conn.Close() })
 			<-closing
 		})
 		requireToolError(t, callTool(t, seenClient(t, switched, "organize.test", "2026-07-28"), createDraftTool, partsDraftArgs(f.id, ids[0])), errUnavailable)
@@ -357,11 +355,6 @@ func TestCreateDraftParts(t *testing.T) {
 		payloads := [][]byte{exportPayload(600), exportPayload(900)}
 		f, encoded, ids := partsDraftFixture(t, payloads...)
 		session := seenClient(t, forwardEndpoint(t, f, newSMTPPeer(t, "", "").config, nil, authorizeGroupToken), "organize.test", "2026-07-28")
-		drop := func() {
-			f.mu.Lock()
-			f.dropFirst = 1
-			f.mu.Unlock()
-		}
 		// requireReplay requires the commands since the last check to be
 		// first on one connection, then all of replay on the next, and
 		// returns the literals appended.
@@ -381,12 +374,11 @@ func TestCreateDraftParts(t *testing.T) {
 		// Bridge drops the connection after the first file, so the retry
 		// starts again at EXAMINE on the new connection, reads every
 		// selected file there and saves on it.
-		drop()
+		f.locked(func() { f.dropFirst = 1 })
 		requireRemoteOutcome(t, callTool(t, session, createDraftTool, partsDraftArgs(f.id, ids[1], ids[0])), "accepted")
 		peeks := []string{sectionPeek("3", len(encoded[1])), sectionPeek("2", len(encoded[0]))}
-		f.mu.Lock()
-		size := len(f.appended[0])
-		f.mu.Unlock()
+		var size int
+		f.locked(func() { size = len(f.appended[0]) })
 		appended := requireReplay(filesRead(peeks[0]), slices.Concat(filesRead(peeks...), []string{`LIST "" "*"`, fmt.Sprintf("%s%d}", draftAppendPrefix, size)}))
 		if decoded := decodeAttached(t, appended[0]); len(appended) != 1 || len(decoded.attachments) != 2 ||
 			!bytes.Equal(decoded.attachments[0], payloads[1]) || !bytes.Equal(decoded.attachments[1], payloads[0]) {
@@ -413,7 +405,7 @@ func TestCreateDraftParts(t *testing.T) {
 		peeks = []string{sectionPeek("2", size), sectionPeek("3", size)}
 		requireRemoteOutcome(t, callTool(t, session, createDraftTool, partsDraftArgs(f.id, ids[0], ids[1])), "accepted")
 		f.requirePartsAppend(t, filesRead(peeks...))
-		drop()
+		f.locked(func() { f.dropFirst = 1 })
 		requireToolError(t, callTool(t, session, createDraftTool, partsDraftArgs(f.id, ids[0], ids[1])), errBoundsExceeded)
 		requireReplay(filesRead(peeks[0]), filesRead(peeks[0]))
 	})
@@ -426,41 +418,35 @@ func TestCreateDraftParts(t *testing.T) {
 		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeGroupToken), "organize.test", "2026-07-28")
 		args := partsDraftArgs(f.id, ids[1], ids[0])
 		reads := filesRead(sectionPeek("3", len(encoded[1])), sectionPeek("2", len(encoded[0])))
-		setReply := func(reply string) {
-			f.mu.Lock()
-			f.appendReply = reply
-			f.mu.Unlock()
-		}
 
 		// A lost completion is unknown, whether Bridge closes the connection
 		// or holds it without a reply, and so is a NO after the final byte.
 		// Croton drops the writing connection and never appends again.
-		setReply("drop")
+		f.locked(func() { f.appendReply = "drop" })
 		requireRemoteOutcome(t, callTool(t, session, createDraftTool, args), bridge.OutcomeUnknown)
 		literal, dropped := f.requirePartsAppend(t, reads)
 		if decoded := decodeAttached(t, literal); len(decoded.attachments) != 2 ||
 			!bytes.Equal(decoded.attachments[0], payloads[1]) || !bytes.Equal(decoded.attachments[1], payloads[0]) {
 			t.Fatal("the uncertain draft differs from the selection")
 		}
-		setReply("hang")
+		f.locked(func() { f.appendReply = "hang" })
 		hung := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeGroupToken, time.Second), "organize.test", "2026-07-28")
 		requireRemoteOutcome(t, callTool(t, hung, createDraftTool, args), bridge.OutcomeUnknown)
 		_, held := f.requirePartsAppend(t, reads)
 		f.requireEnded(t, held)
-		setReply("NO")
+		f.locked(func() { f.appendReply = "NO" })
 		requireRemoteOutcome(t, callTool(t, session, createDraftTool, args), bridge.OutcomeUnknown)
 		_, refused := f.requirePartsAppend(t, reads)
 		f.requireEnded(t, refused)
 		time.Sleep(100 * time.Millisecond)
 		f.requireNoBridge(t, "an unknown outcome")
-		setReply("")
+		f.locked(func() { f.appendReply = "" })
 		requireRemoteOutcome(t, callTool(t, session, createDraftTool, args), "accepted")
 		if _, next := f.requirePartsAppend(t, reads); next == dropped || next == held || next == refused {
 			t.Fatal("a call after a lost completion reused its connection")
 		}
 		unknown := `{"event":"tool_call","tool":"create_draft","outcome":"unknown","client_id":"o","client_name":""}` + "\n"
-		accepted := `{"event":"tool_call","tool":"create_draft","outcome":"accepted","client_id":"o","client_name":""}` + "\n"
-		if audit.String() != unknown+unknown+accepted {
+		if audit.String() != unknown+unknown+draftAccepted {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}
 
