@@ -179,9 +179,11 @@ type Server struct {
 	commands         []Command
 	faults           []*FaultHandle
 	connections      map[net.Conn]struct{}
-	closeOnce        sync.Once
-	closeErr         error
-	wg               sync.WaitGroup
+	// peakConnections is the most connections ever open at once.
+	peakConnections int
+	closeOnce       sync.Once
+	closeErr        error
+	wg              sync.WaitGroup
 }
 
 // Start creates an ephemeral CA and leaf certificate, then begins serving on 127.0.0.1:0.
@@ -316,6 +318,16 @@ func (server *Server) Commands() []Command {
 	return append([]Command(nil), server.commands...)
 }
 
+// PeakConnections returns the most client connections, each one IMAP
+// session, that were ever open at once. A connection counts from its accept
+// until its handler exits.
+func (server *Server) PeakConnections() int {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+
+	return server.peakConnections
+}
+
 // AssertNoInsecureAuthentication reports LOGIN or AUTHENTICATE commands received before TLS.
 func (server *Server) AssertNoInsecureAuthentication() error {
 	for _, command := range server.Commands() {
@@ -384,6 +396,7 @@ func (server *Server) serve() {
 			return
 		}
 		server.connections[connection] = struct{}{}
+		server.peakConnections = max(server.peakConnections, len(server.connections))
 		server.nextConnectionID++
 		connectionID := server.nextConnectionID
 		server.wg.Add(1)

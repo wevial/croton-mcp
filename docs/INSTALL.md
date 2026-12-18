@@ -110,6 +110,46 @@ JSON: unknown, null, duplicate and case-folded-alias fields fail.
 | `forward.dailyLimit` | 10 | initial reservation limit per login, from 1 to 100 per rolling 24 hours |
 | `attachments.exportDir` | none | absolute path to the owner's private directory on the Croton host for `save_attachment`; see [Save attachments on the Croton host](#save-attachments-on-the-croton-host) |
 
+### Size parallel reads
+
+`bounds.readSessions` stays at 1 unless you raise it. Before raising it or
+`bounds.activeReads`, you can measure bursts of public reads from a source
+checkout without a Bridge, an account or any mail:
+
+```sh
+go test -count=1 -timeout=180s ./internal/mcpserver -run '^$' \
+  -bench '^BenchmarkReadPoolBurst$' -benchtime=1x -benchmem
+```
+
+For pools of 1, 2, 3 and 4 Bridge connections, with `bounds.activeReads`
+matching each pool, the benchmark sends 16 bursts of four `search_mail` calls
+at once through the real HTTP handler. Each call searches its own synthetic
+mailbox on a loopback TLS IMAP fixture, which holds each search for 80 ms.
+Reads may queue for 200 ms (`bounds.queueTimeoutMs`) and then run for 1 s
+(`bounds.readTimeoutMs`); `bounds.waitingReads` keeps its default of 8. Every
+pool's results line is named `synthetic-pool=N`. `Metrics`, `Isolation` and
+`Synthetic` each run the whole workload on a fresh fixture, and every run
+fails if a search returns another mailbox's messages, a call fails other than
+by `timed_out` or HTTP 429, more IMAP connections open than the pool allows,
+a call goes unaccounted for, or no search succeeds.
+
+- `Metrics` reports successful `searches/s`, the `p50-ms`, `p95-ms` and
+  `p99-ms` end-to-end latency of every call, `timeouts` (calls ending in a
+  `timed_out` error), `busy` (HTTP 429, which stays 0 while
+  `bounds.waitingReads` leaves room for the whole burst), `peak-sessions` (the
+  most IMAP connections open at once; they stay open between reads) and
+  `B/op`, the bytes allocated by client, server and fixture together for all
+  16 bursts.
+- `Isolation` reports the outcome of every call, failed and unaccounted ones
+  included.
+- `Synthetic` reports successful calls and labels the measurement synthetic.
+
+The smallest pool with no timeouts is the least that this burst needs on
+this machine. The fixture answers far faster and more evenly than Bridge, so
+a synthetic result does not establish what your Bridge can sustain: raise
+the settings one step at a time and watch the audit's Bridge gate timing.
+The benchmark asserts no timing, and its numbers vary from run to run.
+
 ## 5. Register with your MCP client
 
 ### Local client (stdio)

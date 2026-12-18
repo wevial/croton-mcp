@@ -5,7 +5,8 @@
 // seed must be synthetic: reserved .test addresses and invented content only.
 // Commands records each client command, refused ones included, so tests can
 // assert transcripts with AssertReadOnlyCommands, AssertNoInsecureAuthentication
-// and ParseTranscriptCommand.
+// and ParseTranscriptCommand. PeakConnections reports the most sessions ever
+// open at once.
 //
 // The fake has three mutually exclusive shapes:
 //

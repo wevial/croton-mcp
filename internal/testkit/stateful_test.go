@@ -93,6 +93,39 @@ func TestStatefulIMAP(t *testing.T) {
 		requireSnapshot(t, server, withFlags(withFlags(baseline, "INBOX", 1, `\Answered`), "INBOX", 2, `\Seen`, `\Flagged`))
 	})
 
+	t.Run("peak_connections", func(t *testing.T) {
+		t.Parallel()
+
+		server := startStateful(t, StatefulOptions{Mailboxes: []MailboxSeed{{Name: "INBOX"}}})
+		first := dialStateful(t, server)
+		dialStateful(t, server)
+		if got := server.PeakConnections(); got != 2 {
+			t.Fatalf("PeakConnections = %d, want 2", got)
+		}
+
+		// A closed connection no longer counts towards the peak.
+		_ = first.Close()
+		for deadline := time.Now().Add(statefulNetworkTimeout); ; time.Sleep(time.Millisecond) {
+			server.mu.Lock()
+			open := len(server.connections)
+			server.mu.Unlock()
+			if open == 1 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("open connections = %d, want 1", open)
+			}
+		}
+		dialStateful(t, server)
+		if got := server.PeakConnections(); got != 2 {
+			t.Fatalf("PeakConnections after a close = %d, want 2", got)
+		}
+		dialStateful(t, server)
+		if got := server.PeakConnections(); got != 3 {
+			t.Fatalf("PeakConnections = %d, want 3", got)
+		}
+	})
+
 	t.Run("move_three_of_ten", func(t *testing.T) {
 		t.Parallel()
 
