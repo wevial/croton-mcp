@@ -328,15 +328,24 @@ func TestReadToolsOverTheWire(t *testing.T) {
 	})
 
 	t.Run("get_thread", func(t *testing.T) {
-		for _, limit := range []int{10, 1} {
+		for _, arguments := range []map[string]any{
+			{"messageId": ids[uidReply], "maxMessages": 10},
+			{"messageId": ids[uidReply], "maxMessages": 1},
+			{"messageId": ids[uidReply], "maxMessages": 10, "includeSent": false},
+		} {
+			limit := arguments["maxMessages"].(int)
 			before := len(server.Commands())
 
 			var thread getThreadResult
-			requireAbsent(t, "get_thread", callJSON(t, session, "get_thread", map[string]any{"messageId": ids[uidReply], "maxMessages": limit}, &thread), bodySentinels)
+			requireAbsent(t, "get_thread", callJSON(t, session, "get_thread", arguments, &thread), bodySentinels)
 			commands := requireWire(t, server, before, false)
 
-			if thread.ID != ids[uidReply] || thread.Mailbox != "INBOX" || thread.UnavailableMembers != nil {
+			if thread.ID != ids[uidReply] || thread.Mailbox != "INBOX" || thread.UnavailableMembers != nil || thread.SentStatus != "" {
 				t.Fatalf("thread identity = %+v", thread)
+			}
+			// Without includeSent there is no Sent lookup.
+			if listed(server, before) || len(linkSearches(server, before)) != 0 {
+				t.Fatalf("%v looked up Sent", arguments)
 			}
 			parents := map[string]string{}
 			for _, node := range thread.Nodes {
