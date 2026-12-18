@@ -24,7 +24,7 @@ import (
 // their messages differ only by mailbox.
 const threadSentUIDValidity = 4242
 
-func threadSentMessage(subject, messageID, inReplyTo, references string) testkit.MessageSeed {
+func threadSentMessage(uid uint32, subject, messageID, inReplyTo, references string) testkit.MessageSeed {
 	header := "From: Colleague <colleague@sender.test>\r\nTo: Owner <owner@croton.test>\r\nSubject: " + subject + "\r\nMessage-ID: " + messageID + "\r\n"
 	if inReplyTo != "" {
 		header += "In-Reply-To: " + inReplyTo + "\r\n"
@@ -32,7 +32,7 @@ func threadSentMessage(subject, messageID, inReplyTo, references string) testkit
 	if references != "" {
 		header += "References: " + references + "\r\n"
 	}
-	return testkit.MessageSeed{Body: header + "\r\nthread-sent-body-sentinel\r\n"}
+	return testkit.MessageSeed{UID: uid, Body: header + "\r\nthread-sent-body-sentinel\r\n"}
 }
 
 // threadSentMailboxes is the fixture namespace: INBOX holds the kickoff, the
@@ -42,23 +42,20 @@ func threadSentMessage(subject, messageID, inReplyTo, references string) testkit
 // one that holds the anchor's ID only inside another ID.
 func threadSentMailboxes(sentAttributes ...[]string) []testkit.MailboxSeed {
 	inbox := testkit.MailboxSeed{Name: "INBOX", UIDValidity: threadSentUIDValidity, Messages: []testkit.MessageSeed{
-		threadSentMessage("Kickoff", "<kickoff@croton.test>", "", ""),
-		threadSentMessage("Project plan", "<plan@croton.test>", "<kickoff@croton.test>", "<kickoff@croton.test>"),
-		threadSentMessage("Re: Project plan", "<stranger@croton.test>", "", ""),
-		threadSentMessage("Unrelated", "<case@croton.test>", "<PLAN@croton.test>", ""),
+		threadSentMessage(6, "Kickoff", "<kickoff@croton.test>", "", ""),
+		threadSentMessage(7, "Project plan", "<plan@croton.test>", "<kickoff@croton.test>", "<kickoff@croton.test>"),
+		threadSentMessage(8, "Re: Project plan", "<stranger@croton.test>", "", ""),
+		threadSentMessage(9, "Unrelated", "<case@croton.test>", "<PLAN@croton.test>", ""),
 	}}
-	for index, uid := range []uint32{6, 7, 8, 9} {
-		inbox.Messages[index].UID = uid
-	}
 	decoy := testkit.MailboxSeed{Name: "Sent", Messages: []testkit.MessageSeed{
-		threadSentMessage("Decoy", "<decoy@croton.test>", "<plan@croton.test>", "<plan@croton.test>"),
+		threadSentMessage(0, "Decoy", "<decoy@croton.test>", "<plan@croton.test>", "<plan@croton.test>"),
 	}}
 	mailboxes := []testkit.MailboxSeed{inbox, decoy}
 	for index, attributes := range sentAttributes {
 		sent := testkit.MailboxSeed{Name: "Gesendet", Attributes: attributes, UIDValidity: threadSentUIDValidity, Messages: []testkit.MessageSeed{
-			{UID: 7, Body: threadSentMessage("Budget numbers", "<reply@croton.test>", "<plan@croton.test>", "<kickoff@croton.test> <plan@croton.test>").Body},
-			{UID: 8, Body: threadSentMessage("Re: Project plan", "<stranger-sent@croton.test>", "", "").Body},
-			{UID: 9, Body: threadSentMessage("Unrelated", "<inner@croton.test>", "<re-<plan@croton.test>", "").Body},
+			threadSentMessage(7, "Budget numbers", "<reply@croton.test>", "<plan@croton.test>", "<kickoff@croton.test> <plan@croton.test>"),
+			threadSentMessage(8, "Re: Project plan", "<stranger-sent@croton.test>", "", ""),
+			threadSentMessage(9, "Unrelated", "<inner@croton.test>", "<re-<plan@croton.test>", ""),
 		}}
 		if index > 0 {
 			sent.Name = "Enviados"

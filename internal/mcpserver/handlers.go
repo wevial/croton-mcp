@@ -726,9 +726,6 @@ func (members *threadMembers) appendLinked(ctx context.Context, deps Options, ta
 	defer cancel()
 	sent, err := deps.Mail.SentMailbox(sentContext, target.Metadata.ID)
 	switch {
-	case bridge.CodeOf(err) == bridge.CodeMailboxNotFound:
-		members.truncated = true
-		return threadSentUnavailable, ""
 	case err == nil && sent == target.Metadata.Mailbox && ownTimedOut:
 		return threadSentTimedOut, ""
 	case err == nil && sent == target.Metadata.Mailbox:
@@ -743,7 +740,8 @@ func (members *threadMembers) appendLinked(ctx context.Context, deps Options, ta
 	case err == nil:
 		return threadSentSearched, ""
 	case bridge.CodeOf(err) == bridge.CodeMailboxNotFound:
-		// Sent was renamed or removed after the LIST.
+		// No single mailbox holds \Sent, or it was renamed or removed after
+		// the LIST.
 		members.truncated = true
 		return threadSentUnavailable, ""
 	case timedOut(err):
