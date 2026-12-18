@@ -179,11 +179,10 @@ type Server struct {
 	commands         []Command
 	faults           []*FaultHandle
 	connections      map[net.Conn]struct{}
-	// peakConnections is the most connections ever open at once.
-	peakConnections int
-	closeOnce       sync.Once
-	closeErr        error
-	wg              sync.WaitGroup
+	peakConnections  int
+	closeOnce        sync.Once
+	closeErr         error
+	wg               sync.WaitGroup
 }
 
 // Start creates an ephemeral CA and leaf certificate, then begins serving on 127.0.0.1:0.

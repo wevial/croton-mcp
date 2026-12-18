@@ -207,7 +207,6 @@ type burstOutcome struct {
 	results []burstResult
 }
 
-// burstResult is the identity of one search result.
 type burstResult struct {
 	ID          string `json:"id"`
 	Mailbox     string `json:"mailbox"`
