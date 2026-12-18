@@ -189,17 +189,6 @@ func listed(server *testkit.Server, before int) bool {
 	return slices.ContainsFunc(server.Commands()[before:], func(command testkit.Command) bool { return command.Name == "LIST" })
 }
 
-func requireNoSeen(t *testing.T, server *testkit.Server) {
-	t.Helper()
-	for _, mailbox := range server.Snapshot() {
-		for _, message := range mailbox.Messages {
-			if len(message.Flags) != 0 {
-				t.Fatalf("%s UID %d flags = %v, want none", mailbox.Name, message.UID, message.Flags)
-			}
-		}
-	}
-}
-
 func TestThreadSent(t *testing.T) {
 	t.Parallel()
 
@@ -262,7 +251,13 @@ func TestThreadSent(t *testing.T) {
 			t.Fatalf("thread from the reply = %+v", fromReply)
 		}
 		requireWire(t, server, 0, false)
-		requireNoSeen(t, server)
+		for _, mailbox := range server.Snapshot() {
+			for _, message := range mailbox.Messages {
+				if len(message.Flags) != 0 {
+					t.Fatalf("%s UID %d flags = %v, want none", mailbox.Name, message.UID, message.Flags)
+				}
+			}
+		}
 	})
 
 	t.Run("Partial", func(t *testing.T) {

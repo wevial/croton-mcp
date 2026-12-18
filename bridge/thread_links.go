@@ -90,7 +90,6 @@ func (adapter *Adapter) SearchThreadLinks(ctx context.Context, query ThreadLinkQ
 
 	var links ThreadLinks
 	err = adapter.execute(ctx, "search_thread_links", func(operationContext context.Context, worker *bridgeWorker) error {
-		links = ThreadLinks{}
 		session := worker.session
 		if root.Account != worker.account {
 			return errorCode(CodeStaleMessageID)
@@ -131,7 +130,7 @@ func (adapter *Adapter) SearchThreadLinks(ctx context.Context, query ThreadLinkQ
 			remaining = start
 		}
 
-		links.Truncated = remaining > 1
+		links = ThreadLinks{Truncated: remaining > 1}
 		for _, uid := range found {
 			identifier, err := adapter.encodeMessageID(messageIDPayload{Mailbox: query.Mailbox, UIDValidity: snapshot.UIDValidity, UID: uid, Account: worker.account})
 			if err != nil {
