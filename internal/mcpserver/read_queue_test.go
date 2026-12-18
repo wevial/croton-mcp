@@ -80,17 +80,31 @@ func newReadQueue(t *testing.T, patch bridge.BoundsPatch, audit *Auditor, readTi
 	// command stays held.
 	t.Cleanup(q.openAll)
 
+	access := func(token string) (owneroauth.BearerAccess, bool) {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		q.checks[token]++
+		return owneroauth.BearerAccess{Client: "queue-client.test", Scopes: []string{owneroauth.ScopeRead}}, strings.HasSuffix(token, ".test") && !q.revoked[token]
+	}
+	q.adapter, q.endpoint = serveReads(t, server, patch, audit, readTimeout, access)
+	return q
+}
+
+// serveReads serves an adapter over server through a public endpoint whose
+// listener has readTimeout as its http.Server ReadTimeout, if not zero.
+func serveReads(tb testing.TB, server *testkit.Server, patch bridge.BoundsPatch, audit *Auditor, readTimeout time.Duration, access func(string) (owneroauth.BearerAccess, bool)) (*bridge.Adapter, *httptest.Server) {
+	tb.Helper()
 	host, portText, err := net.SplitHostPort(server.Addr())
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	port, err := strconv.Atoi(portText)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	executable, err := os.Executable()
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	config := bridge.Config{Bounds: patch, IMAP: bridge.IMAPConfig{
 		Host: host, Port: port, TLSMode: bridge.TLSModeImplicit,
@@ -102,31 +116,25 @@ func newReadQueue(t *testing.T, patch bridge.BoundsPatch, audit *Auditor, readTi
 	}}
 	validated, err := bridge.ValidateConfig(config)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
-	q.adapter, err = bridge.NewAdapter(config)
+	adapter, err := bridge.NewAdapter(config)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
-	t.Cleanup(func() { _ = q.adapter.Close() })
-	q.adapter.AuditGate(audit.Gate)
+	tb.Cleanup(func() { _ = adapter.Close() })
+	adapter.AuditGate(audit.Gate)
 
-	access := func(token string) (owneroauth.BearerAccess, bool) {
-		q.mu.Lock()
-		defer q.mu.Unlock()
-		q.checks[token]++
-		return owneroauth.BearerAccess{Client: "queue-client.test", Scopes: []string{owneroauth.ScopeRead}}, strings.HasSuffix(token, ".test") && !q.revoked[token]
-	}
-	q.endpoint = httptest.NewUnstartedServer(nil)
-	handler, err := NewHTTP("http://"+q.endpoint.Listener.Addr().String(), owneroauth.Settings{}, true, q.adapter, nil, nil, "", audit, queueHTTPTimeout, validated.Bounds, access, http.NotFoundHandler())
+	endpoint := httptest.NewUnstartedServer(nil)
+	handler, err := NewHTTP("http://"+endpoint.Listener.Addr().String(), owneroauth.Settings{}, true, adapter, nil, nil, "", audit, queueHTTPTimeout, validated.Bounds, access, http.NotFoundHandler())
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
-	q.endpoint.Config.Handler = handler
-	q.endpoint.Config.ReadTimeout = readTimeout
-	q.endpoint.Start()
-	t.Cleanup(q.endpoint.Close)
-	return q
+	endpoint.Config.Handler = handler
+	endpoint.Config.ReadTimeout = readTimeout
+	endpoint.Start()
+	tb.Cleanup(endpoint.Close)
+	return adapter, endpoint
 }
 
 // gate returns the current gate that held commands wait on.
@@ -220,17 +228,7 @@ func (q *readQueue) search(ctx context.Context, token string) queuedSearch {
 
 // send posts payload as a search_mail request.
 func (q *readQueue) send(ctx context.Context, token string, payload io.Reader) queuedSearch {
-	req, err := http.NewRequestWithContext(ctx, "POST", q.endpoint.URL+"/mcp", payload)
-	if err != nil {
-		return queuedSearch{code: "request"}
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("MCP-Protocol-Version", "2026-07-28")
-	req.Header.Set("Mcp-Method", "tools/call")
-	req.Header.Set("Mcp-Name", "search_mail")
-	resp, err := q.endpoint.Client().Do(req)
+	resp, err := postSearch(ctx, q.endpoint.Client(), q.endpoint.URL, token, payload)
 	if err != nil {
 		return queuedSearch{code: "disconnected"}
 	}
@@ -260,6 +258,21 @@ func (q *readQueue) send(ctx context.Context, token string, payload io.Reader) q
 	}
 	_ = json.Unmarshal([]byte(rpc.Result.Content[0].Text), &failure)
 	return queuedSearch{status: resp.StatusCode, code: failure.Error.Code}
+}
+
+// postSearch posts payload to endpoint as a search_mail request.
+func postSearch(ctx context.Context, client *http.Client, endpoint, token string, payload io.Reader) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, "POST", endpoint+"/mcp", payload)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("MCP-Protocol-Version", "2026-07-28")
+	req.Header.Set("Mcp-Method", "tools/call")
+	req.Header.Set("Mcp-Name", "search_mail")
+	return client.Do(req)
 }
 
 // start sends a search on its own goroutine.
