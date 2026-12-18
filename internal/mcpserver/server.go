@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
@@ -25,6 +26,8 @@ type Mail interface {
 	GetMessage(ctx context.Context, identifier string) (bridge.NormalizedMessage, error)
 	GetMessageHeaders(ctx context.Context, identifier string) (bridge.MessageHeaders, error)
 	GetMessageAttachmentStructure(ctx context.Context, identifier string) (bridge.MessageAttachmentStructure, error)
+	SearchThreadLinks(ctx context.Context, query bridge.ThreadLinkQuery) (bridge.ThreadLinks, error)
+	SentMailbox(ctx context.Context, sameLoginAs string) (string, error)
 }
 
 // Options configures Croton's MCP server.
@@ -75,6 +78,10 @@ type Options struct {
 	ExportDir string
 	// attachments registers save_attachment. NewHTTP sets it with ExportDir.
 	attachments AttachmentReader
+	// threadFolderTimeout caps each folder get_thread searches with
+	// includeSent. Only tests set it; zero uses
+	// defaultThreadFolderTimeout.
+	threadFolderTimeout time.Duration
 }
 
 // mailGroups maps each writer to the mail group that grants it, on stdio by

@@ -71,6 +71,14 @@ func (mail *fakeMail) GetMessageAttachmentStructure(context.Context, string) (br
 	return mail.structure, mail.err
 }
 
+func (mail *fakeMail) SearchThreadLinks(context.Context, bridge.ThreadLinkQuery) (bridge.ThreadLinks, error) {
+	return bridge.ThreadLinks{}, mail.err
+}
+
+func (mail *fakeMail) SentMailbox(context.Context, string) (string, error) {
+	return "", mail.err
+}
+
 func connectTestClient(t *testing.T, options Options) *mcp.ClientSession {
 	t.Helper()
 

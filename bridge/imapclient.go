@@ -795,6 +795,9 @@ func (session *imapSession) UIDSearchWindow(ctx context.Context, query SearchQue
 	if query.Text != "" {
 		criteria.Body = append(criteria.Body, query.Text)
 	}
+	if len(query.linkSeeds) > 0 {
+		criteria.And(anyThreadLink(query.linkSeeds))
+	}
 	if query.Unread {
 		criteria.NotFlag = append(criteria.NotFlag, imap.FlagSeen)
 	}
@@ -810,6 +813,23 @@ func (session *imapSession) UIDSearchWindow(ctx context.Context, query SearchQue
 	}
 
 	return boundedSearchUIDs(data, window, limit)
+}
+
+// anyThreadLink matches a message whose Message-ID, In-Reply-To or
+// References header contains any seed, as one nested OR.
+func anyThreadLink(seeds []string) *imap.SearchCriteria {
+	var leaves []imap.SearchCriteria
+	for _, seed := range seeds {
+		for _, field := range threadLinkFields {
+			leaves = append(leaves, imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{{Key: field, Value: seed}}})
+		}
+	}
+
+	criteria := leaves[len(leaves)-1]
+	for _, leaf := range slices.Backward(leaves[:len(leaves)-1]) {
+		criteria = imap.SearchCriteria{Or: [][2]imap.SearchCriteria{{leaf, criteria}}}
+	}
+	return &criteria
 }
 
 func (session *imapSession) UIDFetchMetadata(ctx context.Context, _ string, uids []uint32, headerLimit int) ([]MessageMetadata, error) {

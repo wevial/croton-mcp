@@ -92,10 +92,11 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			name:        "get_thread",
-			description: "Resolve the local conversation thread around one message using bounded read-only fetches.",
+			description: "Resolve the local conversation thread around one message using bounded read-only fetches. By default it gathers same-subject messages in the message's own mailbox. With includeSent true it instead gathers only messages linked to it by Message-ID, In-Reply-To or References, in its own mailbox and in the mailbox the server marks as Sent, so a reply whose subject changed is found; sentStatus says whether Sent was searched.",
 			schema: objectSchema(map[string]json.RawMessage{
 				"messageId":   stringSchema(maxMessageIDArgumentBytes),
 				"maxMessages": integerSchema(1, maxThreadMessages),
+				"includeSent": booleanSchema(),
 			}, []string{"messageId"}),
 			run: runGetThread,
 		},

@@ -1,0 +1,188 @@
+package bridge
+
+import (
+	"context"
+	"slices"
+)
+
+const (
+	// maxThreadSeeds caps the msg-ids one thread link search looks for.
+	maxThreadSeeds = 8
+	// maxThreadSeedBytes keeps a link search, which names each seed three
+	// times, to a few kilobytes.
+	maxThreadSeedBytes = 256
+)
+
+// threadLinkFields are the header fields a link search matches seeds in.
+var threadLinkFields = [...]string{"Message-ID", "In-Reply-To", "References"}
+
+// ThreadSeeds returns the exact msg-ids a link search may look for, from
+// one message's own headers: its Message-ID, In-Reply-To, then References
+// nearest parent first, each once and at most maxThreadSeeds. It reports a
+// cut when it left out an ID that is longer than 256 bytes, is not a plain
+// RFC 5322 msg-id, or exceeds the cap.
+func ThreadSeeds(headers CanonicalHeaders) ([]string, bool) {
+	candidates := []string{headers.MessageID, headers.InReplyTo}
+	for _, reference := range slices.Backward(headers.References) {
+		candidates = append(candidates, reference)
+	}
+
+	var seeds []string
+	cut := false
+	for _, candidate := range candidates {
+		if candidate == "" || slices.Contains(seeds, candidate) {
+			continue
+		}
+		if !searchableSeed(candidate) || len(seeds) == maxThreadSeeds {
+			cut = true
+			continue
+		}
+		seeds = append(seeds, candidate)
+	}
+
+	return seeds, cut
+}
+
+func searchableSeed(seed string) bool {
+	return len(seed) <= maxThreadSeedBytes && replyMessageID.MatchString(seed)
+}
+
+// ThreadLinkQuery searches one mailbox for messages linked to Seeds.
+// SameLoginAs is a message ID from this adapter: the search is refused as
+// stale before EXAMINE unless it runs under the login that issued it, and
+// before any SEARCH when it names Mailbox under another UIDVALIDITY. Limit
+// caps the returned IDs.
+type ThreadLinkQuery struct {
+	Mailbox     string
+	Seeds       []string
+	SameLoginAs string
+	Limit       int
+}
+
+// ThreadLinks holds opaque IDs of the highest matching UIDs, highest first.
+// Truncated reports matches left out or an older UID range left unexamined.
+type ThreadLinks struct {
+	IDs       []string
+	Truncated bool
+}
+
+// SearchThreadLinks finds messages whose Message-ID, In-Reply-To or
+// References header contains one of query.Seeds, with one UID SEARCH per
+// descending UID window and no FETCH. IMAP matches substrings without
+// regard to case, so a candidate is only a claim to check against its exact
+// header tokens. An empty mailbox is not searched.
+func (adapter *Adapter) SearchThreadLinks(ctx context.Context, query ThreadLinkQuery) (ThreadLinks, error) {
+	if query.Mailbox == "" {
+		return ThreadLinks{}, errorCode(CodeMailboxNotFound)
+	}
+	if len(query.Mailbox) > maxMailboxNameBytes || len(query.Seeds) == 0 || len(query.Seeds) > maxThreadSeeds || query.Limit < 1 || query.Limit > hardMaxSearchResults {
+		return ThreadLinks{}, errorCode(CodeBoundsExceeded)
+	}
+	for _, seed := range query.Seeds {
+		if !searchableSeed(seed) {
+			return ThreadLinks{}, errorCode(CodeInvalidRequest)
+		}
+	}
+	root, err := adapter.decodeMessageID(query.SameLoginAs)
+	if err != nil {
+		return ThreadLinks{}, err
+	}
+
+	var links ThreadLinks
+	err = adapter.execute(ctx, "search_thread_links", func(operationContext context.Context, worker *bridgeWorker) error {
+		links = ThreadLinks{}
+		session := worker.session
+		if root.Account != worker.account {
+			return errorCode(CodeStaleMessageID)
+		}
+		snapshot, err := session.Examine(operationContext, query.Mailbox)
+		if err != nil {
+			return err
+		}
+		// A new generation of the root's own mailbox would return the root
+		// again under another key.
+		if mailboxIdentityMatches(root.Mailbox, query.Mailbox) && snapshot.UIDValidity != root.UIDValidity {
+			return errorCode(CodeStaleMessageID)
+		}
+
+		remaining := snapshot.UIDNext
+		if snapshot.Messages == 0 {
+			remaining = 1
+		}
+		var found []uint32
+		for windows := 0; remaining > 1 && windows < maxSearchWindows && len(found) < query.Limit; windows++ {
+			start := uint32(1)
+			if remaining > searchWindowWidth {
+				start = remaining - searchWindowWidth
+			}
+			window := uidWindow{Start: start, End: remaining - 1}
+			uids, err := session.UIDSearchWindow(operationContext, SearchQuery{linkSeeds: query.Seeds}, window, window.width())
+			if err != nil {
+				return err
+			}
+			selected, err := selectHighestUIDs(uids, window, query.Limit-len(found))
+			if err != nil {
+				return err
+			}
+			if len(selected) < len(uids) {
+				start = selected[len(selected)-1]
+			}
+			found = append(found, selected...)
+			remaining = start
+		}
+
+		links.Truncated = remaining > 1
+		for _, uid := range found {
+			identifier, err := adapter.encodeMessageID(messageIDPayload{Mailbox: query.Mailbox, UIDValidity: snapshot.UIDValidity, UID: uid, Account: worker.account})
+			if err != nil {
+				return err
+			}
+			links.IDs = append(links.IDs, identifier)
+		}
+		return nil
+	})
+	if err != nil {
+		return ThreadLinks{}, err
+	}
+
+	return links, nil
+}
+
+// SentMailbox returns the one selectable mailbox a fresh LIST marks \Sent,
+// whatever its name, or fails as CodeMailboxNotFound when none or several
+// do. It never guesses a name. When that mailbox is the one sameLoginAs, a
+// message ID from this adapter, names, it returns that ID's own spelling. The
+// LIST is refused as stale unless it runs under the login that issued
+// sameLoginAs.
+func (adapter *Adapter) SentMailbox(ctx context.Context, sameLoginAs string) (string, error) {
+	root, err := adapter.decodeMessageID(sameLoginAs)
+	if err != nil {
+		return "", err
+	}
+
+	var sent string
+	err = adapter.execute(ctx, "sent_mailbox", func(operationContext context.Context, worker *bridgeWorker) error {
+		if root.Account != worker.account {
+			return errorCode(CodeStaleMessageID)
+		}
+		listing, err := worker.session.ListMailboxes(operationContext, adapter.config.Bounds.MaxFolderResults)
+		if err != nil {
+			return err
+		}
+		holder := roleHolder(listing, `\Sent`)
+		if holder == nil {
+			return errorCode(CodeMailboxNotFound)
+		}
+
+		sent = holder.Name
+		if mailboxIdentityMatches(root.Mailbox, holder.Name) {
+			sent = root.Mailbox
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+
+	return sent, nil
+}

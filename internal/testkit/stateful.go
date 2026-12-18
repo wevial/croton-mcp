@@ -921,108 +921,169 @@ func uidInRanges(uid uint32, ranges []uidRange) bool {
 }
 
 // statefulSearch supports ALL, SEEN, UNSEEN, LARGER, SMALLER, SINCE, BEFORE,
-// FROM, SUBJECT, TO, CC, BODY and UID sets combined by AND. LARGER and SMALLER
-// compare RFC822.SIZE. SINCE and BEFORE compare the date of INTERNALDATE. FROM, SUBJECT, TO and CC match a case-insensitive substring of
-// any raw value of that field, and BODY of the text after the header.
+// FROM, SUBJECT, TO, CC, HEADER, BODY, OR and UID sets combined by AND. LARGER
+// and SMALLER compare RFC822.SIZE. SINCE and BEFORE compare the date of
+// INTERNALDATE. FROM, SUBJECT, TO, CC and HEADER match a case-insensitive
+// substring of any raw value of that field, and BODY of the text after the
+// header. OR matches either of the two keys that follow it, and a
+// parenthesized list matches when every key inside it does; both may nest.
 func statefulSearch(mailbox *statefulMailbox, tag string, arguments []imapToken) []string {
 	if len(arguments) == 0 {
 		return []string{tagged(tag, "BAD missing search criteria")}
 	}
 
-	type criterion func(*statefulMessage) bool
-	var criteria []criterion
-	for index := 0; index < len(arguments); index++ {
-		argument := arguments[index]
-		if argument.isList || argument.quoted {
-			return []string{tagged(tag, "BAD unsupported search grammar")}
-		}
-
-		switch strings.ToUpper(argument.value) {
-		case "LARGER", "SMALLER":
-			if index+1 >= len(arguments) || arguments[index+1].isList || arguments[index+1].quoted {
-				return []string{tagged(tag, "BAD size search key requires a number")}
-			}
-			size, err := strconv.ParseUint(arguments[index+1].value, 10, 32)
-			if err != nil {
-				return []string{tagged(tag, "BAD malformed size")}
-			}
-			larger := strings.EqualFold(argument.value, "LARGER")
-			index++
-			criteria = append(criteria, func(message *statefulMessage) bool {
-				if larger {
-					return uint64(len(message.body)) > size
-				}
-				return uint64(len(message.body)) < size
-			})
-		case "SINCE", "BEFORE":
-			if index+1 >= len(arguments) || arguments[index+1].isList {
-				return []string{tagged(tag, "BAD date search key requires a date")}
-			}
-			date, err := time.Parse("2-Jan-2006", arguments[index+1].value)
-			if err != nil {
-				return []string{tagged(tag, "BAD malformed date")}
-			}
-			since := strings.EqualFold(argument.value, "SINCE")
-			index++
-			criteria = append(criteria, func(message *statefulMessage) bool {
-				year, month, day := message.internalDate.Date()
-				before := time.Date(year, month, day, 0, 0, 0, 0, time.UTC).Before(date)
-				return before != since
-			})
-		case "FROM", "SUBJECT", "TO", "CC", "BODY":
-			if index+1 >= len(arguments) || arguments[index+1].isList {
-				return []string{tagged(tag, "BAD search key requires a string")}
-			}
-			key := strings.ToUpper(argument.value)
-			index++
-			needle := strings.ToLower(arguments[index].value)
-			criteria = append(criteria, func(message *statefulMessage) bool {
-				header, text, _ := strings.Cut(message.body, "\r\n\r\n")
-				if key == "BODY" {
-					return strings.Contains(strings.ToLower(text), needle)
-				}
-				parsed, err := mail.ReadMessage(strings.NewReader(header + "\r\n\r\n"))
-				if err != nil {
-					return false
-				}
-				return slices.ContainsFunc(parsed.Header[textproto.CanonicalMIMEHeaderKey(key)], func(value string) bool {
-					return strings.Contains(strings.ToLower(value), needle)
-				})
-			})
-		case "ALL":
-		case "SEEN":
-			criteria = append(criteria, func(message *statefulMessage) bool { return message.seen() })
-		case "UNSEEN":
-			criteria = append(criteria, func(message *statefulMessage) bool { return !message.seen() })
-		case "UID":
-			if index+1 >= len(arguments) {
-				return []string{tagged(tag, "BAD UID search key requires a set")}
-			}
-
-			index++
-			ranges, err := parseUIDSet(arguments[index], mailbox.maxUID())
-			if err != nil {
-				return []string{tagged(tag, "BAD "+err.Error())}
-			}
-			criteria = append(criteria, func(message *statefulMessage) bool { return uidInRanges(message.uid, ranges) })
-		default:
-			return []string{tagged(tag, "BAD unsupported search key")}
-		}
+	matches, failure := parseSearchKeys(mailbox, arguments)
+	if failure != "" {
+		return []string{tagged(tag, "BAD "+failure)}
 	}
 
 	response := "* SEARCH"
 	for _, message := range mailbox.messages {
-		matched := true
-		for _, matches := range criteria {
-			matched = matched && matches(message)
-		}
-
-		if matched {
+		if matches(message) {
 			response += fmt.Sprintf(" %d", message.uid)
 		}
 	}
 
 	return []string{response, tagged(tag, "OK SEARCH completed")}
+}
+
+type searchCriterion func(*statefulMessage) bool
+
+// parseSearchKeys parses a sequence of search keys into one criterion that
+// matches when every key matches, or returns the text of a BAD response.
+func parseSearchKeys(mailbox *statefulMailbox, arguments []imapToken) (searchCriterion, string) {
+	var criteria []searchCriterion
+	for index := 0; index < len(arguments); {
+		matches, next, failure := parseSearchKey(mailbox, arguments, index)
+		if failure != "" {
+			return nil, failure
+		}
+		criteria = append(criteria, matches)
+		index = next
+	}
+
+	return func(message *statefulMessage) bool {
+		for _, matches := range criteria {
+			if !matches(message) {
+				return false
+			}
+		}
+		return true
+	}, ""
+}
+
+// parseSearchKey parses the search key at arguments[index] and returns its
+// criterion and the index after it, or the text of a BAD response.
+func parseSearchKey(mailbox *statefulMailbox, arguments []imapToken, index int) (searchCriterion, int, string) {
+	argument := arguments[index]
+	if argument.isList && len(argument.list) > 0 {
+		matches, failure := parseSearchKeys(mailbox, argument.list)
+		return matches, index + 1, failure
+	}
+	if argument.isList || argument.quoted {
+		return nil, 0, "unsupported search grammar"
+	}
+
+	switch strings.ToUpper(argument.value) {
+	case "LARGER", "SMALLER":
+		if index+1 >= len(arguments) || arguments[index+1].isList || arguments[index+1].quoted {
+			return nil, 0, "size search key requires a number"
+		}
+		size, err := strconv.ParseUint(arguments[index+1].value, 10, 32)
+		if err != nil {
+			return nil, 0, "malformed size"
+		}
+		larger := strings.EqualFold(argument.value, "LARGER")
+		return func(message *statefulMessage) bool {
+			if larger {
+				return uint64(len(message.body)) > size
+			}
+			return uint64(len(message.body)) < size
+		}, index + 2, ""
+	case "SINCE", "BEFORE":
+		if index+1 >= len(arguments) || arguments[index+1].isList {
+			return nil, 0, "date search key requires a date"
+		}
+		date, err := time.Parse("2-Jan-2006", arguments[index+1].value)
+		if err != nil {
+			return nil, 0, "malformed date"
+		}
+		since := strings.EqualFold(argument.value, "SINCE")
+		return func(message *statefulMessage) bool {
+			year, month, day := message.internalDate.Date()
+			before := time.Date(year, month, day, 0, 0, 0, 0, time.UTC).Before(date)
+			return before != since
+		}, index + 2, ""
+	case "BODY":
+		if index+1 >= len(arguments) || arguments[index+1].isList {
+			return nil, 0, "search key requires a string"
+		}
+		needle := strings.ToLower(arguments[index+1].value)
+		return func(message *statefulMessage) bool {
+			_, text, _ := strings.Cut(message.body, "\r\n\r\n")
+			return strings.Contains(strings.ToLower(text), needle)
+		}, index + 2, ""
+	case "FROM", "SUBJECT", "TO", "CC":
+		if index+1 >= len(arguments) || arguments[index+1].isList {
+			return nil, 0, "search key requires a string"
+		}
+		return headerCriterion(argument.value, arguments[index+1].value), index + 2, ""
+	case "HEADER":
+		if index+2 >= len(arguments) || arguments[index+1].isList || arguments[index+2].isList {
+			return nil, 0, "HEADER search key requires a field and a string"
+		}
+		return headerCriterion(arguments[index+1].value, arguments[index+2].value), index + 3, ""
+	case "OR":
+		if index+1 >= len(arguments) {
+			return nil, 0, "OR search key requires two keys"
+		}
+		left, next, failure := parseSearchKey(mailbox, arguments, index+1)
+		if failure != "" {
+			return nil, 0, failure
+		}
+		if next >= len(arguments) {
+			return nil, 0, "OR search key requires two keys"
+		}
+		right, next, failure := parseSearchKey(mailbox, arguments, next)
+		if failure != "" {
+			return nil, 0, failure
+		}
+		return func(message *statefulMessage) bool { return left(message) || right(message) }, next, ""
+	case "ALL":
+		return func(*statefulMessage) bool { return true }, index + 1, ""
+	case "SEEN":
+		return func(message *statefulMessage) bool { return message.seen() }, index + 1, ""
+	case "UNSEEN":
+		return func(message *statefulMessage) bool { return !message.seen() }, index + 1, ""
+	case "UID":
+		if index+1 >= len(arguments) {
+			return nil, 0, "UID search key requires a set"
+		}
+		ranges, err := parseUIDSet(arguments[index+1], mailbox.maxUID())
+		if err != nil {
+			return nil, 0, err.Error()
+		}
+		return func(message *statefulMessage) bool { return uidInRanges(message.uid, ranges) }, index + 2, ""
+	default:
+		return nil, 0, "unsupported search key"
+	}
+}
+
+// headerCriterion matches a case-insensitive substring of any raw value of
+// the named header field.
+func headerCriterion(field, value string) searchCriterion {
+	key := textproto.CanonicalMIMEHeaderKey(field)
+	needle := strings.ToLower(value)
+	return func(message *statefulMessage) bool {
+		header, _, _ := strings.Cut(message.body, "\r\n\r\n")
+		parsed, err := mail.ReadMessage(strings.NewReader(header + "\r\n\r\n"))
+		if err != nil {
+			return false
+		}
+		return slices.ContainsFunc(parsed.Header[key], func(value string) bool {
+			return strings.Contains(strings.ToLower(value), needle)
+		})
+	}
 }
 
 var bodyPeekItem = regexp.MustCompile(`^BODY\.PEEK\[(|HEADER|TEXT|[1-9][0-9]*(?:\.[1-9][0-9]*)*)\](?:<([0-9]+)\.([0-9]+)>)?$`)

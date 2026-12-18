@@ -2,6 +2,8 @@ package bridge_test
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -145,5 +147,30 @@ func TestBuildThreadKeepsNearestReferencesWhenCapped(t *testing.T) {
 
 	if !thread.Truncation.References || thread.Nodes[1].ParentKey != "root" {
 		t.Errorf("reference cap result = %+v, truncation = %+v", thread.Nodes, thread.Truncation)
+	}
+}
+
+func TestThreadSeedsPrioritizeTheMessageAndNearestParents(t *testing.T) {
+	t.Parallel()
+
+	var references []string
+	for index := range 9 {
+		references = append(references, fmt.Sprintf("<ancestor-%d@fixture.test>", index))
+	}
+	// Unusable nearest IDs take no seed slot.
+	references = append(references, "<parent@fixture.test>", "<too-long-"+strings.Repeat("x", 256)+"@fixture.test>", "<with space@fixture.test>")
+	seeds, cut := bridge.ThreadSeeds(bridge.CanonicalHeaders{MessageID: "<self@fixture.test>", InReplyTo: "<parent@fixture.test>", References: references})
+
+	want := []string{"<self@fixture.test>", "<parent@fixture.test>", "<ancestor-8@fixture.test>", "<ancestor-7@fixture.test>",
+		"<ancestor-6@fixture.test>", "<ancestor-5@fixture.test>", "<ancestor-4@fixture.test>", "<ancestor-3@fixture.test>"}
+	if !cut || !slices.Equal(seeds, want) {
+		t.Errorf("seeds = %v, cut = %v; want %v and a cut", seeds, cut, want)
+	}
+
+	if seeds, cut := bridge.ThreadSeeds(bridge.CanonicalHeaders{MessageID: "<self@fixture.test>"}); cut || !slices.Equal(seeds, []string{"<self@fixture.test>"}) {
+		t.Errorf("single seed = %v, cut = %v", seeds, cut)
+	}
+	if seeds, cut := bridge.ThreadSeeds(bridge.CanonicalHeaders{MessageID: "<not a msg-id>"}); !cut || seeds != nil {
+		t.Errorf("unusable seeds = %v, cut = %v; want none and a cut", seeds, cut)
 	}
 }
