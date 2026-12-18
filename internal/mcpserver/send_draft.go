@@ -29,10 +29,11 @@ const (
 var fingerprintKeys = []string{"contentType", "decodedSize", "filename", "partId", "sha256"}
 
 // Absent keys stay nil; an explicit empty subject or text can match a draft.
-// Absent attachments approve a plain draft only.
+// To is one mailbox or an array of them, checked by draftRecipients. Absent
+// attachments approve a plain draft only.
 type sendDraftInput struct {
 	MessageID   string                   `json:"messageId"`
-	To          string                   `json:"to"`
+	To          json.RawMessage          `json:"to"`
 	Subject     *string                  `json:"subject"`
 	Text        *string                  `json:"text"`
 	Attachments []draftFingerprintResult `json:"attachments"`
@@ -44,10 +45,10 @@ type sendDraftInput struct {
 func registerSendDraft(server *mcp.Server, options Options, mail *bridge.Adapter, cfg bridge.ForwardConfig) {
 	server.AddTool(&mcp.Tool{
 		Name:        sendDraftTool,
-		Description: "Immediately send one selected plain-text draft from the Drafts mailbox from the Bridge login through local Bridge. to, subject and text must be exactly the draft's one To address, subject and text; Croton refuses any difference and never substitutes. For a draft with files, attachments must be exactly the draft's list_attachments draftFingerprints entries, in order; without attachments only a draft with no file is sent. The draft stays in Drafts. Call only for an exact draft and files the user approved.",
+		Description: "Immediately send one selected plain-text draft from the Drafts mailbox from the Bridge login through local Bridge. to is one mailbox or an ordered array of one to ten distinct mailboxes; to, subject and text must be exactly the draft's To addresses, in order, subject and text. Croton refuses any difference and never substitutes, drops or adds a recipient; every address is sent in To. For a draft with files, attachments must be exactly the draft's list_attachments draftFingerprints entries, in order; without attachments only a draft with no file is sent. The draft stays in Drafts. Call only for an exact draft and files the user approved.",
 		InputSchema: objectSchema(map[string]json.RawMessage{
 			"messageId":   stringSchema(maxMessageIDArgumentBytes),
-			"to":          stringSchema(bridge.MaxForwardAddressBytes),
+			"to":          draftToSchema(),
 			"subject":     stringSchema(maxSendSubjectBytes),
 			"text":        stringSchema(maxSendTextBytes),
 			"attachments": draftFilesSchema(),
@@ -79,10 +80,8 @@ func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 	var message forwardPreview
 	code := errInvalidArgument
 	if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && exactFields(args, "messageId", "to", "subject", "text", "attachments") &&
-		validMessageIdentifier(in.MessageID) {
-		// send_draft takes one To mailbox, never an array.
-		to, _ := json.Marshal(in.To)
-		message, code = draftMessage(args, createDraftInput{To: to, Subject: in.Subject, Text: in.Text})
+		validMessageIdentifier(in.MessageID) && in.To != nil {
+		message, code = draftMessage(args, createDraftInput{To: in.To, Subject: in.Subject, Text: in.Text})
 	}
 	if code == "" {
 		code = approvedFiles(args, in.Attachments)
@@ -140,12 +139,15 @@ func approvedFiles(args json.RawMessage, files []draftFingerprintResult) string 
 	return ""
 }
 
-// sameDraft reports whether message carries exactly the draft's To, under
-// the canonical mailbox rules, and its subject and text, ignoring only the
-// subject's surrounding whitespace and the text's line-end form.
+// sameDraft reports whether message carries exactly the draft's To
+// mailboxes in order, under the canonical mailbox rules, and its subject and
+// text, ignoring only the subject's surrounding whitespace and the text's
+// line-end form.
 func sameDraft(draft bridge.Draft, message forwardPreview) bool {
-	to, _ := bridge.CanonicalForwardMailbox(message.To)
-	return to == draft.To && strings.TrimSpace(message.Subject) == draft.Subject &&
+	return slices.EqualFunc(slices.Concat([]string{message.To}, message.AlsoTo), draft.To, func(approved, stored string) bool {
+		to, ok := bridge.CanonicalForwardMailbox(approved)
+		return ok && to == stored
+	}) && strings.TrimSpace(message.Subject) == draft.Subject &&
 		strings.ReplaceAll(message.Body, "\r\n", "\n") == draft.Text
 }
 
