@@ -237,6 +237,10 @@ func TestSendDraftParts(t *testing.T) {
 			{aliased, errInvalidArgument},
 			{with(0, "partId", strings.Repeat("p", maxMessageIDArgumentBytes+1)), errInvalidArgument},
 			{with(0, "decodedSize", "700"), errInvalidArgument},
+			{with(0, "decodedSize", -1), errInvalidArgument},
+			{with(0, "decodedSize", maxComposeAttachmentBytes+1), errInvalidArgument},
+			{with(0, "sha256", strings.Repeat("a", 2*sha256.Size+1)), errInvalidArgument},
+			{with(0, "sha256", strings.Repeat("a", 2*sha256.Size-1)), errInvalidArgument},
 			{[]string{"report.pdf"}, errInvalidArgument},
 		} {
 			requireToolError(t, callTool(t, session, sendDraftTool, sendPartsArgs(id, tc.files)), tc.want)

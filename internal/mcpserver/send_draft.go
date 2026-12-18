@@ -115,7 +115,8 @@ func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 
 // approvedFiles checks the files approved in args, already strictly decoded
 // into files, before any I/O. When present they are one to three objects,
-// each spelling exactly the fingerprint keys, with a well-formed partId.
+// each spelling exactly the fingerprint keys, with a well-formed partId, a
+// decodedSize within the schema's range and a 64-character sha256.
 func approvedFiles(args json.RawMessage, files []draftFingerprintResult) string {
 	var spelled struct {
 		Attachments []map[string]json.RawMessage `json:"attachments"`
@@ -129,7 +130,8 @@ func approvedFiles(args json.RawMessage, files []draftFingerprintResult) string 
 		return errBoundsExceeded
 	}
 	for index, file := range spelled.Attachments {
-		if !slices.Equal(slices.Sorted(maps.Keys(file)), fingerprintKeys) || !validMessageIdentifier(files[index].PartID) {
+		if !slices.Equal(slices.Sorted(maps.Keys(file)), fingerprintKeys) || !validMessageIdentifier(files[index].PartID) ||
+			files[index].DecodedSize < 0 || files[index].DecodedSize > maxComposeAttachmentBytes || len(files[index].SHA256) != 2*sha256.Size {
 			return errInvalidArgument
 		}
 	}
