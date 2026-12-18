@@ -13,6 +13,7 @@ type pageData struct {
 	TailnetApprove string // private approval URL when the owner opted in
 	TailnetOnly    bool   // sign-in can complete without a terminal window
 	Reviews        []review
+	Upload         DraftUpload // the file the upload page kept
 }
 
 const pageHeader = `<!doctype html>
@@ -60,7 +61,8 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 #comparison-code { font-size: 1.5rem; letter-spacing: .06em; }
 #copy-code, .secondary { margin-left: auto; color: var(--accent); background: var(--card); }
 label { display: block; font-weight: 600; }
-input[name="code"] { font: inherit; margin: .25rem 0 1rem; padding: .4rem; width: 100%; }
+input[name="code"], input[type="file"] { font: inherit; margin: .25rem 0 1rem; padding: .4rem; width: 100%; }
+.handle { user-select: all; }
 [role="status"] { font-size: .9rem; }
 </style>
 </head>
@@ -142,6 +144,28 @@ var privateDeniedPage = page("Request denied", `
 {{if .TailnetOnly}}<p>The request is closed. Start sign-in again from your MCP client to retry.</p>
 {{else}}<p>The pairing window is closed. Run <code>croton-mcp pair</code> in your terminal to start again.</p>
 {{end}}`)
+
+var uploadPage = page("Share a file with one draft", `
+<p>Choose one file of up to 96 KiB, named with letters, digits, dots, hyphens and underscores. Croton keeps it in memory only, for one MCP client you authorized to save in one new draft.</p>
+<form method="post" enctype="multipart/form-data">
+	<label for="file">File to attach</label>
+	<input id="file" name="file" type="file" required>
+	<button>Upload</button>
+</form>`)
+
+var uploadedPage = page("File ready for one draft", `
+<dl>
+	<dt>Filename</dt><dd><code>{{.Upload.Filename}}</code></dd>
+	<dt>Decoded size</dt><dd><code>{{.Upload.DecodedSize}} bytes</code></dd>
+	<dt>SHA-256</dt><dd><code>{{.Upload.SHA256}}</code></dd>
+	<dt>Expires</dt><dd><code>{{.Upload.Expires.UTC.Format "2006-01-02 15:04:05 UTC"}}</code></dd>
+	<dt>Upload ID</dt><dd><code class="handle">{{.Upload.ID}}</code></dd>
+</dl>
+<p>Give this upload ID to your MCP client yourself, with the exact draft you approve. Sharing it permits one client you authorized to save this file in one new draft, once. It does not permit sending that draft.</p>
+<p>Croton forgets the file when a draft uses it, when it expires, when Bridge disconnects or when Croton restarts. Until then, no other file can be uploaded.</p>`)
+
+var uploadRefusedPage = page("Upload refused", `
+<p>Croton kept no file. It takes one file of up to 96 KiB at a time, from your own tailnet device, and only while mail writes are on. If a file is already waiting, use it in a draft or let it expire, then try again.</p>`)
 
 var refusedPage = page("Sign-in was refused", `
 <p>Run <code>croton-mcp pair</code> in your terminal, then start sign-in again from your MCP client.</p>

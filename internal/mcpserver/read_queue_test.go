@@ -126,7 +126,7 @@ func serveReads(tb testing.TB, server *testkit.Server, patch bridge.BoundsPatch,
 	adapter.AuditGate(audit.Gate)
 
 	endpoint := httptest.NewUnstartedServer(nil)
-	handler, err := NewHTTP("http://"+endpoint.Listener.Addr().String(), owneroauth.Settings{}, true, adapter, nil, nil, "", audit, queueHTTPTimeout, validated.Bounds, access, http.NotFoundHandler())
+	handler, err := NewHTTP("http://"+endpoint.Listener.Addr().String(), owneroauth.Settings{}, true, adapter, nil, nil, "", nil, audit, queueHTTPTimeout, validated.Bounds, access, http.NotFoundHandler())
 	if err != nil {
 		tb.Fatal(err)
 	}

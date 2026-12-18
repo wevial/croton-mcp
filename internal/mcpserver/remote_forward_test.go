@@ -92,7 +92,7 @@ func guardedEndpoint(t *testing.T, f *forwardFixture, cfg bridge.ForwardConfig, 
 		}()
 		send()
 		return true
-	}, &cfg, "", nil, 10*time.Second, bridge.Bounds{}, access, http.NotFoundHandler())
+	}, &cfg, "", nil, nil, 10*time.Second, bridge.Bounds{}, access, http.NotFoundHandler())
 	requireForwardSetup(t, err)
 	server.Config.Handler = handler
 	server.Start()

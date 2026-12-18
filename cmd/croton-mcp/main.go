@@ -324,7 +324,13 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 	if settings.RemoteWrites {
 		dispatchWrite = authority.DispatchWrite
 	}
-	handler, err := mcpserver.NewHTTP(origin, settings, publicOrigin != "", adapter, dispatchWrite, forward, exportDir, auditor, time.Duration(validated.IMAP.CommandTimeoutMs)*time.Millisecond, validated.Bounds, authority.Access, authority)
+	// The private listener serves the only upload page, so only with it
+	// does create_draft take the owner's uploaded file.
+	var uploads *mcpserver.DraftUploads
+	if private != nil {
+		uploads = mcpserver.NewDraftUploads(adapter)
+	}
+	handler, err := mcpserver.NewHTTP(origin, settings, publicOrigin != "", adapter, dispatchWrite, forward, exportDir, uploads, auditor, time.Duration(validated.IMAP.CommandTimeoutMs)*time.Millisecond, validated.Bounds, authority.Access, authority)
 	if err != nil {
 		return err
 	}
@@ -346,7 +352,7 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 		ctx, cancel = context.WithCancel(ctx)
 		done := make(chan error, 1)
 		go func() {
-			done <- runHTTP(ctx, tls.NewListener(raw, private.tls), authority.PrivateHandler())
+			done <- runHTTP(ctx, tls.NewListener(raw, private.tls), authority.PrivateHandler(uploads))
 			cancel()
 		}()
 		defer func() {

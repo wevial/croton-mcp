@@ -59,9 +59,10 @@ func (dispatch httpDispatch) readCall(method string, req mcp.Request) bool {
 // send_forward, send_mail, send_mail_with_attachments, reply_mail,
 // reply_mail_with_attachments, forward_with_attachments, reply_all_mail,
 // send_draft and unsubscribe and, with an export directory, save_attachment
-// can be registered over HTTP. A public listener queues reads as bounds
-// sets out.
-func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail, dispatchWrite func(group, token string, send func()) bool, forward *bridge.ForwardConfig, exportDir string, audit *Auditor, timeout time.Duration, bounds bridge.Bounds, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
+// can be registered over HTTP. With uploads, the owner's upload slot, that
+// create_draft also takes an uploadId. A public listener queues reads as
+// bounds sets out.
+func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail, dispatchWrite func(group, token string, send func()) bool, forward *bridge.ForwardConfig, exportDir string, uploads *DraftUploads, audit *Auditor, timeout time.Duration, bounds bridge.Bounds, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" || authorize == nil || oauth == nil || timeout <= 0 {
 		return nil, errors.New("HTTP authorizer unavailable")
@@ -120,7 +121,7 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 		}
 	}
 
-	server := New(Options{Mail: mail, seen: seen, starrer: starrer, folders: folders, archiver: archiver, trasher: trasher, restorer: restorer, spammer: spammer, labeler: labeler, labelRemover: labelRemover, mailboxes: mailboxes, smtp: smtp, drafts: drafts, ExportDir: exportDir, attachments: attachments, Audit: audit})
+	server := New(Options{Mail: mail, seen: seen, starrer: starrer, folders: folders, archiver: archiver, trasher: trasher, restorer: restorer, spammer: spammer, labeler: labeler, labelRemover: labelRemover, mailboxes: mailboxes, smtp: smtp, drafts: drafts, ExportDir: exportDir, attachments: attachments, uploads: uploads, Audit: audit})
 	// offered reports whether New registered a writer, so a cached call to one
 	// this configuration leaves out, such as archive_mail without the explicit
 	// switch, is denied and audited like an ungranted one.

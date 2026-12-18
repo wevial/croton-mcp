@@ -84,7 +84,7 @@ type bridgeSession interface {
 	StoreDeleted(context.Context, uint32) error
 	ExpungeUID(context.Context, uint32) error
 	Settle(context.Context) error
-	AppendDraft(context.Context, string, string) (bool, error)
+	AppendDraft(context.Context, string, string, <-chan struct{}) (bool, error)
 	CreateMailbox(context.Context, string) error
 	RenameMailbox(context.Context, string, string) error
 	DeleteMailbox(context.Context, string) error
@@ -675,10 +675,12 @@ func (session *imapSession) dispatchArmed(ctx context.Context, command string, m
 // AppendDraft sends exactly one APPEND of message to mailbox with the single
 // flag \Draft and no date. The literal stays one byte short until the final
 // write, which a remote call submits through its guard, so nothing earlier
-// can store a message. Any failure closes the connection first, so a short
+// can store a message. The final write begins only while closed is still
+// open, checked inside that guard; otherwise it is refused with
+// CodeAuthentication. Any failure closes the connection first, so a short
 // literal can never be completed by a later line end. It reports whether the
 // final write began; only a failure before it is a definite refusal.
-func (session *imapSession) AppendDraft(ctx context.Context, mailbox, message string) (bool, error) {
+func (session *imapSession) AppendDraft(ctx context.Context, mailbox, message string, closed <-chan struct{}) (bool, error) {
 	if mailbox == "" || message == "" {
 		return false, errorCode(CodeIMAPProtocol)
 	}
@@ -707,6 +709,9 @@ func (session *imapSession) AppendDraft(ctx context.Context, mailbox, message st
 
 		var finalErr error
 		if !DispatchWrite(ctx, func() {
+			if !sessionOpen(closed) {
+				return
+			}
 			final = true
 			if _, finalErr = io.WriteString(cmd, message[last:]); finalErr == nil {
 				finalErr = cmd.Close()
@@ -714,6 +719,10 @@ func (session *imapSession) AppendDraft(ctx context.Context, mailbox, message st
 		}) {
 			abort()
 			return errorCode(CodeAccessDenied)
+		}
+		if !final {
+			abort()
+			return errorCode(CodeAuthentication)
 		}
 		if finalErr != nil {
 			abort()

@@ -71,7 +71,7 @@ func newTailnetFixture(t *testing.T, settings Settings) *tailnetFixture {
 	}
 	settings.Tailnet = Tailnet{Origin: f.private, CLI: filepath.Join(f.cli, "tailscale"), TailnetID: "Towner.test", Owner: 7}
 	f.a = openTest(t, privateDir(t), settings)
-	server.Config.Handler = f.a.PrivateHandler()
+	server.Config.Handler = f.a.PrivateHandler(nil)
 	server.StartTLS()
 
 	transport := server.Client().Transport.(*http.Transport).Clone()
