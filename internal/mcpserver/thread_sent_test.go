@@ -83,7 +83,9 @@ func newThreadSentFixture(t *testing.T, options *testkit.StatefulOptions) *threa
 	t.Cleanup(func() { _ = server.Close() })
 
 	f := &threadSentFixture{server: server, credentials: filepath.Join(t.TempDir(), "synthetic.json")}
-	f.login(t, "owner@croton.test")
+	if err := f.login("owner@croton.test"); err != nil {
+		t.Fatal(err)
+	}
 	cat, err := exec.LookPath("cat")
 	if err != nil {
 		t.Fatal(err)
@@ -109,15 +111,12 @@ func newThreadSentFixture(t *testing.T, options *testkit.StatefulOptions) *threa
 	return f
 }
 
-func (f *threadSentFixture) login(t *testing.T, address string) {
-	t.Helper()
+func (f *threadSentFixture) login(address string) error {
 	data, err := json.Marshal(map[string]string{"username": address, "password": "synthetic"})
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
-	if err := os.WriteFile(f.credentials, data, 0600); err != nil {
-		t.Fatal(err)
-	}
+	return os.WriteFile(f.credentials, data, 0600)
 }
 
 // threadSentIDs searches each mailbox for the opaque ID of every message,
@@ -386,7 +385,7 @@ func TestThreadSent(t *testing.T) {
 			// another login at the first candidate read, and the Sent LIST
 			// runs under it too.
 			if armed.CompareAndSwap(true, false) {
-				if err := os.WriteFile(f.credentials, []byte(`{"username":"other@croton.test","password":"synthetic"}`), 0600); err != nil {
+				if err := f.login("other@croton.test"); err != nil {
 					panic(err)
 				}
 				if _, err := server.Load().InjectFault(testkit.MutationFault{Command: "UID SEARCH", Truncate: true}); err != nil {
@@ -429,7 +428,7 @@ func TestThreadSent(t *testing.T) {
 		sentOptions := &testkit.StatefulOptions{Mailboxes: threadSentMailboxes([]string{`\Sent`})}
 		sentOptions.BeforeList = func() {
 			if listedOnce.CompareAndSwap(false, true) {
-				if err := os.WriteFile(sent.credentials, []byte(`{"username":"other@croton.test","password":"synthetic"}`), 0600); err != nil {
+				if err := sent.login("other@croton.test"); err != nil {
 					panic(err)
 				}
 				if _, err := sentServer.Load().InjectFault(testkit.MutationFault{Command: "EXAMINE"}); err != nil {
