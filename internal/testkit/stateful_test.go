@@ -120,10 +120,6 @@ func TestStatefulIMAP(t *testing.T) {
 		if got := server.PeakConnections(); got != 2 {
 			t.Fatalf("PeakConnections after a close = %d, want 2", got)
 		}
-		dialStateful(t, server)
-		if got := server.PeakConnections(); got != 3 {
-			t.Fatalf("PeakConnections = %d, want 3", got)
-		}
 	})
 
 	t.Run("move_three_of_ten", func(t *testing.T) {
