@@ -117,7 +117,6 @@ func (adapter *Adapter) ReadSelectedFiles(ctx context.Context, identifier string
 		return SelectedFiles{}, errorCode(CodeInvalidRequest)
 	}
 
-	bounds := adapter.config.Bounds
 	budget := &sectionBudget{remaining: MaxAttachmentEncodedBytes}
 	var selected SelectedFiles
 	err = adapter.execute(ctx, "read_selected_files", func(ctx context.Context, session bridgeSession) error {
@@ -133,7 +132,7 @@ func (adapter *Adapter) ReadSelectedFiles(ctx context.Context, identifier string
 		if err != nil {
 			return err
 		}
-		projector, err := projectAttachments(structure, bounds)
+		projector, err := projectAttachments(structure, adapter.config.Bounds)
 		if err != nil {
 			return errorCode(CodeUnsupported)
 		}
