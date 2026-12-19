@@ -629,7 +629,8 @@ func TestUploadCLI(t *testing.T) {
 		}
 
 		session := c.session(t)
-		if result := call(t, session, "create_draft", map[string]any{"to": []string{"a@example.test", "b@example.test", "c@example.test", "d@example.test"}, "subject": "Synthetic files", "text": "Three synthetic files.", "uploadId": id}); result != `{"outcome":"accepted"}` {
+		to := []string{"a@example.test", "b@example.test", "c@example.test", "d@example.test"}
+		if result := call(t, session, "create_draft", map[string]any{"to": to, "subject": "Synthetic files", "text": "Three synthetic files.", "uploadId": id}); result != `{"outcome":"accepted"}` {
 			t.Fatalf("create_draft = %s", result)
 		}
 
@@ -640,6 +641,14 @@ func TestUploadCLI(t *testing.T) {
 		}
 		if err := json.Unmarshal([]byte(call(t, session, "search_mail", map[string]any{"mailbox": "Drafts"})), &found); err != nil || len(found.Results) != 1 {
 			t.Fatalf("Drafts holds %d messages, want one", len(found.Results))
+		}
+		var message struct {
+			Headers struct {
+				To string `json:"to"`
+			} `json:"headers"`
+		}
+		if err := json.Unmarshal([]byte(call(t, session, "get_message", map[string]any{"messageId": found.Results[0].ID})), &message); err != nil || message.Headers.To != strings.Join(to, ", ") {
+			t.Fatalf("reopened To = %q, want all four addresses in order", message.Headers.To)
 		}
 
 		// Each file's bytes, read back over synthetic IMAP, are the staged ones.
