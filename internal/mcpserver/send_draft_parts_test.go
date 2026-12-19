@@ -67,6 +67,16 @@ type sentFile struct {
 	content               []byte
 }
 
+// requireFiles requires got to be want, in order.
+func requireFiles(t *testing.T, got, want []sentFile) {
+	t.Helper()
+	if !slices.EqualFunc(got, want, func(a, b sentFile) bool {
+		return a.filename == b.filename && a.contentType == b.contentType && string(a.content) == string(b.content)
+	}) {
+		t.Fatalf("%d files differ from the %d wanted", len(got), len(want))
+	}
+}
+
 // requireSentParts parses one submitted message, requires its envelope and
 // MIME as requireComposedParts does, and returns its files in order.
 func requireSentParts(t *testing.T, got smtpDelivery, to ...string) []sentFile {
@@ -156,12 +166,7 @@ func TestSendDraftParts(t *testing.T) {
 		}
 
 		sent := requireSentParts(t, <-p.deliveries, forwardTo)
-		want := []sentFile{{"report.pdf", "application/pdf", report}, {"notes.txt", "text/plain", notes}}
-		if !slices.EqualFunc(sent, want, func(a, b sentFile) bool {
-			return a.filename == b.filename && a.contentType == b.contentType && string(a.content) == string(b.content)
-		}) {
-			t.Fatalf("sent files = %+v", sent)
-		}
+		requireFiles(t, sent, []sentFile{{"report.pdf", "application/pdf", report}, {"notes.txt", "text/plain", notes}})
 		time.Sleep(100 * time.Millisecond)
 		if p.connections.Load() != 1 || p.data.Load() != 1 || len(p.deliveries) != 0 {
 			t.Fatal("expected exactly one SMTP transaction")

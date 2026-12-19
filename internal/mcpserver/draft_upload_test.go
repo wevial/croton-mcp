@@ -279,7 +279,7 @@ func (x *uploadFixture) requireHeld(t *testing.T, id, label string) {
 }
 
 func uploadArgs(id string) map[string]any {
-	return map[string]any{"to": uploadTo, "subject": "Report", "text": "Attached", "uploadId": id}
+	return map[string]any{"to": uploadTo, "subject": partsSubject, "text": partsText, "uploadId": id}
 }
 
 // uploadedReport is the synthetic report.pdf of one upload.
@@ -405,10 +405,7 @@ func TestDraftUpload(t *testing.T) {
 		}
 		x.requireHeld(t, id, "a refused second upload")
 		x.requireNoBridge(t, "a refused second upload")
-		held, ok := x.uploads.take(id)
-		if !ok || len(held.contents) != 1 || !bytes.Equal(held.contents[0], exact) {
-			t.Fatal("a second upload replaced the first")
-		}
+		x.requireHeldBatch(t, id, []sentFile{{content: exact}})
 
 		refuse := func(label string, want int, status int) {
 			t.Helper()
@@ -568,20 +565,6 @@ func uploadBatch(n int) []sentFile {
 	return files
 }
 
-func batchArgs(id string) map[string]any {
-	return map[string]any{"to": uploadTo, "subject": partsSubject, "text": partsText, "uploadId": id}
-}
-
-// requireFiles requires got to be want, in order.
-func requireFiles(t *testing.T, got, want []sentFile) {
-	t.Helper()
-	if !slices.EqualFunc(got, want, func(a, b sentFile) bool {
-		return a.filename == b.filename && a.contentType == b.contentType && bytes.Equal(a.content, b.content)
-	}) {
-		t.Fatalf("%d files differ from the %d uploaded", len(got), len(want))
-	}
-}
-
 // requireHeldBatch takes the batch id names and requires it to hold
 // exactly the contents of files, in order.
 func (x *uploadFixture) requireHeldBatch(t *testing.T, id string, files []sentFile) {
@@ -619,7 +602,7 @@ func TestDraftUploadBatch(t *testing.T) {
 		x := newUploadFixture(t)
 		files := uploadBatch(3)
 		id := x.shareBatch(t, files)
-		requireRemoteOutcome(t, callTool(t, seenClient(t, x.public, "organize.test", "2026-07-28"), createDraftTool, batchArgs(id)), "accepted")
+		requireRemoteOutcome(t, callTool(t, seenClient(t, x.public, "organize.test", "2026-07-28"), createDraftTool, uploadArgs(id)), "accepted")
 		literal, _ := x.requireOneAppend(t)
 		requireFiles(t, requireComposedParts(t, literal, uploadTo...), files)
 		x.requireEmpty(t, "a saved batch")
@@ -759,7 +742,7 @@ func TestDraftUploadBatch(t *testing.T) {
 		for index, session := range sessions {
 			wg.Go(func() {
 				<-start
-				result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: createDraftTool, Arguments: batchArgs(id)})
+				result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: createDraftTool, Arguments: uploadArgs(id)})
 				if err == nil && len(result.Content) == 1 {
 					texts[index] = result.Content[0].(*mcp.TextContent).Text
 				}
@@ -779,14 +762,14 @@ func TestDraftUploadBatch(t *testing.T) {
 		id = x.shareBatch(t, files)
 		x.locked(func() { x.appendReply = "drop" })
 		session := sessions[0]
-		requireRemoteOutcome(t, callTool(t, session, createDraftTool, batchArgs(id)), "unknown")
+		requireRemoteOutcome(t, callTool(t, session, createDraftTool, uploadArgs(id)), "unknown")
 		_, appended := x.takeLog()
 		if len(appended) != 1 {
 			t.Fatalf("%d complete APPENDs, want 1", len(appended))
 		}
 		requireFiles(t, requireComposedParts(t, appended[0], uploadTo...), files)
 		x.locked(func() { x.appendReply = "" })
-		requireToolError(t, callTool(t, session, createDraftTool, batchArgs(id)), errNotFound)
+		requireToolError(t, callTool(t, session, createDraftTool, uploadArgs(id)), errNotFound)
 		x.requireNoBridge(t, "a retry after an unknown save")
 		x.requireEmpty(t, "an unknown save")
 	})
