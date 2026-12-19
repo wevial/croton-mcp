@@ -69,13 +69,14 @@ absolute path of the exported leaf certificate (`trustAnchorFile`) or its
 lowercase 64-hex `spkiSha256`, and for the absolute path of your credential
 helper. Press Enter to take a default shown in brackets. The helper must be a
 regular file you own and can execute, not a symlink and with no group or
-world write; setup adds no helper arguments.
+world write and, on macOS, no ACL entry that allows access; setup adds no
+helper arguments.
 
 Setup writes `~/.config/croton/mail.json`, or the absolute path given with
 `--config`, with mode `0600`, `"writes": {"enabled": false}` and
 `"audit": {"enabled": true}`, creating missing parents with mode `0700`. Each
 existing parent must be yours or root's, with no group or world write unless
-it is sticky like `/tmp`. Any invalid answer stops it before it writes
+it is sticky like `/tmp`, and, on macOS, no ACL entry that allows access. Any invalid answer stops it before it writes
 anything, and it never replaces an existing file or follows a symlink in the
 path. It never runs the helper or connects to Bridge. Last, it
 shows the shell-quoted stdio command to register in

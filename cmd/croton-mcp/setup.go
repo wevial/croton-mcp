@@ -22,6 +22,7 @@ import (
 
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/config"
+	"github.com/wevial/croton-mcp/internal/forwardpolicy"
 	"golang.org/x/sys/unix"
 )
 
@@ -136,7 +137,7 @@ func runSetup(arguments []string, tty io.ReadWriter) error {
 	}
 	info, err := os.Lstat(helper)
 	if !filepath.IsAbs(helper) || !printable(helper) || err != nil || !info.Mode().IsRegular() || !ownedByOwner(info) ||
-		info.Mode().Perm()&0o100 == 0 || info.Mode().Perm()&0o022 != 0 {
+		info.Mode().Perm()&0o100 == 0 || info.Mode().Perm()&0o022 != 0 || forwardpolicy.CheckACL(helper, info) != nil {
 		return errors.New("credential helper must be an absolute path to your own executable regular file, not a symlink and not group or world writable")
 	}
 	imap.CredentialCommand = []string{helper}
@@ -250,11 +251,12 @@ func openParents(path string, create bool) (int, error) {
 	if err != nil {
 		return -1, err
 	}
+	walked := "/"
 	for _, name := range strings.Split(filepath.Dir(path), "/") {
 		if name == "" {
 			continue // the root
 		}
-		if !trustedDirectory(dir) {
+		if !trustedDirectory(dir, walked) {
 			_ = unix.Close(dir)
 			return -1, errSetupPath
 		}
@@ -277,21 +279,32 @@ func openParents(path string, create bool) (int, error) {
 		if err != nil {
 			return -1, err
 		}
-		dir = next
+		dir, walked = next, filepath.Join(walked, name)
 	}
-	if !trustedDirectory(dir) {
+	if !trustedDirectory(dir, walked) {
 		_ = unix.Close(dir)
 		return -1, errSetupPath
 	}
 	return dir, nil
 }
 
-func trustedDirectory(fd int) bool {
-	var stat unix.Stat_t
-	if unix.Fstat(fd, &stat) != nil {
+// trustedDirectory reports whether the directory fd, opened at path, is root's
+// or the owner's, writable by others only when sticky, and has no ACL entry
+// granting what its mode withholds.
+func trustedDirectory(fd int, path string) bool {
+	dup, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
 		return false
 	}
-	return (stat.Uid == 0 || stat.Uid == uint32(os.Geteuid())) && (stat.Mode&0o022 == 0 || stat.Mode&unix.S_ISVTX != 0)
+	dir := os.NewFile(uintptr(dup), path)
+	defer dir.Close()
+	info, err := dir.Stat()
+	if err != nil {
+		return false
+	}
+	uid := info.Sys().(*syscall.Stat_t).Uid
+	return (uid == 0 || uid == uint32(os.Geteuid())) && (info.Mode().Perm()&0o022 == 0 || info.Mode()&fs.ModeSticky != 0) &&
+		forwardpolicy.CheckACL(path, info) == nil
 }
 
 func ownedByOwner(info fs.FileInfo) bool {

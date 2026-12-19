@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -434,12 +435,27 @@ func TestSetupGuided(t *testing.T) {
 			if err := os.Chmod(shared, 0o770); err != nil {
 				t.Fatal(err)
 			}
-			for _, path := range []string{filepath.Join(shared, "mail.json"), filepath.Join(shared, "new", "mail.json")} {
-				if _, err := runSetupWith(t, strings.NewReader(answers), "--config", path); err == nil {
-					t.Fatalf("setup wrote under a group-writable parent of %s", path)
+			untrusted := []string{shared}
+			// On macOS, mode 0700 does not stop an allow ACL entry that new
+			// files and directories inherit.
+			if runtime.GOOS == "darwin" {
+				granted := filepath.Join(f.root, "granted")
+				if err := os.Mkdir(granted, 0o700); err != nil {
+					t.Fatal(err)
 				}
+				if err := exec.Command("/bin/chmod", "+a", "everyone allow list,add_file,search,add_subdirectory,file_inherit,directory_inherit", granted).Run(); err != nil {
+					t.Fatal(err)
+				}
+				untrusted = append(untrusted, granted)
 			}
-			assertEntries(t, shared)
+			for _, dir := range untrusted {
+				for _, path := range []string{filepath.Join(dir, "mail.json"), filepath.Join(dir, "new", "mail.json")} {
+					if _, err := runSetupWith(t, strings.NewReader(answers), "--config", path); err == nil {
+						t.Fatalf("setup wrote under an untrusted parent of %s", path)
+					}
+				}
+				assertEntries(t, dir)
+			}
 		})
 
 		t.Run("target symlink", func(t *testing.T) {
@@ -516,6 +532,13 @@ func TestSetupGuided(t *testing.T) {
 		}
 		if helper := filepath.Join(f.root, "helper-\xff"); os.Link(f.helper, helper) == nil {
 			cases["non-UTF-8 helper"] = []string{"", "", "", "", f.leaf, helper}
+		}
+		if runtime.GOOS == "darwin" {
+			granted := f.writeHelper(t, "granted-helper", 0o700)
+			if err := exec.Command("/bin/chmod", "+a", "everyone allow write", granted).Run(); err != nil {
+				t.Fatal(err)
+			}
+			cases["ACL-writable helper"] = []string{"", "", "", "", f.leaf, granted}
 		}
 		for name, answers := range cases {
 			t.Run(name, func(t *testing.T) {
