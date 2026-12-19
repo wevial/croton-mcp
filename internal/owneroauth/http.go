@@ -206,7 +206,7 @@ func readRegistration(w http.ResponseWriter, r *http.Request) (registration, []b
 		case strings.EqualFold(key, "response_types"):
 			field = &c.Responses
 		case strings.EqualFold(key, "scope"):
-			// Only a string scope can name draft.upload; any other is ignored as before.
+			// Only a string scope can name draft.upload; any other is ignored.
 			_ = json.Unmarshal(value, &c.Scope)
 			continue
 		default:

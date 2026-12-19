@@ -69,8 +69,8 @@ func (f *tailnetFixture) uploadQuery(client string) url.Values {
 }
 
 // approveUpload opens a terminal window, registers from the owner's laptop
-// and approves the upload request in the terminal. It returns the client, the
-// code and the request.
+// and approves the upload request in the terminal. It returns the code and the
+// request.
 func (f *tailnetFixture) approveUpload(t *testing.T) (string, *authorization) {
 	t.Helper()
 	f.a.start()
