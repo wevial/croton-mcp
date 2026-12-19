@@ -295,17 +295,16 @@ func readUploadFiles(paths []string) ([]string, [][]byte, error) {
 	buffer := make([]byte, owneroauth.MaxUploadBytes+1)
 	var names []string
 	var contents [][]byte
-	total := 0
 	for _, selected := range paths {
 		name := filepath.Base(selected)
 		if !uploadName.MatchString(name) {
 			return nil, nil, errUploadFiles
 		}
-		content, err := readUploadFile(selected, buffer[total:])
+		content, err := readUploadFile(selected, buffer)
 		if err != nil || len(content) == 0 {
 			return nil, nil, errUploadFiles
 		}
-		total += len(content)
+		buffer = buffer[len(content):]
 		names, contents = append(names, name), append(contents, content)
 	}
 	return names, contents, nil

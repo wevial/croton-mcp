@@ -715,7 +715,7 @@ func TestUploadCLI(t *testing.T) {
 		}
 		for name, files := range map[string][]string{
 			"none":         nil,
-			"eleven files": {small, small, small, small, small, small, small, small, small, small, small},
+			"eleven files": slices.Repeat([]string{small}, 11),
 			"a directory":  {dir},
 			"a FIFO":       {fifo},
 			"missing":      {filepath.Join(dir, "missing.txt")},

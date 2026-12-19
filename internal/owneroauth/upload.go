@@ -183,7 +183,6 @@ func readUpload(w http.ResponseWriter, r *http.Request) ([]string, [][]byte, int
 		limit = min(limit, int(r.ContentLength))
 	}
 	var buffer []byte
-	total := 0
 	for {
 		part, err := form.NextRawPart()
 		if err == io.EOF && len(filenames) > 0 {
@@ -199,11 +198,11 @@ func readUpload(w http.ResponseWriter, r *http.Request) ([]string, [][]byte, int
 		if buffer == nil {
 			buffer = make([]byte, limit+1)
 		}
-		start := total
+		size := 0
 		for {
-			n, err := part.Read(buffer[total:])
-			total += n
-			if total > limit {
+			n, err := part.Read(buffer[size:])
+			size += n
+			if size >= len(buffer) {
 				return nil, nil, http.StatusRequestEntityTooLarge
 			}
 			if err == io.EOF {
@@ -213,10 +212,11 @@ func readUpload(w http.ResponseWriter, r *http.Request) ([]string, [][]byte, int
 				return nil, nil, refused(err)
 			}
 		}
-		if total == start {
+		if size == 0 {
 			return nil, nil, http.StatusBadRequest
 		}
-		filenames, contents = append(filenames, fields["filename"]), append(contents, buffer[start:total:total])
+		filenames, contents = append(filenames, fields["filename"]), append(contents, buffer[:size:size])
+		buffer = buffer[size:]
 	}
 	// The closing boundary ends the form, not the request: what follows it
 	// still counts toward the limit.
