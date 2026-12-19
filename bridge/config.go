@@ -133,7 +133,7 @@ func (groups *WriteGroups) Grants(group string) bool {
 }
 
 // MaxDraftSenders bounds writes.draftSenders.
-const MaxDraftSenders = 10
+const MaxDraftSenders = 32
 
 // DraftSender is one owner-approved pair: while Login is the authenticated
 // Bridge login, a draft may be saved and submitted from Address instead.
