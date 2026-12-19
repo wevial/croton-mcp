@@ -277,14 +277,8 @@ func TestSetupGuided(t *testing.T) {
 		if err := os.Mkdir(home, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		var env []string
-		for _, entry := range os.Environ() {
-			if !strings.HasPrefix(entry, "HOME=") {
-				env = append(env, entry)
-			}
-		}
 		answers := answerLines([]string{"", "", "implicit", "spkiSha256", f.spki, f.helper})
-		transcript, stdout, stderr, err := ownerTerminal(t, append(env, "HOME="+home), answers, "", "setup")
+		transcript, stdout, stderr, err := ownerTerminal(t, append(os.Environ(), "HOME="+home), answers, "", "setup")
 		if err != nil || stdout != "" || stderr != "" {
 			t.Fatalf("setup = %v, stdout %q, stderr %q, terminal %q", err, stdout, stderr, transcript)
 		}
