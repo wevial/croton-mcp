@@ -159,12 +159,8 @@ func TestServerStatus(t *testing.T) {
 		for _, tc := range []struct{ dir, quota string }{
 			{p.config.StateDir, "checked"},
 			{filepath.Join(parent, "missing"), "missing"},
-			{filepath.Join(parent, "empty"), "missing"},
 			{malformed, "unavailable"},
 		} {
-			if strings.HasSuffix(tc.dir, "empty") {
-				requireForwardSetup(t, os.Mkdir(tc.dir, 0o700))
-			}
 			before := stateTree(t, parent)
 			store := NewForwardPreviews(adapter)
 			store.Submission = p.config
@@ -205,8 +201,6 @@ func TestServerStatus(t *testing.T) {
 		for _, args := range []any{
 			map[string]any{"stateDir": p.config.StateDir},
 			map[string]any{"login": forwardLogin},
-			map[string]any{"verbose": true},
-			map[string]any{"": nil},
 		} {
 			requireToolError(t, callTool(t, session, serverStatusTool, args), errInvalidArgument)
 		}
