@@ -2,6 +2,7 @@
 package owneroauth
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -160,6 +161,27 @@ const (
 
 var writeScopes = []string{ScopeOrganize, ScopeSend}
 
+// ScopeUpload lets a native client paired from the private listener stage
+// files, and nothing else. No metadata document or challenge advertises it,
+// and it never joins a mail scope in one grant.
+const ScopeUpload = "draft.upload"
+
+// An upload grant ends this long after approval, however often it rotates,
+// and its access lasts at most uploadAccessLifetime whatever the mail setting.
+const (
+	uploadGrantLifetime  = 30 * 24 * time.Hour
+	uploadAccessLifetime = 10 * time.Minute
+)
+
+// uploadAccess is when an upload bearer issued at now expires.
+func (a *Authority) uploadAccess(now, until time.Time) time.Time {
+	expires := now.Add(min(a.settings.AccessLifetime, uploadAccessLifetime))
+	if until.Before(expires) {
+		return until
+	}
+	return expires
+}
+
 // SetWrites applies the owner's writes.enabled. Omitted or true permits
 // mail.organize. Remote Archive and Trash are default-off: only an explicit
 // true makes them available to mail.organize.
@@ -238,8 +260,10 @@ type grant struct {
 	Client, Redirect, Challenge, Resource string
 	Expires                               time.Time
 	Refresh                               bool
-	Auth                                  string // registered token endpoint auth method
-	Secret                                []byte // SHA-256 of a confidential client's secret
+	Auth                                  string    // registered token endpoint auth method
+	Secret                                []byte    // SHA-256 of a confidential client's secret
+	Node                                  string    `json:",omitempty"` // an upload grant's verified tailnet device
+	Until                                 time.Time `json:",omitzero"`  // an upload grant's fixed end, set at approval
 }
 
 // BearerAccess identifies the client and its effective permissions at this
@@ -256,6 +280,26 @@ type access struct {
 	Grouped  bool
 	Resource string
 	Expires  time.Time
+	Node     string `json:",omitempty"` // an upload bearer's paired device
+}
+
+// uploadResource is the private draft.upload resource, empty unless mail
+// writes are on, the private listener is configured and the issuer can
+// rotate refresh tokens.
+func (a *Authority) uploadResource() string {
+	if !a.settings.RemoteWrites || a.settings.Tailnet.Origin == "" || !a.supportedGrantTypes().Has("refresh_token") {
+		return ""
+	}
+	return a.settings.Tailnet.Origin + a.settings.BasePath + "/owner/agent-upload"
+}
+
+// uploadScopes narrows a stored upload grant to what the current
+// configuration permits: draft.upload alone, or nothing.
+func (a *Authority) uploadScopes(stored oauth2.Arguments) oauth2.Arguments {
+	if a.uploadResource() == "" || !stored.ExactOne(ScopeUpload) {
+		return nil
+	}
+	return oauth2.Arguments{ScopeUpload}
 }
 
 func put(tx *bolt.Tx, bucket, token string, value any) error {
@@ -302,7 +346,8 @@ func (a *Authority) redeem(form url.Values, presented credentials) (tokenPair, e
 	code, client := form.Get("code"), form.Get("client_id")
 	redirect, resource, verifier := form.Get("redirect_uri"), form.Get("resource"), form.Get("code_verifier")
 
-	if !validVerifier.MatchString(verifier) || resource != a.issuer+"/mcp" {
+	upload := a.uploadResource()
+	if !validVerifier.MatchString(verifier) || (resource != a.issuer+"/mcp" && (upload == "" || resource != upload)) {
 		return tokenPair{redirect: a.verifiedRedirect(code, client, verifier, presented)}, errDenied
 	}
 
@@ -343,6 +388,14 @@ func (a *Authority) redeem(form url.Values, presented credentials) (tokenPair, e
 		}
 
 		scopes := a.settings.EffectiveScopes(g.Scopes, g.Grouped)
+		expires := now.Add(a.settings.AccessLifetime)
+		if g.Node != "" {
+			scopes = a.uploadScopes(g.Scopes)
+			if !g.Refresh || !now.Before(g.Until) {
+				return errDenied
+			}
+			expires = a.uploadAccess(now, g.Until)
+		}
 		if len(scopes) == 0 {
 			return errDenied
 		}
@@ -371,16 +424,20 @@ func (a *Authority) redeem(form url.Values, presented credentials) (tokenPair, e
 			state := refreshFamily{
 				Scopes: scopes, Grouped: g.Grouped, Auth: g.Auth, Secret: g.Secret,
 				Resource: resource, Access: digest(pair.Access), Refresh: digest(pair.Refresh),
-				Expires: now.Add(a.settings.RefreshIdleTimeout),
+				Expires: now.Add(a.settings.RefreshIdleTimeout), Node: g.Node,
+			}
+			if g.Node != "" {
+				state.Expires = g.Until
 			}
 			if err := putRecord(family, []byte("current"), state); err != nil {
 				return err
 			}
 		}
 
+		pair.ExpiresIn = int64(expires.Sub(now) / time.Second)
 		return put(tx, "access", pair.Access, access{
 			BearerAccess: BearerAccess{Client: client, Scopes: scopes}, Grouped: g.Grouped,
-			Resource: resource, Expires: now.Add(a.settings.AccessLifetime),
+			Resource: resource, Expires: expires, Node: g.Node,
 		})
 	})
 	if errors.Is(err, errDenied) || errors.Is(err, errClient) || errors.Is(err, errInvalid) || errors.Is(err, oauth2.ErrInvalidScope) {
@@ -431,4 +488,19 @@ func (a *Authority) Access(token string) (BearerAccess, bool) {
 	})
 
 	return bearer, err == nil
+}
+
+// UploadAccess reports whether token is a live draft.upload bearer presented
+// from the tailnet device it was paired on, while uploads stay configured.
+func (a *Authority) UploadAccess(ctx context.Context, token, remote string) bool {
+	resource := a.uploadResource()
+	var record access
+	err := a.db.View(func(tx *bolt.Tx) error {
+		return json.Unmarshal(tx.Bucket([]byte("access")).Get(digest(token)), &record)
+	})
+	if err != nil || resource == "" || record.Resource != resource || record.Node == "" || !record.Scopes.ExactOne(ScopeUpload) || !a.settings.Now().Before(record.Expires) {
+		return false
+	}
+	node, ok := a.tailnetPeer(ctx, remote)
+	return ok && matches(record.Node, node)
 }

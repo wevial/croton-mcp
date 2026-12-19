@@ -28,6 +28,9 @@ type registration struct {
 	Secret      []byte // SHA-256 of a confidential client's secret
 	Grants      []string
 	Responses   []string
+	Scope       string // RFC 7591 scope, read only to refuse draft.upload outside the private listener
+	Node        string // the verified tailnet device that registered an upload client privately
+	Account     string // the tailnet account that device belongs to, for the terminal
 }
 
 // confidential reports whether a token endpoint auth method needs a client secret.
@@ -57,6 +60,7 @@ type authorization struct {
 	state, requestID, browser, comparison string
 	owner                                 string    // finish proof, given only to the browser that started the request
 	name                                  string    // the client's self-reported name
+	account                               string    // an upload client's tailnet account
 	expires                               time.Time // a terminal request's deadline for approval
 	window                                string    // ID of the window that admitted a terminal request
 	listing                               string    // names a terminal request in the owner's listing
@@ -176,6 +180,13 @@ func validRedirect(raw string) bool {
 	return u.Scheme == "https" || (u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())
 }
 
+// loopbackCallback is an http redirect to a loopback IP literal on an
+// explicit port, without a query.
+func loopbackCallback(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && validRedirect(raw) && u.Scheme == "http" && u.Port() != "" && u.RawQuery == "" && !u.ForceQuery
+}
+
 // register keeps only the redirects that pass validRedirect, as RFC 7591
 // allows, and refuses the client when none remains.
 func (a *Authority) register(c *registration) (string, error) {
@@ -214,6 +225,21 @@ func (a *Authority) register(c *registration) (string, error) {
 	}
 	if c.Responses != nil && !slices.Equal(c.Responses, []string{"code"}) {
 		return reject("response_types", errInvalid)
+	}
+	if c.Node == "" && slices.Contains(strings.Split(c.Scope, " "), ScopeUpload) {
+		return reject("scope", errInvalid)
+	}
+	// An upload client registers from the owner's device into a terminal
+	// window, as a native public client with one rotating grant and one
+	// exact loopback callback.
+	if c.Node != "" {
+		switch {
+		case !terminal:
+			return reject("no_window", errDenied)
+		case c.Application != "native" || c.Auth != "none" || !oauth2.Arguments(c.Grants).Matches("authorization_code", "refresh_token"),
+			len(c.Redirects) != 1 || !loopbackCallback(c.Redirects[0]), c.Scope != "" && c.Scope != ScopeUpload:
+			return reject("upload", errInvalid)
+		}
 	}
 	requested := c.Redirects
 	c.Redirects = slices.DeleteFunc(slices.Clone(requested), func(raw string) bool { return !validRedirect(raw) })
@@ -255,7 +281,7 @@ func (client registration) matchesRedirect(raw string) bool {
 	if slices.Contains(client.Redirects, raw) {
 		return true
 	}
-	if client.Application == "web" {
+	if client.Application == "web" || client.Node != "" {
 		return false
 	}
 
@@ -314,21 +340,28 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 		return reject("client", errDenied)
 	}
 
+	// An upload client names draft.upload alone for the private resource.
+	resource, allowed, scopes := a.issuer+"/mcp", a.settings.Scopes(), oauth2.Arguments{ScopeRead}
+	if client.Node != "" {
+		resource, allowed, scopes = a.uploadResource(), oauth2.Arguments{ScopeUpload}, nil
+	}
 	challenge := q.Get("code_challenge")
 	decoded, err := base64.RawURLEncoding.Strict().DecodeString(challenge)
-	if err != nil || len(challenge) != 43 || len(decoded) != 32 || q.Get("code_challenge_method") != "S256" || q.Get("response_type") != "code" || q.Get("resource") != a.issuer+"/mcp" {
+	if err != nil || len(challenge) != 43 || len(decoded) != 32 || q.Get("code_challenge_method") != "S256" || q.Get("response_type") != "code" || resource == "" || q.Get("resource") != resource {
 		return reject("request", errInvalid)
 	}
 	if !validRedirect(raw) || !client.matchesRedirect(raw) {
 		return reject("redirect", errInvalid)
 	}
 
-	scopes := oauth2.Arguments{ScopeRead}
 	if q.Has("scope") {
-		scopes, err = requestedScopes(q.Get("scope"), a.settings.Scopes())
+		scopes, err = requestedScopes(q.Get("scope"), allowed)
 		if err != nil {
 			return reject("scope", err)
 		}
+	}
+	if len(scopes) == 0 {
+		return reject("scope", oauth2.ErrInvalidScope)
 	}
 	// Only a read grant can be approved from the tailnet.
 	if u != nil && !slices.Equal(scopes, oauth2.Arguments{ScopeRead}) {
@@ -342,7 +375,7 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 		grant: grant{
 			Client: clientID, Redirect: raw, Challenge: challenge, Resource: q.Get("resource"),
 			Scopes: scopes, Grouped: true, Refresh: client.grantTypes().Has("refresh_token"),
-			Auth: client.Auth, Secret: client.Secret,
+			Auth: client.Auth, Secret: client.Secret, Node: client.Node,
 		},
 		state:      q.Get("state"),
 		requestID:  secret(),
@@ -350,6 +383,7 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 		comparison: strings.ToUpper(secret()[:10]),
 		owner:      secret(),
 		name:       client.Name,
+		account:    client.Account,
 	}
 	if u != nil {
 		u.request = request
@@ -406,6 +440,7 @@ func (a *Authority) unattendedRequest(id string) *unattended {
 type review struct {
 	RequestID, Name, Client, Redirect, Resource, Challenge, Code, Scopes string
 	Listing                                                              string `json:",omitempty"` // a terminal request's listing handle
+	Device, Account                                                      string `json:",omitempty"` // an upload client's verified device and its account
 }
 
 // reviews lists the terminal requests awaiting approval, oldest first,
@@ -434,7 +469,7 @@ func (r *authorization) details() review {
 	return review{
 		RequestID: r.requestID, Name: r.name, Client: r.Client,
 		Redirect: r.Redirect, Resource: r.Resource, Challenge: r.Challenge, Code: r.comparison, Scopes: strings.Join(r.Scopes, " "),
-		Listing: r.listing,
+		Listing: r.listing, Device: r.Node, Account: r.account,
 	}
 }
 
@@ -481,6 +516,9 @@ func (a *Authority) approve(ctx context.Context, id, comparison string, shown []
 	}
 	d := delivery{grant: r.grant, State: r.state, BrowserHash: digest(r.browser)}
 	d.Expires = now.Add(a.settings.CodeLifetime)
+	if r.Node != "" {
+		d.Until = now.Add(uploadGrantLifetime)
+	}
 
 	err := a.db.Update(func(tx *bolt.Tx) error {
 		// Checked after the store's write lock, the last wait before commit.
