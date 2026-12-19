@@ -75,6 +75,13 @@ func requireAudit(t *testing.T, audit *auditLog, want ...[2]string) {
 	audit.Reset()
 }
 
+// bridgeConnections counts the Bridge connections f has accepted.
+func bridgeConnections(f *forwardFixture) int {
+	var count int
+	f.locked(func() { count = f.connections })
+	return count
+}
+
 func TestDraftSenderList(t *testing.T) {
 	// Each login lists only its own default and alternates, local case kept
 	// and domains lowercase, across a reconnect as the other login. Nothing
@@ -129,16 +136,11 @@ func TestDraftSenderList(t *testing.T) {
 		adapter := listingAdapter(t, f, true, aliasSender)
 		var audit auditLog
 		session := organizeStdio(t, adapter, audit.Auditor())
-		connections := func() int {
-			var count int
-			f.locked(func() { count = f.connections })
-			return count
-		}
-		before := connections()
+		before := bridgeConnections(f)
 		for _, args := range []map[string]any{{"login": forwardLogin}, {"login": otherLogin}, {"from": draftAlias}} {
 			requireToolError(t, callTool(t, session, listSenderAddressesTool, args), errInvalidArgument)
 		}
-		if connections() != before {
+		if bridgeConnections(f) != before {
 			t.Fatal("an argument reached Bridge")
 		}
 		f.requireNoBridge(t, "an argument")
@@ -169,11 +171,6 @@ func TestRemoteDraftSenderList(t *testing.T) {
 		f := draftFixture(t)
 		var audit auditLog
 		auditor := audit.Auditor()
-		connections := func() int {
-			var count int
-			f.locked(func() { count = f.connections })
-			return count
-		}
 		requireHidden := func(session *mcp.ClientSession, remote bool) {
 			t.Helper()
 			list, err := session.ListTools(t.Context(), nil)
@@ -181,14 +178,14 @@ func TestRemoteDraftSenderList(t *testing.T) {
 			if slices.ContainsFunc(list.Tools, func(tool *mcp.Tool) bool { return tool.Name == listSenderAddressesTool }) {
 				t.Fatal("list_sender_addresses listed")
 			}
-			before := connections()
+			before := bridgeConnections(f)
 			if remote {
 				requireToolError(t, callTool(t, session, listSenderAddressesTool, nil), errAccessDenied)
 				requireAudit(t, &audit, [2]string{"error", errAccessDenied})
 			} else if _, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: listSenderAddressesTool}); err == nil || !strings.Contains(err.Error(), "unknown tool") {
 				t.Fatalf("list_sender_addresses dispatched: %v", err)
 			}
-			if connections() != before {
+			if bridgeConnections(f) != before {
 				t.Fatal("a hidden listing reached Bridge")
 			}
 			f.requireNoBridge(t, "a hidden listing")
