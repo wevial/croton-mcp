@@ -56,6 +56,14 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 			defer tty.Close()
 
 			return runOwnerCommand(ctx, command, arguments, tty)
+		case "upload-pair", "upload-unpair":
+			tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+			if err != nil {
+				return errors.New("owner terminal unavailable")
+			}
+			defer tty.Close()
+
+			return runUpload(ctx, command, arguments, tty, uploadClient, openKeychain)
 		case "limits", "allow", "forget":
 			forwardOwner = true
 		case "serve", "init-forward-state":

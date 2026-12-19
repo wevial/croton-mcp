@@ -261,8 +261,8 @@ with kernel-mode Tailscale on the serving node. Add these flags to `serve`:
 | `--tailnet-owner` | Your numeric Tailscale user ID: `UserProfile.ID` from `tailscale whois --json` for one of your devices |
 
 Croton serves only `/owner/approve` and, while mail writes are on,
-`/owner/draft-upload` (after any base path) on that dedicated
-listener, never through Serve or Funnel, and changes no Tailscale route or
+`/owner/draft-upload` and the Mac upload pairing's `/register` (after any
+base path) on that dedicated listener, never through Serve or Funnel, and changes no Tailscale route or
 certificate. For each request, it asks the local Tailscale daemon who owns
 the connecting address, with a two-second limit. It refuses unless the daemon
 is running in the configured tailnet and the peer is a different, untagged,
@@ -319,6 +319,29 @@ draft. Croton checks the Host, TLS, your device and the page's exact
 at a time: another upload is refused, not swapped in, until the waiting files
 are used, expire after 15 minutes, or are dropped because Bridge disconnects
 or `serve` restarts. Croton never logs the files' names, ID, digests or bytes.
+
+**Optionally pair a Mac to stage uploads.** With these flags and mail
+writes on, open a `croton-mcp pair` window on the server, then run this on
+the Mac, with the issuer (public origin plus any base path) and the private
+origin plus the same base path and `/owner/agent-upload`:
+
+```sh
+croton-mcp upload-pair --issuer https://croton.example.test --destination https://croton.tail.test:8443/owner/agent-upload
+```
+
+Open the printed URL in a browser on that Mac. Run `croton-mcp approve` on
+the server: it shows the verified device, the destination and
+`draft.upload` alone. Compare the code, approve, then select **Continue
+after approval**. Approval from a browser on your tailnet cannot grant
+`draft.upload`. The Mac prints the client ID and keeps only the rotating
+refresh token, in its non-syncing login Keychain; access tokens stay in
+memory and last ten minutes at most. The grant ends 30 days after approval
+however often it rotates, so pair again then. Reusing a refresh token
+revokes the grant. The pairing confers no mail access and does not by itself
+transfer files. To remove it, run
+`croton-mcp upload-unpair --destination URL` on the Mac, which removes only
+that pairing from the Keychain, and `croton-mcp clients` and
+`croton-mcp unpair CLIENT_ID` on the server, which revoke it there.
 
 **State and lifetimes.** Use the same absolute, symlink-free `--state-dir`
 for every command. Croton creates it with mode `0700` and stores paired

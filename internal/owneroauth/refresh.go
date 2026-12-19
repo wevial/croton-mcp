@@ -34,6 +34,7 @@ type refreshFamily struct {
 	Resource        string
 	Access, Refresh []byte
 	Expires         time.Time
+	Node            string `json:",omitempty"` // an upload family's paired device; its Expires never moves
 }
 
 func pruneFamilies(tx *bolt.Tx, now time.Time) error {
@@ -76,8 +77,8 @@ func (a *Authority) refresh(ctx context.Context, form url.Values, presented cred
 		return tokenPair{}, errDenied
 	}
 
-	client, resource := form.Get("client_id"), a.issuer+"/mcp"
-	if form.Get("refresh_token") == "" || (form.Has("resource") && form.Get("resource") != resource) {
+	client, requested, upload := form.Get("client_id"), form.Get("resource"), a.uploadResource()
+	if form.Get("refresh_token") == "" || (form.Has("resource") && requested != a.issuer+"/mcp" && (upload == "" || requested != upload)) {
 		return tokenPair{}, errDenied
 	}
 	if client == "" {
@@ -102,14 +103,17 @@ func (a *Authority) refresh(ctx context.Context, form url.Values, presented cred
 			return errDenied
 		}
 
-		s := refreshTx{
-			bucket: bucket, now: a.settings.Now(),
-			client: &oauth2.DefaultClient{
-				ID: client, Scopes: a.settings.Scopes(), Public: true, GrantTypes: []string{"refresh_token"}, Resource: []string{resource},
-			},
-		}
+		s := refreshTx{bucket: bucket, now: a.settings.Now()}
 		if err := json.Unmarshal(bucket.Get([]byte("current")), &s.family); err != nil {
 			return errState
+		}
+		// A mail family never gains draft.upload, nor an upload family a mail scope.
+		resource, allowed := a.issuer+"/mcp", a.settings.Scopes()
+		if s.family.Node != "" {
+			resource, allowed = upload, oauth2.Arguments{ScopeUpload}
+		}
+		s.client = &oauth2.DefaultClient{
+			ID: client, Scopes: allowed, Public: true, GrantTypes: []string{"refresh_token"}, Resource: []string{resource},
 		}
 		if err := presented.authenticate(s.family.Auth, s.family.Secret); err != nil {
 			return err
@@ -119,7 +123,7 @@ func (a *Authority) refresh(ctx context.Context, form url.Values, presented cred
 		if token := digest(form.Get("refresh_token")); confidential(s.family.Auth) || bytes.Equal(token, s.family.Refresh) || bucket.Get(token) != nil {
 			verified = client
 		}
-		if s.family.Resource != resource {
+		if resource == "" || s.family.Resource != resource || (form.Has("resource") && requested != resource) {
 			return errDenied
 		}
 		if !s.now.Before(s.family.Expires) {
@@ -131,6 +135,9 @@ func (a *Authority) refresh(ctx context.Context, form url.Values, presented cred
 			return errDenied
 		}
 		s.enabled = a.settings.EffectiveScopes(s.family.Scopes, s.family.Grouped)
+		if s.family.Node != "" {
+			s.enabled = a.uploadScopes(s.family.Scopes)
+		}
 		req := oauth2.NewAccessRequest(&oauth2.DefaultSession{})
 		req.Client = s.client
 		req.GrantTypes = oauth2.Arguments{"refresh_token"}
@@ -173,8 +180,17 @@ func (a *Authority) refresh(ctx context.Context, form url.Values, presented cred
 		}
 
 		// Use the authority's clock for durable deadlines as on code exchange.
-		req.GetSession().SetExpiresAt(oauth2.AccessToken, s.now.Add(a.settings.AccessLifetime))
-		req.GetSession().SetExpiresAt(oauth2.RefreshToken, s.now.Add(a.settings.RefreshIdleTimeout))
+		expires, idle := s.now.Add(a.settings.AccessLifetime), s.now.Add(a.settings.RefreshIdleTimeout)
+		if s.family.Node != "" {
+			// Rotation never extends an upload grant, and its access ends with it.
+			idle = s.family.Expires
+			if idle.Before(expires) {
+				expires = idle
+			}
+		}
+		req.GetSession().SetExpiresAt(oauth2.AccessToken, expires)
+		req.GetSession().SetExpiresAt(oauth2.RefreshToken, idle)
+		pair.ExpiresIn = int64(expires.Sub(s.now) / time.Second)
 		response := oauth2.NewAccessResponse()
 		if err := handler.PopulateTokenEndpointResponse(ctx, req, response); err != nil {
 			return errState
@@ -271,7 +287,7 @@ func (s *refreshTx) RotateRefreshToken(ctx context.Context, id, signature string
 func (s *refreshTx) CreateAccessTokenSession(_ context.Context, signature string, req oauth2.Requester) error {
 	record := access{
 		BearerAccess: BearerAccess{Client: s.client.ID, Scopes: req.GetGrantedScopes()}, Grouped: s.family.Grouped,
-		Resource: s.family.Resource, Expires: req.GetSession().GetExpiresAt(oauth2.AccessToken),
+		Resource: s.family.Resource, Expires: req.GetSession().GetExpiresAt(oauth2.AccessToken), Node: s.family.Node,
 	}
 	return putRecord(s.bucket.Tx().Bucket([]byte("access")), []byte(signature), record)
 }

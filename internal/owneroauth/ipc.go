@@ -305,6 +305,11 @@ func Terminal(ctx context.Context, dir, command string, tty io.ReadWriter) error
 			return errState
 		}
 		shown = append(shown, r.Listing)
+		if r.Device != "" {
+			if _, err := fmt.Fprintf(tty, "Upload-only client from verified device: %+q\nTailnet account: %+q\n", r.Device, r.Account); err != nil {
+				return errDenied
+			}
+		}
 		_, err = fmt.Fprintf(tty, "Self-reported client name: %+q\nClient ID: %+q\nFull redirect: %+q\nResource: %+q\nRequested scopes: %s\nS256 challenge: %+q\n\n", r.Name, r.Client, r.Redirect, r.Resource, r.Scopes, r.Challenge)
 		if err != nil {
 			return errDenied
