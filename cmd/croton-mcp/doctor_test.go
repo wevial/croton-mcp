@@ -61,11 +61,9 @@ func TestSendDoctor(t *testing.T) {
 		var stderr bytes.Buffer
 		cmd := serverCommand(t, path, &stderr)
 		cmd.Args = []string{cmd.Path, "doctor", "--config", path}
-		var stdout bytes.Buffer
-		cmd.Stdout = &stdout
-		err := cmd.Run()
-		if (err == nil) != wantSuccess || stderr.String() != want || stdout.Len() != 0 {
-			t.Fatalf("doctor returned %v, stderr %q, stdout %q; want %q", err, stderr.String(), stdout.String(), want)
+		stdout, err := cmd.Output()
+		if (err == nil) != wantSuccess || stderr.String() != want || len(stdout) != 0 {
+			t.Fatalf("doctor returned %v, stderr %q, stdout %q; want %q", err, stderr.String(), stdout, want)
 		}
 		if strings.Contains(stderr.String(), "bridge.test") || strings.Contains(stderr.String(), root) {
 			t.Fatal("doctor printed configuration contents")
