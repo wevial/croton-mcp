@@ -162,6 +162,45 @@ func TestDraftSender(t *testing.T) {
 		x.requireEmpty(t, "a redemption across a login change")
 	})
 
+	// A refused sender leaves the batch available for a corrected approval.
+	t.Run("Correction", func(t *testing.T) {
+		x := newUploadFixture(t, aliasSender)
+		files := uploadBatch(3)
+		args := uploadArgs(x.shareBatch(t, files))
+		session := seenClient(t, x.public, "organize.test", "2026-07-28")
+		args["from"] = "stranger@example.test"
+		requireToolError(t, callTool(t, session, createDraftTool, args), errSenderNotApproved)
+		x.requireNoBridge(t, "a refused sender")
+
+		args["from"] = draftAlias
+		requireRemoteOutcome(t, callTool(t, session, createDraftTool, args), "accepted")
+		literal, _ := x.requireOneAppend(t)
+		requireFiles(t, requireComposedParts(t, requireAlias(t, literal), uploadTo...), files)
+		requireToolError(t, callTool(t, session, createDraftTool, args), errNotFound)
+		x.requireNoBridge(t, "a replay after a corrected save")
+	})
+
+	// Refusing a sender keeps the original expiration of the entire batch.
+	t.Run("Expiry", func(t *testing.T) {
+		x := newUploadFixture(t, aliasSender)
+		uploaded := time.Now()
+		x.setClock(func() time.Time { return uploaded })
+		id := x.shareBatch(t, uploadBatch(3))
+		args := uploadArgs(id)
+		args["from"] = "stranger@example.test"
+		session := seenClient(t, x.public, "organize.test", "2026-07-28")
+
+		x.setClock(func() time.Time { return uploaded.Add(15*time.Minute - time.Nanosecond) })
+		requireToolError(t, callTool(t, session, createDraftTool, args), errSenderNotApproved)
+		x.requireNoBridge(t, "a refused sender before expiry")
+		x.requireHeld(t, id, "a refused sender before expiry")
+
+		x.setClock(func() time.Time { return uploaded.Add(15 * time.Minute) })
+		requireToolError(t, callTool(t, session, createDraftTool, args), errNotFound)
+		x.requireNoBridge(t, "a refused sender at the original expiry")
+		x.requireEmpty(t, "an expired redemption")
+	})
+
 	// A reopened four-To draft with three uploaded files, sent with the
 	// matching from, authenticates as the login, but MAIL FROM and the MIME
 	// From are the alternate. The login's single slot is the one spent.
@@ -214,7 +253,9 @@ func TestDraftSender(t *testing.T) {
 		// Three slots for the three sends below: any reservation before a
 		// refusal would leave the last of them without one.
 		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 3))
-		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+		var audit auditLog
+		auditor := audit.Auditor()
+		session := seenClient(t, forwardEndpoint(t, f, p.config, auditor, authorizeGroupToken), "send.test", "2026-07-28")
 
 		for _, from := range []string{"", "Alias <" + draftAlias + ">", draftAlias + ", " + forwardLogin} {
 			requireToolError(t, callTool(t, session, sendDraftTool, senderArgs(id, from)), errInvalidArgument)
@@ -232,8 +273,8 @@ func TestDraftSender(t *testing.T) {
 			{[]string{forwardLogin}, draftAlias, errInvalidArgument},
 			{[]string{draftAlias}, nil, errInvalidArgument},
 			// Local parts match exactly, and only approved addresses do.
-			{[]string{"alias@example.test"}, "alias@example.test", errInvalidArgument},
-			{[]string{"stranger@example.test"}, "stranger@example.test", errInvalidArgument},
+			{[]string{"alias@example.test"}, "alias@example.test", errSenderNotApproved},
+			{[]string{"stranger@example.test"}, "stranger@example.test", errSenderNotApproved},
 			// The stored From must be one unambiguous mailbox.
 			{nil, draftAlias, errUnsupported},
 			{nil, nil, errUnsupported},
@@ -245,8 +286,12 @@ func TestDraftSender(t *testing.T) {
 		} {
 			f.setRaw(senderHeader(tc.stored...), plainStructure("Hello"), "Hello")
 			f.takeLog()
+			audit.Reset()
 			requireToolError(t, callTool(t, session, sendDraftTool, senderArgs(id, tc.from)), tc.want)
 			f.requireNoWrite(t)
+			if event := `{"event":"tool_call","tool":"send_draft","outcome":"error","code":"` + tc.want + `","client_id":"s","client_name":""}` + "\n"; audit.String() != event {
+				t.Fatalf("unexpected audit fields: %s", audit.String())
+			}
 		}
 
 		// A different login authenticating the submission reaches neither.
@@ -267,10 +312,13 @@ func TestDraftSender(t *testing.T) {
 			restarted := seenClient(t, timedEndpoint(t, adapter, true, &cfg, nil, authorizeGroupToken, 10*time.Second), "send.test", "2026-07-28")
 			f.setRaw(senderHeader(draftAlias), plainStructure("Hello"), "Hello")
 			draft := f.draftID(t, client)
-			for _, from := range []any{draftAlias, nil} {
-				requireToolError(t, callTool(t, restarted, sendDraftTool, senderArgs(draft, from)), errInvalidArgument)
-			}
+			connections := p.connections.Load()
+			requireToolError(t, callTool(t, restarted, sendDraftTool, senderArgs(draft, draftAlias)), errSenderNotApproved)
+			requireToolError(t, callTool(t, restarted, sendDraftTool, senderArgs(draft, nil)), errInvalidArgument)
 			f.requireNoWrite(t)
+			if p.connections.Load() != connections {
+				t.Fatal("a refused sender reached SMTP")
+			}
 			f.setRaw(senderHeader(forwardLogin), plainStructure("Hello"), "Hello")
 			requireRemoteOutcome(t, callTool(t, restarted, sendDraftTool, senderArgs(draft, nil)), "accepted")
 			if got := <-p.deliveries; got.from != "MAIL FROM:<"+forwardLogin+">\r\n" {
@@ -293,13 +341,24 @@ func TestDraftSender(t *testing.T) {
 		// login before any APPEND.
 		c := draftFixture(t)
 		c.useDraftSenders(t, bridge.DraftSender{Login: "other@bridge.test", Address: draftAlias})
-		creator := seenClient(t, timedEndpoint(t, c.store.adapter, true, nil, nil, authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28")
-		for _, from := range []string{draftAlias, "stranger@example.test"} {
+		creator := seenClient(t, timedEndpoint(t, c.store.adapter, true, nil, auditor, authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28")
+		for _, from := range []string{"", "Alias <" + draftAlias + ">", draftAlias + ", " + forwardLogin} {
 			args := draftArgs("Status", "Hello")
 			args["from"] = from
 			requireToolError(t, callTool(t, creator, createDraftTool, args), errInvalidArgument)
 		}
+		c.requireNoBridge(t, "a malformed from")
+		audit.Reset()
+		for _, from := range []string{draftAlias, "stranger@example.test"} {
+			args := draftArgs("Status", "Hello")
+			args["from"] = from
+			requireToolError(t, callTool(t, creator, createDraftTool, args), errSenderNotApproved)
+		}
 		c.requireNoBridge(t, "an unapproved from")
+		const event = `{"event":"tool_call","tool":"create_draft","outcome":"error","code":"sender_not_approved","client_id":"o","client_name":""}` + "\n"
+		if audit.String() != event+event {
+			t.Fatalf("unexpected audit fields: %s", audit.String())
+		}
 
 		// edit_draft never replaces another sender with the login: it reads
 		// the original, then refuses before APPEND or MOVE.

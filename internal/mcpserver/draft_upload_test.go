@@ -497,7 +497,7 @@ func TestDraftUpload(t *testing.T) {
 		requireToolError(t, callTool(t, restarted, createDraftTool, uploadArgs(id)), errNotFound)
 		x.requireNoBridge(t, "a redemption after a restart")
 
-		x.uploads.take(id)
+		x.uploads.take(id, x.store.adapter, nil)
 
 		// Under a frozen clock, a file uploaded at uploaded saves a draft
 		// until just before 15 minutes have passed, and not at 15 minutes.
@@ -566,8 +566,8 @@ func uploadBatch(n int) []sentFile {
 // exactly the contents of files, in order.
 func (x *uploadFixture) requireHeldBatch(t *testing.T, id string, files []sentFile) {
 	t.Helper()
-	held, ok := x.uploads.take(id)
-	if !ok || !slices.EqualFunc(held.contents, files, func(content []byte, file sentFile) bool { return bytes.Equal(content, file.content) }) {
+	held, _, code := x.uploads.take(id, x.store.adapter, nil)
+	if code != "" || !slices.EqualFunc(held.contents, files, func(content []byte, file sentFile) bool { return bytes.Equal(content, file.content) }) {
 		t.Fatal("the slot holds other files than the upload")
 	}
 }
@@ -671,8 +671,8 @@ func TestDraftUploadBatch(t *testing.T) {
 		var wg sync.WaitGroup
 		for range 8 {
 			wg.Go(func() {
-				_, ok := x.uploads.take(id)
-				taken <- ok
+				_, _, code := x.uploads.take(id, x.store.adapter, nil)
+				taken <- code == ""
 			})
 		}
 		wg.Wait()

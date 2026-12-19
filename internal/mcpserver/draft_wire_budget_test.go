@@ -271,13 +271,20 @@ func TestDraftWireBudget(t *testing.T) {
 
 		f.setSendParts(aliasPartsHeader, partsText, parts...)
 		f.takeLog()
-		for _, from := range []any{nil, forwardLogin, "other@example.test"} {
+		for _, tc := range []struct {
+			from any
+			want string
+		}{
+			{nil, errInvalidArgument},
+			{forwardLogin, errInvalidArgument},
+			{"other@example.test", errSenderNotApproved},
+		} {
 			args := aliasPartsArgs(id, listed)
-			args["from"] = from
-			if from == nil {
+			args["from"] = tc.from
+			if tc.from == nil {
 				delete(args, "from")
 			}
-			requireToolError(t, callTool(t, session, sendDraftTool, args), errInvalidArgument)
+			requireToolError(t, callTool(t, session, sendDraftTool, args), tc.want)
 			f.requireNoWrite(t)
 		}
 
