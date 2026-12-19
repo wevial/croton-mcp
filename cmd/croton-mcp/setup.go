@@ -174,9 +174,11 @@ func runSetup(arguments []string, tty io.ReadWriter) error {
 	}
 	_ = adapter.Close()
 
-	_, err = fmt.Fprintf(tty, "\nWrote a read-only configuration with audit on. Croton has not run your helper or contacted Bridge.\n"+
-		"Register this stdio command with your MCP client:\n\n  %s --config %s\n\n", shellQuote(executable), shellQuote(*path))
-	return err
+	if _, err := fmt.Fprintf(tty, "\nWrote a read-only configuration with audit on. Croton has not run your helper or contacted Bridge.\n"+
+		"Register this stdio command with your MCP client:\n\n  %s --config %s\n\n", shellQuote(executable), shellQuote(*path)); err != nil {
+		return errors.New("owner terminal unavailable")
+	}
+	return nil
 }
 
 // publishConfig creates the missing parents of path with mode 0700 and links
