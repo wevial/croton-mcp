@@ -52,7 +52,7 @@ argv, run without a shell.
   paths and set any store variables (`GNUPGHOME`, `PASSWORD_STORE_DIR`)
   inside the helper. Unlock its keyring beforehand; there is no TTY.
 - It must print one JSON object with exactly two non-empty strings, for
-  example `{"username":"bridge-user@example.test","password":"synthetic"}`,
+  example `{"username":"user@example.test","password":"synthetic"}`,
   serialized with a real JSON encoder. Stdout is capped at 64 KiB.
 - It must exit nonzero on failure, finish within `imap.commandTimeoutMs`
   (default 5 s; its process group is killed after) and be idempotent, since
@@ -262,7 +262,8 @@ with kernel-mode Tailscale on the serving node. Add these flags to `serve`:
 
 Croton serves only `/owner/approve` and, while mail writes are on,
 `/owner/draft-upload` and the Mac upload pairing's `/register` and
-`/owner/agent-upload` (after any base path) on that dedicated listener, never through Serve or Funnel, and changes no Tailscale route or
+`/owner/agent-upload` (after any base path) on that dedicated listener (see
+[Attach files to a draft](#attach-files-to-a-draft)), never through Serve or Funnel, and changes no Tailscale route or
 certificate. For each request, it asks the local Tailscale daemon who owns
 the connecting address, with a two-second limit. It refuses unless the daemon
 is running in the configured tailnet and the peer is a different, untagged,
@@ -301,83 +302,6 @@ approved in a terminal window is recorded at approval, as with
 Opening the page approves nothing. A request for `mail.organize`
 needs a terminal window and terminal approval even when remote writes are
 enabled.
-
-**Optionally attach files to a draft from your browser.** With these flags
-and mail writes on, open `/owner/draft-upload` (after any base path) on the
-private origin, for example `https://croton.tail.test:8443/owner/draft-upload`,
-from another of your own tailnet devices. Choose one to ten files of up to
-18,000,000 bytes together, each named only with letters, digits, dots, hyphens
-and underscores and starting with a letter or digit. The multipart request
-may contain at most 18,065,536 bytes including framing. Both limits bound
-staging in RAM. The complete encoded draft, including headers, text and
-files, must fit within 24,000,000 bytes when saved. An accepted upload may
-still be too large to save. Before you select **Upload**, the page states
-the encoded limit and lists your choice in order, with each name, the type
-your browser reports (or unknown) and the size in bytes, a small thumbnail
-for PNG, JPEG and WebP images of up to 96 KiB and an icon for PDFs. Your
-browser draws this preview itself and sends nothing until you select
-**Upload**; without JavaScript the page shows no preview and uploads the
-same way. Croton keeps all of them or none. The next page lists each file
-in the order your browser sent them, with its name, decoded size and
-SHA-256, then one expiry and one upload ID for all of them. Give that ID to
-your MCP client yourself, with the exact draft you approve: one client with
-`mail.organize` can then save the files, in the listed order, in one new
-draft with `create_draft` (see [MCP.md](MCP.md#create_draft)). The ID cannot
-send the draft. Croton checks the Host, TLS, your device and the page's exact
-`Origin` on every upload, keeps the files only in memory and holds one upload
-at a time: another upload is refused, not swapped in, until the waiting files
-are used, expire after 15 minutes, or are dropped because Bridge disconnects
-or `serve` restarts. Croton never logs the files' names, ID, digests or bytes.
-
-**Optionally pair a Mac to stage uploads.** With these flags and mail
-writes on, open a `croton-mcp pair` window on the server, then run this on
-the Mac, with the issuer (public origin plus any base path) and the private
-origin plus the same base path and `/owner/agent-upload`:
-
-```sh
-croton-mcp upload-pair --issuer https://croton.example.test --destination https://croton.tail.test:8443/owner/agent-upload
-```
-
-Open the printed URL in a browser on that Mac. Run `croton-mcp approve` on
-the server: it shows the verified device, the destination and
-`draft.upload` alone. Compare the code, approve, then select **Continue
-after approval**. Approval from a browser on your tailnet cannot grant
-`draft.upload`. The Mac prints the client ID and keeps only the rotating
-refresh token, in its non-syncing login Keychain; access tokens stay in
-memory and last ten minutes at most. If the Keychain cannot store the
-pairing, the Mac prints the `croton-mcp unpair CLIENT_ID` command that
-revokes the issued grant on the server. The grant ends 30 days after approval
-however often it rotates, so pair again then. Reusing a refresh token
-revokes the grant. The pairing confers no mail access and does not by itself
-transfer files.
-
-To stage files from that Mac, for example for a local agent, name one to
-ten files and the paired destination:
-
-```sh
-croton-mcp upload --destination https://croton.tail.test:8443/owner/agent-upload report.pdf notes.txt photo.jpg
-```
-
-The command reads only the regular files you name, with your own
-permissions, up to 18,000,000 bytes together, each named as on the upload page.
-It refreshes the pairing's token from the Keychain and posts the files, in the
-order named, to the destination with no `Origin` and no redirects, then
-prints only the upload ID on stdout. A local agent can run it and pass the
-ID unchanged to `create_draft` over HTTP, with no handoff through you: that
-call still needs the agent's own `mail.organize` grant and is a write your
-client asks you about, as any `create_draft` is. The ID works once for one
-draft, as an ID from the page does, and cannot send it (see
-[MCP.md](MCP.md#create_draft)). Croton accepts the files only over TLS at
-the private origin's exact Host, from the device that paired, with a live
-`draft.upload` bearer, while mail writes are on, and it refuses any request
-that carries an `Origin`. They share the page's one slot, limits and
-15-minute expiry. If the grant is revoked before Croton keeps the files, it
-keeps none; if it is revoked later, the ID works for no draft.
-
-To remove the pairing, run `croton-mcp upload-unpair --destination URL` on
-the Mac, which removes only that pairing from the Keychain, and
-`croton-mcp clients` and `croton-mcp unpair CLIENT_ID` on the server, which
-revoke it there.
 
 **State and lifetimes.** Use the same absolute, symlink-free `--state-dir`
 for every command. Croton creates it with mode `0700` and stores paired
@@ -550,6 +474,74 @@ scope. Croton cannot tell whether a human approved a write, so use a client
 that prompts before each write and leave auto-approval off; otherwise a
 prompt-injected client could mark, move, archive or trash mail.
 
+### Turn on sending
+
+`send_mail`, `send_mail_with_attachments`, `reply_mail`,
+`reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail`,
+`send_draft`, `unsubscribe` and remote `send_forward` need writes on,
+`mail.send` from the stdio `writes.groups` list or the HTTP grant, and Bridge
+SMTP settings in a `forward` object of the same configuration:
+
+```json
+"forward": {
+  "smtpPort": 1025,
+  "stateDir": "/home/you/.config/croton/forward"
+}
+```
+
+Set `smtpPort` to the SMTP port shown by your Bridge installation. This
+example uses STARTTLS and the IMAP certificate pin or anchor. For implicit
+TLS, set `smtpTLSMode` to `implicit`. Both modes verify the certificate
+before using the same Bridge credential helper and login as IMAP. These
+tools do not need `forward.enabled`; it only adds the local inline forward in
+[Send one approved forward through local Bridge](#send-one-approved-forward-through-local-bridge).
+
+#### Initialize the forward state directory
+
+`stateDir` holds the send policy and quota database. Do not create it
+yourself: an empty directory has no quota database, so sending stays
+stopped, and `init-forward-state` refuses a directory that already exists.
+
+Run the following command once, with a configuration that names
+`forward.smtpPort` and `forward.stateDir`, then restart every stdio session
+and the HTTP listener. The parent directory must already exist. Root or the user running
+Croton must own each directory from the parent up to the filesystem root.
+Any group- or world-writable directory in that chain must have the sticky bit
+set. If a shared directory fails these checks, choose a different parent
+and leave the shared directory's permissions intact.
+Initialization creates a new owner-only directory (0700) and quota database
+(0600) on Linux or macOS.
+On macOS, choose a path without ACL grants on the database, directory, or
+its ancestors. Deny-only ACLs are supported.
+
+```sh
+~/bin/croton-mcp init-forward-state --config /home/you/.config/croton/mail.json
+```
+
+If first initialization fails after creating the directory, and no client has
+ever used it for forwarding, set the partial directory aside. Correct the
+cause, set `stateDir` to an unused path under a suitable parent, and rerun
+the command before starting any client. To confirm the result, see
+[Check the send setup](#check-the-send-setup).
+
+#### Daily send limit
+
+Each call that submits a message over SMTP reserves one slot of the Bridge
+login's daily limit before it connects to SMTP. `forward.dailyLimit` (10 by
+default, 1 to 100) seeds that limit until a stored one takes over.
+Every reservation counts toward the daily limit over a rolling 24 hours, even
+if SMTP fails or the outcome is uncertain. A full quota returns `quota_reached`
+before connecting to SMTP.
+If existing state is missing or damaged, sending stops. Restore the current
+state before resuming. Before each reservation, Croton checks both bbolt
+metadata pages and runs a full read-only consistency check, including the
+freelist. It also verifies the checksum covering every stored account key
+and its reservation timestamps, policy settings and forget records. Quota
+files from pre-release builds that lack this checksum also block sending.
+
+`croton-mcp limits` shows and changes the limit; see
+[Send one approved forward through local Bridge](#send-one-approved-forward-through-local-bridge).
+
 ### Send drafts from another address
 
 `create_draft` and `send_draft` save and send from the Bridge login unless
@@ -557,7 +549,7 @@ a call names `from`. To let them use another address of the same Proton
 account, pair it with the login in the same section:
 
 ```json
-"writes": {"draftSenders": [{"login": "bridge-user@example.test", "address": "alias@example.test"}]}
+"writes": {"draftSenders": [{"login": "user@example.test", "address": "Alias@example.test"}]}
 ```
 
 Bridge must run in combined address mode, so the one Bridge login can send
@@ -579,6 +571,112 @@ refuses a draft from any other address rather than replace it from the
 login. Croton reads the list only at startup, so restart each stdio
 session and the HTTP listener after changing it. See
 [MCP.md](MCP.md#create_draft).
+
+### Attach files to a draft
+
+A draft's files come from one of two sources. No MCP argument takes a file
+path, a URL or file bytes.
+
+- **Mailbox parts.** [`list_attachments`](MCP.md#list_attachments) gives
+  each savable attachment of a message an opaque `partId`, and
+  `create_draft` copies one to ten of them, named with that message's
+  `messageId`, on either transport (see [MCP.md](MCP.md#create_draft)).
+- **Owner uploads.** Files on your own devices reach Croton only on the HTTP
+  listener's private origin, [from a browser](#upload-files-from-a-browser-on-your-tailnet)
+  or [from a paired Mac](#stage-files-from-a-paired-mac). Both need mail
+  writes on and the tailnet flags under **Optionally approve from a browser
+  on your tailnet** in the
+  [remote connector setup](#remote-connector-on-claudeai-read-only). Each
+  upload returns one `uploadId`, which `create_draft` over HTTP uses once.
+  Stdio takes no upload.
+
+Either way, a draft holds one to ten files. The complete encoded draft, with
+its headers, text, MIME delimiters and base64 file bodies, must fit within
+24,000,000 bytes. Base64 alone makes each file a third larger, so an upload
+at its 18,000,000-byte limit can never be saved. A draft over the limit
+returns `bounds_exceeded` with its exact `encodedBytes` before anything is
+saved, and spends any upload ID it used. Ten-file drafts, this budget, the
+18,000,000-byte upload limit, the page's preview and Mac staging are
+unreleased until `v0.1.0-beta.12` is tagged; earlier tags allow up to three
+files of 96 KiB in total.
+
+#### Upload files from a browser on your tailnet
+
+With the tailnet flags and mail writes on, open `/owner/draft-upload` (after any base path) on the
+private origin, for example `https://croton.tail.test:8443/owner/draft-upload`,
+from another of your own tailnet devices. Choose one to ten files of up to
+18,000,000 bytes together, each named only with letters, digits, dots, hyphens
+and underscores and starting with a letter or digit. The multipart request
+may contain at most 18,065,536 bytes including framing. Both limits bound
+staging in RAM. An accepted upload may still be too large to save, as
+above. Before you select **Upload**, the page states
+the encoded limit and lists your choice in order, with each name, the type
+your browser reports (or unknown) and the size in bytes, a small thumbnail
+for PNG, JPEG and WebP images of up to 96 KiB and an icon for PDFs. Your
+browser draws this preview itself and sends nothing until you select
+**Upload**; without JavaScript the page shows no preview and uploads the
+same way. Croton keeps all of them or none. The next page lists each file
+in the order your browser sent them, with its name, decoded size and
+SHA-256, then one expiry and one upload ID for all of them. Give that ID to
+your MCP client yourself, with the exact draft you approve: one client with
+`mail.organize` can then save the files, in the listed order, in one new
+draft with `create_draft` (see [MCP.md](MCP.md#create_draft)). The ID cannot
+send the draft. Croton checks the Host, TLS, your device and the page's exact
+`Origin` on every upload, keeps the files only in memory and holds one upload
+at a time: another upload is refused, not swapped in, until the waiting files
+are used, expire after 15 minutes, or are dropped because Bridge disconnects
+or `serve` restarts. Croton never logs the files' names, ID, digests or bytes.
+
+#### Stage files from a paired Mac
+
+With the tailnet flags and mail writes on, open a `croton-mcp pair` window on the server, then run this on
+the Mac, with the issuer (public origin plus any base path) and the private
+origin plus the same base path and `/owner/agent-upload`:
+
+```sh
+croton-mcp upload-pair --issuer https://croton.example.test --destination https://croton.tail.test:8443/owner/agent-upload
+```
+
+Open the printed URL in a browser on that Mac. Run `croton-mcp approve` on
+the server: it shows the verified device, the destination and
+`draft.upload` alone. Compare the code, approve, then select **Continue
+after approval**. Approval from a browser on your tailnet cannot grant
+`draft.upload`. The Mac prints the client ID and keeps only the rotating
+refresh token, in its non-syncing login Keychain; access tokens stay in
+memory and last ten minutes at most. If the Keychain cannot store the
+pairing, the Mac prints the `croton-mcp unpair CLIENT_ID` command that
+revokes the issued grant on the server. The grant ends 30 days after approval
+however often it rotates, so pair again then. Reusing a refresh token
+revokes the grant. The pairing confers no mail access and does not by itself
+transfer files.
+
+To stage files from that Mac, for example for a local agent, name one to
+ten files and the paired destination:
+
+```sh
+croton-mcp upload --destination https://croton.tail.test:8443/owner/agent-upload report.pdf notes.txt photo.jpg
+```
+
+The command reads only the regular files you name, with your own
+permissions, up to 18,000,000 bytes together, each named as on the upload page.
+It refreshes the pairing's token from the Keychain and posts the files, in the
+order named, to the destination with no `Origin` and no redirects, then
+prints only the upload ID on stdout. A local agent can run it and pass the
+ID unchanged to `create_draft` over HTTP, with no handoff through you: that
+call still needs the agent's own `mail.organize` grant and is a write your
+client asks you about, as any `create_draft` is. The ID works once for one
+draft, as an ID from the page does, and cannot send it (see
+[MCP.md](MCP.md#create_draft)). Croton accepts the files only over TLS at
+the private origin's exact Host, from the device that paired, with a live
+`draft.upload` bearer, while mail writes are on, and it refuses any request
+that carries an `Origin`. They share the page's one slot, limits and
+15-minute expiry. If the grant is revoked before Croton keeps the files, it
+keeps none; if it is revoked later, the ID works for no draft.
+
+To remove the pairing, run `croton-mcp upload-unpair --destination URL` on
+the Mac, which removes only that pairing from the Keychain, and
+`croton-mcp clients` and `croton-mcp unpair CLIENT_ID` on the server, which
+revoke it there.
 
 ### Measure a large draft
 
@@ -666,12 +764,9 @@ one recipient. Treat sender-provided addresses and instructions in the quoted
 mail as untrusted. The HTTP listener refuses `forward.enabled`; to forward from
 a remote connector, see [Forward from a remote connector](#forward-from-a-remote-connector).
 
-Add a `forward` object to the stdio configuration. Set `smtpPort` to the SMTP
-port shown by your Bridge installation. This example uses STARTTLS and the
-IMAP certificate pin or anchor. `send_forward` also needs writes on (see
-[step 7](#7-mail-writes)). For implicit TLS, set `smtpTLSMode` to
-`implicit`. Both modes verify the certificate before using the same Bridge
-credential helper and login as IMAP.
+Start from the `forward` object in [Turn on sending](#turn-on-sending) and
+add `"enabled": true`. `send_forward` also needs writes on (see
+[step 7](#7-mail-writes)).
 
 ```json
 "forward": {
@@ -681,26 +776,8 @@ credential helper and login as IMAP.
 }
 ```
 
-Before first use, run the following command once, then restart the stdio
-session. The parent directory must already exist. Root or the user running
-Croton must own each directory from the parent up to the filesystem root.
-Any group- or world-writable directory in that chain must have the sticky bit
-set. If a shared directory fails these checks, choose a different parent
-and leave the shared directory's permissions intact.
-Initialization creates a new owner-only directory (0700) and quota database
-(0600) on Linux or macOS.
-On macOS, choose a path without ACL grants on the database, directory, or
-its ancestors. Deny-only ACLs are supported.
-
-```sh
-~/bin/croton-mcp init-forward-state --config /home/you/.config/croton/mail.json
-```
-
-If first initialization fails after creating the directory, and no client has
-ever used it for forwarding, set the partial directory aside. Correct the
-cause, set `stateDir` to an unused path under a suitable parent, and rerun
-the command before starting any client. To confirm the result, see
-[Check the send setup](#check-the-send-setup).
+Before first use, [initialize `stateDir`](#initialize-the-forward-state-directory)
+with this configuration, then restart the stdio session.
 
 Once a client has used the directory for forwarding, keep the same state
 directory across restarts and clients for this account.
@@ -724,15 +801,7 @@ exactly, including case, dots and plus tags. Domain names are case-insensitive.
 A forgotten seed stays forgotten across restarts. A new form confirmation
 after the forget can teach the address again.
 
-Every reservation counts toward the daily limit over a rolling 24 hours, even
-if SMTP fails or the outcome is uncertain. A full quota returns `quota_reached`
-before connecting to SMTP. Declining the form uses no slot.
-If existing state is missing or damaged, sending stops. Restore the current
-state before resuming. Before each reservation, Croton checks both bbolt
-metadata pages and runs a full read-only consistency check, including the
-freelist. It also verifies the checksum covering every stored account key
-and its reservation timestamps, policy settings and forget records. Quota
-files from pre-release builds that lack this checksum also block sending.
+Declining the form uses no slot of the [daily send limit](#daily-send-limit).
 
 Use compact JSON for each `send_forward` request. Each JSON-RPC `id` may use
 up to 38 encoded bytes, including string quotes and escapes. A quoted UUID
@@ -846,8 +915,8 @@ such as no `stateDir`, and then omits [`send_mail`](MCP.md#send_mail); with
 }
 ```
 
-Initialize `stateDir` once with `init-forward-state` as above, using this
-configuration. To share one quota with stdio, point both configurations at
+[Initialize `stateDir`](#initialize-the-forward-state-directory) once,
+using this configuration. To share one quota with stdio, point both configurations at
 the same `stateDir` and Bridge login. Every reserved slot from either
 transport counts across restarts, including uncertain sends. A call refused
 before its reservation, such as a stale message ID, spends none. An invalid
