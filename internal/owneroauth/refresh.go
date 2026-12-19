@@ -181,9 +181,7 @@ func (a *Authority) refresh(ctx context.Context, form url.Values, presented cred
 		if s.family.Node != "" {
 			// Rotation never extends an upload grant, and its access ends with it.
 			idle = s.family.Expires
-			if idle.Before(expires) {
-				expires = idle
-			}
+			expires = a.uploadAccess(s.now, idle)
 		}
 		req.GetSession().SetExpiresAt(oauth2.AccessToken, expires)
 		req.GetSession().SetExpiresAt(oauth2.RefreshToken, idle)

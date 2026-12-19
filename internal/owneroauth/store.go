@@ -166,8 +166,21 @@ var writeScopes = []string{ScopeOrganize, ScopeSend}
 // and it never joins a mail scope in one grant.
 const ScopeUpload = "draft.upload"
 
-// An upload grant ends this long after approval, however often it rotates.
-const uploadGrantLifetime = 30 * 24 * time.Hour
+// An upload grant ends this long after approval, however often it rotates,
+// and its access lasts at most uploadAccessLifetime whatever the mail setting.
+const (
+	uploadGrantLifetime  = 30 * 24 * time.Hour
+	uploadAccessLifetime = 10 * time.Minute
+)
+
+// uploadAccess is when an upload bearer issued at now expires.
+func (a *Authority) uploadAccess(now, until time.Time) time.Time {
+	expires := now.Add(min(a.settings.AccessLifetime, uploadAccessLifetime))
+	if until.Before(expires) {
+		return until
+	}
+	return expires
+}
 
 // SetWrites applies the owner's writes.enabled. Omitted or true permits
 // mail.organize. Remote Archive and Trash are default-off: only an explicit
@@ -381,9 +394,7 @@ func (a *Authority) redeem(form url.Values, presented credentials) (tokenPair, e
 			if !g.Refresh || !now.Before(g.Until) {
 				return errDenied
 			}
-			if g.Until.Before(expires) {
-				expires = g.Until
-			}
+			expires = a.uploadAccess(now, g.Until)
 		}
 		if len(scopes) == 0 {
 			return errDenied

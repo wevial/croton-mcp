@@ -273,7 +273,19 @@ func TestUploadGrant(t *testing.T) {
 	})
 
 	t.Run("Lifetime", func(t *testing.T) {
-		f := newUploadFixture(t)
+		// Upload access lasts ten minutes even when mail access lasts longer.
+		long := Defaults()
+		long.SetWrites(bridge.WritesConfig{})
+		long.AccessLifetime = time.Hour
+		f := newTailnetFixture(t, long)
+		client, pair := f.pairUpload(t)
+		pair = IssuedPair(t, PostToken(f.a, f.uploadRefresh(client, pair.Refresh)))
+		f.offset.Store(int64(uploadAccessLifetime))
+		if f.a.UploadAccess(t.Context(), pair.Access, uploadPeer) {
+			t.Fatal("upload access outlived ten minutes")
+		}
+
+		f = newUploadFixture(t)
 
 		// Reusing a rotated refresh token ends the whole grant.
 		client, first := f.pairUpload(t)
@@ -290,7 +302,7 @@ func TestUploadGrant(t *testing.T) {
 			t.Fatal(err)
 		}
 		dir := filepath.Dir(f.a.db.Path())
-		client, pair := f.pairUpload(t)
+		client, pair = f.pairUpload(t)
 		var listed strings.Builder
 		if err := Admin(t.Context(), dir, "clients", "", &listed); err != nil || !strings.Contains(listed.String(), client) {
 			t.Fatal("the owner's client list omits the upload client")
