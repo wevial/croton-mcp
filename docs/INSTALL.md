@@ -371,8 +371,8 @@ Bridge. Both transports list `list_folders`, `search_mail`, `get_message`,
 `server_status`. Local stdio
 also lists `prepare_forward` and, unless writes are off, the triage tools
 that `writes.groups` grants in [step 7](#7-mail-writes). Resources and prompts are absent. The first
-`tools/call`, even `list_folders`, is the first helper run, Bridge connection
-and live read.
+`tools/call` that reads mail, even `list_folders`, is the first helper run,
+Bridge connection and live read; `server_status` does neither.
 
 A local preview handle expires after two minutes. Preparing another forward,
 reconnecting to Bridge, or restarting the stdio session invalidates it.

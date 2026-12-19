@@ -56,6 +56,25 @@ func requireStatus(t *testing.T, session *mcp.ClientSession, createDraft, sendDr
 	}
 }
 
+// requireStatusAudit requires the stdio audit lines since the last reset to
+// be exactly one server_status event per code in codes, an empty code meaning
+// ok with no code field, so no other field or diagnostic can appear.
+func requireStatusAudit(t *testing.T, audit *auditLog, codes ...string) {
+	t.Helper()
+	var want []string
+	for _, code := range codes {
+		line := `{"event":"tool_call","tool":"server_status","outcome":"ok"}`
+		if code != "" {
+			line = `{"event":"tool_call","tool":"server_status","outcome":"error","code":"` + code + `"}`
+		}
+		want = append(want, line)
+	}
+	if got := strings.Fields(audit.String()); !slices.Equal(got, want) {
+		t.Fatalf("audit = %q, want %q", got, want)
+	}
+	audit.Reset()
+}
+
 // stateTree records every entry under root by mode, size, modification time
 // and content.
 func stateTree(t *testing.T, root string) map[string]string {
@@ -171,13 +190,7 @@ func TestServerStatus(t *testing.T) {
 			if after := stateTree(t, parent); !maps.Equal(before, after) {
 				t.Fatalf("%s state changed: %v, then %v", tc.quota, before, after)
 			}
-			if strings.Contains(audit.String(), parent) || strings.Contains(audit.String(), "@") {
-				t.Fatalf("audit names private state: %s", audit.String())
-			}
-			lines := auditLines(t, &audit)
-			if len(lines) != 1 || lines[0]["tool"] != serverStatusTool || lines[0]["outcome"] != "ok" {
-				t.Fatalf("audit = %v, want one ok server_status line", lines)
-			}
+			requireStatusAudit(t, &audit, "")
 		}
 		if _, err := os.Stat(marker); !os.IsNotExist(err) {
 			t.Fatalf("a status check launched the credential helper: %v", err)
@@ -204,14 +217,7 @@ func TestServerStatus(t *testing.T) {
 		} {
 			requireToolError(t, callTool(t, session, serverStatusTool, args), errInvalidArgument)
 		}
-		if strings.Contains(audit.String(), filepath.Dir(p.config.StateDir)) || strings.Contains(audit.String(), "@") {
-			t.Fatalf("audit names private state: %s", audit.String())
-		}
-		for _, line := range auditLines(t, &audit) {
-			if line["tool"] != serverStatusTool || line["outcome"] != "error" || line["code"] != errInvalidArgument {
-				t.Fatalf("audit line = %v, want an invalid_argument refusal", line)
-			}
-		}
+		requireStatusAudit(t, &audit, errInvalidArgument, errInvalidArgument)
 		if bridgeConnections(f) != connections || p.connections.Load() != 0 {
 			t.Fatal("a refused status reached Bridge or SMTP")
 		}
