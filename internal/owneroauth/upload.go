@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// DraftUpload is the batch of one to three files the owner shared together
+// DraftUpload is the batch of one to ten files the owner shared together
 // from the private upload page, as that page shows it: one ID and one expiry
 // for the files in the order the owner picked them. It carries no bytes.
 type DraftUpload struct {
@@ -32,21 +32,21 @@ type DraftUploadFile struct {
 // DraftUploads keeps, in memory, the one batch the owner may share with one
 // draft. Reserve takes its one slot before any file byte is read, or reports
 // false while another upload holds it. Keep then binds the files, in order,
-// to the slot and returns their handle, and Release frees a reservation that
-// Keep did not fill. When live is set, the handle works only while live
-// reports true.
+// to the slot and returns their handle, taking exclusive ownership of the
+// filename and content slices. Release frees a reservation that Keep did not
+// fill. When live is set, the handle works only while live reports true.
 type DraftUploads interface {
 	Reserve() bool
 	Keep(ctx context.Context, filenames []string, contents [][]byte, live func() bool) (DraftUpload, bool)
 	Release()
 }
 
-// One to three files of up to 96 KiB together fit a request of 104 KiB with
-// their form framing.
+// Staging and request bounds for the shared browser and CLI intake. The
+// final encoded draft has its own limit, including its body and headers.
 const (
-	maxUploadFiles        = 3
-	maxUploadBytes        = 96 << 10
-	maxUploadRequestBytes = 104 << 10
+	MaxUploadFiles        = 10
+	MaxUploadBytes        = 18_000_000
+	MaxUploadRequestBytes = 18_065_536
 )
 
 var uploadName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
@@ -150,11 +150,9 @@ func (a *Authority) routeAgentUpload(w http.ResponseWriter, r *http.Request, upl
 	writeJSON(w, http.StatusOK, map[string]string{"uploadId": upload.ID})
 }
 
-// readUpload reads, within maxUploadRequestBytes for the whole body, a
-// multipart form of one to maxUploadFiles parts, each the file field named by
-// a safe basename and holding at least one byte, with at most maxUploadBytes
-// together. It returns the files in form order only once the whole request
-// passed, or a refusal's HTTP status.
+// readUpload returns a bounded multipart batch of nonempty "file" parts
+// with safe basenames in form order, only after the entire request passes.
+// Failure returns its HTTP refusal status.
 func readUpload(w http.ResponseWriter, r *http.Request) ([]string, [][]byte, int) {
 	media, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || media != "multipart/form-data" || params["boundary"] == "" || r.URL.RawQuery != "" {
@@ -168,11 +166,20 @@ func readUpload(w http.ResponseWriter, r *http.Request) ([]string, [][]byte, int
 		return http.StatusBadRequest
 	}
 
-	body := http.MaxBytesReader(w, r.Body, maxUploadRequestBytes)
+	if r.ContentLength > MaxUploadRequestBytes {
+		return nil, nil, http.StatusRequestEntityTooLarge
+	}
+	body := http.MaxBytesReader(w, r.Body, MaxUploadRequestBytes)
 	form := multipart.NewReader(body, params["boundary"])
 	var filenames []string
 	var contents [][]byte
-	total := 0
+	// One buffer bounds allocation for the batch, with one extra byte to
+	// detect overflow. Each returned file has only its length as capacity.
+	limit := MaxUploadBytes
+	if r.ContentLength > 0 {
+		limit = min(limit, int(r.ContentLength))
+	}
+	var buffer []byte
 	for {
 		part, err := form.NextRawPart()
 		if err == io.EOF && len(filenames) > 0 {
@@ -182,20 +189,31 @@ func readUpload(w http.ResponseWriter, r *http.Request) ([]string, [][]byte, int
 			return nil, nil, refused(err)
 		}
 		kind, fields, err := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
-		if err != nil || len(filenames) == maxUploadFiles || len(part.Header.Values("Content-Disposition")) != 1 || kind != "form-data" || fields["name"] != "file" || !uploadName.MatchString(fields["filename"]) {
+		if err != nil || len(filenames) == MaxUploadFiles || len(part.Header.Values("Content-Disposition")) != 1 || kind != "form-data" || fields["name"] != "file" || !uploadName.MatchString(fields["filename"]) {
 			return nil, nil, http.StatusBadRequest
 		}
-		content, err := io.ReadAll(io.LimitReader(part, int64(maxUploadBytes-total+1)))
-		switch {
-		case err != nil:
-			return nil, nil, refused(err)
-		case total+len(content) > maxUploadBytes:
-			return nil, nil, http.StatusRequestEntityTooLarge
-		case len(content) == 0:
+		if buffer == nil {
+			buffer = make([]byte, limit+1)
+		}
+		size := 0
+		for {
+			n, err := part.Read(buffer[size:])
+			size += n
+			if size >= len(buffer) {
+				return nil, nil, http.StatusRequestEntityTooLarge
+			}
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return nil, nil, refused(err)
+			}
+		}
+		if size == 0 {
 			return nil, nil, http.StatusBadRequest
 		}
-		total += len(content)
-		filenames, contents = append(filenames, fields["filename"]), append(contents, content)
+		filenames, contents = append(filenames, fields["filename"]), append(contents, buffer[:size:size])
+		buffer = buffer[size:]
 	}
 	// The closing boundary ends the form, not the request: what follows it
 	// still counts toward the limit.

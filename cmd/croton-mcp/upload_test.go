@@ -407,7 +407,7 @@ type uploadCroton struct {
 
 func newUploadCroton(t *testing.T) *uploadCroton {
 	t.Helper()
-	fake, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{UIDPlus: true, MaxAppendBytes: 1 << 20, Mailboxes: []testkit.MailboxSeed{
+	fake, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{UIDPlus: true, MaxAppendBytes: bridge.MaxDraftMIMEBytes, Mailboxes: []testkit.MailboxSeed{
 		{Name: "INBOX"}, {Name: "Drafts", Attributes: []string{`\Drafts`}},
 	}}})
 	if err != nil {
@@ -585,13 +585,16 @@ func call(t *testing.T, session *mcp.ClientSession, name string, arguments map[s
 }
 
 func TestUploadCLI(t *testing.T) {
+	report := bytes.Repeat([]byte{0, 1, 2, 0xfe}, (15<<20)/4)
+	copy(report, "%PDF-1.4\n% synthetic report\n")
 	files := []struct {
 		name    string
 		content []byte
 	}{
-		{"report.pdf", append([]byte("%PDF-1.4\n% synthetic report\n"), bytes.Repeat([]byte{0, 1, 2, 0xfe}, 6000)...)},
+		{"report.pdf", report},
 		{"notes.txt", bytes.Repeat([]byte("synthetic notes line\n"), 900)},
 		{"photo.jpg", append([]byte{0xff, 0xd8, 0xff, 0xe0}, bytes.Repeat([]byte("synthetic photo "), 1500)...)},
+		{"index.txt", []byte("synthetic index\n")},
 	}
 	write := func(t *testing.T, dir, name string, content []byte) string {
 		t.Helper()
@@ -602,7 +605,7 @@ func TestUploadCLI(t *testing.T) {
 		return path
 	}
 
-	t.Run("stage three files into a draft", func(t *testing.T) {
+	t.Run("stage four files into a draft", func(t *testing.T) {
 		c := newUploadCroton(t)
 		store := &memoryKeychain{items: map[string][]byte{}}
 		c.pair(t, store)
@@ -630,7 +633,7 @@ func TestUploadCLI(t *testing.T) {
 
 		session := c.session(t)
 		to := []string{"a@example.test", "b@example.test", "c@example.test", "d@example.test"}
-		if result := call(t, session, "create_draft", map[string]any{"to": to, "subject": "Synthetic files", "text": "Three synthetic files.", "uploadId": id}); result != `{"outcome":"accepted"}` {
+		if result := call(t, session, "create_draft", map[string]any{"to": to, "subject": "Synthetic files", "text": "Four synthetic files.", "uploadId": id}); result != `{"outcome":"accepted"}` {
 			t.Fatalf("create_draft = %s", result)
 		}
 
@@ -705,19 +708,19 @@ func TestUploadCLI(t *testing.T) {
 		f, _ := seeded(t, func(http.ResponseWriter, *http.Request) { t.Error("refused selection reached the destination") })
 		dir := t.TempDir()
 		small := write(t, dir, "small.txt", []byte("synthetic"))
-		half := bytes.Repeat([]byte("x"), 48<<10)
+		half := bytes.Repeat([]byte("x"), owneroauth.MaxUploadBytes/2)
 		fifo := filepath.Join(dir, "pipe.txt")
 		if err := syscall.Mkfifo(fifo, 0600); err != nil {
 			t.Fatal(err)
 		}
 		for name, files := range map[string][]string{
 			"none":         nil,
-			"four files":   {small, small, small, small},
+			"eleven files": slices.Repeat([]string{small}, 11),
 			"a directory":  {dir},
 			"a FIFO":       {fifo},
 			"missing":      {filepath.Join(dir, "missing.txt")},
 			"empty":        {write(t, dir, "empty.txt", nil)},
-			"over 96 KiB":  {write(t, dir, "one.bin", half), write(t, dir, "two.bin", append(half, 'x'))},
+			"over budget":  {write(t, dir, "one.bin", half), write(t, dir, "two.bin", append(half, 'x'))},
 			"bad filename": {write(t, dir, "bad name.txt", []byte("synthetic"))},
 			"hidden file":  {write(t, dir, ".hidden", []byte("synthetic"))},
 		} {
@@ -732,6 +735,26 @@ func TestUploadCLI(t *testing.T) {
 		}
 		if f.requests.Load() != 0 {
 			t.Fatal("a refused selection reached the issuer")
+		}
+	})
+
+	t.Run("selection at both limits", func(t *testing.T) {
+		dir := t.TempDir()
+		paths := []string{write(t, dir, "large.bin", make([]byte, owneroauth.MaxUploadBytes-9))}
+		for i := 1; i < 10; i++ {
+			paths = append(paths, write(t, dir, fmt.Sprintf("small%d.bin", i), []byte{byte(i)}))
+		}
+		names, contents, err := readUploadFiles(paths)
+		if err != nil || len(names) != 10 || len(contents) != 10 {
+			t.Fatalf("ten files with exactly 18,000,000 bytes: %v", err)
+		}
+		if len(contents[0]) != owneroauth.MaxUploadBytes-9 {
+			t.Fatalf("large file size = %d", len(contents[0]))
+		}
+		for i := 1; i < 10; i++ {
+			if names[i] != filepath.Base(paths[i]) || !bytes.Equal(contents[i], []byte{byte(i)}) {
+				t.Fatalf("small file %d did not preserve name and bytes", i)
+			}
 		}
 	})
 }

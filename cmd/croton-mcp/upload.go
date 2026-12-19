@@ -24,16 +24,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"golang.org/x/oauth2"
 )
 
 const (
 	uploadScope = "draft.upload"
 	uploadPath  = "/owner/agent-upload"
-
-	// The server takes one to three files of up to 96 KiB together.
-	maxUploadFiles = 3
-	maxUploadBytes = 96 << 10
 )
 
 var (
@@ -42,7 +39,7 @@ var (
 	errUploadRecord        = errors.New("stored upload pairing invalid")
 	errUploadStore         = errors.New("cannot store the upload pairing in the Keychain")
 	errUploadToken         = errors.New("upload token request failed")
-	errUploadFiles         = errors.New("choose one to three regular files of up to 96 KiB together, each named only with letters, digits, dots, hyphens and underscores")
+	errUploadFiles         = errors.New("choose one to ten regular files of up to 18,000,000 bytes together, each named only with letters, digits, dots, hyphens and underscores")
 
 	uploadClientID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 	uploadName     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
@@ -290,30 +287,33 @@ func rotateUpload(ctx context.Context, client *http.Client, store keychain, dest
 // readUploadFiles reads each selected file, in order, with the caller's own
 // permissions. Its one error names no file.
 func readUploadFiles(paths []string) ([]string, [][]byte, error) {
-	if len(paths) == 0 || len(paths) > maxUploadFiles {
+	if len(paths) == 0 || len(paths) > owneroauth.MaxUploadFiles {
 		return nil, nil, errUploadFiles
 	}
+	// The extra byte detects a file that exceeds the remaining budget, even
+	// if it grows after opening. Each accepted file owns a disjoint slice.
+	buffer := make([]byte, owneroauth.MaxUploadBytes+1)
 	var names []string
 	var contents [][]byte
-	total := 0
 	for _, selected := range paths {
 		name := filepath.Base(selected)
 		if !uploadName.MatchString(name) {
 			return nil, nil, errUploadFiles
 		}
-		content, err := readUploadFile(selected, maxUploadBytes-total)
+		content, err := readUploadFile(selected, buffer)
 		if err != nil || len(content) == 0 {
 			return nil, nil, errUploadFiles
 		}
-		total += len(content)
+		buffer = buffer[len(content):]
 		names, contents = append(names, name), append(contents, content)
 	}
 	return names, contents, nil
 }
 
-// readUploadFile reads one regular file of at most limit bytes. Opening
-// without blocking keeps a FIFO from stalling before Stat refuses it.
-func readUploadFile(name string, limit int) ([]byte, error) {
+// readUploadFile reads a regular file into buffer, reserving its last byte
+// to detect overflow. Opening without blocking keeps a FIFO from stalling
+// before Stat refuses it.
+func readUploadFile(name string, buffer []byte) ([]byte, error) {
 	file, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
@@ -324,28 +324,35 @@ func readUploadFile(name string, limit int) ([]byte, error) {
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, errUploadFiles
 	}
-	content, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
-	if err != nil || len(content) > limit {
+	n, err := io.ReadFull(file, buffer)
+	if err != io.EOF && err != io.ErrUnexpectedEOF {
 		return nil, errUploadFiles
 	}
-	return content, nil
+	return buffer[:n:n], nil
 }
 
 // stageUpload sends the files, in order, as one form to the paired
 // destination and writes only the returned handle to out.
 func stageUpload(ctx context.Context, out io.Writer, client *http.Client, store keychain, destination string, names []string, contents [][]byte) error {
-	var body bytes.Buffer
-	form := multipart.NewWriter(&body)
+	// Frame the form separately so posting reuses the original file buffers.
+	var framing bytes.Buffer
+	form := multipart.NewWriter(&framing)
+	readers := make([]io.Reader, 0, 2*len(names)+1)
+	size := 0
 	for i, name := range names {
-		part, err := form.CreateFormFile("file", name)
-		if err == nil {
-			_, err = part.Write(contents[i])
-		}
-		if err != nil {
+		if _, err := form.CreateFormFile("file", name); err != nil {
 			return errUploadFiles
 		}
+		readers = append(readers, bytes.NewReader(bytes.Clone(framing.Bytes())), bytes.NewReader(contents[i]))
+		size += framing.Len() + len(contents[i])
+		framing.Reset()
 	}
 	if form.Close() != nil {
+		return errUploadFiles
+	}
+	readers = append(readers, bytes.NewReader(framing.Bytes()))
+	size += framing.Len()
+	if size > owneroauth.MaxUploadRequestBytes {
 		return errUploadFiles
 	}
 
@@ -354,8 +361,9 @@ func stageUpload(ctx context.Context, out io.Writer, client *http.Client, store 
 		return err
 	}
 	var response *http.Response
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, destination, &body)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, destination, io.MultiReader(readers...))
 	if err == nil {
+		request.ContentLength = int64(size)
 		request.Header.Set("Content-Type", form.FormDataContentType())
 		request.Header.Set("Authorization", "Bearer "+access)
 		response, err = client.Do(request)

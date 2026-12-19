@@ -1312,7 +1312,7 @@ or UIDVALIDITY, returns `invalid_argument`. More than ten parts return
 process did not issue, returns `stale_id`. These checks are local, so each of
 these refusals happens before any Bridge command.
 
-`uploadId` attaches, instead of mail parts, the one to three files the owner
+`uploadId` attaches, instead of mail parts, the one to ten files the owner
 uploaded together from the private page that tailnet approval serves, in the
 order that page listed them, or that a Mac paired with `croton-mcp
 upload-pair` staged together with `croton-mcp upload`, in the order it named
@@ -1323,11 +1323,16 @@ elsewhere, including stdio, it is an unknown field and returns
 `invalid_argument`. An ID that is not 22 unpadded base64url characters, or
 one given with `messageId` or `partIds`, returns `invalid_argument` before
 any Bridge command. The ID is 128 random bits that work once for the whole
-batch. Croton holds at most one batch, in memory only, bound to the Bridge
-login and session that were current when the owner uploaded it, not to any
-bearer. It forgets every file of the batch when a call takes it, after 15
-minutes, when that session closes, including on a reconnect or a login
-change, and on restart. A staged batch also works only while the Mac's
+batch. The decoded files may total up to 18,000,000 bytes in a multipart
+request of at most 18,065,536 bytes including framing. The complete encoded
+draft, including text, headers and files, must still fit 24,000,000 bytes.
+Exceeding that limit returns `bounds_exceeded` with the exact numeric
+`encodedBytes` before any `APPEND` and spends the upload ID. Croton holds
+at most one batch, in memory only, bound to the Bridge login and session
+that were current when the owner uploaded it, not to any bearer. It forgets
+every file of the batch when a call takes it, after 15 minutes, when that
+session closes, including on a reconnect or a login change, and on restart.
+A staged batch also works only while the Mac's
 `draft.upload` grant does: once the owner revokes it or it ends, the ID
 returns `not_found` before any Bridge command, and the next upload may take
 its place. The call still
@@ -1395,8 +1400,7 @@ types and other part headers are never copied, logged or returned. The
 complete encoded draft, with the actual text, generated headers, delimiters
 and base64 file bodies, may be at most 24,000,000 bytes, inclusive. A larger
 encoded draft returns `{"error":{"code":"bounds_exceeded","encodedBytes":N}}`,
-where `N` is its measured byte count, before any `APPEND`. The upload path
-retains its three-file, 96 KiB decoded and 256 KiB MIME limits. Croton then
+where `N` is its measured byte count, before any `APPEND`. Croton then
 sends one fresh `LIST` on that same session. The target is the one
 selectable mailbox that the listing marks `\Drafts`, whatever its name. The
 holder must pass the shared destination rules in step 4 under **Triage

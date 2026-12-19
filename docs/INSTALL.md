@@ -305,10 +305,14 @@ enabled.
 **Optionally attach files to a draft from your browser.** With these flags
 and mail writes on, open `/owner/draft-upload` (after any base path) on the
 private origin, for example `https://croton.tail.test:8443/owner/draft-upload`,
-from another of your own tailnet devices. Choose one to three files of up to
-96 KiB together, each named only with letters, digits, dots, hyphens and
-underscores and starting with a letter or digit. Before you select
-**Upload**, the page lists your choice in order, with each name, the type
+from another of your own tailnet devices. Choose one to ten files of up to
+18,000,000 bytes together, each named only with letters, digits, dots, hyphens
+and underscores and starting with a letter or digit. The multipart request
+may contain at most 18,065,536 bytes including framing. Both limits bound
+staging in RAM. The complete encoded draft, including headers, text and
+files, must fit within 24,000,000 bytes when saved. An accepted upload may
+still be too large to save. Before you select **Upload**, the page states
+the encoded limit and lists your choice in order, with each name, the type
 your browser reports (or unknown) and the size in bytes, a small thumbnail
 for PNG, JPEG and WebP images of up to 96 KiB and an icon for PDFs. Your
 browser draws this preview itself and sends nothing until you select
@@ -348,15 +352,15 @@ revokes the grant. The pairing confers no mail access and does not by itself
 transfer files.
 
 To stage files from that Mac, for example for a local agent, name one to
-three files and the paired destination:
+ten files and the paired destination:
 
 ```sh
 croton-mcp upload --destination https://croton.tail.test:8443/owner/agent-upload report.pdf notes.txt photo.jpg
 ```
 
 The command reads only the regular files you name, with your own
-permissions, up to 96 KiB together, each named as on the upload page. It
-refreshes the pairing's token from the Keychain and posts the files, in the
+permissions, up to 18,000,000 bytes together, each named as on the upload page.
+It refreshes the pairing's token from the Keychain and posts the files, in the
 order named, to the destination with no `Origin` and no redirects, then
 prints only the upload ID on stdout. A local agent can run it and pass the
 ID unchanged to `create_draft` over HTTP, with no handoff through you: that
