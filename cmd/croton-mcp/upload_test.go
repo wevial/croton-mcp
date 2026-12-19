@@ -401,7 +401,6 @@ esac
 // HTTP MCP and the owner's authority on the public TLS origin, which is the
 // issuer, and the private listener on another TLS origin.
 type uploadCroton struct {
-	imap                     *testkit.Server
 	dir, issuer, destination string
 	client                   *http.Client // trusts both origins and refuses redirects
 }
@@ -441,7 +440,7 @@ func newUploadCroton(t *testing.T) *uploadCroton {
 		t.Fatal(err)
 	}
 	public, private := httptest.NewUnstartedServer(nil), httptest.NewUnstartedServer(nil)
-	c := &uploadCroton{imap: fake, dir: httpStateDir(t), issuer: "https://" + public.Listener.Addr().String()}
+	c := &uploadCroton{dir: httpStateDir(t), issuer: "https://" + public.Listener.Addr().String()}
 	settings := owneroauth.Defaults()
 	settings.SetWrites(cfg.Writes)
 	settings.Tailnet = owneroauth.Tailnet{Origin: "https://" + private.Listener.Addr().String(), CLI: cli, TailnetID: "Towner.test", Owner: 7}
