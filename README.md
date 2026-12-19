@@ -32,6 +32,7 @@ gets the groups you approve when pairing. See [docs/MCP.md](docs/MCP.md).
 - `create_mailbox`, `rename_mailbox`, `delete_mailbox` (exact `Folders/` or
   `Labels/` names; only an empty folder can be deleted)
 - `create_draft`, `edit_draft`, `discard_draft`
+- `list_sender_addresses` (read-only, with `writes.exposeDraftSenders` set)
 - `save_attachment` (with `attachments.exportDir` set)
 
 ### `mail.send`
