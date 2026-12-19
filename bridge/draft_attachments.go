@@ -14,6 +14,12 @@ import (
 	"unicode"
 )
 
+// MaxDraftMIMEBytes is the inclusive ceiling on a draft that
+// InspectDraftAttachments and ReadDraftFiles read: on its whole stored
+// message, on the section octets they read and on the message SubmitForward
+// sends.
+const MaxDraftMIMEBytes = 24_000_000
+
 // DraftAttachments is one selected draft and, in wire order, the files it
 // holds, each identified by its decoded bytes.
 type DraftAttachments struct {
@@ -45,26 +51,25 @@ type DraftAttachment struct {
 // The draft must be one complete text/plain entity, under the prepare_forward
 // charset, transfer-encoding and declaration checks, either alone or first in
 // a multipart/mixed followed only by one to maxFiles single-part files. Each
-// file must be savable as ReadAttachment saves it, named by a
-// Content-Disposition filename, a Content-Type name or both alike, and listed
-// with complete metadata that its own MIME header declares the same way.
-// The headers and the declared sections share MaxForwardMIMEBytes, and one
-// partial PEEK past MaxForwardMIMEBytes must find the whole message no
-// longer, before any header is read. Every header is read before any
-// section, and the body is decoded before the files, whose reads share one
-// MaxAttachmentEncodedBytes section budget, a replay's included, and whose
-// decoded total may be at most maxBytes. Every fetch is a PEEK, so Seen is
-// unchanged, and any refusal returns no fingerprint.
-func (adapter *Adapter) InspectDraftAttachments(ctx context.Context, identifier string, maxFiles, maxBytes int) (DraftAttachments, error) {
+// file must be base64 or 7bit as ReadAttachment saves it, of any size, named
+// by a Content-Disposition filename, a Content-Type name or both alike, and
+// listed with complete metadata that its own MIME header declares the same
+// way. The headers and the declared sections share MaxDraftMIMEBytes, and one
+// partial PEEK past MaxDraftMIMEBytes must find the whole message no longer,
+// before any header is read. Every header is read before the body and files,
+// and all section reads share one MaxDraftMIMEBytes budget, a replay's
+// included. Every fetch is a PEEK, so Seen is unchanged, and any refusal
+// returns no fingerprint.
+func (adapter *Adapter) InspectDraftAttachments(ctx context.Context, identifier string, maxFiles int) (DraftAttachments, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
 		return DraftAttachments{}, err
 	}
 
-	budget := &sectionBudget{remaining: MaxAttachmentEncodedBytes}
+	budget := &sectionBudget{remaining: MaxDraftMIMEBytes}
 	var files []DraftAttachment
 	err = adapter.execute(ctx, "inspect_draft_attachments", func(ctx context.Context, worker *bridgeWorker) error {
-		whole, err := adapter.readDraftFiles(ctx, worker, id, budget, maxFiles, maxBytes)
+		whole, err := adapter.readDraftFiles(ctx, worker, id, budget, maxFiles)
 		if err != nil {
 			return err
 		}
@@ -159,7 +164,7 @@ func (adapter *Adapter) readSelectedFiles(ctx context.Context, worker *bridgeWor
 	files := make([][]byte, 0, len(leaves))
 	total := 0
 	for _, leaf := range leaves {
-		content, err := leaf.read(ctx, session, id.UID, budget)
+		content, err := leaf.read(ctx, session, id.UID, budget, MaxAttachmentBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -185,16 +190,16 @@ type DraftFile struct {
 // fingerprint recomputed from them, on the connection that read them. Every
 // fetch is a PEEK, and it never writes: the draft stays in place whatever
 // happens to the send.
-func (adapter *Adapter) ReadDraftFiles(ctx context.Context, identifier string, maxFiles, maxBytes int) (Draft, error) {
+func (adapter *Adapter) ReadDraftFiles(ctx context.Context, identifier string, maxFiles int) (Draft, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
 		return Draft{}, err
 	}
 
-	budget := &sectionBudget{remaining: MaxAttachmentEncodedBytes}
+	budget := &sectionBudget{remaining: MaxDraftMIMEBytes}
 	var draft Draft
 	err = adapter.execute(ctx, "read_draft_files", func(ctx context.Context, worker *bridgeWorker) error {
-		whole, err := adapter.readDraftFiles(ctx, worker, id, budget, maxFiles, maxBytes)
+		whole, err := adapter.readDraftFiles(ctx, worker, id, budget, maxFiles)
 		if err != nil {
 			return err
 		}
@@ -223,8 +228,8 @@ type wholeDraft struct {
 }
 
 // readDraftFiles selects and reads, on worker's session, the draft id names
-// under the rules of InspectDraftAttachments, charging file reads to budget.
-func (adapter *Adapter) readDraftFiles(ctx context.Context, worker *bridgeWorker, id messageIDPayload, budget *sectionBudget, maxFiles, maxBytes int) (wholeDraft, error) {
+// under the rules of InspectDraftAttachments, charging section reads to budget.
+func (adapter *Adapter) readDraftFiles(ctx context.Context, worker *bridgeWorker, id messageIDPayload, budget *sectionBudget, maxFiles int) (wholeDraft, error) {
 	bounds := adapter.config.Bounds
 	// This worker may have logged in as another login since the ID was issued.
 	if id.Account != worker.account {
@@ -245,22 +250,33 @@ func (adapter *Adapter) readDraftFiles(ctx context.Context, worker *bridgeWorker
 	if err != nil {
 		return wholeDraft{}, err
 	}
-	return adapter.readWholeDraft(ctx, session, id, structure, budget, maxFiles, maxBytes)
+	// Decoded files never outnumber their encoded octets, so the ceiling
+	// bounds their total too.
+	return adapter.readWholeDraft(ctx, session, id, structure, false, budget, maxFiles, MaxDraftMIMEBytes)
 }
 
 // readWholeDraft reads, on session, the draft at id's UID in the mailbox
-// already selected, whose structure was just fetched, under the structure,
-// size and read rules of InspectDraftAttachments, charging file reads to
-// budget.
-func (adapter *Adapter) readWholeDraft(ctx context.Context, session bridgeSession, id messageIDPayload, structure bodyStructure, budget *sectionBudget, maxFiles, maxBytes int) (wholeDraft, error) {
+// already selected, whose structure was just fetched, under the structure
+// and read rules of InspectDraftAttachments, charging section reads to budget.
+// The files may decode to at most maxBytes together. With savable, as for
+// edit_draft, each file must also be one ReadAttachment could save, within
+// its limits, MaxForwardMIMEBytes takes the place of MaxDraftMIMEBytes, and
+// only file reads are charged to budget.
+func (adapter *Adapter) readWholeDraft(ctx context.Context, session bridgeSession, id messageIDPayload, structure bodyStructure, savable bool, budget *sectionBudget, maxFiles, maxBytes int) (wholeDraft, error) {
 	bounds := adapter.config.Bounds
-	plan, leaves, metadata, err := draftFiles(structure, bounds, maxFiles)
+	plan, leaves, metadata, err := draftFiles(structure, bounds, maxFiles, savable)
 	if err != nil {
 		return wholeDraft{}, err
 	}
+	ceiling := MaxDraftMIMEBytes
+	sectionReads := budget
+	if savable {
+		ceiling = MaxForwardMIMEBytes
+		sectionReads = nil
+	}
 
 	// Reserve one octet to detect an underdeclared body.
-	remaining := MaxForwardMIMEBytes - 1 - int(plan.section.size)
+	remaining := ceiling - 1 - int(plan.section.size)
 	for _, leaf := range leaves {
 		remaining -= int(leaf.size)
 	}
@@ -269,7 +285,7 @@ func (adapter *Adapter) readWholeDraft(ctx context.Context, session bridgeSessio
 	}
 	// The whole message, its delimiters, preamble and epilogue included,
 	// must fit too.
-	over, err := session.fetchBeyond(ctx, id.UID, MaxForwardMIMEBytes)
+	over, err := session.fetchBeyond(ctx, id.UID, ceiling, sectionReads)
 	if err != nil {
 		return wholeDraft{}, err
 	}
@@ -280,7 +296,7 @@ func (adapter *Adapter) readWholeDraft(ctx context.Context, session bridgeSessio
 	var whole wholeDraft
 	for _, entity := range plan.inline {
 		limit := min(bounds.MaxHeaderBytes, remaining)
-		raw, err := readDraftHeader(ctx, session, id.UID, entity.part, limit)
+		raw, err := readDraftHeader(ctx, session, id.UID, entity.part, limit, sectionReads)
 		if err != nil {
 			return wholeDraft{}, err
 		}
@@ -305,7 +321,7 @@ func (adapter *Adapter) readWholeDraft(ctx context.Context, session bridgeSessio
 		}
 		partIDs = append(partIDs, partID)
 
-		raw, err := readDraftHeader(ctx, session, id.UID, leaf.part, min(bounds.MaxHeaderBytes, remaining))
+		raw, err := readDraftHeader(ctx, session, id.UID, leaf.part, min(bounds.MaxHeaderBytes, remaining), sectionReads)
 		if err != nil {
 			return wholeDraft{}, err
 		}
@@ -317,7 +333,12 @@ func (adapter *Adapter) readWholeDraft(ctx context.Context, session bridgeSessio
 		}
 	}
 
-	body, err := session.UIDFetchBody(ctx, id.UID, plan.section.part, int(plan.section.size)+1)
+	var body []byte
+	if savable {
+		body, err = session.UIDFetchBody(ctx, id.UID, plan.section.part, int(plan.section.size)+1)
+	} else {
+		body, err = session.fetchExactBody(ctx, id.UID, plan.section.part, int(plan.section.size), sectionReads)
+	}
 	if err != nil {
 		return wholeDraft{}, err
 	}
@@ -332,7 +353,11 @@ func (adapter *Adapter) readWholeDraft(ctx context.Context, session bridgeSessio
 	whole.sections = make([]string, 0, len(leaves))
 	total := 0
 	for index, leaf := range leaves {
-		content, err := leaf.read(ctx, session, id.UID, budget)
+		maxDecoded := maxBytes - total
+		if savable {
+			maxDecoded = MaxAttachmentBytes
+		}
+		content, err := leaf.read(ctx, session, id.UID, budget, maxDecoded)
 		if err != nil {
 			return wholeDraft{}, err
 		}
@@ -349,9 +374,11 @@ func (adapter *Adapter) readWholeDraft(ctx context.Context, session bridgeSessio
 
 // draftFiles checks, from structure alone, that a draft is one text/plain
 // entity, alone or first in a multipart/mixed whose other children are one to
-// maxFiles named, savable files with complete metadata. It returns the plan
-// of the plain body and, in wire order, each file's leaf and metadata.
-func draftFiles(structure bodyStructure, bounds Bounds, maxFiles int) (*forwardSelection, []*attachmentLeaf, []AttachmentMetadata, error) {
+// maxFiles named base64 or 7bit files with complete metadata, of any size
+// unless savable requires each to be savable as ReadAttachment saves it. It
+// returns the plan of the plain body and, in wire order, each file's leaf and
+// metadata.
+func draftFiles(structure bodyStructure, bounds Bounds, maxFiles int, savable bool) (*forwardSelection, []*attachmentLeaf, []AttachmentMetadata, error) {
 	files := 0
 	switch root := structure.(type) {
 	case *singlePartStructure:
@@ -394,17 +421,19 @@ func draftFiles(structure bodyStructure, bounds Bounds, maxFiles int) (*forwardS
 	leaves := make([]*attachmentLeaf, 0, files)
 	metadata := make([]AttachmentMetadata, 0, files)
 	for index, section := range plan.files {
-		leaf, err := projector.leaf(section)
-		if err != nil {
-			return nil, nil, nil, err
+		leaf := projector.leaves[index]
+		if savable {
+			if leaf, err = projector.leaf(section); err != nil {
+				return nil, nil, nil, err
+			}
 		}
 		entity, err := structureEntity(structure.(*multiPartStructure).Children[index+1])
-		if err != nil {
+		if leaf == nil || leaf != projector.leaves[index] || leaf.section() != section || err != nil {
 			return nil, nil, nil, errorCode(CodeUnsupported)
 		}
 		entry := projector.attachments[index].AttachmentMetadata
 		filename, ok := fileName(entity.dispositionParameters["filename"], entity.parameters["name"])
-		if projector.leaves[index] != leaf || !ok || entry.Filename != filename ||
+		if !ok || entry.Filename != filename ||
 			strings.ContainsFunc(filename, unicode.IsControl) {
 			return nil, nil, nil, errorCode(CodeUnsupported)
 		}

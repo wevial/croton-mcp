@@ -30,7 +30,7 @@ func (adapter *Adapter) ReadListUnsubscribe(ctx context.Context, identifier stri
 			return err
 		}
 
-		raw, err := session.fetchMIMEHeader(ctx, id.UID, nil, adapter.config.Bounds.MaxHeaderBytes)
+		raw, err := session.fetchMIMEHeader(ctx, id.UID, nil, adapter.config.Bounds.MaxHeaderBytes, nil)
 		if err != nil {
 			return err
 		}

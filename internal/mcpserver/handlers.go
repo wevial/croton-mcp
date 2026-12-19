@@ -900,14 +900,14 @@ func runListAttachments(ctx context.Context, deps Options, arguments json.RawMes
 }
 
 // runDraftFingerprints identifies each file of one selected draft by its
-// decoded bytes under the compose attachment limits. It returns no bytes and
-// grants no recipient or write.
+// decoded bytes under the send_draft limits. It returns no bytes and grants
+// no recipient or write.
 func runDraftFingerprints(ctx context.Context, deps Options, messageID string) (any, string) {
 	mail, ok := deps.Mail.(*bridge.Adapter)
 	if !ok {
 		return nil, errUnavailable
 	}
-	draft, err := mail.InspectDraftAttachments(ctx, messageID, maxComposeAttachments, maxComposeAttachmentBytes)
+	draft, err := mail.InspectDraftAttachments(ctx, messageID, maxDraftFiles)
 	if err != nil {
 		return nil, mapAdapterError(err)
 	}

@@ -62,7 +62,7 @@ func (adapter *Adapter) readReplyParent(ctx context.Context, operation, identifi
 			return err
 		}
 
-		raw, err := session.fetchMIMEHeader(ctx, id.UID, nil, limit)
+		raw, err := session.fetchMIMEHeader(ctx, id.UID, nil, limit, nil)
 		if err != nil {
 			return err
 		}

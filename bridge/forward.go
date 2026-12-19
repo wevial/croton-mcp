@@ -119,7 +119,7 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 		var attachments [][]byte
 		total := 0
 		for _, leaf := range leaves {
-			content, err := leaf.read(ctx, session, id.UID, budget)
+			content, err := leaf.read(ctx, session, id.UID, budget, MaxAttachmentBytes)
 			if err != nil {
 				return err
 			}
@@ -368,7 +368,7 @@ func (plan *forwardSelection) readHeaders(ctx context.Context, session bridgeSes
 	var root CanonicalHeaders
 	for _, entity := range plan.inline {
 		limit := min(headerLimit, remaining)
-		raw, err := session.fetchMIMEHeader(ctx, uid, entity.part, limit)
+		raw, err := session.fetchMIMEHeader(ctx, uid, entity.part, limit, nil)
 		if err != nil {
 			return CanonicalHeaders{}, err
 		}

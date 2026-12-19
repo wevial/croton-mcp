@@ -9,6 +9,7 @@ import (
 	"mime"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -20,6 +21,10 @@ import (
 
 const (
 	sendDraftTool = "send_draft"
+	// maxDraftFiles bounds the files of a draft that list_attachments
+	// fingerprints and send_draft sends, which share one
+	// bridge.MaxDraftMIMEBytes message.
+	maxDraftFiles = 10
 	// maxDraftFileFieldBytes bounds a sent file's name and media type, as
 	// the default attachment metadata limits do.
 	maxDraftFileFieldBytes = 255
@@ -69,17 +74,18 @@ func draftFilesSchema() json.RawMessage {
 		"partId":      stringSchema(maxMessageIDArgumentBytes),
 		"filename":    stringSchema(maxDraftFileFieldBytes),
 		"contentType": stringSchema(maxDraftFileFieldBytes),
-		"decodedSize": integerSchema(0, maxComposeAttachmentBytes),
+		"decodedSize": integerSchema(0, bridge.MaxDraftMIMEBytes),
 		"sha256":      stringSchema(2 * sha256.Size),
 	}, fingerprintKeys)
-	return json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(maxComposeAttachments) + `,"items":` + string(file) + `}`)
+	return json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(maxDraftFiles) + `,"items":` + string(file) + `}`)
 }
 
 // sendDraft checks the caller's explicit to, subject, text, any files and any
 // from, then sends them only if the selected draft holds exactly that payload
 // and its one stored From is the sender the owner approved: the login when
-// from is absent. It authenticates and charges the quota as the login, and
-// never changes or deletes the draft.
+// from is absent, and only if the message it freezes is at most
+// bridge.MaxDraftMIMEBytes. It authenticates and charges the quota as the
+// login, and never changes or deletes the draft.
 func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConfig, args json.RawMessage, audit *Auditor) *mcp.CallToolResult {
 	var in sendDraftInput
 	var message forwardPreview
@@ -102,7 +108,7 @@ func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 		if in.Attachments == nil {
 			draft, err = mail.ReadDraft(ctx, in.MessageID)
 		} else {
-			draft, err = mail.ReadDraftFiles(ctx, in.MessageID, maxComposeAttachments, maxComposeAttachmentBytes)
+			draft, err = mail.ReadDraftFiles(ctx, in.MessageID, maxDraftFiles)
 		}
 		switch {
 		case err != nil:
@@ -124,11 +130,24 @@ func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 			message.Login, closed = draft.Login, draft.ConnectionClosed
 		}
 	}
-	return submitOnce(ctx, sendDraftTool, mail, cfg, message, closed, code, nil, audit)
+	if code != "" {
+		audit.ToolCall(ctx, sendDraftTool, "error", code, false)
+		return errorResult(code)
+	}
+
+	// The frozen message has its own ceiling, whatever the stored draft
+	// measured.
+	wire := serializeForward(message, time.Now())
+	if len(wire) > bridge.MaxDraftMIMEBytes {
+		audit.ToolCall(ctx, sendDraftTool, "error", errBoundsExceeded, false)
+		encoded, _ := json.Marshal(map[string]any{"error": map[string]any{"code": errBoundsExceeded, "encodedBytes": len(wire)}})
+		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: string(encoded)}}}
+	}
+	return submitFrozen(ctx, sendDraftTool, mail, cfg, message, wire, closed, nil, audit)
 }
 
 // approvedFiles checks the files approved in args, already strictly decoded
-// into files, before any I/O. When present they are one to three objects,
+// into files, before any I/O. When present they are one to ten objects,
 // each spelling exactly the fingerprint keys, with a well-formed partId, a
 // decodedSize within the schema's range and a 64-character sha256.
 func approvedFiles(args json.RawMessage, files []draftFingerprintResult) string {
@@ -140,12 +159,12 @@ func approvedFiles(args json.RawMessage, files []draftFingerprintResult) string 
 		return ""
 	case len(files) == 0 || json.Unmarshal(args, &spelled) != nil:
 		return errInvalidArgument
-	case len(files) > maxComposeAttachments:
+	case len(files) > maxDraftFiles:
 		return errBoundsExceeded
 	}
 	for index, file := range spelled.Attachments {
 		if !slices.Equal(slices.Sorted(maps.Keys(file)), fingerprintKeys) || !validMessageIdentifier(files[index].PartID) ||
-			files[index].DecodedSize < 0 || files[index].DecodedSize > maxComposeAttachmentBytes || len(files[index].SHA256) != 2*sha256.Size {
+			files[index].DecodedSize < 0 || files[index].DecodedSize > bridge.MaxDraftMIMEBytes || len(files[index].SHA256) != 2*sha256.Size {
 			return errInvalidArgument
 		}
 	}

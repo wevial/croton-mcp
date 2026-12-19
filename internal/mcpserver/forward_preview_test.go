@@ -122,12 +122,14 @@ type forwardFixture struct {
 	// update for the same UID, which go-imap takes as the reply and so drains
 	// the section after it; the next longFirst of those drained sections
 	// carry one octet more. The next dropFirst close the connection after
-	// their section, before the tagged completion. quoted answers sections as
+	// their section, before the tagged completion, as does, once, the next
+	// PEEK of the part dropPart names. quoted answers sections as
 	// quoted strings rather than literals, bareLF ends their literal headers
 	// with a bare LF, and status precedes them with an untagged STATUS whose
 	// mailbox is quoted. whole answers the whole body, ignoring the partial
 	// range.
 	flagsFirst, longFirst, dropFirst int
+	dropPart                         string
 	quoted, bareLF, status, whole    bool
 
 	// spans records, by client address, where the content of each section
@@ -553,9 +555,11 @@ func (f *forwardFixture) section(conn net.Conn, tag, part, content string) bool 
 			content += "A"
 		}
 	}
-	drop := f.dropFirst > 0
-	if drop {
+	drop := f.dropFirst > 0 || (f.dropPart != "" && part == f.dropPart)
+	if f.dropFirst > 0 {
 		f.dropFirst--
+	} else if drop {
+		f.dropPart = ""
 	}
 	open, end := fmt.Sprintf("{%d}\r\n", len(content)), ")\r\n"
 	if f.bareLF {

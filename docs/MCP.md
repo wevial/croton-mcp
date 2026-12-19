@@ -1016,17 +1016,17 @@ does not grant it.
 | `to` (required) | the draft's To addresses in order: one bare mailbox address, as for `send_mail`, or an ordered array of 1 to 10 distinct bare mailbox addresses, under the `create_draft` `to` rules |
 | `subject` (required) | the draft's subject, under the `create_draft` `subject` rules |
 | `text` (required) | the draft's text, under the `create_draft` `text` rules |
-| `attachments` | one to three objects, exactly the draft's [`list_attachments`](#list_attachments) `draftFingerprints: true` entries in their order, each with `partId`, `filename`, `contentType`, `decodedSize` and `sha256` |
+| `attachments` | one to ten objects, exactly the draft's [`list_attachments`](#list_attachments) `draftFingerprints: true` entries in their order, each with `partId`, `filename`, `contentType`, `decodedSize` and `sha256` |
 | `from` | the draft's From when it is not the login: one bare mailbox address the owner approved for the login, under the `create_draft` `from` rules; omit it, or name the login, for a draft from the login |
 
 Malformed arguments, including a missing, empty or null `to`, an empty
 array, a comma-separated string, a malformed or repeated address, any other
 field such as `cc`, `bcc` or `Subject`, an empty `attachments` list, an
 entry missing a key or spelling one differently, an entry whose `decodedSize` is negative or
-over 96 KiB or whose `sha256` is not 64 characters, or a `from` that is not
+over 24,000,000 or whose `sha256` is not 64 characters, or a `from` that is not
 one bare mailbox address, return
 `invalid_argument`, and more than ten `to` addresses, an oversize `subject`
-or `text`, or more than three entries, returns `bounds_exceeded`, all before
+or `text`, or more than ten entries, returns `bounds_exceeded`, all before
 any Bridge connection. Field names are case-sensitive. There is
 no Cc, Bcc, HTML or batch input.
 
@@ -1080,7 +1080,12 @@ The envelope and MIME are those of `send_mail` with the caller's `to`,
 `subject` and `text`, except that From and `MAIL FROM` are the sender, with
 a fresh `Message-ID`. Croton still signs in to SMTP with the login's Bridge
 credentials, and the slot spent is the login's. Every address goes, in the order given, into the
-one To field and the envelope; none is moved to Cc or Bcc. If Bridge refuses
+one To field and the envelope; none is moved to Cc or Bcc. The whole
+message Croton fixes, its headers, boundaries, text, base64 and line ends
+included, may be at most 24,000,000 octets, whatever the stored draft
+measured. A longer one returns `bounds_exceeded` with `encodedBytes`, its
+exact length, as in `{"error":{"code":"bounds_exceeded","encodedBytes":24000001}}`,
+before the quota and SMTP; the audit line carries only the code. If Bridge refuses
 any recipient, Croton ends the connection before `DATA` and returns
 `not_submitted`, and never retries with fewer, from the login or from any
 other sender. Nothing else in the draft is
@@ -1098,8 +1103,8 @@ With `attachments`, Croton reads the draft whole on one session exactly as
 `list_attachments` with `draftFingerprints: true` does, under the same
 selection, structure, name, size and read rules and with the same refusals:
 one complete `text/plain` body, alone or first in a `multipart/mixed`
-followed only by one to three files, decoded files of at most 96 KiB
-together and a whole stored message of at most 256 KiB. Its root header
+followed only by one to ten files of any size, and a whole stored message of
+at most 24,000,000 octets. Its root header
 must then pass the plain-draft checks above: exactly one `From` field naming
 one mailbox, exactly one `To` field naming
 one to ten mailboxes, no `Cc` or `Bcc` field and at most one `Subject`.
@@ -1131,7 +1136,8 @@ format character such as a bidirectional override, or a line or paragraph
 separator, returns `unsupported`
 before SMTP, even when it matches. The login, session, quota, outcome and
 no-resend rules are those of a plain draft, so a lost final
-reply is `unknown`, spends the slot and is never resent.
+reply is `unknown`, spends the slot and is never resent. Reading a large
+draft and submitting it each run within `imap.commandTimeoutMs`.
 
 ### `unsubscribe`
 
@@ -1483,11 +1489,13 @@ UIDVALIDITY, that Drafts is not empty and the UID, and reads `BODYSTRUCTURE`.
 A stale ID returns `stale_id`, and a multipart original without
 `attachments` returns `invalid_argument`. Croton then reads the original
 whole with bounded `BODY.PEEK` fetches, as
-[`list_attachments`](#list_attachments) does with `draftFingerprints`: the
-one octet past 256 KiB, every header, the text and every file, even one it
-does not keep. The original must pass those `draftFingerprints` checks: one
-complete `text/plain` entity, alone or first in a `multipart/mixed` followed
-only by one to three named files that decode to at most 96 KiB together.
+[`list_attachments`](#list_attachments) does with `draftFingerprints` but
+within 256 KiB and one 384 KiB section total: the one octet past 256 KiB,
+every header, the text and every file, even one it does not keep. The
+original must pass those `draftFingerprints` checks under these smaller
+limits: one complete `text/plain` entity, alone or first in a
+`multipart/mixed` followed only by one to three named files that decode to
+at most 96 KiB together.
 It may hold any recipients. Any other structure, an attached message or a
 body or file that does not decode under its declarations returns
 `unsupported` or `bounds_exceeded`, and a section of another length than
@@ -1696,26 +1704,29 @@ the one selectable `\Drafts` mailbox; otherwise the call returns `stale_id` or
 
 The draft must be one complete `text/plain` body, under the
 `prepare_forward` charset, transfer-encoding and declaration checks, either
-alone or first in a `multipart/mixed` followed only by one to three top-level
-files. Each file must be one a `partId` could save, with an `attachment`
+alone or first in a `multipart/mixed` followed only by one to ten top-level
+files. Each file must be `base64` or `7bit`, of any size, with an `attachment`
 disposition, named by a `filename`, a Content-Type `name` or both alike, and
 listed with no truncation reason, and its own MIME header must declare it
 once in the same way. A name may be one plain value, one RFC 2231 extended
 value or RFC 2231 sections numbered from 0 without a gap, each declared once
 and each encoded section, quoted or not, decoding on its own, possibly to nothing. Nested messages, inline parts, other containers, other
 encodings, a missing, conflicting or doubly declared file name, or anything
-else returns `unsupported`. More than three parts after the body, truncated
-metadata, a `partId` that would exceed the message ID length bound, declared
-sections over 256 KiB together, or a whole message over 256 KiB, delimiters,
-preamble and epilogue included, return `bounds_exceeded` before any section
-is read. One `BODY.PEEK[]` partial of the single octet past 256 KiB checks
-the whole message before any header is read, and the headers count toward
-the same 256 KiB as they are read. Every header is read
-before any section, the body must decode, and each file is read and decoded
-as `save_attachment` reads it, within one 384 KiB section total for the
-call; malformed data returns `unsupported`, and decoded files over 96 KiB
-together return `bounds_exceeded`. Every fetch is a `BODY.PEEK`, so Seen is
-unchanged, and no flag is read.
+else returns `unsupported`. More than ten parts after the body, truncated
+metadata, including more parts or attachments than `bounds.maxMimeParts` or
+`bounds.maxAttachmentCount` allow, a `partId` that would exceed the message
+ID length bound, a text section of `bounds.maxBodyBytes` or more, text and
+file sections declared at more than 23,999,998 octets together, or a whole
+message over 24,000,000 octets, delimiters, preamble and epilogue included, return
+`bounds_exceeded` before any section is read. One `BODY.PEEK[]` partial of
+the single octet past 24,000,000 checks the whole message before any header
+is read. Every header is read before the text and file sections, the body must
+decode, and each file is read with one exact `BODY.PEEK` and decoded strictly as
+`save_attachment` decodes it, into storage of its exact decoded size, with no
+per-file size limit. The size probe, root and MIME headers, text body and file
+sections share one 24,000,000-octet read budget for the entire call, including
+bytes read on retry. Malformed data returns `unsupported`. Every fetch is a
+`BODY.PEEK`, so Seen is unchanged, and no flag is read.
 
 The result is `id`, `mailbox`, `uidvalidity`, `uid` and `attachments`, in
 wire order, each with `partId`, `filename`, `contentType`, `decodedSize` and
@@ -2389,6 +2400,8 @@ admission also uses `access_denied` and `busy`, and `save_attachment` on
 either transport returns `busy` while another save holds the export
 directory and `cleanup_failed` when a failed save leaves its temporary file.
 `unsubscribe` also returns `no_one_click` and `refused_address`.
+`send_draft` adds only `encodedBytes`, beside `bounds_exceeded`, for a
+message it fixed over 24,000,000 octets.
 Unknown
 errors and handler panics collapse to `internal`; no error text, credential,
 endpoint or mailbox data reaches the client.

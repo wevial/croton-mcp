@@ -194,10 +194,10 @@ func (f *forwardFixture) requireInspectionReads(t *testing.T, sections ...string
 }
 
 // structureReads select the draft and read its structure; sizeProbe then
-// reads the one octet past 256 KiB.
+// reads the one octet past 24,000,000.
 var structureReads = []string{`LIST "" "*"`, `EXAMINE "Entw&APw-rfe"`, "UID SEARCH UID 1", "UID FETCH 1 (UID BODYSTRUCTURE)"}
 
-const sizeProbe = "UID FETCH 1 (UID BODY.PEEK[]<262144.1>)"
+const sizeProbe = "UID FETCH 1 (UID BODY.PEEK[]<24000000.1>)"
 
 // framedClient connects to a stdio server under options through Croton's
 // production stdio framing.
@@ -406,37 +406,19 @@ func TestDraftFingerprints(t *testing.T) {
 		requireFingerprints(t, f.client, id, []string{"a.bin", "b.bin", "c.bin"}, binary, exportPayload(third), exportPayload(third), exportPayload(third))
 		f.requireInspectionReads(t, "1", "2", "3", "4")
 
-		f.setDraftParts("Hello", files(third+1)...)
-		f.takeLog()
-		requireToolError(t, callTool(t, f.client, "list_attachments", fingerprintArgs(id)), errBoundsExceeded)
-		f.requireNoWrite(t)
-
 		small := filePart("d.bin", "application/octet-stream", notes)
-		f.setDraftParts("Hello", small, small, small, small)
+		f.setDraftParts("Hello", slices.Repeat([]draftPart{small}, 11)...)
 		f.takeLog()
 		requireToolError(t, callTool(t, f.client, "list_attachments", fingerprintArgs(id)), errBoundsExceeded)
-		if log, _ := f.takeLog(); !slices.Equal(commandLines(log), []string{`LIST "" "*"`, `EXAMINE "Entw&APw-rfe"`, "UID SEARCH UID 1", "UID FETCH 1 (UID BODYSTRUCTURE)"}) {
-			t.Fatalf("four files sent Bridge commands %q", commandLines(log))
+		if log, _ := f.takeLog(); !slices.Equal(commandLines(log), structureReads) {
+			t.Fatalf("eleven files sent Bridge commands %q", commandLines(log))
 		}
 
-		// The whole message, its multipart delimiters included, may be
-		// 256 KiB and no longer, though its headers and sections alone fit.
-		room := 256<<10 - len(draftWire("", files(third)...))
-		f.setDraftParts(filler(room), files(third)...)
-		f.takeLog()
-		requireFingerprints(t, f.client, id, []string{"a.bin", "b.bin", "c.bin"}, binary, exportPayload(third), exportPayload(third), exportPayload(third))
-		f.requireInspectionReads(t, "1", "2", "3", "4")
-		f.setDraftParts(filler(room+1), files(third)...)
-		f.takeLog()
-		requireToolError(t, callTool(t, f.client, "list_attachments", fingerprintArgs(id)), errBoundsExceeded)
-		if log, _ := f.takeLog(); !slices.Equal(commandLines(log), append(slices.Clone(structureReads), sizeProbe)) {
-			t.Fatalf("a draft one octet over sent Bridge commands %q", commandLines(log))
-		}
-
-		// The decoded files fit, but with the text the draft's declared
-		// sections exceed 256 KiB, so nothing past its structure is read.
-		text := strings.Repeat(strings.Repeat("a", 70)+"\r\n", 2048)
-		f.setDraftParts(text, files(third)...)
+		// Declared sections of 24,000,000 octets together leave no room for
+		// a header, so nothing past the structure is read.
+		declared := filePart("e.bin", "application/octet-stream", notes)
+		declared.structure = strings.Replace(declared.structure, `"base64" `+strconv.Itoa(len(declared.section)), `"base64" `+strconv.Itoa(bridge.MaxDraftMIMEBytes-len("Hello")), 1)
+		f.setDraftParts("Hello", declared)
 		f.takeLog()
 		requireToolError(t, callTool(t, f.client, "list_attachments", fingerprintArgs(id)), errBoundsExceeded)
 		if log, _ := f.takeLog(); len(log) != 4 {
