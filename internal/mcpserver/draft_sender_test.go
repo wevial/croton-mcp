@@ -240,6 +240,8 @@ func TestDraftSender(t *testing.T) {
 			{[]string{draftAlias, draftAlias}, draftAlias, errUnsupported},
 			{[]string{draftAlias + ", " + forwardLogin}, draftAlias, errUnsupported},
 			{[]string{"undisclosed:;"}, nil, errUnsupported},
+			{[]string{"Team: " + forwardLogin + ";"}, nil, errUnsupported},
+			{[]string{"Team: " + draftAlias + ";"}, draftAlias, errUnsupported},
 		} {
 			f.setRaw(senderHeader(tc.stored...), plainStructure("Hello"), "Hello")
 			f.takeLog()
@@ -306,7 +308,7 @@ func TestDraftSender(t *testing.T) {
 		editor := seenClient(t, timedEndpoint(t, e.store.adapter, true, nil, nil, authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28")
 		e.setRaw(senderHeader(draftAlias), plainStructure("Hello"), "Hello")
 		original := e.draftID(t, e.client)
-		for _, stored := range [][]string{{draftAlias}, {draftAlias + ", " + forwardLogin}, {forwardLogin, draftAlias}, {"Other <other@example.test>"}} {
+		for _, stored := range [][]string{{draftAlias}, {draftAlias + ", " + forwardLogin}, {forwardLogin, draftAlias}, {"Other <other@example.test>"}, {"Team: " + forwardLogin + ";"}} {
 			e.setRaw(senderHeader(stored...), plainStructure("Hello"), "Hello")
 			e.takeLog()
 			requireToolError(t, callTool(t, editor, editDraftTool, editDraftArgs(original, "Status", "Hello")), errUnsupported)

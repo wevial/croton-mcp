@@ -1045,7 +1045,7 @@ body together must also fit the 256 KiB source budget of `prepare_forward`,
 and a subject that decodes to more than `bounds.maxHeaderBytes` returns
 `bounds_exceeded` rather than being cut. Every header line must
 start or continue a field. The header must hold exactly one `From` field
-naming exactly one mailbox, exactly one `To` field
+naming exactly one mailbox outside any group, exactly one `To` field
 naming one to ten mailboxes, no `Cc` or `Bcc` field, even an empty one, and
 at most one `Subject`. Otherwise the call returns `unsupported` or
 `bounds_exceeded`.
@@ -1476,8 +1476,8 @@ original's files returns `unsupported`. Without `to`, an original whose To
 fields name more than one mailbox, or cannot be read as at most one, returns
 `invalid_argument`: the replacement keeps no recipient, so give every
 address it should have in `to`. The replacement is always from the login,
-so an original with a From field that does not parse, names no mailbox or
-names any other mailbox, such as an address approved in `writes.draftSenders`, returns
+so an original with a From field that does not parse, uses group syntax,
+names no mailbox or names any other mailbox, such as an address approved in `writes.draftSenders`, returns
 `unsupported` rather than being replaced from the login.
 
 Gluon, Bridge's IMAP layer, drops a message's existing Trash membership

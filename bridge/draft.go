@@ -170,16 +170,16 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 // draftEnvelope returns the canonical From mailbox, the canonical To
 // mailboxes, in field order, and the decoded subject of a draft's complete
 // root header raw, parsed as message and read under limit. The header must
-// hold exactly one From field naming one mailbox, exactly one To field
-// naming one to MaxForwardRecipients mailboxes, no Cc or Bcc field and at
-// most one Subject field.
+// hold exactly one From field naming one mailbox outside any group, exactly
+// one To field naming one to MaxForwardRecipients mailboxes, no Cc or Bcc
+// field and at most one Subject field.
 func draftEnvelope(raw []byte, message *mail.Message, limit int) (string, []string, string, error) {
 	from := rawHeaderFields(raw, "From")
 	to := rawHeaderFields(raw, "To")
 	if len(from) != 1 || len(to) != 1 || len(rawHeaderFields(raw, "Cc")) != 0 || len(rawHeaderFields(raw, "Bcc")) != 0 {
 		return "", nil, "", errorCode(CodeUnsupported)
 	}
-	senders, ok := replyAllMailboxes(from[0])
+	senders, ok := fromMailboxes(from[0])
 	if !ok || len(senders) != 1 {
 		return "", nil, "", errorCode(CodeUnsupported)
 	}
@@ -502,16 +502,45 @@ func singleDraftTo(raw []byte) bool {
 }
 
 // loginDraft reports whether every From field of a draft's complete root
-// header raw parses and names only login.
+// header raw parses under fromMailboxes and names only login.
 func loginDraft(raw []byte, login string) bool {
 	owner, _ := CanonicalForwardMailbox(login)
 	for _, from := range rawHeaderFields(raw, "From") {
-		mailboxes, ok := replyAllMailboxes(from)
+		mailboxes, ok := fromMailboxes(from)
 		if !ok || len(mailboxes) == 0 || slices.ContainsFunc(mailboxes, func(mailbox string) bool { return mailbox != owner }) {
 			return false
 		}
 	}
 	return true
+}
+
+// fromMailboxes returns the canonical mailboxes of one unfolded From value
+// under replyAllMailboxes, but refuses group syntax, which From never allows
+// (RFC 5322 section 3.6.2): a colon outside a comment, quoted string or
+// domain literal.
+func fromMailboxes(value string) ([]string, bool) {
+	stripped, ok := stripAddressCFWS(value)
+	if !ok {
+		return nil, false
+	}
+	var quote byte // '"' or ']' while inside a quoted string or literal
+	for i := 0; i < len(stripped); i++ {
+		switch c := stripped[i]; {
+		case quote != 0 && c == '\\':
+			i++
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '"':
+			quote = '"'
+		case c == '[':
+			quote = ']'
+		case c == ':':
+			return nil, false
+		}
+	}
+	return replyAllMailboxes(value)
 }
 
 // draftChoices returns, in order, the part each of files chooses, checked
