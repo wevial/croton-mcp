@@ -140,16 +140,10 @@ func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 	wire := serializeForward(message, time.Now())
 	if len(wire) > bridge.MaxDraftMIMEBytes {
 		audit.ToolCall(ctx, sendDraftTool, "error", errBoundsExceeded, false)
-		return oversizeResult(len(wire))
+		encoded, _ := json.Marshal(map[string]any{"error": map[string]any{"code": errBoundsExceeded, "encodedBytes": len(wire)}})
+		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: string(encoded)}}}
 	}
 	return submitFrozen(ctx, sendDraftTool, mail, cfg, message, wire, closed, nil, audit)
-}
-
-// oversizeResult refuses a frozen message of encodedBytes octets, its exact
-// length, which exceeds bridge.MaxDraftMIMEBytes.
-func oversizeResult(encodedBytes int) *mcp.CallToolResult {
-	encoded, _ := json.Marshal(map[string]any{"error": map[string]any{"code": errBoundsExceeded, "encodedBytes": encodedBytes}})
-	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: string(encoded)}}}
 }
 
 // approvedFiles checks the files approved in args, already strictly decoded
