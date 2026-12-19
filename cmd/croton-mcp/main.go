@@ -64,7 +64,7 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 			return runUpload(ctx, command, arguments, os.Stdout, uploadClient, openKeychain)
 		case "limits", "allow", "forget":
 			forwardOwner = true
-		case "serve", "init-forward-state":
+		case "serve", "init-forward-state", "doctor":
 		default:
 			return errors.New("invalid command")
 		}
@@ -183,6 +183,10 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 		}
 
 		return serveHTTP(ctx, loaded, address, dir, cert, key, publicOrigin, settings, auditor, funnel, private)
+	}
+
+	if command == "doctor" {
+		return runDoctor(ctx, loaded, stderr)
 	}
 
 	if command == "init-forward-state" || forwardOwner {
