@@ -180,6 +180,57 @@ func TestDraftWireBudget(t *testing.T) {
 		f.requireNoWrite(t)
 	})
 
+	// A replay after Bridge drops the connection shares the call's one
+	// 24,000,000-octet section budget: two files that fit it in one attempt
+	// do not once the first is read twice.
+	t.Run("Retry", func(t *testing.T) {
+		const size = 11_900_000
+		if 2*size > bridge.MaxDraftMIMEBytes || 3*size <= bridge.MaxDraftMIMEBytes {
+			t.Fatal("setup: sections do not fit one attempt but not a replay")
+		}
+		// Line breaks pad each base64 section to size octets.
+		padded := func(name string) draftPart {
+			part := filePart(name, "application/octet-stream", []byte("synthetic notes\r\n"))
+			part.structure = strings.Replace(part.structure, `"base64" `+strconv.Itoa(len(part.section)), `"base64" `+strconv.Itoa(size), 1)
+			part.section += strings.Repeat("\r\n", (size-len(part.section))/2)
+			return part
+		}
+		f, id := fingerprintFixture(t, bridge.BoundsPatch{})
+		f.setSendParts(partsHeader, partsText, padded("a.bin"), padded("b.bin"))
+		if len(f.bodies["2"]) != size || len(f.bodies["3"]) != size {
+			t.Fatal("setup: padded sections differ from their declared size")
+		}
+		p := newSMTPPeer(t, "", "")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "all.test", "2026-07-28")
+		f.takeLog()
+		listed := listFingerprints(t, session, id)
+		if len(listed) != 2 {
+			t.Fatalf("%d files listed in one attempt, want 2", len(listed))
+		}
+		f.requireInspectionReads(t, "1", "2", "3")
+
+		attempt := slices.Concat(structureReads, []string{sizeProbe, "UID FETCH 1 (UID BODY.PEEK[HEADER])",
+			"UID FETCH 1 (UID BODY.PEEK[1.MIME])", "UID FETCH 1 (UID BODY.PEEK[2.MIME])", "UID FETCH 1 (UID BODY.PEEK[3.MIME])",
+			sectionPeek("1", len(partsText)), sectionPeek("2", size)})
+		for _, call := range []struct {
+			tool string
+			args map[string]any
+		}{
+			{"list_attachments", fingerprintArgs(id)},
+			{sendDraftTool, sendPartsArgs(id, listed)},
+		} {
+			f.locked(func() { f.dropPart = "2" })
+			requireToolError(t, callTool(t, session, call.tool, call.args), errBoundsExceeded)
+			log, _ := f.takeLog()
+			if lines := commandLines(log); !slices.Equal(lines, slices.Concat(attempt, attempt)) ||
+				log[0].session != log[len(attempt)-1].session || log[len(attempt)].session != log[len(log)-1].session ||
+				log[0].session == log[len(attempt)].session {
+				t.Fatalf("%s sent Bridge commands %q, want %q and then on a new connection the same", call.tool, lines, attempt)
+			}
+		}
+		requireNoSMTP(t, p, "a replay over the section budget")
+	})
+
 	// A changed final file, a sender other than the stored and approved one,
 	// or an eleventh file is refused before SMTP, and spends no slot.
 	t.Run("Guard", func(t *testing.T) {

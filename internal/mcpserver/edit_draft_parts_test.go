@@ -282,6 +282,18 @@ func TestEditDraftParts(t *testing.T) {
 		requireToolError(t, callTool(t, session, editDraftTool, editPartsArgs(id, keep(kept[0]), add(f.id, added[0]))), errBoundsExceeded)
 		f.requireEditRefused(t, slices.Concat(overRead, f.wholeDraftReads()))
 
+		// An original whose files decode to over 96 KiB together is refused
+		// once read whole, even when the file kept alone would fit.
+		f.setDraftParts("Hello", filePart("first.bin", "application/octet-stream", exportPayload(60000)),
+			filePart("second.bin", "application/octet-stream", exportPayload(40000)))
+		f.takeLog()
+		subset := f.listedPartIDs(t, id)
+		requireToolError(t, callTool(t, session, editDraftTool, editPartsArgs(id, keep(subset[1]))), errBoundsExceeded)
+		whole := f.wholeDraftReads()
+		f.requireEditRefused(t, whole[:len(whole)-len(f.trashCheck())])
+		f.setDraftParts("Hello", filePart("large.bin", "application/octet-stream", large), filePart("notes.txt", "text/plain", small))
+		f.takeLog()
+
 		// Those limits keep every replacement under 256 KiB, so the
 		// adapter's own guard is the one that observes a larger message.
 		login, closed, err := f.store.adapter.Sender(t.Context())
