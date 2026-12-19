@@ -185,8 +185,8 @@ func TestStatefulIMAP(t *testing.T) {
 			"MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n" +
 			"--b\r\nContent-Type: text/plain\r\n\r\nSYNTHETIC_DRAFT_BODY\r\n" +
 			"--b\r\nContent-Type: text/plain; name=\"note.txt\"\r\nContent-Disposition: attachment; filename=\"note.txt\"\r\n\r\nSYNTHETIC_NOTE\r\n--b--\r\n"
-		for _, enabled := range []bool{false, true} {
-			server := startStateful(t, StatefulOptions{Append: enabled, Mailboxes: []MailboxSeed{
+		for _, limit := range []int{0, 1 << 20} {
+			server := startStateful(t, StatefulOptions{UIDPlus: true, MaxAppendBytes: limit, Mailboxes: []MailboxSeed{
 				{Name: "Drafts", Attributes: []string{`\Drafts`}, Messages: []MessageSeed{{Body: syntheticBody(1)}}},
 			}})
 			baseline := server.Snapshot()
@@ -196,9 +196,9 @@ func TestStatefulIMAP(t *testing.T) {
 			_, writeErr := command.Write([]byte(body))
 			closeErr := command.Close()
 			appended, err := command.Wait()
-			if !enabled {
+			if limit == 0 {
 				if err == nil {
-					t.Fatal("APPEND without Append succeeded")
+					t.Fatal("APPEND without MaxAppendBytes succeeded")
 				}
 				requireSnapshot(t, server, baseline)
 				continue
@@ -230,6 +230,43 @@ func TestStatefulIMAP(t *testing.T) {
 			if _, err := missing.Wait(); err == nil {
 				t.Fatal("APPEND to a missing mailbox succeeded")
 			}
+		}
+	})
+
+	// APPEND stores a literal of at most MaxAppendBytes, read whole, at
+	// UIDNEXT with exactly its flags, and refuses a longer one before any
+	// continuation, so its octets never arrive.
+	t.Run("append_bounded", func(t *testing.T) {
+		t.Parallel()
+
+		server := startStateful(t, StatefulOptions{UIDPlus: true, MaxAppendBytes: 64, Mailboxes: []MailboxSeed{
+			{Name: "Drafts", Attributes: []string{`\Drafts`}, UIDValidity: 7},
+		}})
+		client := dialStateful(t, server)
+		body := "Subject: Synthetic draft\r\n\r\nSYNTHETIC_DRAFT_BODY\r\n"
+		command := client.Append("Drafts", int64(len(body)), &imap.AppendOptions{Flags: []imap.Flag{imap.FlagDraft}})
+		if _, err := command.Write([]byte(body)); err != nil {
+			t.Fatalf("APPEND literal: %v", err)
+		}
+		if err := command.Close(); err != nil {
+			t.Fatalf("APPEND close: %v", err)
+		}
+		if data, err := command.Wait(); err != nil || data.UIDValidity != 7 || data.UID != 1 {
+			t.Fatalf("APPEND = %+v, %v, want APPENDUID 7 1", data, err)
+		}
+		want := []MailboxState{{Name: "Drafts", Attributes: []string{`\Drafts`}, UIDValidity: 7, UIDNext: 2,
+			Messages: []MessageState{{UID: 1, Flags: []string{`\Draft`}, Body: body}}}}
+		requireSnapshot(t, server, want)
+
+		long := client.Append("Drafts", 65, nil)
+		_, _ = long.Write(make([]byte, 65))
+		_ = long.Close()
+		if _, err := long.Wait(); err == nil {
+			t.Fatal("APPEND over MaxAppendBytes succeeded")
+		}
+		requireSnapshot(t, server, want)
+		if appended := server.Appended(); !slices.Equal(appended, []string{body}) {
+			t.Fatalf("Appended = %d literals, want only the stored one", len(appended))
 		}
 	})
 }

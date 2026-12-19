@@ -177,6 +177,7 @@ type Server struct {
 	examineCount     int
 	nextConnectionID int
 	commands         []Command
+	appended         []string
 	faults           []*FaultHandle
 	connections      map[net.Conn]struct{}
 	peakConnections  int

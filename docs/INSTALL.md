@@ -307,14 +307,19 @@ and mail writes on, open `/owner/draft-upload` (after any base path) on the
 private origin, for example `https://croton.tail.test:8443/owner/draft-upload`,
 from another of your own tailnet devices. Choose one to three files of up to
 96 KiB together, each named only with letters, digits, dots, hyphens and
-underscores and starting with a letter or digit, then select **Upload**.
-Croton keeps all of them or none. The page lists each file in the order
-your browser sent them, with its name, decoded size and SHA-256, then one
-expiry and one upload ID for all of them. Give that ID to your MCP client
-yourself, with the exact draft you approve: one client with `mail.organize`
-can then save the files, in the listed order, in one new draft with
-`create_draft` (see [MCP.md](MCP.md#create_draft)). The ID cannot send the
-draft. Croton checks the Host, TLS, your device and the page's exact
+underscores and starting with a letter or digit. Before you select
+**Upload**, the page lists your choice in order, with each name, the type
+your browser reports (or unknown) and the size in bytes, a small thumbnail
+for PNG, JPEG and WebP images of up to 96 KiB and an icon for PDFs. Your
+browser draws this preview itself and sends nothing until you select
+**Upload**; without JavaScript the page shows no preview and uploads the
+same way. Croton keeps all of them or none. The next page lists each file
+in the order your browser sent them, with its name, decoded size and
+SHA-256, then one expiry and one upload ID for all of them. Give that ID to
+your MCP client yourself, with the exact draft you approve: one client with
+`mail.organize` can then save the files, in the listed order, in one new
+draft with `create_draft` (see [MCP.md](MCP.md#create_draft)). The ID cannot
+send the draft. Croton checks the Host, TLS, your device and the page's exact
 `Origin` on every upload, keeps the files only in memory and holds one upload
 at a time: another upload is refused, not swapped in, until the waiting files
 are used, expire after 15 minutes, or are dropped because Bridge disconnects
@@ -569,6 +574,47 @@ send limit stay with the login. `edit_draft` refuses a draft from any other
 address rather than replace it from the login. Croton reads the list only
 at startup, so restart each stdio session and the HTTP listener after
 changing it. See [MCP.md](MCP.md#create_draft).
+
+### Measure a large draft
+
+Drafts stay under the limits in [MCP.md](MCP.md#create_draft). Before
+anyone raises them, maintainers can measure one much larger draft from a
+source checkout without a Bridge, an account or any mail:
+
+```sh
+go test -count=1 -timeout=180s ./bridge -run '^$' \
+  -bench '^BenchmarkLargeDraftRoundTrip$' -benchtime=1x -benchmem
+```
+
+The benchmark builds one fixed multipart draft from an approved address
+other than the login to four `.test` recipients, with plain text and one
+15 MiB file of seeded binary octets, about 21 MB of MIME. It logs Croton's
+real IMAP session into a synthetic stateful fixture over loopback TLS,
+pinned to the fixture's key, and calls the session's APPEND directly,
+below the public size checks, which are unchanged. It then opens Drafts
+afresh with EXAMINE and reads the draft back by UID with PEEK fetches: its
+structure, header, text and file. Building the draft, starting the fixture
+and logging in are not timed, and nor are the checks. It takes exactly one
+sample, so always pass `-benchtime=1x`; other runs skip it.
+
+- `Intact` fails unless APPEND gets a tagged OK, the fixture kept the
+  literal at exactly the length and bytes sent, and the sections it serves
+  back from that literal give the same From, the four recipients in order,
+  the text, the filename and the file's decoded bytes.
+- `Metrics` takes another sample, checked the same way, and reports
+  `mime-octets`, `file-bytes`, `append-ns` (APPEND to its tagged reply),
+  `reopen-ns` (EXAMINE through the last fetch), `append-B` and `reopen-B`,
+  the bytes allocated in each phase, and logs a line that labels the
+  sample synthetic. `B/op` covers both phases.
+
+Allocations are counted for the whole test process, so they include the
+fixture and TLS on both ends; the fixture parses the whole message again
+for the structure and each numbered section, which dominates `reopen-B`.
+A refused APPEND, a short reopen or a changed file byte fails the sample:
+nothing is retried or reported. The fixture is not Proton Bridge, so a
+result says nothing about what an installed Bridge accepts or how fast it
+stores a draft. The benchmark asserts no timing. Testing a large draft
+against a real Bridge needs separate permission.
 
 ### Save attachments on the Croton host
 

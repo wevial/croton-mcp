@@ -407,7 +407,7 @@ type uploadCroton struct {
 
 func newUploadCroton(t *testing.T) *uploadCroton {
 	t.Helper()
-	fake, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{Append: true, Mailboxes: []testkit.MailboxSeed{
+	fake, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{UIDPlus: true, MaxAppendBytes: 1 << 20, Mailboxes: []testkit.MailboxSeed{
 		{Name: "INBOX"}, {Name: "Drafts", Attributes: []string{`\Drafts`}},
 	}}})
 	if err != nil {
