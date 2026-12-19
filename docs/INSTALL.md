@@ -814,16 +814,17 @@ that could have shared this `stateDir` or any directory used before it.
   resume sending with that directory.
 
 On `quota_unavailable`, close other Croton sessions and owner commands, then
-run `doctor` again. If it still fails, correct the `stateDir` path or the
-ownership, mode, symlink or ACL of the directory and its parents. Croton never
-resets damaged state, and initializing a new directory in its place discards
-reservations that still count toward the daily limit. Restoring a backup
-also discards reservations made after the backup, so apply the same rule as
-[Updating and rolling back](#updating-and-rolling-back): if any account could
-have reserved a send since the backup, keep sending off for all accounts
-sharing that directory until 24 hours after the last possible reservation,
-counting from when you stopped all sessions if that time is uncertain. Then
-resume sending with the restored state.
+run `doctor` again. If it still fails, correct the ownership, mode, symlink or
+ACL of the directory and its parents. Croton never resets damaged state.
+Pointing `stateDir` at another directory, restoring a backup or initializing
+a new directory in place of this one can each lose reservations that still
+count toward the daily limit. Before doing any of them, consider every account
+that could have shared this `stateDir` or any directory used before it. Unless
+the directory you switch to is the one every one of those accounts last sent
+with, unchanged since, keep sending off for all of them until 24 hours after
+the last possible reservation in any other directory, even once `doctor`
+reports `send_setup_ok`. If that time is uncertain, count from when you
+stopped all sessions. Then resume sending with that directory.
 
 ### Forward from a remote connector
 
