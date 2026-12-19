@@ -21,13 +21,16 @@
 //     supports SELECT, EXAMINE, LIST, STATUS, UID SEARCH, UID FETCH with
 //     BODY.PEEK of the message, its header, text or a numbered section, or
 //     BODYSTRUCTURE, UID STORE of \Seen only, UID MOVE when
-//     Move is set, and CREATE, RENAME and DELETE when ManageMailboxes is set.
-//     Every other mutation is refused without changing state. Snapshot and
-//     the mailbox controls let tests witness and alter that state directly.
+//     Move is set, CREATE, RENAME and DELETE when ManageMailboxes is set,
+//     and APPEND of a bounded literal when MaxAppendBytes is set. Every
+//     other mutation is refused without changing state. Snapshot, Appended
+//     and the mailbox controls let tests witness and alter that state
+//     directly.
 //
 // InjectFault arms a one-shot fault on a stateful UID STORE or UID MOVE that
 // applies the mutation and drops the connection before any response, so tests
-// can witness the outcome of an unacknowledged mutation.
+// can witness the outcome of an unacknowledged mutation, or that refuses one
+// APPEND before its literal.
 //
 // The fake is test infrastructure only. It does not enable mutation in Croton
 // and does not describe the real Bridge mailbox layout.

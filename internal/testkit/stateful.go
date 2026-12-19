@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/mail"
 	"net/textproto"
@@ -17,9 +18,9 @@ import (
 
 // StatefulOptions opts a Server into a mutable synthetic mailbox model. It is
 // test infrastructure only: UID STORE of \Seen or \Flagged alone, UID MOVE,
-// UID COPY, with UIDPlus, UID STORE of \Deleted alone and UID EXPUNGE and,
-// with ManageMailboxes, CREATE, RENAME and DELETE change fixture state, while
-// every other mutation is recorded and refused.
+// UID COPY, with UIDPlus, UID STORE of \Deleted alone and UID EXPUNGE, with
+// ManageMailboxes, CREATE, RENAME and DELETE and, with MaxAppendBytes, APPEND
+// change fixture state, while every other mutation is recorded and refused.
 type StatefulOptions struct {
 	// Mailboxes seeds the namespace in LIST order. INBOX is not implicit.
 	Mailboxes []MailboxSeed
@@ -63,6 +64,14 @@ type StatefulOptions struct {
 	// RefuseEmptyUIDSearch answers a UID SEARCH with a UID key in an empty
 	// mailbox with NO, as Bridge v3.27.2 does.
 	RefuseEmptyUIDSearch bool
+	// MaxAppendBytes enables APPEND of a mailbox, an optional flag list and
+	// one synchronizing literal of at most this many octets. The fixture
+	// reads the literal whole, records it for Appended and stores it at the
+	// mailbox's UIDNEXT with exactly the flags given. A longer literal, a
+	// date or a nonselectable mailbox is answered NO before any
+	// continuation, as are invalid flags or exhausted UIDs. Zero refuses
+	// every APPEND.
+	MaxAppendBytes int
 }
 
 // MailboxSeed describes one synthetic mailbox.
@@ -429,6 +438,30 @@ func (server *Server) RemoveMessage(name string, uid uint32) error {
 	})
 }
 
+// SetMessageBody replaces the stored body of one message of an existing
+// mailbox, as a store that changed it would, without notifying any
+// connection. Appended still returns the literal as it was received.
+func (server *Server) SetMessageBody(name string, uid uint32, body string) error {
+	return server.withMailbox(name, func(mailbox *statefulMailbox) error {
+		index := slices.IndexFunc(mailbox.messages, func(message *statefulMessage) bool { return message.uid == uid })
+		if index < 0 {
+			return fmt.Errorf("testkit: mailbox %q has no UID %d", name, uid)
+		}
+
+		mailbox.messages[index].body = body
+		return nil
+	})
+}
+
+// Appended returns each APPEND literal the fixture read whole, in receive
+// order, exactly as received.
+func (server *Server) Appended() []string {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+
+	return slices.Clone(server.appended)
+}
+
 // SetMessageFlag sets or clears one flag on one message of an existing
 // mailbox, as another client's STORE would, without notifying any connection.
 func (server *Server) SetMessageFlag(name string, uid uint32, flag string, set bool) error {
@@ -482,7 +515,10 @@ func (server *Server) withMailbox(name string, change func(*statefulMailbox) err
 // serveStateful handles one command in stateful mode. It reports whether the
 // command was handled and whether the connection should remain open. Commands
 // it leaves unhandled use the shared TLS, authentication, NOOP and LOGOUT paths.
-func (server *Server) serveStateful(session *statefulSession, writer *bufio.Writer, tag, name, raw string, tlsEstablished, authenticated bool) (bool, bool) {
+func (server *Server) serveStateful(session *statefulSession, reader *bufio.Reader, writer *bufio.Writer, tag, name, raw string, tlsEstablished, authenticated bool) (bool, bool) {
+	if name == "APPEND" && authenticated && server.options.Stateful.MaxAppendBytes > 0 {
+		return true, server.statefulAppend(reader, writer, tag, raw)
+	}
 	if handled, keep := server.refuseLiteral(writer, tag, raw); handled {
 		return true, keep
 	}
@@ -632,6 +668,83 @@ func (server *Server) statefulManage(tag, name string, arguments []imapToken) []
 		dropEmptied(mailbox.name)
 	}
 	return []string{tagged(tag, "OK "+name+" completed")}
+}
+
+// statefulAppend answers one APPEND under MaxAppendBytes and reports
+// whether the connection should remain open. A non-synchronizing literal
+// cannot be refused in step, so it drops the connection.
+func (server *Server) statefulAppend(reader *bufio.Reader, writer *bufio.Writer, tag, raw string) bool {
+	match := trailingLiteral.FindStringSubmatchIndex(raw)
+	if match == nil {
+		return server.writeLine(writer, tagged(tag, "BAD APPEND requires a literal")) == nil
+	}
+	if match[3] > match[2] {
+		return false
+	}
+	size, err := strconv.Atoi(raw[match[0]+1 : match[2]])
+	if err != nil || size > server.options.Stateful.MaxAppendBytes {
+		return server.writeLine(writer, tagged(tag, "NO [TOOBIG] literal exceeds the fixture limit")) == nil
+	}
+	arguments, err := tokenizeArguments(strings.TrimRight(raw[:match[0]], " "))
+	if err != nil || len(arguments) < 1 || len(arguments) > 2 || arguments[0].isList || len(arguments) == 2 && !arguments[1].isList {
+		return server.writeLine(writer, tagged(tag, "NO APPEND takes a mailbox, an optional flag list and a literal")) == nil
+	}
+	var flags []string
+	if len(arguments) == 2 {
+		for _, flag := range arguments[1].list {
+			if flag.isList || flag.quoted {
+				return server.writeLine(writer, tagged(tag, "NO malformed flag list")) == nil
+			}
+			flags = append(flags, flag.value)
+		}
+	}
+	if _, err := validateAtoms(flags, false); err != nil {
+		return server.writeLine(writer, tagged(tag, "NO "+err.Error())) == nil
+	}
+
+	server.stateful.mu.Lock()
+	mailbox := server.stateful.find(arguments[0].value)
+	selectable := mailbox != nil && mailbox.selectable()
+	full := mailbox != nil && mailbox.uidNext == math.MaxUint32
+	server.stateful.mu.Unlock()
+	if !selectable {
+		return server.writeLine(writer, tagged(tag, "NO [TRYCREATE] mailbox does not exist or is not selectable")) == nil
+	}
+	if full {
+		return server.writeLine(writer, tagged(tag, "NO [LIMIT] mailbox UIDs are exhausted")) == nil
+	}
+
+	if server.writeLine(writer, "+ Ready for literal data") != nil {
+		return false
+	}
+	literal := make([]byte, size)
+	if _, err := io.ReadFull(reader, literal); err != nil {
+		return false
+	}
+	// The command ends at the line end that follows the literal.
+	if end, err := reader.ReadString('\n'); err != nil || end != "\r\n" {
+		return false
+	}
+
+	body := string(literal)
+	server.mu.Lock()
+	server.appended = append(server.appended, body)
+	server.mu.Unlock()
+
+	server.stateful.mu.Lock()
+	defer server.stateful.mu.Unlock()
+	if mailbox = server.stateful.find(arguments[0].value); mailbox == nil || mailbox.uidNext == math.MaxUint32 {
+		return server.writeLine(writer, tagged(tag, "NO mailbox no longer takes the message")) == nil
+	}
+	uid := mailbox.uidNext
+	mailbox.uidNext++
+	mailbox.messages = append(mailbox.messages, &statefulMessage{uid: uid, flags: flags, body: body, internalDate: time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)})
+
+	completion := "OK APPEND completed"
+	if server.stateful.uidPlus {
+		completion = fmt.Sprintf("OK [APPENDUID %d %d] APPEND completed", mailbox.uidValidity, uid)
+	}
+	return server.writeLine(writer, tagged(tag, completion)) == nil
 }
 
 // refuseLiteral reports whether raw ends in a literal and whether the

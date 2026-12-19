@@ -72,7 +72,7 @@ func startReadPool(t *testing.T, bounds BoundsPatch, stateful testkit.StatefulOp
 	return server, adapter
 }
 
-func readPoolConfig(t *testing.T, server *testkit.Server, bounds BoundsPatch) Config {
+func readPoolConfig(t testing.TB, server *testkit.Server, bounds BoundsPatch) Config {
 	t.Helper()
 	host, port, err := net.SplitHostPort(server.Addr())
 	if err != nil {
