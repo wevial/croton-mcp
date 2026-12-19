@@ -775,7 +775,9 @@ To check the local send setup without sending anything, run:
 ```
 
 `doctor` validates the configuration as stdio startup does, so an invalid
-configuration stops it with the same error. It then checks the write policy,
+configuration stops it with the same error. The SMTP settings that
+`forward.enabled` makes stdio startup require are the exception: `doctor`
+reports them with the codes below instead. It then checks the write policy,
 the SMTP settings and the existing quota state, in that order, and prints
 one code on stderr. It never runs the credential helper, connects to Bridge,
 or creates, repairs or resets state.
@@ -787,7 +789,7 @@ or creates, repairs or resets state.
 | `send_not_granted` | nonzero | `writes.groups` omits `mail.send` |
 | `smtp_not_configured` | nonzero | `forward.smtpPort` is missing, or `smtpPort`, `smtpTLSMode`, `smtpSPKISHA256` or `stateDir` is invalid |
 | `quota_missing` | nonzero | `stateDir` does not exist or is an empty directory |
-| `quota_unavailable` | nonzero | The parent of `stateDir` is missing, the directory or a parent fails the ownership, mode, symlink or ACL checks, the directory holds anything but the quota database, another process held its lock for five seconds, or the database or its checksum is damaged |
+| `quota_unavailable` | nonzero | The parent of `stateDir` is missing, the directory or a parent fails the ownership, mode, symlink or ACL checks, the directory is not empty but has no valid quota database, another process held its lock for five seconds, or the database or its checksum is damaged |
 
 `send_setup_ok` is not a live Bridge connection, remaining daily allowance
 or proof of delivery. The first send still runs the helper and connects.
@@ -795,18 +797,28 @@ Stdio `send_forward` also needs `forward.enabled`, which `doctor` does not
 check.
 
 On `quota_missing`, check for earlier reservations before initializing.
-If any client has sent with this account from another state directory, such
-as a previous `stateDir` or a backup, point `stateDir` back at it or restore
-it as in [Updating and rolling back](#updating-and-rolling-back): a new
-directory starts with no reservations. Only if no client has ever sent with
-this state, remove the empty directory, since initialization refuses an
-existing one, and run `init-forward-state`.
+Every send attempt reserves a slot, including one that failed or ended with
+an uncertain outcome. If any client has attempted a send with this account
+from another state directory, such as a previous `stateDir` or a backup,
+point `stateDir` back at that directory, or restore it as below: a new
+directory starts with no reservations. Only if no client has ever attempted
+a send with this account, remove the empty directory, since initialization
+refuses an existing one, and run `init-forward-state`. If you cannot rule
+out an earlier attempt, initialize only after keeping sending off for all
+accounts that could share the directory until 24 hours after the last
+possible reservation.
 
 On `quota_unavailable`, close other Croton sessions and owner commands, then
 run `doctor` again. If it still fails, correct the `stateDir` path or the
-ownership, mode, symlink or ACL of the directory and its parents, or restore
-the state directory from a backup. Croton never resets damaged state, and initializing a new directory
-in its place discards reservations that still count toward the daily limit.
+ownership, mode, symlink or ACL of the directory and its parents. Croton never
+resets damaged state, and initializing a new directory in its place discards
+reservations that still count toward the daily limit. Restoring a backup
+also discards reservations made after the backup, so apply the same rule as
+[Updating and rolling back](#updating-and-rolling-back): if any account could
+have reserved a send since the backup, keep sending off for all accounts
+sharing that directory until 24 hours after the last possible reservation,
+counting from when you stopped all sessions if that time is uncertain. Then
+resume sending with the restored state.
 
 ### Forward from a remote connector
 

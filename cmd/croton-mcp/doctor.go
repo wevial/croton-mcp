@@ -15,7 +15,11 @@ import (
 // It reports fixed codes only. Success is no proof of a live connection,
 // remaining allowance or delivery.
 func runDoctor(ctx context.Context, cfg bridge.Config, stderr io.Writer) error {
-	validated, err := bridge.ValidateConfig(cfg)
+	// forward.enabled adds only ValidateSMTP to stdio validation, so defer
+	// it to the ordered SMTP check below rather than failing first.
+	unordered := cfg
+	unordered.Forward.Enabled = false
+	validated, err := bridge.ValidateConfig(unordered)
 	if err != nil {
 		return err
 	}

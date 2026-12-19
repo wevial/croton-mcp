@@ -100,6 +100,8 @@ func TestSendDoctor(t *testing.T) {
 		t.Fatal(err)
 	}
 	doctor("send_setup_ok\n", true)
+	configure(map[string]any{"draftSenders": senders}, map[string]any{"enabled": true, "smtpPort": 1025, "stateDir": stateDir})
+	doctor("send_setup_ok\n", true)
 	after, err := os.ReadFile(database)
 	if err != nil || !bytes.Equal(before, after) {
 		t.Fatalf("doctor changed the database: %v", err)
@@ -117,6 +119,10 @@ func TestSendDoctor(t *testing.T) {
 		{map[string]any{"groups": []string{"mail.organize"}, "draftSenders": senders}, send, "send_not_granted"},
 		{map[string]any{"draftSenders": senders}, map[string]any{"stateDir": stateDir}, "smtp_not_configured"},
 		{map[string]any{"draftSenders": senders}, map[string]any{"smtpPort": 1025}, "smtp_not_configured"},
+		// forward.enabled defers its SMTP settings to the ordered check.
+		{map[string]any{"draftSenders": senders}, map[string]any{"enabled": true, "stateDir": stateDir}, "smtp_not_configured"},
+		{map[string]any{"enabled": false}, map[string]any{"enabled": true}, "writes_off"},
+		{map[string]any{"groups": []string{"mail.organize"}}, map[string]any{"enabled": true}, "send_not_granted"},
 		// Earlier checks win over later ones.
 		{map[string]any{"enabled": false, "groups": []string{}}, map[string]any{}, "writes_off"},
 		{map[string]any{"groups": []string{}}, map[string]any{}, "send_not_granted"},
