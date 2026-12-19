@@ -334,8 +334,7 @@ func readUploadFile(name string, buffer []byte) ([]byte, error) {
 // stageUpload sends the files, in order, as one form to the paired
 // destination and writes only the returned handle to out.
 func stageUpload(ctx context.Context, out io.Writer, client *http.Client, store keychain, destination string, names []string, contents [][]byte) error {
-	// Generate only the form framing in memory alongside the selected files.
-	// Read the original buffers in order when posting the request.
+	// Frame the form separately so posting reuses the original file buffers.
 	var framing bytes.Buffer
 	form := multipart.NewWriter(&framing)
 	readers := make([]io.Reader, 0, 2*len(names)+1)

@@ -194,7 +194,7 @@ func TestUploadBudget(t *testing.T) {
 	t.Run("Once", func(t *testing.T) {
 		x, a, dir := storyAgentServer(t)
 		session := seenClient(t, x.endpoint(t, x.uploads, nil), "organize.test", "2026-07-28")
-		// Use four files for each state, beyond the former file count cap.
+		// Use small payloads for the lifecycle checks.
 		batch := slices.Clone(files)
 		for index := range batch {
 			batch[index].content = exportPayload(100 + index)

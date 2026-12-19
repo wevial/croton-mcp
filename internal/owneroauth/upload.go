@@ -150,11 +150,9 @@ func (a *Authority) routeAgentUpload(w http.ResponseWriter, r *http.Request, upl
 	writeJSON(w, http.StatusOK, map[string]string{"uploadId": upload.ID})
 }
 
-// readUpload reads, within MaxUploadRequestBytes for the whole body, a
-// multipart form of one to MaxUploadFiles parts, each the file field named by
-// a safe basename and holding at least one byte, with at most MaxUploadBytes
-// together. It returns the files in form order only once the whole request
-// passed, or a refusal's HTTP status.
+// readUpload returns a bounded multipart batch of nonempty "file" parts
+// with safe basenames in form order, only after the entire request passes.
+// Failure returns its HTTP refusal status.
 func readUpload(w http.ResponseWriter, r *http.Request) ([]string, [][]byte, int) {
 	media, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || media != "multipart/form-data" || params["boundary"] == "" || r.URL.RawQuery != "" {
@@ -175,9 +173,8 @@ func readUpload(w http.ResponseWriter, r *http.Request) ([]string, [][]byte, int
 	form := multipart.NewReader(body, params["boundary"])
 	var filenames []string
 	var contents [][]byte
-	// Allocate one bounded backing buffer for the whole batch. A declared
-	// smaller request length lowers the allocation; an extra byte lets us
-	// detect overflow. Each returned file has only its own length as capacity.
+	// One buffer bounds allocation for the batch, with one extra byte to
+	// detect overflow. Each returned file has only its length as capacity.
 	limit := MaxUploadBytes
 	if r.ContentLength > 0 {
 		limit = min(limit, int(r.ContentLength))

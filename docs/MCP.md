@@ -1323,17 +1323,16 @@ elsewhere, including stdio, it is an unknown field and returns
 `invalid_argument`. An ID that is not 22 unpadded base64url characters, or
 one given with `messageId` or `partIds`, returns `invalid_argument` before
 any Bridge command. The ID is 128 random bits that work once for the whole
-batch. The combined decoded files may total up to 18,000,000 bytes, within
-a multipart request of at most 18,065,536 bytes including framing. This
-staging limit is an input bound. The complete encoded draft, including the
-text, all headers and files, must still fit 24,000,000 bytes. If it exceeds
-that limit, `create_draft` returns `bounds_exceeded` with the exact numeric
-`encodedBytes` before any `APPEND`, and the upload ID is spent. Croton holds
-at most one batch, in memory only, bound to the Bridge
-login and session that were current when the owner uploaded it, not to any
-bearer. It forgets every file of the batch when a call takes it, after 15
-minutes, when that session closes, including on a reconnect or a login
-change, and on restart. A staged batch also works only while the Mac's
+batch. The decoded files may total up to 18,000,000 bytes in a multipart
+request of at most 18,065,536 bytes including framing. The complete encoded
+draft, including text, headers and files, must still fit 24,000,000 bytes.
+Exceeding that limit returns `bounds_exceeded` with the exact numeric
+`encodedBytes` before any `APPEND` and spends the upload ID. Croton holds
+at most one batch, in memory only, bound to the Bridge login and session
+that were current when the owner uploaded it, not to any bearer. It forgets
+every file of the batch when a call takes it, after 15 minutes, when that
+session closes, including on a reconnect or a login change, and on restart.
+A staged batch also works only while the Mac's
 `draft.upload` grant does: once the owner revokes it or it ends, the ID
 returns `not_found` before any Bridge command, and the next upload may take
 its place. The call still

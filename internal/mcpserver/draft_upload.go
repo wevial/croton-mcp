@@ -77,11 +77,10 @@ func (uploads *DraftUploads) Release() {
 	uploads.reserved = false
 }
 
-// Keep fills the reserved slot with the exclusively owned contents of one to
-// ten nonempty files of at most owneroauth.MaxUploadBytes together, each
-// under its filename and sent as application/octet-stream, bound to the
-// current Bridge login and session and, when set, to live. It keeps all of
-// them or none.
+// Keep fills the reserved slot with one to ten exclusively owned nonempty
+// files totaling at most owneroauth.MaxUploadBytes, under their filenames
+// as application/octet-stream, bound to the current Bridge login and session
+// and, when set, to live. It keeps all of them or none.
 func (uploads *DraftUploads) Keep(ctx context.Context, filenames []string, contents [][]byte, live func() bool) (owneroauth.DraftUpload, bool) {
 	if len(contents) == 0 || len(contents) > owneroauth.MaxUploadFiles || len(filenames) != len(contents) {
 		return owneroauth.DraftUpload{}, false

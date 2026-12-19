@@ -307,16 +307,15 @@ and mail writes on, open `/owner/draft-upload` (after any base path) on the
 private origin, for example `https://croton.tail.test:8443/owner/draft-upload`,
 from another of your own tailnet devices. Choose one to ten files of up to
 18,000,000 bytes together, each named only with letters, digits, dots, hyphens
-and underscores and starting with a letter or digit. The upload request,
-including form framing, may be at most 18,065,536 bytes. These intake limits
-bound staging in RAM. The complete encoded draft, including headers, text
-and files, must fit within 24,000,000 bytes and is checked when you save it.
-An accepted upload may still be too large to save. Before you select
-**Upload**, the page states the encoded limit and lists your choice in order,
-with each name, the type your browser reports (or unknown) and the size in
-bytes, a small thumbnail for PNG, JPEG and WebP images of up to 96 KiB and
-an icon for PDFs. Your browser draws this preview itself and sends nothing
-until you select
+and underscores and starting with a letter or digit. The multipart request
+may contain at most 18,065,536 bytes including framing. Both limits bound
+staging in RAM. The complete encoded draft, including headers, text and
+files, must fit within 24,000,000 bytes when saved. An accepted upload may
+still be too large to save. Before you select **Upload**, the page states
+the encoded limit and lists your choice in order, with each name, the type
+your browser reports (or unknown) and the size in bytes, a small thumbnail
+for PNG, JPEG and WebP images of up to 96 KiB and an icon for PDFs. Your
+browser draws this preview itself and sends nothing until you select
 **Upload**; without JavaScript the page shows no preview and uploads the
 same way. Croton keeps all of them or none. The next page lists each file
 in the order your browser sent them, with its name, decoded size and
