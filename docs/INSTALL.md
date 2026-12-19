@@ -594,9 +594,10 @@ Every client that may call `create_draft` then also lists
 addresses paired with it here (see
 [MCP.md](MCP.md#list_sender_addresses)). This shares your identities with
 those clients, including every HTTP client already paired with
-`mail.organize`, without a new pairing; a client without that group, a
-read-only configuration or a `writes.groups` list without `mail.organize`
-never sees them. Omitted or false, the tool is neither listed nor callable.
+`mail.organize`, without a new pairing. An HTTP client without that group
+and any client of a read-only configuration never see them. A `writes.groups`
+list without `mail.organize` hides them from stdio clients only: HTTP ignores
+that list, so paired `mail.organize` clients still see them. Omitted or false, the tool is neither listed nor callable.
 The listing approves nothing: `create_draft` and `send_draft` still check
 each `from` when they run. Croton reads the setting only at startup, so
 restart each stdio session and the HTTP listener after changing it.

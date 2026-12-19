@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -171,28 +172,42 @@ func TestRemoteDraftSenderList(t *testing.T) {
 		f := draftFixture(t)
 		var audit auditLog
 		auditor := audit.Auditor()
+		// Every adapter operation, even one on a session already open, passes
+		// the gate; none may run from discovery to a denied call.
+		var gateMu sync.Mutex
+		var gates []string
+		gate := func(timing bridge.GateTiming) {
+			gateMu.Lock()
+			defer gateMu.Unlock()
+			gates = append(gates, timing.Operation)
+		}
 		requireHidden := func(session *mcp.ClientSession, remote bool) {
 			t.Helper()
+			before := bridgeConnections(f)
 			list, err := session.ListTools(t.Context(), nil)
 			requireForwardSetup(t, err)
 			if slices.ContainsFunc(list.Tools, func(tool *mcp.Tool) bool { return tool.Name == listSenderAddressesTool }) {
 				t.Fatal("list_sender_addresses listed")
 			}
-			before := bridgeConnections(f)
 			if remote {
 				requireToolError(t, callTool(t, session, listSenderAddressesTool, nil), errAccessDenied)
 				requireAudit(t, &audit, [2]string{"error", errAccessDenied})
 			} else if _, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: listSenderAddressesTool}); err == nil || !strings.Contains(err.Error(), "unknown tool") {
 				t.Fatalf("list_sender_addresses dispatched: %v", err)
 			}
-			if bridgeConnections(f) != before {
-				t.Fatal("a hidden listing reached Bridge")
+			gateMu.Lock()
+			ran := slices.Clone(gates)
+			gateMu.Unlock()
+			if len(ran) != 0 || bridgeConnections(f) != before {
+				t.Fatalf("a hidden listing ran %v and reached Bridge", ran)
 			}
 			f.requireNoBridge(t, "a hidden listing")
 		}
 
 		optedOut := listingAdapter(t, f, false, aliasSender)
 		exposing := listingAdapter(t, f, true, aliasSender)
+		optedOut.AuditGate(gate)
+		exposing.AuditGate(gate)
 		send := bridge.WriteGroups{bridge.WriteGroupSend}
 		none := bridge.WriteGroups{}
 		for _, options := range []Options{
