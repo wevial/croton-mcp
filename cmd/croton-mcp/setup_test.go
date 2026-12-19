@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -218,7 +219,7 @@ func TestSetupGuided(t *testing.T) {
 		if written.IMAP.Host != "127.0.0.1" || written.IMAP.Port != 1143 || written.IMAP.TLSMode != "starttls" ||
 			!slices.Equal(written.IMAP.CredentialCommand, []string{f.helper}) ||
 			len(written.IMAP.TLS) != 1 || written.IMAP.TLS["trustAnchorFile"] != f.leaf ||
-			enabled(written.Writes) != "false" || enabled(written.Audit) != "true" {
+			!maps.Equal(written.Writes, map[string]bool{"enabled": false}) || !maps.Equal(written.Audit, map[string]bool{"enabled": true}) {
 			t.Fatalf("unexpected configuration %s", data)
 		}
 
@@ -569,15 +570,3 @@ func TestSetupGuided(t *testing.T) {
 type readerFunc func([]byte) (int, error)
 
 func (read readerFunc) Read(p []byte) (int, error) { return read(p) }
-
-// enabled reports the "enabled" field of a decoded section as text.
-func enabled(section map[string]bool) string {
-	value, ok := section["enabled"]
-	if !ok {
-		return "absent"
-	}
-	if value {
-		return "true"
-	}
-	return "false"
-}
