@@ -87,8 +87,8 @@ func (adapter *Adapter) InspectDraftAttachments(ctx context.Context, identifier 
 }
 
 // SelectedFiles is, in the order selected, the decoded files selected from
-// one message, or from any messages for ReadParts, and the login and
-// lifetime of the authenticated connection that read them.
+// one message, and the login and lifetime of the authenticated connection
+// that read them.
 type SelectedFiles struct {
 	Login            string
 	Files            [][]byte
@@ -142,23 +142,23 @@ func (adapter *Adapter) ReadSelectedFiles(ctx context.Context, identifier string
 // ReadSelectedFiles for its own message, and all reads share one
 // MaxDraftMIMEBytes section budget, a replay's included, with no limit of
 // their own. A transport retry starts again at the first part on the new
-// authenticated session, so every section is read on the one session whose
-// login and lifetime it returns. It never writes.
-func (adapter *Adapter) ReadParts(ctx context.Context, partIDs []string) (SelectedFiles, error) {
+// authenticated session, so every section is read on one session. It never
+// writes.
+func (adapter *Adapter) ReadParts(ctx context.Context, partIDs []string) ([][]byte, error) {
 	if len(partIDs) == 0 {
-		return SelectedFiles{}, errorCode(CodeInvalidRequest)
+		return nil, errorCode(CodeInvalidRequest)
 	}
 	ids := make([]messageIDPayload, len(partIDs))
 	for index, partID := range partIDs {
 		id, ok := adapter.openPayload([]byte(attachmentPartDomain), partID)
 		if !ok || id.Part == "" {
-			return SelectedFiles{}, errorCode(CodeStaleMessageID)
+			return nil, errorCode(CodeStaleMessageID)
 		}
 		ids[index] = id
 	}
 
 	budget := &sectionBudget{remaining: MaxDraftMIMEBytes}
-	var selected SelectedFiles
+	var selected [][]byte
 	err := adapter.execute(ctx, "read_parts", func(ctx context.Context, worker *bridgeWorker) error {
 		files := make([][]byte, 0, len(ids))
 		for _, id := range ids {
@@ -168,7 +168,7 @@ func (adapter *Adapter) ReadParts(ctx context.Context, partIDs []string) (Select
 			}
 			files = append(files, file[0])
 		}
-		selected = SelectedFiles{Login: worker.login, Files: files, ConnectionClosed: worker.connectionClosed}
+		selected = files
 		return nil
 	})
 

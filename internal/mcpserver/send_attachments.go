@@ -105,5 +105,5 @@ func readAttachments(ctx context.Context, mail *bridge.Adapter, partIDs []string
 	if err != nil {
 		return nil, mapAdapterError(err)
 	}
-	return files.Files, ""
+	return files, ""
 }
