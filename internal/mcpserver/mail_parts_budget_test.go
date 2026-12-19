@@ -195,9 +195,10 @@ func TestMailPartsBudget(t *testing.T) {
 	})
 
 	// An eleventh part, a part named twice under any spelling, a replay
-	// over the shared section budget after Bridge drops the session, and a
-	// forward omitting an unselected file without consent are each refused
-	// before DATA and spend no slot, so ten parts still send.
+	// after Bridge drops the session, within the shared section budget or
+	// over it, and a forward omitting an unselected file without consent
+	// are each refused before DATA and spend no slot, so ten parts still
+	// send.
 	t.Run("Refuse", func(t *testing.T) {
 		contents := make([][]byte, maxDraftFiles+1)
 		for index := range contents {
@@ -230,14 +231,27 @@ func TestMailPartsBudget(t *testing.T) {
 				requireToolError(t, callTool(t, session, tool.name, tool.args(f, append(slices.Clone(ids[:maxDraftFiles-1]), lowerParts[0].PartID)...)), errInvalidArgument)
 				f.requireNoBridgeCommands(t, "a refused selection")
 
-				f.locked(func() { f.dropPart = "2" })
-				requireToolError(t, callTool(t, session, tool.name, tool.args(f, ids[0], ids[1])), errBoundsExceeded)
-				f.locked(func() {
-					if f.dropPart != "" {
-						t.Fatal("Bridge did not drop the session after the padded section")
-					}
-				})
-				f.takeLog()
+				// A replay after Bridge drops the session reads every part
+				// again within the budget, but the message is refused because
+				// the reads did not finish on one session. A replay that would
+				// exceed the budget is refused before its section is read again.
+				for _, tc := range []struct {
+					section string
+					partIDs []string
+					code    string
+				}{
+					{"3", []string{ids[1], ids[2]}, errUnavailable},
+					{"2", []string{ids[0], ids[1]}, errBoundsExceeded},
+				} {
+					f.locked(func() { f.dropPart = tc.section })
+					requireToolError(t, callTool(t, session, tool.name, tool.args(f, tc.partIDs...)), tc.code)
+					f.locked(func() {
+						if f.dropPart != "" {
+							t.Fatalf("Bridge did not drop the session after section %s", tc.section)
+						}
+					})
+					f.takeLog()
+				}
 
 				if tool.name == forwardAttachmentsTool {
 					for _, consent := range []any{false, nil} {

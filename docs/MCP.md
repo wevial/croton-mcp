@@ -918,9 +918,10 @@ per-file size limit; exceeding it returns `bounds_exceeded`. Unselected parts
 are never fetched. Every read happens on one Bridge session: if it closes
 during the reads, Croton starts again at `EXAMINE` on the new session,
 charging the same budget, where an ID issued before the session reopened as
-another login returns `stale_id`. An incomplete or undecodable
-text or part returns no message. Each of these refusals happens before SMTP
-and spends no slot.
+another login returns `stale_id`. If every part is then read on the new
+session, submission refuses the forward with `unavailable`. An incomplete or
+undecodable text or part returns no message. Each of these refusals happens
+before SMTP and spends no slot.
 
 Within the call, Croton fixes the envelope and the complete MIME before
 SMTP: the remote [`send_forward`](#remote-send_forward) From, To, subject and

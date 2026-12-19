@@ -51,7 +51,10 @@ type ForwardOmissions struct {
 // replay's included, with no limit of their own. Unselected
 // sections are never fetched. The selection must come from the account still
 // authenticated. A transport retry starts again at EXAMINE on the new
-// authenticated session, so every section is read on one session.
+// authenticated session, so every section is read on one session. With
+// selected parts, ConnectionClosed is the lifetime of the session the first
+// attempt read on, so after a replay it is already closed and SubmitForward
+// refuses the message.
 func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string, textOnly bool, partIDs []string) (ForwardSource, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
@@ -65,8 +68,12 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 	bounds := adapter.config.Bounds
 	budget := &sectionBudget{remaining: MaxDraftMIMEBytes}
 	var source ForwardSource
+	var first <-chan struct{}
 	err = adapter.execute(ctx, "read_forward_source", func(ctx context.Context, worker *bridgeWorker) error {
 		session := worker.session
+		if first == nil {
+			first = worker.connectionClosed
+		}
 		if err := id.checkUID(ctx, worker); err != nil {
 			return err
 		}
@@ -125,7 +132,11 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 			attachments = append(attachments, content)
 		}
 
-		source = ForwardSource{Login: worker.login, ConnectionClosed: worker.connectionClosed,
+		closed := worker.connectionClosed
+		if len(sections) > 0 {
+			closed = first
+		}
+		source = ForwardSource{Login: worker.login, ConnectionClosed: closed,
 			From: headers.From, Date: headers.Date, Subject: headers.Subject, Text: body,
 			Attachments: attachments, Omissions: plan.omissions}
 		return nil
