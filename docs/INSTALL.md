@@ -796,21 +796,22 @@ or proof of delivery. The first send still runs the helper and connects.
 Stdio `send_forward` also needs `forward.enabled`, which `doctor` does not
 check.
 
-On `quota_missing`, check for earlier reservations before initializing.
+On `quota_missing`, check for earlier reservations before sending again.
 Every send attempt reserves a slot, including one that failed or ended with
-an uncertain outcome, and one state directory holds the reservations of
-every Bridge login and configuration that points at it. Consider every
-account that could have shared this `stateDir` or an earlier one it
-replaced, not only the account you are setting up. If any of them has
-attempted a send with a state directory that still exists, such as a
-previous `stateDir` or a backup, point `stateDir` back at that directory, or
-restore it as below: a new directory starts with no reservations. Only if
-none of them has ever attempted a send, remove the empty directory, since
-initialization refuses an existing one, and run `init-forward-state`. If you
-cannot rule out an earlier attempt by any of them, keep sending off for all
-of those accounts until 24 hours after the last possible reservation, counting
-from when you stopped all sessions if that time is uncertain, and only then
-initialize.
+an uncertain outcome. One state directory holds the reservations of every
+Bridge login and configuration that points at it, and Croton counts only the
+reservations in the directory `stateDir` names now. Consider every account
+that could have shared this `stateDir` or any directory used before it.
+
+- If none of them has ever attempted a send, remove the empty directory,
+  since initialization refuses an existing one, and run `init-forward-state`.
+- Otherwise, whether you point `stateDir` at a previous directory, restore a
+  backup as below, or initialize a new directory, that directory can lack
+  reservations made elsewhere. Unless it is the directory every one of those
+  accounts last sent with, unchanged since, keep sending off for all of them
+  until 24 hours after the last possible reservation in any other directory.
+  If that time is uncertain, count from when you stopped all sessions. Then
+  resume sending with that directory.
 
 On `quota_unavailable`, close other Croton sessions and owner commands, then
 run `doctor` again. If it still fails, correct the `stateDir` path or the
