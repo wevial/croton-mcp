@@ -282,6 +282,36 @@ func sectionContent(message, section string) string {
 	return string(content)
 }
 
+// sectionMIME returns the raw header lines of a numbered section of a
+// multipart message, with the blank line that ends them, or "" when there is
+// no such section.
+func sectionMIME(message, section string) string {
+	raw := message
+	for _, field := range strings.Split(section, ".") {
+		index, _ := strconv.Atoi(field)
+		header, body, found := strings.Cut(raw, "\r\n\r\n")
+		parsed, err := mail.ReadMessage(strings.NewReader(header + "\r\n\r\n"))
+		if !found || err != nil {
+			return ""
+		}
+		mediaType, params, err := mime.ParseMediaType(parsed.Header.Get("Content-Type"))
+		if err != nil || !strings.HasPrefix(mediaType, "multipart/") || params["boundary"] == "" {
+			return ""
+		}
+		// The first piece is the preamble and the last follows the closing delimiter.
+		parts := strings.Split("\r\n"+body, "\r\n--"+params["boundary"])
+		if index >= len(parts)-1 {
+			return ""
+		}
+		_, raw, _ = strings.Cut(parts[index], "\r\n")
+	}
+	header, _, found := strings.Cut(raw, "\r\n\r\n")
+	if !found {
+		return ""
+	}
+	return header + "\r\n\r\n"
+}
+
 func messagePart(header func(string) string, content []byte) *BodyPart {
 	mediaType, params, err := mime.ParseMediaType(header("Content-Type"))
 	if err != nil {

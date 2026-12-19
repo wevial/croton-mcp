@@ -37,6 +37,12 @@ func newUploadFixture(t *testing.T) *tailnetFixture {
 
 func (f *tailnetFixture) uploadResource() string { return f.private + "/owner/agent-upload" }
 
+// uploadAccess reports whether token is a live upload bearer from the paired device.
+func (f *tailnetFixture) uploadAccess(t *testing.T, token string) bool {
+	_, ok := f.a.uploadBearer(t.Context(), token, uploadPeer)
+	return ok
+}
+
 // registerUpload posts body to the private registration endpoint from the
 // device the whois fixture names, and returns the status and client ID.
 func (f *tailnetFixture) registerUpload(t *testing.T, body string, headers http.Header) (int, string) {
@@ -132,7 +138,7 @@ func (f *tailnetFixture) uploadRefresh(client, token string) url.Values {
 // requireUploadEnded requires both the bearer and its renewal to fail.
 func (f *tailnetFixture) requireUploadEnded(t *testing.T, client string, pair tokenPair) {
 	t.Helper()
-	if f.a.UploadAccess(t.Context(), pair.Access, uploadPeer) {
+	if f.uploadAccess(t, pair.Access) {
 		t.Fatal("ended upload bearer still accepted")
 	}
 	requireGrantDenial(t, PostToken(f.a, f.uploadRefresh(client, pair.Refresh)))
@@ -246,11 +252,11 @@ func TestUploadGrant(t *testing.T) {
 		if f.a.DispatchWrite(ScopeOrganize, pair.Access, func() {}) {
 			t.Fatal("upload bearer dispatched a mail write")
 		}
-		if !f.a.UploadAccess(t.Context(), pair.Access, uploadPeer) {
+		if !f.uploadAccess(t, pair.Access) {
 			t.Fatal("upload bearer refused from its own device")
 		}
 		f.write(t, "whois", phoneWhois)
-		if f.a.UploadAccess(t.Context(), pair.Access, uploadPeer) {
+		if f.uploadAccess(t, pair.Access) {
 			t.Fatal("upload bearer accepted from another device")
 		}
 		f.write(t, "whois", tailnetWhois)
@@ -269,7 +275,7 @@ func TestUploadGrant(t *testing.T) {
 			}
 		}
 		next := IssuedPair(t, PostToken(f.a, f.uploadRefresh(req.Client, pair.Refresh)))
-		if next.Scope != ScopeUpload || !f.a.UploadAccess(t.Context(), next.Access, uploadPeer) {
+		if next.Scope != ScopeUpload || !f.uploadAccess(t, next.Access) {
 			t.Fatal("refusals consumed the upload grant")
 		}
 	})
@@ -283,7 +289,7 @@ func TestUploadGrant(t *testing.T) {
 		client, pair := f.pairUpload(t)
 		pair = IssuedPair(t, PostToken(f.a, f.uploadRefresh(client, pair.Refresh)))
 		f.offset.Store(int64(uploadAccessLifetime))
-		if f.a.UploadAccess(t.Context(), pair.Access, uploadPeer) {
+		if f.uploadAccess(t, pair.Access) {
 			t.Fatal("upload access outlived ten minutes")
 		}
 
@@ -292,7 +298,7 @@ func TestUploadGrant(t *testing.T) {
 		// Reusing a rotated refresh token ends the whole grant.
 		client, first := f.pairUpload(t)
 		second := IssuedPair(t, PostToken(f.a, f.uploadRefresh(client, first.Refresh)))
-		if f.a.UploadAccess(t.Context(), first.Access, uploadPeer) || !f.a.UploadAccess(t.Context(), second.Access, uploadPeer) {
+		if f.uploadAccess(t, first.Access) || !f.uploadAccess(t, second.Access) {
 			t.Fatal("rotation kept the old bearer or lost the new one")
 		}
 		requireGrantDenial(t, PostToken(f.a, f.uploadRefresh(client, first.Refresh)))
@@ -324,7 +330,7 @@ func TestUploadGrant(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &pair); err != nil || w.Code != http.StatusOK || pair.Scope != ScopeUpload {
 				t.Fatalf("rotation after %v returned %d", at, w.Code)
 			}
-			if !f.a.UploadAccess(t.Context(), pair.Access, uploadPeer) {
+			if !f.uploadAccess(t, pair.Access) {
 				t.Fatalf("rotation after %v issued a refused bearer", at)
 			}
 		}

@@ -261,8 +261,8 @@ with kernel-mode Tailscale on the serving node. Add these flags to `serve`:
 | `--tailnet-owner` | Your numeric Tailscale user ID: `UserProfile.ID` from `tailscale whois --json` for one of your devices |
 
 Croton serves only `/owner/approve` and, while mail writes are on,
-`/owner/draft-upload` and the Mac upload pairing's `/register` (after any
-base path) on that dedicated listener, never through Serve or Funnel, and changes no Tailscale route or
+`/owner/draft-upload` and the Mac upload pairing's `/register` and
+`/owner/agent-upload` (after any base path) on that dedicated listener, never through Serve or Funnel, and changes no Tailscale route or
 certificate. For each request, it asks the local Tailscale daemon who owns
 the connecting address, with a two-second limit. It refuses unless the daemon
 is running in the configured tailnet and the peer is a different, untagged,
@@ -345,10 +345,35 @@ pairing, the Mac prints the `croton-mcp unpair CLIENT_ID` command that
 revokes the issued grant on the server. The grant ends 30 days after approval
 however often it rotates, so pair again then. Reusing a refresh token
 revokes the grant. The pairing confers no mail access and does not by itself
-transfer files. To remove it, run
-`croton-mcp upload-unpair --destination URL` on the Mac, which removes only
-that pairing from the Keychain, and `croton-mcp clients` and
-`croton-mcp unpair CLIENT_ID` on the server, which revoke it there.
+transfer files.
+
+To stage files from that Mac, for example for a local agent, name one to
+three files and the paired destination:
+
+```sh
+croton-mcp upload --destination https://croton.tail.test:8443/owner/agent-upload report.pdf notes.txt photo.jpg
+```
+
+The command reads only the regular files you name, with your own
+permissions, up to 96 KiB together, each named as on the upload page. It
+refreshes the pairing's token from the Keychain and posts the files, in the
+order named, to the destination with no `Origin` and no redirects, then
+prints only the upload ID on stdout. A local agent can run it and pass the
+ID unchanged to `create_draft` over HTTP, with no handoff through you: that
+call still needs the agent's own `mail.organize` grant and is a write your
+client asks you about, as any `create_draft` is. The ID works once for one
+draft, as an ID from the page does, and cannot send it (see
+[MCP.md](MCP.md#create_draft)). Croton accepts the files only over TLS at
+the private origin's exact Host, from the device that paired, with a live
+`draft.upload` bearer, while mail writes are on, and it refuses any request
+that carries an `Origin`. They share the page's one slot, limits and
+15-minute expiry. If the grant is revoked before Croton keeps the files, it
+keeps none; if it is revoked later, the ID works for no draft.
+
+To remove the pairing, run `croton-mcp upload-unpair --destination URL` on
+the Mac, which removes only that pairing from the Keychain, and
+`croton-mcp clients` and `croton-mcp unpair CLIENT_ID` on the server, which
+revoke it there.
 
 **State and lifetimes.** Use the same absolute, symlink-free `--state-dir`
 for every command. Croton creates it with mode `0700` and stores paired

@@ -178,6 +178,61 @@ func TestStatefulIMAP(t *testing.T) {
 		requireSnapshot(t, server, want)
 	})
 
+	t.Run("append_draft", func(t *testing.T) {
+		t.Parallel()
+
+		body := "From: Fixture <fixture@croton.test>\r\nTo: Reader <reader@croton.test>\r\nSubject: Synthetic draft\r\n" +
+			"MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n" +
+			"--b\r\nContent-Type: text/plain\r\n\r\nSYNTHETIC_DRAFT_BODY\r\n" +
+			"--b\r\nContent-Type: text/plain; name=\"note.txt\"\r\nContent-Disposition: attachment; filename=\"note.txt\"\r\n\r\nSYNTHETIC_NOTE\r\n--b--\r\n"
+		for _, limit := range []int{0, 1 << 20} {
+			server := startStateful(t, StatefulOptions{UIDPlus: true, MaxAppendBytes: limit, Mailboxes: []MailboxSeed{
+				{Name: "Drafts", Attributes: []string{`\Drafts`}, Messages: []MessageSeed{{Body: syntheticBody(1)}}},
+			}})
+			baseline := server.Snapshot()
+
+			client := dialStateful(t, server)
+			command := client.Append("Drafts", int64(len(body)), &imap.AppendOptions{Flags: []imap.Flag{imap.FlagDraft}})
+			_, writeErr := command.Write([]byte(body))
+			closeErr := command.Close()
+			appended, err := command.Wait()
+			if limit == 0 {
+				if err == nil {
+					t.Fatal("APPEND without MaxAppendBytes succeeded")
+				}
+				requireSnapshot(t, server, baseline)
+				continue
+			}
+			if writeErr != nil || closeErr != nil || err != nil {
+				t.Fatalf("APPEND: write %v, close %v, wait %v", writeErr, closeErr, err)
+			}
+			if appended.UIDValidity != baseline[0].UIDValidity || appended.UID != 2 {
+				t.Fatalf("APPENDUID = %d %d", appended.UIDValidity, appended.UID)
+			}
+
+			want := slices.Clone(baseline)
+			want[0].UIDNext = 3
+			want[0].Messages = append(slices.Clone(baseline[0].Messages), MessageState{UID: 2, Flags: []string{`\Draft`}, Body: body})
+			requireSnapshot(t, server, want)
+
+			// A section's MIME header is its raw lines with the blank line ending them.
+			if _, err := client.Select("Drafts", nil).Wait(); err != nil {
+				t.Fatal(err)
+			}
+			section := &imap.FetchItemBodySection{Part: []int{2}, Specifier: imap.PartSpecifierMIME, Peek: true}
+			fetched, err := client.Fetch(imap.UIDSetNum(2), &imap.FetchOptions{BodySection: []*imap.FetchItemBodySection{section}}).Collect()
+			if err != nil || len(fetched) != 1 || string(fetched[0].FindBodySection(section)) != "Content-Type: text/plain; name=\"note.txt\"\r\nContent-Disposition: attachment; filename=\"note.txt\"\r\n\r\n" {
+				t.Fatalf("BODY[2.MIME] = %v, %v", fetched, err)
+			}
+
+			missing := client.Append("Missing", 1, nil)
+			_ = missing.Close()
+			if _, err := missing.Wait(); err == nil {
+				t.Fatal("APPEND to a missing mailbox succeeded")
+			}
+		}
+	})
+
 	// APPEND stores a literal of at most MaxAppendBytes, read whole, at
 	// UIDNEXT with exactly its flags, and refuses a longer one before any
 	// continuation, so its octets never arrive.
