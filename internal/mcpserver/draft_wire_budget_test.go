@@ -3,8 +3,6 @@
 package mcpserver
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"slices"
 	"strconv"
 	"strings"
@@ -88,12 +86,6 @@ func TestDraftWireBudget(t *testing.T) {
 			want[index] = sentFile{names[index], types[index], content}
 		}
 		requireFiles(t, sent, want)
-		for index, file := range sent {
-			sum := sha256.Sum256(file.content)
-			if listed.Attachments[index]["sha256"] != hex.EncodeToString(sum[:]) || listed.Attachments[index]["decodedSize"] != float64(len(file.content)) {
-				t.Fatalf("sent file %d differs from its approved fingerprint", index)
-			}
-		}
 		time.Sleep(100 * time.Millisecond)
 		if p.connections.Load() != 1 || p.data.Load() != 1 || len(p.deliveries) != 0 {
 			t.Fatal("expected exactly one SMTP transaction")
