@@ -34,14 +34,20 @@ var hostileNames = []string{
 	`invoice.pdf%0d%0aBcc: trap@sender.test`,
 }
 
-// setParts serves each content base64-encoded as its own attachment section
-// from 2, after a plain text section 1, each under a hostile name and type.
-// It returns the encoded sections.
-func (f *forwardFixture) setParts(contents ...[]byte) []string {
+// encodeParts wraps each content as MIME base64.
+func encodeParts(contents ...[]byte) []string {
 	encoded := make([]string, len(contents))
 	for index, content := range contents {
 		encoded[index] = wrappedBase64(content)
 	}
+	return encoded
+}
+
+// setParts serves each content base64-encoded as its own attachment section
+// from 2, after a plain text section 1, each under a hostile name and type.
+// It returns the encoded sections.
+func (f *forwardFixture) setParts(contents ...[]byte) []string {
+	encoded := encodeParts(contents...)
 	f.setEncodedParts(encoded...)
 	return encoded
 }
@@ -272,12 +278,7 @@ func TestComposeWithAttachments(t *testing.T) {
 
 	t.Run("Boundaries", func(t *testing.T) {
 		f := plainForwardFixture(t)
-		// The first three parts total exactly the ticket's 96 KiB, 98 304
-		// bytes; the first and fourth total 98 305.
 		payloads := [][]byte{exportPayload(49152), exportPayload(49151), exportPayload(1), exportPayload(49153)}
-		if len(slices.Concat(payloads[:3]...)) != 96<<10 || len(payloads[0])+len(payloads[3]) != 96<<10+1 {
-			t.Fatal("limit fixtures are not 96 KiB and 96 KiB plus one byte")
-		}
 		f.setParts(payloads...)
 		ids := f.partIDs(t)
 		p := newSMTPPeer(t, "", "")
@@ -303,8 +304,8 @@ func TestComposeWithAttachments(t *testing.T) {
 		}
 		f.takeLog()
 
-		// Duplicate, malformed and over-count selections, and any other
-		// selection field, are refused before Bridge. A part ID spelled with
+		// Duplicate and malformed selections, and any other selection field,
+		// are refused before Bridge. A part ID spelled with
 		// a line break, or under inbox, selects the same part.
 		withArgs := func(change func(map[string]any)) map[string]any {
 			args := attachArgs(ids[0])
@@ -322,7 +323,6 @@ func TestComposeWithAttachments(t *testing.T) {
 			{attachArgs(lowerParts[1].PartID, ids[2], ids[1]), errInvalidArgument},
 			{attachArgs(), errInvalidArgument},
 			{attachArgs(""), errInvalidArgument},
-			{attachArgs(ids[0], ids[1], ids[2], ids[0]+"x"), errBoundsExceeded},
 			{attachArgs(strings.Repeat("A", maxMessageIDArgumentBytes+1)), errInvalidArgument},
 			{withArgs(func(args map[string]any) { delete(args, "partIds") }), errInvalidArgument},
 			{withArgs(func(args map[string]any) { args["partIds"] = ids[0] }), errInvalidArgument},
@@ -355,15 +355,6 @@ func TestComposeWithAttachments(t *testing.T) {
 		}
 		requireNoSMTP("a stale selection")
 
-		// The decoded total may reach 96 KiB but not exceed it. Reading stops
-		// at the part that exceeds it.
-		requireToolError(t, callTool(t, session, sendAttachmentsTool, attachArgs(ids[0], ids[3], ids[2])), errBoundsExceeded)
-		log, _ := f.takeLog()
-		if lines := commandLines(log); slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "PEEK[4]") }) {
-			t.Fatalf("reading continued past the limit: %q", lines)
-		}
-		requireNoSMTP("an oversize selection")
-
 		// Bridge drops the session after a section, and the reader replays it
 		// on a reopened session. Every read succeeds, but submission finds
 		// the session changed: no SMTP, and the only slot stays unspent.
@@ -390,8 +381,8 @@ func TestComposeWithAttachments(t *testing.T) {
 			t.Fatal("the retried message lost an attachment")
 		}
 		f.takeLog()
-		// The largest message, with every quoted-printable text octet
-		// escaped, still fits one submission.
+		// A message with every quoted-printable text octet escaped keeps its
+		// text and attachment bytes.
 		full := strings.Repeat("=", maxSendTextBytes)
 		requireRemoteOutcome(t, callTool(t, session, sendAttachmentsTool, map[string]any{
 			"to": forwardTo, "cc": []string{"second@copy.test"}, "subject": strings.Repeat("s", maxSendSubjectBytes), "text": full, "partIds": ids[:3],

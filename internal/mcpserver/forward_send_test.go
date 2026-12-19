@@ -227,6 +227,9 @@ func (p *smtpPeer) serve(conn net.Conn, policy *tls.Config, mode, fault string) 
 		case envelope.to != "" && line == "DATA\r\n":
 			p.data.Add(1)
 			io.WriteString(conn, "354 send message\r\n")
+			// A 24,000,000-octet body can outlast the connection's
+			// deadline on a loaded race-enabled runner, so it has its own.
+			conn.SetDeadline(time.Now().Add(30 * time.Second))
 			var body strings.Builder
 			for {
 				line, err := reader.ReadString('\n')

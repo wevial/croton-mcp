@@ -47,12 +47,15 @@ type ForwardOmissions struct {
 // and then, in order, the attachment sections partIDs select from the same
 // message, which no longer count as omitted files. Each part ID must name a
 // distinct section of exactly that message, checked before any Bridge
-// command. Their decoded total may be at most maxAttachmentBytes, and their
-// reads share one MaxAttachmentEncodedBytes section budget. Unselected
+// command. Their reads share one MaxDraftMIMEBytes section budget, a
+// replay's included, with no limit of their own. Unselected
 // sections are never fetched. The selection must come from the account still
 // authenticated. A transport retry starts again at EXAMINE on the new
-// authenticated session, so every section is read on one session.
-func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string, textOnly bool, partIDs []string, maxAttachmentBytes int) (ForwardSource, error) {
+// authenticated session, so every section is read on one session. With
+// selected parts, ConnectionClosed is the lifetime of the session the first
+// attempt read on, so after a replay it is already closed and SubmitForward
+// refuses the message.
+func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string, textOnly bool, partIDs []string) (ForwardSource, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
 		return ForwardSource{}, err
@@ -63,10 +66,14 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 	}
 
 	bounds := adapter.config.Bounds
-	budget := &sectionBudget{remaining: MaxAttachmentEncodedBytes}
+	budget := &sectionBudget{remaining: MaxDraftMIMEBytes}
 	var source ForwardSource
+	var first <-chan struct{}
 	err = adapter.execute(ctx, "read_forward_source", func(ctx context.Context, worker *bridgeWorker) error {
 		session := worker.session
+		if first == nil {
+			first = worker.connectionClosed
+		}
 		if err := id.checkUID(ctx, worker); err != nil {
 			return err
 		}
@@ -117,19 +124,19 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 		}
 
 		var attachments [][]byte
-		total := 0
 		for _, leaf := range leaves {
-			content, err := leaf.read(ctx, session, id.UID, budget, MaxAttachmentBytes)
+			content, err := leaf.read(ctx, session, id.UID, budget, MaxDraftMIMEBytes)
 			if err != nil {
 				return err
-			}
-			if total += len(content); total > maxAttachmentBytes {
-				return errPreflightBounds
 			}
 			attachments = append(attachments, content)
 		}
 
-		source = ForwardSource{Login: worker.login, ConnectionClosed: worker.connectionClosed,
+		closed := worker.connectionClosed
+		if len(sections) > 0 {
+			closed = first
+		}
+		source = ForwardSource{Login: worker.login, ConnectionClosed: closed,
 			From: headers.From, Date: headers.Date, Subject: headers.Subject, Text: body,
 			Attachments: attachments, Omissions: plan.omissions}
 		return nil
@@ -160,7 +167,7 @@ func (adapter *Adapter) selectedSections(id messageIDPayload, partIDs []string) 
 // selectFiles returns, in order, the savable leaves at sections, each one
 // the plan counted as a file, and stops counting them as omitted. Before any
 // body read, it refuses a section that is not such a leaf or cannot be read
-// within the attachment limits.
+// within MaxDraftMIMEBytes.
 func (plan *forwardSelection) selectFiles(structure bodyStructure, bounds Bounds, sections []string) ([]*attachmentLeaf, error) {
 	if len(sections) == 0 {
 		return nil, nil
@@ -174,7 +181,7 @@ func (plan *forwardSelection) selectFiles(structure bodyStructure, bounds Bounds
 		if !slices.Contains(plan.files, section) {
 			return nil, errorCode(CodeUnsupported)
 		}
-		leaf, err := projector.leaf(section, MaxAttachmentEncodedBytes, MaxAttachmentBytes)
+		leaf, err := projector.leaf(section, MaxDraftMIMEBytes, MaxDraftMIMEBytes)
 		if err != nil {
 			return nil, err
 		}

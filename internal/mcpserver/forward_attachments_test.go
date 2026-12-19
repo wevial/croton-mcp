@@ -28,14 +28,21 @@ const forwardText = "First line é\r\nSecond line"
 // message whose sections from 2 are contents, as setParts serves them. It
 // returns the encoded sections.
 func (f *forwardFixture) setForward(contents ...[]byte) []string {
-	encoded := f.setParts(contents...)
+	encoded := encodeParts(contents...)
+	f.setForwardEncoded(encoded...)
+	return encoded
+}
+
+// setForwardEncoded serves forwardText as setForward does, before each base64
+// body as its own attachment section from 2.
+func (f *forwardFixture) setForwardEncoded(encoded ...string) {
+	f.setEncodedParts(encoded...)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.structure = strings.Replace(f.structure, plainStructure("Hello"), plainStructure(forwardText), 1)
 	f.body = forwardText
 	f.sections = append(f.sections, "1")
 	f.mimeFields = map[string]string{"HEADER": "Content-Type: multipart/mixed; boundary=mixed\r\n", "1.MIME": plainMIME}
-	return encoded
 }
 
 // sourceRead is the Bridge transcript of the forwarded source: EXAMINE, the
@@ -201,8 +208,6 @@ func TestForwardWithAttachments(t *testing.T) {
 
 	t.Run("Refuse", func(t *testing.T) {
 		f := plainForwardFixture(t)
-		// The first two parts total less than 96 KiB; the first and third
-		// exceed it.
 		payloads := [][]byte{exportPayload(49152), exportPayload(1), exportPayload(49153)}
 		f.setForward(payloads...)
 		ids := f.partIDs(t)
@@ -250,7 +255,6 @@ func TestForwardWithAttachments(t *testing.T) {
 		}{
 			{forwardAttachArgs(f.id), errInvalidArgument},
 			{forwardAttachArgs(f.id, ids[0], ids[0]), errInvalidArgument},
-			{forwardAttachArgs(f.id, ids[0], ids[1], ids[2], ids[0]+"x"), errBoundsExceeded},
 			{forwardAttachArgs("", ids[0]), errInvalidArgument},
 			{forwardAttachArgs(f.id, f.id), errStaleID},
 			{forwardAttachArgs(ids[0], ids[1]), errStaleID},
@@ -389,14 +393,7 @@ func TestForwardWithAttachments(t *testing.T) {
 		if log, _ := f.takeLog(); slices.ContainsFunc(commandLines(log), func(line string) bool { return strings.Contains(line, "PEEK[2]") }) {
 			t.Fatal("a part was read after an incomplete source")
 		}
-
-		// The decoded total may not exceed 96 KiB; reading stops at the part
-		// that exceeds it.
-		requireToolError(t, callTool(t, session, forwardAttachmentsTool, forwardAttachArgs(f.id, ids[0], ids[2], ids[1])), errBoundsExceeded)
-		if log, _ := f.takeLog(); slices.ContainsFunc(commandLines(log), func(line string) bool { return strings.Contains(line, "PEEK[3]") }) {
-			t.Fatal("reading continued past the limit")
-		}
-		requireNoSMTP("an incomplete or oversize source")
+		requireNoSMTP("an incomplete source")
 
 		// No refusal spent the one slot, so a corrected call still sends
 		// once, and the next finds the quota spent before SMTP.

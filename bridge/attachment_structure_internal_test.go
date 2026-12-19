@@ -190,9 +190,10 @@ func TestAttachmentStructureAdapter(t *testing.T) {
 		}
 	})
 
-	// A draft file has no size rule of its own: its base64 decodes strictly
-	// into storage of exactly its decoded size, with no copy of the whole
-	// section, while every other read keeps MaxAttachmentBytes.
+	// A file selected for a draft or a sent message has no size rule of its
+	// own: its base64 decodes strictly into storage of exactly its decoded
+	// size, with no copy of the whole section, while ReadAttachment keeps
+	// MaxAttachmentBytes.
 	t.Run("draft_file_decode", func(t *testing.T) {
 		content := make([]byte, MaxAttachmentBytes+1)
 		for index := range content {

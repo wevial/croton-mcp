@@ -135,8 +135,6 @@ func TestReplyWithAttachments(t *testing.T) {
 
 	t.Run("Refuse", func(t *testing.T) {
 		f := plainForwardFixture(t)
-		// The first two parts total less than 96 KiB; the first and third
-		// exceed it.
 		payloads := [][]byte{exportPayload(49152), exportPayload(1), exportPayload(49153)}
 		f.setParts(payloads...)
 		ids := f.partIDs(t)
@@ -171,7 +169,6 @@ func TestReplyWithAttachments(t *testing.T) {
 		}{
 			{replyAttachArgs(f.id), errInvalidArgument},
 			{replyAttachArgs(f.id, ids[0], ids[0]), errInvalidArgument},
-			{replyAttachArgs(f.id, ids[0], ids[1], ids[2], ids[0]+"x"), errBoundsExceeded},
 			{replyAttachArgs("", ids[0]), errInvalidArgument},
 			{replyAttachArgs(f.id, f.id), errStaleID},
 			{replyAttachArgs(ids[0], ids[1]), errStaleID},
@@ -231,12 +228,6 @@ func TestReplyWithAttachments(t *testing.T) {
 		f.mu.Unlock()
 		requireCommands("a missing part", slices.Concat(parentRead, structureRead)...)
 
-		// The decoded total may not exceed 96 KiB; reading stops at the part
-		// that exceeds it.
-		requireToolError(t, callTool(t, session, replyAttachmentsTool, replyAttachArgs(f.id, ids[0], ids[2], ids[1])), errBoundsExceeded)
-		if log, _ := f.takeLog(); slices.ContainsFunc(commandLines(log), func(line string) bool { return strings.Contains(line, "PEEK[3]") }) {
-			t.Fatal("reading continued past the limit")
-		}
 		requireNoSMTP("a refused parent or part")
 
 		// Bridge drops the session after a section, so the parts finish on

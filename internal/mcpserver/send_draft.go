@@ -21,8 +21,9 @@ import (
 
 const (
 	sendDraftTool = "send_draft"
-	// maxDraftFiles bounds draft selections, fingerprints and sends,
-	// which share one bridge.MaxDraftMIMEBytes message.
+	// maxDraftFiles bounds draft selections, fingerprints and sends, and
+	// the parts a composed, reply or forward message selects, each sharing
+	// one bridge.MaxDraftMIMEBytes message.
 	maxDraftFiles = 10
 	// maxDraftFileFieldBytes bounds a sent file's name and media type, as
 	// the default attachment metadata limits do.
