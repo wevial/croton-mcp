@@ -100,7 +100,7 @@ func (adapter *Adapter) prepareLabelCopy(ctx context.Context, session bridgeSess
 		return mapIMAPError(deadline.step, err)
 	}
 	protonIDOf := func(uid uint32) (string, error) {
-		raw, err := session.fetchMIMEHeader(deadline.next(), uid, nil, adapter.config.Bounds.MaxHeaderBytes)
+		raw, err := session.fetchMIMEHeader(deadline.next(), uid, nil, adapter.config.Bounds.MaxHeaderBytes, nil)
 		if err != nil {
 			return "", abandon(err)
 		}

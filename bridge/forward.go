@@ -368,7 +368,7 @@ func (plan *forwardSelection) readHeaders(ctx context.Context, session bridgeSes
 	var root CanonicalHeaders
 	for _, entity := range plan.inline {
 		limit := min(headerLimit, remaining)
-		raw, err := session.fetchMIMEHeader(ctx, uid, entity.part, limit)
+		raw, err := session.fetchMIMEHeader(ctx, uid, entity.part, limit, nil)
 		if err != nil {
 			return CanonicalHeaders{}, err
 		}

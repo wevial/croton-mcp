@@ -218,7 +218,7 @@ func reopenDraft(ctx context.Context, session *imapSession, before MailboxStatus
 		return reopenedDraft{}, errors.New("reopened draft is not text and one file")
 	}
 	reopened := reopenedDraft{filePart: filePart}
-	if reopened.header, err = session.fetchMIMEHeader(ctx, uid, nil, maxControlResponseBytes); err != nil {
+	if reopened.header, err = session.fetchMIMEHeader(ctx, uid, nil, maxControlResponseBytes, nil); err != nil {
 		return reopenedDraft{}, fmt.Errorf("header: %w", err)
 	}
 	// One octet more than declared shows a section longer than its structure.

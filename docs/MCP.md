@@ -1720,13 +1720,13 @@ file sections declared at more than 23,999,998 octets together, or a whole
 message over 24,000,000 octets, delimiters, preamble and epilogue included, return
 `bounds_exceeded` before any section is read. One `BODY.PEEK[]` partial of
 the single octet past 24,000,000 checks the whole message before any header
-is read, and the headers count toward the same 24,000,000 octets as they are
-read. Every header is read before any section, the body must decode, and
-each file is read with one exact `BODY.PEEK` and decoded strictly as
+is read. Every header is read before the text and file sections, the body must
+decode, and each file is read with one exact `BODY.PEEK` and decoded strictly as
 `save_attachment` decodes it, into storage of its exact decoded size, with no
-per-file size limit. All file reads share one 24,000,000-octet section total
-for the call, a retry's included; malformed data returns `unsupported`. Every
-fetch is a `BODY.PEEK`, so Seen is unchanged, and no flag is read.
+per-file size limit. The size probe, root and MIME headers, text body and file
+sections share one 24,000,000-octet read budget for the entire call, including
+bytes read on retry. Malformed data returns `unsupported`. Every fetch is a
+`BODY.PEEK`, so Seen is unchanged, and no flag is read.
 
 The result is `id`, `mailbox`, `uidvalidity`, `uid` and `attachments`, in
 wire order, each with `partId`, `filename`, `contentType`, `decodedSize` and
