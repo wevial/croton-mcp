@@ -353,13 +353,13 @@ func stageUpload(ctx context.Context, out io.Writer, client *http.Client, store 
 	if err != nil {
 		return err
 	}
+	var response *http.Response
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, destination, &body)
-	if err != nil {
-		return errors.New("upload request failed")
+	if err == nil {
+		request.Header.Set("Content-Type", form.FormDataContentType())
+		request.Header.Set("Authorization", "Bearer "+access)
+		response, err = client.Do(request)
 	}
-	request.Header.Set("Content-Type", form.FormDataContentType())
-	request.Header.Set("Authorization", "Bearer "+access)
-	response, err := client.Do(request)
 	if err != nil {
 		return errors.New("upload request failed")
 	}

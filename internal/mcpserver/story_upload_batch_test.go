@@ -4,7 +4,6 @@ package mcpserver
 
 import (
 	"bytes"
-	"encoding/json"
 	"net/http"
 	"testing"
 )
@@ -12,34 +11,14 @@ import (
 func TestStoryUploadBatch(t *testing.T) {
 	x, a, dir := storyAgentServer(t)
 	files := uploadBatch(3)
-	post := func(token string) string {
-		t.Helper()
-		typ, body := batchForm(files)
-		req, err := http.NewRequestWithContext(t.Context(), "POST", x.origin+agentPath, bytes.NewReader(body))
-		requireForwardSetup(t, err)
-		req.Header.Set("Content-Type", typ)
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
-		}
-		resp, err := x.private.Client().Do(req)
-		requireForwardSetup(t, err)
-		defer resp.Body.Close()
-		if token == "" {
-			if resp.StatusCode != 401 {
-				t.Fatalf("private upload without grant: HTTP %d, want 401", resp.StatusCode)
-			}
-			return ""
-		}
-		var receipt struct {
-			ID string `json:"uploadId"`
-		}
-		if resp.StatusCode != 200 || json.NewDecoder(resp.Body).Decode(&receipt) != nil || receipt.ID == "" {
-			t.Fatalf("missing upload receipt, HTTP %d", resp.StatusCode)
-		}
-		return receipt.ID
+	typ, body := batchForm(files)
+	if status, _ := x.agentPost(t, x.private.Client(), "", nil, typ, bytes.NewReader(body)); status != http.StatusUnauthorized {
+		t.Fatalf("private upload without grant: HTTP %d, want 401", status)
 	}
-	post("")
-	id := post(storyAgentGrant(t, x, a, dir))
+	status, id := x.agentPost(t, x.private.Client(), storyAgentGrant(t, x, a, dir), nil, typ, bytes.NewReader(body))
+	if status != http.StatusOK || id == "" {
+		t.Fatalf("missing upload receipt, HTTP %d", status)
+	}
 	endpoint := x.endpoint(t, x.uploads, nil)
 	s := seenClient(t, endpoint, "organize.test", "2026-07-28")
 	requireRemoteOutcome(t, callTool(t, s, createDraftTool, uploadArgs(id)), "accepted")

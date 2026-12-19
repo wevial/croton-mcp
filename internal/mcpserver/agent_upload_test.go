@@ -22,7 +22,7 @@ import (
 const deskWhois = `{"Node":{"StableID":"nodeDesk.test","User":7},"UserProfile":{"ID":7}}`
 
 // agentPost sends body to the private intake over client as the paired Mac
-// would, with token and any header, and returns the status and the
+// would, with any token and header, and returns the status and the
 // receipt's upload ID, or zero when the connection ended first.
 func (x *uploadFixture) agentPost(t *testing.T, client *http.Client, token string, header http.Header, contentType string, body io.Reader) (int, string) {
 	t.Helper()
@@ -30,7 +30,9 @@ func (x *uploadFixture) agentPost(t *testing.T, client *http.Client, token strin
 	requireForwardSetup(t, err)
 	maps.Copy(r.Header, header)
 	r.Header.Set("Content-Type", contentType)
-	r.Header.Set("Authorization", "Bearer "+token)
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
 	resp, err := client.Do(r)
 	if err != nil {
 		return 0, ""
