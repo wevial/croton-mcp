@@ -345,13 +345,15 @@ func scopedTools(dispatchWrite func(group, token string, send func()) bool, offe
 			if !ok {
 				return nil, errServerUnavailable
 			}
-			access, valid := authorize(dispatch.token)
-			allowed := func(name string) bool {
-				if group, write := mailGroups[name]; write {
-					return valid && access.Client != "" && dispatchWrite != nil && offered(name) && access.Scopes.Has(group)
+			allowedTo := func(access owneroauth.BearerAccess, valid bool) func(string) bool {
+				return func(name string) bool {
+					if group, write := mailGroups[name]; write {
+						return valid && access.Client != "" && dispatchWrite != nil && offered(name) && access.Scopes.Has(group)
+					}
+					return valid && access.Scopes.Has(owneroauth.ScopeRead)
 				}
-				return valid && access.Scopes.Has(owneroauth.ScopeRead)
 			}
+			allowed := allowedTo(authorize(dispatch.token))
 			if method == "tools/list" {
 				result, err := next(ctx, method, req)
 				if err != nil {
@@ -387,6 +389,12 @@ func scopedTools(dispatchWrite func(group, token string, send func()) bool, offe
 				})
 			} else if !allowed(name) {
 				return errorResult(errAccessDenied), nil
+			} else if name == serverStatusTool {
+				// server_status reports what tools/list offers this caller,
+				// with the bearer rechecked at each use. It reads no mail.
+				ctx = context.WithValue(ctx, callerToolsKey{}, func() func(string) bool {
+					return allowedTo(authorize(dispatch.token))
+				})
 			} else if dispatch.readCall(method, req) {
 				// The bearer can also lapse while the read waits for a session.
 				ctx = bridge.WithReadBudget(ctx, dispatch.filed, dispatch.queue, dispatch.run, func() bool {
