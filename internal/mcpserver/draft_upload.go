@@ -22,11 +22,12 @@ const (
 	draftUploadIDLength = 22
 )
 
-// DraftUploads holds, in memory only, at most one file the owner uploaded
-// from the private page for one HTTP create_draft. The file is bound to the
-// Bridge login and session that Sender returned when it was kept, never to
-// an OAuth token. It leaves the slot when a call takes it, at expiry, or when
-// that session closes, and a restart forgets it.
+// DraftUploads holds, in memory only, at most one batch of one to three
+// files the owner uploaded together from the private page for one HTTP
+// create_draft. The batch is bound to the Bridge login and session that
+// Sender returned when it was kept, never to an OAuth token. It leaves the
+// slot when a call takes it, at expiry, or when that session closes, and a
+// restart forgets it.
 type DraftUploads struct {
 	mail     *bridge.Adapter
 	now      func() time.Time
@@ -35,14 +36,16 @@ type DraftUploads struct {
 	held     *draftUpload
 }
 
-// draftUpload is one kept file. Nothing changes it once it is in the slot.
+// draftUpload is one kept batch, its files in the owner's order. Nothing
+// changes it once it is in the slot.
 type draftUpload struct {
-	id, fields string
-	content    []byte
-	login      string
-	closed     <-chan struct{}
-	expires    time.Time
-	done       chan struct{} // closed when it leaves the slot
+	id       string
+	fields   []string
+	contents [][]byte
+	login    string
+	closed   <-chan struct{}
+	expires  time.Time
+	done     chan struct{} // closed when it leaves the slot
 }
 
 // NewDraftUploads returns an empty slot whose uploads mail binds.
@@ -50,7 +53,7 @@ func NewDraftUploads(mail *bridge.Adapter) *DraftUploads {
 	return &DraftUploads{mail: mail, now: time.Now}
 }
 
-// Reserve takes the slot while it is neither reserved nor holding a file.
+// Reserve takes the slot while it is neither reserved nor holding a batch.
 func (uploads *DraftUploads) Reserve() bool {
 	uploads.mu.Lock()
 	defer uploads.mu.Unlock()
@@ -68,12 +71,25 @@ func (uploads *DraftUploads) Release() {
 	uploads.reserved = false
 }
 
-// Keep fills the reserved slot with a copy of content under filename, sent as
-// application/octet-stream, bound to the current Bridge login and session.
-func (uploads *DraftUploads) Keep(ctx context.Context, filename string, content []byte) (owneroauth.DraftUpload, bool) {
-	fields, ok := fileHeaders(filename, "application/octet-stream")
-	if !ok || len(content) == 0 || len(content) > maxComposeAttachmentBytes {
+// Keep fills the reserved slot with copies of one to three nonempty contents
+// of at most maxComposeAttachmentBytes together, each under its filename and
+// sent as application/octet-stream, bound to the current Bridge login and
+// session. It keeps all of them or none.
+func (uploads *DraftUploads) Keep(ctx context.Context, filenames []string, contents [][]byte) (owneroauth.DraftUpload, bool) {
+	if len(contents) == 0 || len(contents) > maxComposeAttachments || len(filenames) != len(contents) {
 		return owneroauth.DraftUpload{}, false
+	}
+	upload := owneroauth.DraftUpload{Files: make([]owneroauth.DraftUploadFile, len(contents))}
+	fields := make([]string, len(contents))
+	total := 0
+	for index, content := range contents {
+		var ok bool
+		fields[index], ok = fileHeaders(filenames[index], "application/octet-stream")
+		if total += len(content); !ok || len(content) == 0 || total > maxComposeAttachmentBytes {
+			return owneroauth.DraftUpload{}, false
+		}
+		sum := sha256.Sum256(content)
+		upload.Files[index] = owneroauth.DraftUploadFile{Filename: filenames[index], DecodedSize: len(content), SHA256: hex.EncodeToString(sum[:])}
 	}
 	login, closed, err := uploads.mail.Sender(ctx)
 	if err != nil || !bridge.ValidForwardMailbox(login) {
@@ -82,8 +98,10 @@ func (uploads *DraftUploads) Keep(ctx context.Context, filename string, content 
 	id := make([]byte, draftUploadIDBytes)
 	_, _ = rand.Read(id)
 	held := &draftUpload{
-		id: base64.RawURLEncoding.EncodeToString(id), fields: fields, content: bytes.Clone(content),
-		login: login, closed: closed, done: make(chan struct{}),
+		id: base64.RawURLEncoding.EncodeToString(id), fields: fields, login: login, closed: closed, done: make(chan struct{}),
+	}
+	for _, content := range contents {
+		held.contents = append(held.contents, bytes.Clone(content))
 	}
 
 	uploads.mu.Lock()
@@ -103,11 +121,11 @@ func (uploads *DraftUploads) Keep(ctx context.Context, filename string, content 
 		uploads.drop(held)
 	}()
 
-	sum := sha256.Sum256(content)
-	return owneroauth.DraftUpload{ID: held.id, Filename: filename, DecodedSize: len(content), SHA256: hex.EncodeToString(sum[:]), Expires: held.expires}, true
+	upload.ID, upload.Expires = held.id, held.expires
+	return upload, true
 }
 
-// take removes the file id names from the slot, so no other call can use it,
+// take removes the batch id names from the slot, so no other call can use it,
 // and returns it while it is unexpired and its session open.
 func (uploads *DraftUploads) take(id string) (*draftUpload, bool) {
 	uploads.mu.Lock()
@@ -140,14 +158,14 @@ func validUploadID(id string) bool {
 }
 
 // composeUpload takes the owner's upload id names, then fixes message's MIME
-// from the login it was bound to, with its bytes as the one file under the
-// owner's name. It returns the bound session's lifetime.
+// from the login it was bound to, with its files in the owner's order, each
+// under the owner's name. It returns the bound session's lifetime.
 func composeUpload(uploads *DraftUploads, message *forwardPreview, id string) (string, <-chan struct{}, string) {
 	held, ok := uploads.take(id)
 	if !ok {
 		return "", nil, errNotFound
 	}
-	message.From, message.Attachments, message.FileHeaders = held.login, [][]byte{held.content}, []string{held.fields}
+	message.From, message.Attachments, message.FileHeaders = held.login, held.contents, held.fields
 	wire := serializeForward(*message, time.Now())
 	if len(wire) > bridge.MaxForwardMIMEBytes {
 		return "", nil, errBoundsExceeded

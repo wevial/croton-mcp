@@ -67,21 +67,28 @@ type sentFile struct {
 	content               []byte
 }
 
-// requireSentParts parses one submitted message, requires it to carry only
-// the approved To, in order, and plain text first, and returns its files in
-// order.
+// requireSentParts parses one submitted message, requires its envelope and
+// MIME as requireComposedParts does, and returns its files in order.
 func requireSentParts(t *testing.T, got smtpDelivery, to ...string) []sentFile {
 	t.Helper()
 	if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != rcptLines(to...) {
 		t.Fatalf("SMTP envelope %q, %q differs from the approved To", got.from, got.to)
 	}
-	requireDraftTo(t, got.message, to)
-	msg, err := mail.ReadMessage(strings.NewReader(got.message))
+	return requireComposedParts(t, got.message, to...)
+}
+
+// requireComposedParts parses one composed message, requires it to carry
+// only the approved To, in order, and plain text first, and returns its
+// files in order.
+func requireComposedParts(t *testing.T, message string, to ...string) []sentFile {
+	t.Helper()
+	requireDraftTo(t, message, to)
+	msg, err := mail.ReadMessage(strings.NewReader(message))
 	requireForwardSetup(t, err)
 	subject, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject"))
 	requireForwardSetup(t, err)
 	if msg.Header.Get("From") != forwardLogin || subject != partsSubject ||
-		strings.Contains(got.message, "files@bridge.test") {
+		strings.Contains(message, "files@bridge.test") {
 		t.Fatal("MIME header differs from the approved payload")
 	}
 	kind, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))

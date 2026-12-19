@@ -13,7 +13,7 @@ type pageData struct {
 	TailnetApprove string // private approval URL when the owner opted in
 	TailnetOnly    bool   // sign-in can complete without a terminal window
 	Reviews        []review
-	Upload         DraftUpload // the file the upload page kept
+	Upload         DraftUpload // the files the upload page kept
 }
 
 const pageHeader = `<!doctype html>
@@ -63,6 +63,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 label { display: block; font-weight: 600; }
 input[name="code"], input[type="file"] { font: inherit; margin: .25rem 0 1rem; padding: .4rem; width: 100%; }
 .handle { user-select: all; }
+.files { padding-left: 1.25rem; }
 [role="status"] { font-size: .9rem; }
 </style>
 </head>
@@ -145,27 +146,31 @@ var privateDeniedPage = page("Request denied", `
 {{else}}<p>The pairing window is closed. Run <code>croton-mcp pair</code> in your terminal to start again.</p>
 {{end}}`)
 
-var uploadPage = page("Share a file with one draft", `
-<p>Choose one file of up to 96 KiB, named with letters, digits, dots, hyphens and underscores. Croton keeps it in memory only, for one MCP client you authorized to save in one new draft.</p>
+var uploadPage = page("Share files with one draft", `
+<p>Choose one to three files of up to 96 KiB together, each named with letters, digits, dots, hyphens and underscores. Croton keeps them in memory only, for one MCP client you authorized to save in one new draft, in the order the next page lists them.</p>
 <form method="post" enctype="multipart/form-data">
-	<label for="file">File to attach</label>
-	<input id="file" name="file" type="file" required>
+	<label for="file">Files to attach</label>
+	<input id="file" name="file" type="file" multiple required>
 	<button>Upload</button>
 </form>`)
 
-var uploadedPage = page("File ready for one draft", `
+var uploadedPage = page("Files ready for one draft", `
+<ol class="files">
+{{range .Upload.Files}}	<li><dl>
+		<dt>Filename</dt><dd><code>{{.Filename}}</code></dd>
+		<dt>Decoded size</dt><dd><code>{{.DecodedSize}} bytes</code></dd>
+		<dt>SHA-256</dt><dd><code>{{.SHA256}}</code></dd>
+	</dl></li>
+{{end}}</ol>
 <dl>
-	<dt>Filename</dt><dd><code>{{.Upload.Filename}}</code></dd>
-	<dt>Decoded size</dt><dd><code>{{.Upload.DecodedSize}} bytes</code></dd>
-	<dt>SHA-256</dt><dd><code>{{.Upload.SHA256}}</code></dd>
 	<dt>Expires</dt><dd><code>{{.Upload.Expires.UTC.Format "2006-01-02 15:04:05 UTC"}}</code></dd>
 	<dt>Upload ID</dt><dd><code class="handle">{{.Upload.ID}}</code></dd>
 </dl>
-<p>Give this upload ID to your MCP client yourself, with the exact draft you approve. Sharing it permits one client you authorized to save this file in one new draft, once. It does not permit sending that draft.</p>
-<p>Croton forgets the file when a draft uses it, when it expires, when Bridge disconnects or when Croton restarts. Until then, no other file can be uploaded.</p>`)
+<p>Give this upload ID to your MCP client yourself, with the exact draft you approve. Sharing it permits one client you authorized to save these files, in this order, in one new draft, once. It does not permit sending that draft.</p>
+<p>Croton forgets the files when a draft uses them, when they expire, when Bridge disconnects or when Croton restarts. Until then, no other files can be uploaded.</p>`)
 
 var uploadRefusedPage = page("Upload refused", `
-<p>Croton kept no file. It takes one file of up to 96 KiB at a time, from your own tailnet device, and only while mail writes are on. If a file is already waiting, use it in a draft or let it expire, then try again.</p>`)
+<p>Croton kept no file. It takes one to three files of up to 96 KiB together at a time, from your own tailnet device, and only while mail writes are on. If files are already waiting, use them in a draft or let them expire, then try again.</p>`)
 
 var refusedPage = page("Sign-in was refused", `
 <p>Run <code>croton-mcp pair</code> in your terminal, then start sign-in again from your MCP client.</p>

@@ -301,21 +301,23 @@ Opening the page approves nothing. A request for `mail.organize`
 needs a terminal window and terminal approval even when remote writes are
 enabled.
 
-**Optionally attach a file to a draft from your browser.** With these flags
+**Optionally attach files to a draft from your browser.** With these flags
 and mail writes on, open `/owner/draft-upload` (after any base path) on the
 private origin, for example `https://croton.tail.test:8443/owner/draft-upload`,
-from another of your own tailnet devices. Choose one file of up to 96 KiB,
-named only with letters, digits, dots, hyphens and underscores and starting
-with a letter or digit, then select **Upload**. The page shows the file name,
-its decoded size, its SHA-256, when it expires and an upload ID. Give that ID
-to your MCP client yourself, with the exact draft you approve: one client with
-`mail.organize` can then save the file in one new draft with `create_draft`
-(see [MCP.md](MCP.md#create_draft)). The ID cannot send the draft. Croton
-checks the Host, TLS, your device and the page's exact `Origin` on every
-upload, keeps the file only in memory and holds one at a time: another upload
-is refused, not swapped in, until the waiting file is used, expires after 15
-minutes, or is dropped because Bridge disconnects or `serve` restarts. Croton
-never logs the file's name, ID, digest or bytes.
+from another of your own tailnet devices. Choose one to three files of up to
+96 KiB together, each named only with letters, digits, dots, hyphens and
+underscores and starting with a letter or digit, then select **Upload**.
+Croton keeps all of them or none. The page lists each file in the order
+your browser sent them, with its name, decoded size and SHA-256, then one
+expiry and one upload ID for all of them. Give that ID to your MCP client
+yourself, with the exact draft you approve: one client with `mail.organize`
+can then save the files, in the listed order, in one new draft with
+`create_draft` (see [MCP.md](MCP.md#create_draft)). The ID cannot send the
+draft. Croton checks the Host, TLS, your device and the page's exact
+`Origin` on every upload, keeps the files only in memory and holds one upload
+at a time: another upload is refused, not swapped in, until the waiting files
+are used, expire after 15 minutes, or are dropped because Bridge disconnects
+or `serve` restarts. Croton never logs the files' names, ID, digests or bytes.
 
 **State and lifetimes.** Use the same absolute, symlink-free `--state-dir`
 for every command. Croton creates it with mode `0700` and stores paired

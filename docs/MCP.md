@@ -1276,21 +1276,23 @@ or UIDVALIDITY, returns `invalid_argument`. More than three parts return
 process did not issue, returns `stale_id`. These checks are local, so each of
 these refusals happens before any Bridge command.
 
-`uploadId` attaches, instead of mail parts, the one file the owner uploaded
-from the private page that tailnet approval serves (see
-[INSTALL.md](INSTALL.md)). Only an HTTP listener with that private listener
-and mail writes on lists and accepts it; elsewhere, including stdio, it is an
-unknown field and returns `invalid_argument`. An ID that is not 22 unpadded
-base64url characters, or one given with `messageId` or `partIds`, returns
-`invalid_argument` before any Bridge command. The ID is 128 random bits that
-work once. Croton holds at most one upload, in memory only, bound to the
-Bridge login and session that were current when the owner uploaded it, not to
-any bearer. It forgets the file when a call takes it, after 15 minutes, when
-that session closes, including on a reconnect or a login change, and on
-restart. An ID it no longer holds returns `not_found` before any Bridge
-command. A call that passes the argument checks takes the file before
-anything else, so racing calls save it at most once and no later call, even
-after an `unknown` outcome, can replay it. Any refusal after the take,
+`uploadId` attaches, instead of mail parts, the one to three files the owner
+uploaded together from the private page that tailnet approval serves (see
+[INSTALL.md](INSTALL.md)), in the order that page listed them. Only an HTTP
+listener with that private listener and mail writes on lists and accepts it;
+elsewhere, including stdio, it is an unknown field and returns
+`invalid_argument`. An ID that is not 22 unpadded base64url characters, or
+one given with `messageId` or `partIds`, returns `invalid_argument` before
+any Bridge command. The ID is 128 random bits that work once for the whole
+batch. Croton holds at most one batch, in memory only, bound to the Bridge
+login and session that were current when the owner uploaded it, not to any
+bearer. It forgets every file of the batch when a call takes it, after 15
+minutes, when that session closes, including on a reconnect or a login
+change, and on restart. An ID it no longer holds returns `not_found` before
+any Bridge command. A call that passes the argument checks takes the whole
+batch before anything else, so racing calls save its files at most once, all
+in one draft, and no later call, even after an `unknown` outcome, can replay
+any of them. Any refusal after the take,
 including `access_denied` from the bearer check, spends the ID. The draft's
 From is the bound login, and the `APPEND` runs only on the bound session: if
 the login changes or the session closes after the take but before Croton
@@ -1325,9 +1327,9 @@ selection, that text is the first part of a `multipart/mixed` body, followed
 by each file in order as base64 `application/octet-stream` with
 `Content-Disposition: attachment` and a generated file name,
 `attachment-1.bin` to `attachment-3.bin`, as for
-[`send_mail_with_attachments`](#send_mail_with_attachments). An uploaded
-file is the one file, also `application/octet-stream`, under the name the
-owner uploaded it with. The draft holds
+[`send_mail_with_attachments`](#send_mail_with_attachments). Uploaded files
+follow in the upload's order, each also `application/octet-stream` with its
+own headers, under its uploaded name. The draft holds
 its own copies of the decoded bytes, so it no longer depends on the source
 message, and [`list_attachments`](#list_attachments) with
 `draftFingerprints` identifies them by their bytes. The sender's file names,
