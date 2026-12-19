@@ -1,61 +1,69 @@
 # Croton MCP for Proton Mail
 
-Croton is a [Model Context Protocol](https://modelcontextprotocol.io/) server
-for Proton Mail on Linux and macOS. It reaches your mailbox only through Proton
-Mail Bridge over loopback TLS and offers an assistant named, bounded tools
-instead of your account, over stdio to a local client or over OAuth to a remote
-connector such as claude.ai. It reads, organizes and sends mail; you choose
-which writes each client gets and can turn writes off.
+Croton is an unofficial [Model Context Protocol](https://modelcontextprotocol.io/)
+server for Proton Mail through Proton Mail Bridge, on Linux and macOS. It
+reaches your mailbox only through Bridge over loopback TLS and offers an
+assistant named, bounded tools instead of your account. You connect it one of
+two ways:
+
+- **Local (stdio):** your MCP client starts Croton on the same machine and
+  talks to it over standard input and output. Nothing listens on the network.
+- **Remote (OAuth):** Croton serves MCP on an HTTPS origin you publish, and a
+  connector such as claude.ai signs in through OAuth after you approve the
+  pairing in a terminal.
 
 Croton is an unofficial community project. It is not affiliated with or
 endorsed by Proton AG and does not use Proton branding. The repository bundles
 no credentials, account identifiers or mailbox content; its tests use synthetic
 fixtures.
 
-## What it can do
+## Permissions
 
-Tools come in three permission groups. A local client gets the reads and every
-write the configuration allows; `writes.groups` narrows them. A remote client
-gets the groups you approve when pairing. See [docs/MCP.md](docs/MCP.md).
+Mail writes are on by default, and the setup below starts read-only. Tools come
+in three permission groups; the [MCP reference](docs/MCP.md) documents each
+tool, and the [tool list](#tool-list) at the end names them by group.
 
-### `mail.read`
+| Group | What the assistant can do | What it cannot do |
+| --- | --- | --- |
+| `mail.read` | list folders, search, read messages and threads, list attachment metadata, preview a local forward | change or send anything |
+| `mail.organize` | mark read or starred, move, archive, trash and restore, mark spam, label, manage folders and labels, save, edit and discard drafts, save an attachment on the Croton host | send, even a draft it saved |
+| `mail.send` | send new mail, reply, forward, send a saved draft, leave a mailing list | — |
 
-- `list_folders`, `search_mail`, `get_message`, `get_thread`
-- `list_attachments` (metadata only), `select_digest_candidates`
-- `prepare_forward` (local stdio only; previews, sends nothing)
+A local client gets the reads and every write the configuration allows, and
+`writes.groups` narrows them ([details](docs/INSTALL.md#limit-local-writes-by-group)).
+A remote client gets the groups you approve when pairing. Even with
+`mail.organize`, a remote client can archive or trash mail only after you set
+`"writes": {"enabled": true}` explicitly. Croton never empties Trash or deletes
+from it, but your account's Trash retention, set in Proton, still applies.
+`"writes": {"enabled": false}` turns every write off on both transports.
 
-### `mail.organize`
+Sending, on either transport, also needs:
 
-- `mark_read`, `mark_unread`, `star_mail`, `unstar_mail`
-- `move_mail`, `archive_mail`, `trash_mail`, `restore_from_trash`
-- `mark_spam`, `unmark_spam`, `apply_label`, `remove_label`
-- `create_mailbox`, `rename_mailbox`, `delete_mailbox` (exact `Folders/` or
-  `Labels/` names; only an empty folder can be deleted)
-- `create_draft`, `edit_draft`, `discard_draft`
-- `list_sender_addresses` (read-only, with `writes.exposeDraftSenders` set)
-- `save_attachment` (with `attachments.exportDir` set)
+- Bridge's [SMTP port](docs/INSTALL.md#turn-on-sending) in `forward.smtpPort`;
+- a `forward.stateDir` that
+  [`init-forward-state` has initialized](docs/INSTALL.md#initialize-the-forward-state-directory).
+  An empty directory you create yourself is not enough;
+- room in the [rolling 24-hour send limit](docs/INSTALL.md#daily-send-limit).
+  Each message submitted over SMTP reserves a slot first and keeps it even
+  when the outcome is uncertain.
 
-### `mail.send`
-
-- `send_mail`, `send_mail_with_attachments`, `send_draft`
-- `reply_mail`, `reply_mail_with_attachments`, `reply_all_mail`
-- `send_forward`, `forward_with_attachments`
-- `unsubscribe`
-
-Sending needs Bridge's SMTP port and an initialized forward state directory;
-a prepared inline forward over stdio also needs `forward.enabled`. A remote
-client gets Archive and Trash only with an explicit
-`"writes": {"enabled": true}`. Croton never empties Trash or deletes from it,
-but your account's Trash retention, set in Proton, still applies.
+A local inline forward of a prepared preview also needs
+[`forward.enabled`](docs/INSTALL.md#send-one-approved-forward-through-local-bridge).
 
 ## Install
 
+Croton is in beta, and these docs target `v0.1.0-beta.12`. Pick a version on
+[GitHub Releases](https://github.com/wevial/croton-mcp/releases), which lists
+prereleases too. Until `v0.1.0-beta.12` is tagged, features marked
+**(unreleased)** below exist only on `main` and are missing from earlier tags.
+
 Download a release binary and its `SHA256SUMS` with the GitHub CLI. Set
-`ASSET` to your OS (`linux` or `darwin`) and CPU (`amd64` or `arm64`). On
-macOS, replace `sha256sum -c -` with `shasum -a 256 -c -`:
+`RELEASE_TAG` to the tag you picked, and `ASSET` to your OS (`linux` or
+`darwin`) and CPU (`amd64` or `arm64`). On macOS, replace `sha256sum -c -`
+with `shasum -a 256 -c -`:
 
 ```sh
-RELEASE_TAG=vX.Y.Z
+RELEASE_TAG=v0.1.0-beta.12   # until it is published, the newest tag listed
 ASSET="croton-mcp-$RELEASE_TAG-linux-amd64"
 gh release download "$RELEASE_TAG" --repo wevial/croton-mcp --pattern "$ASSET" --pattern SHA256SUMS &&
   grep " $ASSET\$" SHA256SUMS | sha256sum -c - &&
@@ -63,56 +71,108 @@ gh release download "$RELEASE_TAG" --repo wevial/croton-mcp --pattern "$ASSET" -
 ```
 
 The binary is installed only if the download and checksum check succeed. To
-build a release tag from source with Go 1.27.5 instead, see
+build a tag from source with Go 1.27.5 instead, see
 [docs/INSTALL.md](docs/INSTALL.md#1-get-the-binary).
 
-## Connect a local client (stdio)
+## Set up a local client (read-only)
 
-1. Start Proton Mail Bridge and log in. Note its IMAP port and security mode
-   (`starttls` or `implicit`) and export its TLS certificate to pin it.
-2. Write a credential helper: a program you own that prints the
-   Bridge-generated IMAP username and password as one JSON object.
-3. Create `~/.config/croton/mail.json` with mode `0600`, naming the loopback
-   endpoint, the pinned certificate (`tls.trustAnchorFile` or
-   `tls.spkiSha256`) and the helper as an argv array, as in this
-   [example](docs/INSTALL.md#4-write-the-configuration):
-   `"credentialCommand": ["/home/you/bin/croton-credentials"]`.
-4. Register a stdio server with command `/home/you/bin/croton-mcp` and
-   arguments `["--config", "/home/you/.config/croton/mail.json"]`, replacing
-   `/home/you` here and in step 3 with your absolute home directory.
-5. Ask your client to list your folders. The first call runs the helper and
-   connects to Bridge.
+You need Linux or macOS, with Proton Mail Bridge running and logged in.
+Replace `/home/you` below with your absolute home directory (on macOS,
+`/Users/you`).
 
-[docs/INSTALL.md](docs/INSTALL.md) has the configuration fields, the helper's
-rules, `writes.groups`, sending and saving attachments.
+1. Make a private configuration directory:
 
-## Connect a remote connector (claude.ai)
+   ```sh
+   umask 077 && mkdir -p ~/.config/croton
+   ```
 
-Prepare a separate configuration and helper as in steps 1 to 3, pointed at a
-Bridge with only synthetic mail and `"writes": {"enabled": false}`, then:
+2. Pin Bridge's certificate. In Bridge's settings, note its IMAP port and
+   security mode (`starttls` or `implicit`), export its TLS certificate and
+   save it as `~/.config/croton/bridge-leaf.pem`
+   ([rules](docs/INSTALL.md#2-pin-the-bridge-certificate)).
+3. Write a credential helper you trust, such as
+   `/home/you/bin/croton-credentials`. It is a program you own that prints the
+   Bridge-generated IMAP username and password (not your Proton password) as
+   one JSON object with exactly the keys `username` and `password`, for
+   example `{"username":"user@example.test","password":"synthetic"}`. It runs
+   without a shell or terminal, so follow the
+   [helper rules](docs/INSTALL.md#3-write-a-credential-helper), and never run
+   the real helper by hand to look at its output.
+4. Create `~/.config/croton/mail.json` with mode `0600`, using the IMAP port
+   and security mode from step 2. `"writes": {"enabled": false}` keeps this
+   first setup read-only; the [Permissions](#permissions) section covers
+   turning writes on, and
+   [docs/INSTALL.md](docs/INSTALL.md#4-write-the-configuration) every field.
 
-1. Publish Croton on a dedicated HTTPS origin. For Tailscale Funnel, first
-   meet the node, HTTPS, Funnel and operator
-   [prerequisites](docs/INSTALL.md#remote-connector-on-claudeai-read-only),
-   then run `~/bin/croton-mcp serve --public=tailscale --authorizer owner
-   --config "$HOME/.config/croton/synthetic.json" --state-dir
-   "$HOME/.local/state/croton-synthetic"`. Type `yes` only if you approve
-   publishing every path on that host's port 443, and leave it running.
-2. In a second terminal, run `~/bin/croton-mcp pair --state-dir
-   "$HOME/.local/state/croton-synthetic"`. It prints no link, only the time the
-   pairing window closes (five minutes from `pair` by default).
-3. In Claude's Connectors settings, in any browser, add a custom connector
-   with the HTTPS origin plus `/mcp`. Choose **Sign in now** and **Register
-   automatically** while the pairing window is open.
-4. When the sign-in page shows a comparison code, run `~/bin/croton-mcp
-   approve --state-dir "$HOME/.local/state/croton-synthetic"`, check the
-   client, redirect URI, resource and groups it lists, enter the code shown in
-   the browser and select **Continue after approval** in that browser.
-5. Enable the connector in a chat and ask it to list your folders.
+   ```json
+   {
+     "imap": {
+       "host": "127.0.0.1",
+       "port": 1143,
+       "tlsMode": "starttls",
+       "credentialCommand": ["/home/you/bin/croton-credentials"],
+       "tls": {"trustAnchorFile": "/home/you/.config/croton/bridge-leaf.pem"}
+     },
+     "writes": {"enabled": false}
+   }
+   ```
 
-[docs/INSTALL.md](docs/INSTALL.md#remote-connector-on-claudeai-read-only)
-covers proxies, base paths, tailnet approval, lifetimes and unpairing, and
-[step 7](docs/INSTALL.md#7-mail-writes) migrating older configurations.
+5. Register a stdio server in your MCP client with command
+   `/home/you/bin/croton-mcp` and arguments
+   `["--config", "/home/you/.config/croton/mail.json"]`. Pass no credentials
+   or environment.
+6. Ask your client to list your folders. The first call runs the helper,
+   connects to Bridge with the pinned certificate and returns your folder
+   names without changing anything. If it fails, see
+   [Troubleshooting](docs/INSTALL.md#troubleshooting).
+
+## Connect claude.ai (remote, read-only)
+
+Follow the
+[read-only claude.ai example](docs/INSTALL.md#remote-connector-on-claudeai-read-only)
+end to end. It uses a separate configuration and helper pointed at a Bridge
+holding only synthetic mail, with `"writes": {"enabled": false}`, publishes
+Croton on a dedicated HTTPS origin through Tailscale Funnel or your own HTTPS
+proxy, pairs from a terminal, approves the sign-in with a comparison code and
+shows how to unpair.
+
+## Attach files to a draft
+
+No MCP tool takes a file path or URL. A draft's files come from one of two
+places:
+
+- **Files already in your mailbox.** List a message's attachments to get their
+  opaque part IDs, then name the parts when saving a draft
+  ([reference](docs/MCP.md#create_draft)). This works over both transports.
+- **Files on your own devices.** These reach Croton only through an owner
+  upload to the remote listener's private tailnet origin, never over stdio: [from a browser on your tailnet](docs/INSTALL.md#upload-files-from-a-browser-on-your-tailnet),
+  or [from a paired Mac with `croton-mcp upload`](docs/INSTALL.md#stage-files-from-a-paired-mac)
+  **(unreleased)**. Each upload returns one upload ID, which one draft can use
+  once.
+
+Either way, a draft holds up to 10 files, and the whole encoded message, with
+its headers, text, MIME boundaries and base64-encoded files, must fit within
+24,000,000 bytes **(unreleased; earlier tags allow up to three files of
+96 KiB in total)**. Base64 adds
+about a third to each file, so the files themselves must total well under
+that.
+
+## Send from an approved address
+
+To save and send drafts from another address of the same Proton account,
+list it for the Bridge login in
+[`writes.draftSenders`](docs/INSTALL.md#send-drafts-from-another-address).
+Sending a saved draft is a separate call that your client must ask you to
+approve. Its arguments repeat the draft exactly: the From address, every To
+address in order, the subject, the text and each file's fingerprint. The
+[worked example](docs/MCP.md#example-send-a-draft-from-an-approved-address)
+walks through one draft with four recipients and three uploaded files.
+
+Message IDs and uploads do not survive a restart: search again for fresh
+IDs, and upload the files again. A refusal only because the sender is not
+approved leaves a valid upload in place for a corrected call
+**(unreleased)**. After an uncertain send, check Sent before doing anything
+else. Never retry blindly; Croton never resends.
 
 ## Security summary
 
@@ -151,3 +211,34 @@ go build ./... && go vet ./... && "$GOBIN/staticcheck" ./... && go test -race ./
 ## License
 
 Croton is licensed under the [Apache License 2.0](LICENSE).
+
+## Tool list
+
+<details>
+<summary>Every tool, by permission group</summary>
+
+### `mail.read`
+
+- `list_folders`, `search_mail`, `get_message`, `get_thread`
+- `list_attachments` (metadata only), `select_digest_candidates`
+- `prepare_forward` (local stdio only; previews, sends nothing)
+
+### `mail.organize`
+
+- `mark_read`, `mark_unread`, `star_mail`, `unstar_mail`
+- `move_mail`, `archive_mail`, `trash_mail`, `restore_from_trash`
+- `mark_spam`, `unmark_spam`, `apply_label`, `remove_label`
+- `create_mailbox`, `rename_mailbox`, `delete_mailbox` (exact `Folders/` or
+  `Labels/` names; only an empty folder can be deleted)
+- `create_draft`, `edit_draft`, `discard_draft`
+- `list_sender_addresses` (read-only, with `writes.exposeDraftSenders` set)
+- `save_attachment` (with `attachments.exportDir` set)
+
+### `mail.send`
+
+- `send_mail`, `send_mail_with_attachments`, `send_draft`
+- `reply_mail`, `reply_mail_with_attachments`, `reply_all_mail`
+- `send_forward`, `forward_with_attachments`
+- `unsubscribe`
+
+</details>
