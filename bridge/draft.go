@@ -28,7 +28,7 @@ const DraftNotSaved = "not_saved"
 // store the draft and still answer NO, for example when a later fetch fails.
 func (adapter *Adapter) AppendDraft(ctx context.Context, login, sender, message string, closed <-chan struct{}) (string, error) {
 	if closed == nil || !ValidForwardMailbox(login) || !adapter.sendsAs(login, sender) || message == "" ||
-		len(message) > MaxForwardMIMEBytes || !strings.HasSuffix(message, "\r\n") {
+		len(message) > MaxDraftMIMEBytes || !strings.HasSuffix(message, "\r\n") {
 		return "", errorCode(CodeInvalidRequest)
 	}
 
@@ -343,14 +343,14 @@ type DraftChoice struct {
 // and a different unique \Trash holder, under the rules of
 // resolveAttributeDestination. SELECT then confirms the UIDVALIDITY, a
 // nonempty Drafts and the UID, and the original must be read whole under the
-// rules of InspectDraftAttachments, within MaxForwardMIMEBytes and one
-// MaxAttachmentEncodedBytes section budget, with at most maxFiles files that
-// decode to at most maxBytes together and one well-formed Message-ID, after
+// rules of InspectDraftAttachments, within MaxDraftMIMEBytes and its own
+// section budget, with at most maxFiles files and one well-formed Message-ID, after
 // BODYSTRUCTURE shows it is not multipart when files is nil, at most one To
 // mailbox unless addressed, and no From mailbox but login, since the
 // replacement is always from login.
-// checkTrashCopy must then find no copy of it in Trash. The kept and added files together may decode to at most maxBytes,
-// and the composed message must fit MaxForwardMIMEBytes. Any failure so far
+// checkTrashCopy must then find no copy of it in Trash. Reads of the kept and
+// added files share one section budget of maxBytes, capped at MaxDraftMIMEBytes,
+// and the composed message must fit MaxDraftMIMEBytes. Any failure so far
 // is returned and nothing is written.
 //
 // The single APPEND follows AppendDraft. Only after its tagged OK does
@@ -393,19 +393,19 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login string,
 	// Added files are read first, so the original is selected and checked
 	// last before the APPEND.
 	contents := make([][]byte, len(files))
-	total := 0
+	var keptSections []string
+	selectionBudget := &sectionBudget{remaining: min(maxBytes, MaxDraftMIMEBytes)}
 	err = adapter.editRead(ctx, session, func(ctx context.Context) error {
-		budget := &sectionBudget{remaining: MaxAttachmentEncodedBytes}
 		for index, part := range parts {
 			if files[index].Keep != "" {
+				keptSections = append(keptSections, part.Part)
 				continue
 			}
-			added, err := adapter.readSelectedFiles(ctx, worker, part, []string{part.Part}, budget, maxBytes-total)
+			added, err := adapter.readSelectedFiles(ctx, worker, part, []string{part.Part}, selectionBudget)
 			if err != nil {
 				return err
 			}
 			contents[index] = added[0]
-			total += len(added[0])
 		}
 		return nil
 	})
@@ -425,7 +425,7 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login string,
 			if _, multipart := structure.(*multiPartStructure); multipart && files == nil {
 				return nil, errorCode(CodeInvalidRequest)
 			}
-			whole, err = adapter.readWholeDraft(ctx, session, id, structure, true, &sectionBudget{remaining: MaxAttachmentEncodedBytes}, maxFiles, maxBytes)
+			whole, err = adapter.readWholeDraft(ctx, session, id, structure, &sectionBudget{remaining: MaxDraftMIMEBytes}, maxFiles, keptSections, selectionBudget)
 			// Several To mailboxes need an explicit replacement.
 			if err == nil && !addressed && !singleDraftTo(whole.raw) {
 				return nil, errorCode(CodeInvalidRequest)
@@ -448,10 +448,6 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login string,
 				return errorCode(CodeUnsupported)
 			}
 			contents[index] = whole.files[kept].Content
-			total += len(contents[index])
-		}
-		if total > maxBytes {
-			return errPreflightBounds
 		}
 		return nil
 	})
@@ -463,8 +459,8 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login string,
 	if message == "" || !strings.HasSuffix(message, "\r\n") {
 		return DraftEdit{}, errorCode(CodeInvalidRequest)
 	}
-	if len(message) > MaxForwardMIMEBytes {
-		return DraftEdit{}, errorCode(CodeBoundsExceeded)
+	if len(message) > MaxDraftMIMEBytes {
+		return DraftEdit{}, &Error{Code: CodeBoundsExceeded, EncodedBytes: len(message)}
 	}
 
 	outcome, err := adapter.appendDraft(ctx, session, closed, drafts, message)

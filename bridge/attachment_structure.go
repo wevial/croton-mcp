@@ -125,7 +125,7 @@ func (adapter *Adapter) ReadAttachment(ctx context.Context, partID string) ([]by
 		if err != nil {
 			return errorCode(CodeUnsupported)
 		}
-		leaf, err := projector.leaf(id.Part)
+		leaf, err := projector.leaf(id.Part, MaxAttachmentEncodedBytes, MaxAttachmentBytes)
 		if err != nil {
 			return err
 		}
@@ -159,12 +159,12 @@ func (adapter *Adapter) AttachmentPartKey(partID string) (string, bool) {
 
 // leaf returns the savable leaf at section, refusing before any body read
 // one that cannot be read within the attachment limits.
-func (projector *attachmentProjector) leaf(section string) (*attachmentLeaf, error) {
+func (projector *attachmentProjector) leaf(section string, maxEncoded, maxDecoded int) (*attachmentLeaf, error) {
 	for _, leaf := range projector.leaves {
 		if leaf == nil || leaf.section() != section {
 			continue
 		}
-		if leaf.size > MaxAttachmentEncodedBytes || (leaf.encoding == "7bit" && leaf.size > MaxAttachmentBytes) {
+		if int64(leaf.size) > int64(maxEncoded) || (leaf.encoding == "7bit" && int64(leaf.size) > int64(maxDecoded)) {
 			return nil, errPreflightBounds
 		}
 		return leaf, nil

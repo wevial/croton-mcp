@@ -31,7 +31,8 @@ const (
 
 // Error is a stable, secret-safe error exposed across the bridge boundary.
 type Error struct {
-	Code string
+	Code         string
+	EncodedBytes int // Set for a measured, oversized replacement draft.
 }
 
 // Error returns only the stable code; it never includes credentials, commands, or peer material.

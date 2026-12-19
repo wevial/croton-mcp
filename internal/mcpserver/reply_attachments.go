@@ -30,7 +30,7 @@ func registerReplyAttachments(server *mcp.Server, options Options, mail *bridge.
 			"cc":        recipientListSchema(0, bridge.MaxForwardRecipients-1),
 			"bcc":       recipientListSchema(0, bridge.MaxForwardRecipients-1),
 			"text":      stringSchema(maxSendTextBytes),
-			"partIds":   partIDsSchema(),
+			"partIds":   partIDsSchema(maxComposeAttachments),
 		}, []string{"messageId", "to", "text", "partIds"}),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -39,7 +39,7 @@ func registerReplyAttachments(server *mcp.Server, options Options, mail *bridge.
 		var message forwardPreview
 		code := errInvalidArgument
 		if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) {
-			if code = selectParts(args, in.PartIDs, "messageId", "to", "cc", "bcc", "text"); code == "" {
+			if code = selectParts(args, in.PartIDs, maxComposeAttachments, "messageId", "to", "cc", "bcc", "text"); code == "" {
 				message, code = replyFields(args, in.replyMailInput)
 			}
 		}

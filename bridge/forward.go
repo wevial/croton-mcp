@@ -174,7 +174,7 @@ func (plan *forwardSelection) selectFiles(structure bodyStructure, bounds Bounds
 		if !slices.Contains(plan.files, section) {
 			return nil, errorCode(CodeUnsupported)
 		}
-		leaf, err := projector.leaf(section)
+		leaf, err := projector.leaf(section, MaxAttachmentEncodedBytes, MaxAttachmentBytes)
 		if err != nil {
 			return nil, err
 		}

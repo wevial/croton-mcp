@@ -1267,7 +1267,7 @@ It never blocks or filters the sender, and there is no bulk input.
 
 `create_draft` saves one new message to the account's Drafts mailbox in a
 single call over stdio or HTTP: plain text and, optionally, independent
-copies of one to three attachments of one message. It never sends it; see
+copies of one to ten attachments of one message. It never sends it; see
 [`send_draft`](#send_draft), which sends a draft with files only against
 their approved fingerprints. [`edit_draft`](#edit_draft) replaces one,
 keeping, replacing or removing its files. It needs
@@ -1283,7 +1283,7 @@ unknown tool error and HTTP returns `access_denied`.
 | `text` (required) | 0 to 16 384 bytes of UTF-8, counted as received; CR, CRLF and LF each end one line |
 | `to` (optional) | one bare mailbox address, as for `send_mail`, or an ordered array of 1 to 10 distinct bare mailbox addresses, compared as `send_mail` compares recipients; omit it to leave the draft unaddressed |
 | `messageId` (optional) | the one message whose attachments the draft copies, at most 1366 bytes; only with `partIds` |
-| `partIds` (optional) | one to three distinct `partId` values that [`list_attachments`](#list_attachments) listed for that message, each at most 1366 bytes; only with `messageId` |
+| `partIds` (optional) | one to ten distinct `partId` values that [`list_attachments`](#list_attachments) listed for that message, each at most 1366 bytes; only with `messageId` |
 | `uploadId` (optional, HTTP only) | the 22-character upload ID the owner's private upload page showed or the owner's paired Mac staged; never with `messageId` or `partIds` |
 | `from` (optional) | one bare mailbox address the draft is from; omit it, or name the login, for the Bridge login, or name an address the owner approved for that login in `writes.draftSenders` |
 
@@ -1307,7 +1307,7 @@ addresses, in order.
 empty or null value, the same part named twice under any spelling, such as
 part IDs listed from one message found under both `INBOX` and `inbox`, or a
 part of another message, including the same message under another mailbox
-or UIDVALIDITY, returns `invalid_argument`. More than three parts return
+or UIDVALIDITY, returns `invalid_argument`. More than ten parts return
 `bounds_exceeded`, and a message ID used as a part ID, or an ID this Croton
 process did not issue, returns `stale_id`. These checks are local, so each of
 these refusals happens before any Bridge command.
@@ -1370,12 +1370,12 @@ section is read. A fresh `EXAMINE` confirms the generation and UID, returning
 `stale_id` otherwise, and a fresh `BODYSTRUCTURE` must still show every
 selected part savable before any is read; one no longer savable returns
 `unsupported`. Croton then reads each selected part, in the order given,
-with the reader and checks of [`save_attachment`](#save_attachment), only by
-`BODY.PEEK`, so Seen state is unchanged, within one 384 KiB section total
-for the call. A part that does not decode returns `unsupported`, and decoded
-parts over 96 KiB together return `bounds_exceeded`; Croton stops reading at
-the part that exceeds it. A transport retry reads every part again on the
-new session. Any of these refusals appends nothing.
+with the section and decoding checks of [`save_attachment`](#save_attachment),
+only by `BODY.PEEK`, so Seen state is unchanged. The parts share one
+24,000,000-octet section read budget, with no separate per-file size limit.
+A transport retry reads every part again on the new session, charging the same
+budget. A part that does not decode returns `unsupported`, and exceeding the
+budget returns `bounds_exceeded`. Any of these refusals appends nothing.
 
 Within the call, Croton fixes
 the MIME of `send_mail`: From, one To field only when `to` is given, naming
@@ -1384,15 +1384,19 @@ every address in order with one per line, Date, a fresh
 selection, that text is the first part of a `multipart/mixed` body, followed
 by each file in order as base64 `application/octet-stream` with
 `Content-Disposition: attachment` and a generated file name,
-`attachment-1.bin` to `attachment-3.bin`, as for
+`attachment-1.bin` to `attachment-10.bin`, as for
 [`send_mail_with_attachments`](#send_mail_with_attachments). Uploaded files
 follow in the upload's order, each also `application/octet-stream` with its
 own headers, under its uploaded name. The draft holds
 its own copies of the decoded bytes, so it no longer depends on the source
 message, and [`list_attachments`](#list_attachments) with
 `draftFingerprints` identifies them by their bytes. The sender's file names,
-types and other part headers are never copied, logged or returned. These
-limits keep every draft under 256 KiB. It then
+types and other part headers are never copied, logged or returned. The
+complete encoded draft, with the actual text, generated headers, delimiters
+and base64 file bodies, may be at most 24,000,000 bytes, inclusive. A larger
+encoded draft returns `{"error":{"code":"bounds_exceeded","encodedBytes":N}}`,
+where `N` is its measured byte count, before any `APPEND`. The upload path
+retains its three-file, 96 KiB decoded and 256 KiB MIME limits. Croton then
 sends one fresh `LIST` on that same session. The target is the one
 selectable mailbox that the listing marks `\Drafts`, whatever its name. The
 holder must pass the shared destination rules in step 4 under **Triage
@@ -1447,7 +1451,7 @@ before Bridge: stdio returns an unknown tool error and HTTP returns
 | `subject` (required) | the replacement's subject, under the `create_draft` rules |
 | `text` (required) | the replacement's text, under the `create_draft` rules |
 | `to` (optional) | the replacement's recipients, one address or an ordered array, under the `create_draft` rules; omit it for an unaddressed draft, which an original naming more than one To address refuses |
-| `attachments` (optional) | the replacement's files in order: zero to three entries, each exactly `{"keep": partId}` or `{"add": {"messageId": messageId, "partId": partId}}`; required when the original is multipart |
+| `attachments` (optional) | the replacement's files in order: zero to ten entries, each exactly `{"keep": partId}` or `{"add": {"messageId": messageId, "partId": partId}}`; required when the original is multipart |
 
 Malformed arguments, including any other field such as `cc`, `mailbox` or
 `MessageId`, return `invalid_argument`, and an oversize `subject` or `text`
@@ -1466,7 +1470,7 @@ multipart. An entry with both keys, neither, any other key or a malformed
 or empty ID, a `null` list or `attachments` naming the same part twice under
 any spelling, including a file both kept and added from the original,
 returns `invalid_argument`. So does a `keep` of another message's part or an
-`add` whose part is not of its `messageId`. More than three entries return
+`add` whose part is not of its `messageId`. More than ten entries return
 `bounds_exceeded`, and an ID this Croton process did not issue, or a message
 ID used as a part ID, returns `stale_id`. These checks are local, so each of
 these refusals happens before any mailbox is selected or read.
@@ -1488,18 +1492,17 @@ than Drafts, under the `trash_mail` rules. Otherwise the call returns
 UIDVALIDITY, that Drafts is not empty and the UID, and reads `BODYSTRUCTURE`.
 A stale ID returns `stale_id`, and a multipart original without
 `attachments` returns `invalid_argument`. Croton then reads the original
-whole with bounded `BODY.PEEK` fetches, as
-[`list_attachments`](#list_attachments) does with `draftFingerprints` but
-within 256 KiB and one 384 KiB section total: the one octet past 256 KiB,
-every header, the text and every file, even one it does not keep. The
-original must pass those `draftFingerprints` checks under these smaller
-limits: one complete `text/plain` entity, alone or first in a
-`multipart/mixed` followed only by one to three named files that decode to
-at most 96 KiB together.
+whole with bounded `BODY.PEEK` fetches under the
+[`list_attachments`](#list_attachments) `draftFingerprints` rules: one complete
+`text/plain` entity, alone or first in a `multipart/mixed` followed only by
+one to ten named files, within the inclusive 24,000,000-byte whole-message
+limit. The size probe, every header, the text and every file, even one it does
+not keep, share a separate 24,000,000-octet verification budget.
 It may hold any recipients. Any other structure, an attached message or a
 body or file that does not decode under its declarations returns
-`unsupported` or `bounds_exceeded`, and a section of another length than
-its declared size returns `unavailable`. A `keep` that is not one of the
+`unsupported` or `bounds_exceeded`. A section shorter than its declared
+size returns `unavailable`, and a section longer than declared returns
+`bounds_exceeded`. A `keep` that is not one of the
 original's files returns `unsupported`. Without `to`, an original whose To
 fields name more than one mailbox, or cannot be read as at most one, returns
 `invalid_argument`: the replacement keeps no recipient, so give every
@@ -1516,14 +1519,14 @@ examines Trash and, unless it is empty, searches it for that `Message-ID`.
 Any match, even another message with the same `Message-ID`, returns
 `unsupported`. It then selects Drafts again; a changed UIDVALIDITY, an
 empty Drafts or a missing UID returns `stale_id`. The kept and added files
-must then decode to at most 96 KiB together, or the call returns
-`bounds_exceeded`. Croton then fixes the whole replacement's MIME as
-`create_draft` does: the text, followed in a `multipart/mixed` body by
-each chosen file in order, as base64 `application/octet-stream` under a
-generated name, `attachment-1.bin` to `attachment-3.bin`. A kept file keeps
-only its decoded bytes. A replacement over 256 KiB returns
-`bounds_exceeded`, though these limits keep every replacement under it.
-Each of these refusals writes nothing.
+share one 24,000,000-octet selection read budget, including section octets
+read on retry. Verification of the original has its own budget, so the
+reads of its headers, text and unselected files do not consume the selection
+budget. Croton fixes the replacement's MIME as [`create_draft`](#create_draft)
+does, carrying each chosen file in order under a generated name. A kept file
+keeps only its decoded bytes. The same inclusive 24,000,000-byte encoded
+limit and `bounds_exceeded` refusal with exact `encodedBytes` apply. Each of
+these refusals writes nothing.
 
 This check sees only the memberships Bridge's local IMAP view shows when it
 runs. If another mail client copies the original to Trash after Croton's
@@ -2400,8 +2403,8 @@ admission also uses `access_denied` and `busy`, and `save_attachment` on
 either transport returns `busy` while another save holds the export
 directory and `cleanup_failed` when a failed save leaves its temporary file.
 `unsubscribe` also returns `no_one_click` and `refused_address`.
-`send_draft` adds only `encodedBytes`, beside `bounds_exceeded`, for a
-message it fixed over 24,000,000 octets.
+`create_draft`, `edit_draft` and `send_draft` add only `encodedBytes`,
+beside `bounds_exceeded`, for a message fixed over 24,000,000 octets.
 Unknown
 errors and handler panics collapse to `internal`; no error text, credential,
 endpoint or mailbox data reaches the client.
@@ -2446,11 +2449,11 @@ otherwise before its final byte logs `not_saved`.
 
 `edit_draft` logs `error` with its code for arguments refused before any
 Bridge command, malformed or over a bound, such as an oversize `subject` or
-`text` or more than three `attachments`, and for a failed login lookup. It
+`text` or more than ten `attachments`, and for a failed login lookup. It
 logs `refused` with its code for every other refusal before the `APPEND`
 starts, including a foreign, mismatched or repeated file choice, a file or
-original that cannot be read, files over 96 KiB and an oversize
-replacement. Otherwise it logs as
+original that cannot be read, a selection over its section budget and an
+oversize replacement. Otherwise it logs as
 `create_draft` does. Its line logs the replacement's outcome only; the
 original's outcome is not logged.
 

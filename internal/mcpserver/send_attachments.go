@@ -35,7 +35,7 @@ func registerSendAttachments(server *mcp.Server, options Options, mail *bridge.A
 			"bcc":     recipientListSchema(0, bridge.MaxForwardRecipients-1),
 			"subject": stringSchema(maxSendSubjectBytes),
 			"text":    stringSchema(maxSendTextBytes),
-			"partIds": partIDsSchema(),
+			"partIds": partIDsSchema(maxComposeAttachments),
 		}, []string{"to", "subject", "text", "partIds"}),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -45,8 +45,8 @@ func registerSendAttachments(server *mcp.Server, options Options, mail *bridge.A
 }
 
 // partIDsSchema bounds one selection of part IDs.
-func partIDsSchema() json.RawMessage {
-	return json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(maxComposeAttachments) +
+func partIDsSchema(maxFiles int) json.RawMessage {
+	return json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(maxFiles) +
 		`,"items":` + string(stringSchema(maxMessageIDArgumentBytes)) + `}`)
 }
 
@@ -57,7 +57,7 @@ func composeAttachments(args json.RawMessage) (forwardPreview, []string, string)
 	if !strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) {
 		return forwardPreview{}, nil, errInvalidArgument
 	}
-	if code := selectParts(args, in.PartIDs, "to", "cc", "bcc", "subject", "text"); code != "" {
+	if code := selectParts(args, in.PartIDs, maxComposeAttachments, "to", "cc", "bcc", "subject", "text"); code != "" {
 		return forwardPreview{}, nil, code
 	}
 
@@ -66,12 +66,12 @@ func composeAttachments(args json.RawMessage) (forwardPreview, []string, string)
 }
 
 // selectParts requires args, already strictly decoded, to spell only the
-// given fields and partIds exactly, and partIDs to select one to three parts.
-func selectParts(args json.RawMessage, partIDs []string, fields ...string) string {
+// given fields and partIds exactly, and partIDs to select one to maxFiles parts.
+func selectParts(args json.RawMessage, partIDs []string, maxFiles int, fields ...string) string {
 	switch {
 	case !exactFields(args, append(fields, "partIds")...) || len(partIDs) == 0:
 		return errInvalidArgument
-	case len(partIDs) > maxComposeAttachments:
+	case len(partIDs) > maxFiles:
 		return errBoundsExceeded
 	case slices.ContainsFunc(partIDs, func(partID string) bool { return !validMessageIdentifier(partID) }):
 		return errInvalidArgument
