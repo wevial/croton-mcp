@@ -176,19 +176,21 @@ func TestSetupGuided(t *testing.T) {
 
 		// Anything dialing Bridge at the default endpoint would land here.
 		var dials atomic.Int32
-		if listener, err := net.Listen("tcp", "127.0.0.1:1143"); err == nil {
-			t.Cleanup(func() { _ = listener.Close() })
-			go func() {
-				for {
-					conn, err := listener.Accept()
-					if err != nil {
-						return
-					}
-					dials.Add(1)
-					_ = conn.Close()
-				}
-			}()
+		listener, err := net.Listen("tcp", "127.0.0.1:1143")
+		if err != nil {
+			t.Fatalf("cannot watch the default Bridge endpoint for dials: %v", err)
 		}
+		t.Cleanup(func() { _ = listener.Close() })
+		go func() {
+			for {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				dials.Add(1)
+				_ = conn.Close()
+			}
+		}()
 
 		// Client stdin carries answers setup would refuse, so reading it fails.
 		transcript, stdout, stderr, err := ownerTerminal(t, os.Environ(), answerLines(f.setupAnswers()), "192.0.2.1\nplain\n", "setup", "--config", path)
@@ -406,16 +408,22 @@ func TestSetupGuided(t *testing.T) {
 			if err := os.Mkdir(real, 0o700); err != nil {
 				t.Fatal(err)
 			}
+			if err := os.WriteFile(filepath.Join(real, "existing.json"), []byte("owner"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			link := filepath.Join(f.root, "linked")
 			if err := os.Symlink(real, link); err != nil {
 				t.Fatal(err)
 			}
-			for _, path := range []string{filepath.Join(link, "mail.json"), filepath.Join(link, "new", "mail.json")} {
-				if _, err := runSetupWith(t, strings.NewReader(answers), "--config", path); err == nil {
-					t.Fatalf("setup wrote through a symlinked parent of %s", path)
+			// Refusing the link itself, not finding the file behind it,
+			// proves setup never looked through it.
+			for _, name := range []string{"existing.json", "mail.json", filepath.Join("new", "mail.json")} {
+				if _, err := runSetupWith(t, strings.NewReader(answers), "--config", filepath.Join(link, name)); !errors.Is(err, errSetupPath) {
+					t.Fatalf("setup with symlinked parent of %s = %v, want %v", name, err, errSetupPath)
 				}
 			}
-			assertEntries(t, real)
+			assertUnchanged(t, filepath.Join(real, "existing.json"), "owner")
+			assertEntries(t, real, "existing.json")
 		})
 
 		t.Run("untrusted parent", func(t *testing.T) {
@@ -481,7 +489,7 @@ func TestSetupGuided(t *testing.T) {
 		worldWritable := f.writeHelper(t, "world-helper", 0o702)
 
 		spki := []string{"", "", "", "spkiSha256", f.spki, f.helper}
-		for name, answers := range map[string][]string{
+		cases := map[string][]string{
 			"documentation host":    {"192.0.2.1", "", "", "", f.leaf, f.helper},
 			"hostname":              {"localhost", "", "", "", f.leaf, f.helper},
 			"plain":                 {"", "", "plain", "", f.leaf, f.helper},
@@ -500,7 +508,16 @@ func TestSetupGuided(t *testing.T) {
 			"unknown pin":           {"", "", "", "tofu", f.leaf, f.helper},
 			"port out of range":     {"", "65536", "", "", f.leaf, f.helper},
 			"non-numeric port":      {"", "imap", "", "", f.leaf, f.helper},
-		} {
+		}
+		// JSON cannot hold these names, so setup would save a different path.
+		// Filesystems that refuse such names cannot hold the case either.
+		if leaf := filepath.Join(f.root, "leaf-\xff.pem"); os.Link(f.leaf, leaf) == nil {
+			cases["non-UTF-8 anchor"] = []string{"", "", "", "", leaf, f.helper}
+		}
+		if helper := filepath.Join(f.root, "helper-\xff"); os.Link(f.helper, helper) == nil {
+			cases["non-UTF-8 helper"] = []string{"", "", "", "", f.leaf, helper}
+		}
+		for name, answers := range cases {
 			t.Run(name, func(t *testing.T) {
 				dir := filepath.Join(f.root, "config-"+strings.ReplaceAll(name, " ", "-"))
 				_, err := runSetupWith(t, strings.NewReader(answerLines(answers)), "--config", filepath.Join(dir, "mail.json"))
@@ -562,6 +579,19 @@ func TestSetupGuided(t *testing.T) {
 		assertRefused(t, err, stdout, stderr, "invalid arguments")
 		if strings.Contains(transcript, secret) {
 			t.Fatal("setup showed the secret argument")
+		}
+
+		// An empty --config, say from an unset variable, is not the default.
+		home := filepath.Join(f.root, "home")
+		if err := os.Mkdir(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("HOME", home)
+		if _, err := runSetupWith(t, strings.NewReader(answerLines(f.setupAnswers())), "--config", ""); err == nil || err.Error() != "--config must be a clean absolute path" {
+			t.Fatalf("setup --config \"\" = %v", err)
+		}
+		if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+			t.Fatalf("setup --config \"\" wrote under HOME: %v %v", entries, err)
 		}
 		f.assertHelperNeverRan(t)
 	})

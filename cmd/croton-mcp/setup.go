@@ -43,7 +43,9 @@ func runSetup(arguments []string, tty io.ReadWriter) error {
 	if err := flags.Parse(arguments); err != nil || flags.NArg() != 0 {
 		return errors.New("invalid arguments")
 	}
-	if *path == "" {
+	given := false
+	flags.Visit(func(f *flag.Flag) { given = given || f.Name == "config" })
+	if !given {
 		home := os.Getenv("HOME")
 		if !filepath.IsAbs(home) {
 			return errors.New("HOME must be an absolute path")
@@ -58,10 +60,8 @@ func runSetup(arguments []string, tty io.ReadWriter) error {
 		return errors.New("croton-mcp path unavailable")
 	}
 	// Spare the owner the prompts; publishing still refuses a racing file.
-	if _, err := os.Lstat(*path); err == nil {
-		return errSetupExists
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return errSetupPath
+	if err := checkNewConfig(*path); err != nil {
+		return err
 	}
 
 	answers := bufio.NewReaderSize(tty, maxSetupAnswer)
@@ -115,7 +115,7 @@ func runSetup(arguments []string, tty io.ReadWriter) error {
 			return err
 		}
 		errPin = errors.New("trust anchor must be an absolute path to the Bridge leaf certificate PEM, not a symlink or CA")
-		if !filepath.IsAbs(imap.TLS.TrustAnchorFile) {
+		if !filepath.IsAbs(imap.TLS.TrustAnchorFile) || !printable(imap.TLS.TrustAnchorFile) {
 			return errPin
 		}
 	case "spkiSha256":
@@ -135,7 +135,7 @@ func runSetup(arguments []string, tty io.ReadWriter) error {
 		return err
 	}
 	info, err := os.Lstat(helper)
-	if !filepath.IsAbs(helper) || err != nil || !info.Mode().IsRegular() || !ownedByOwner(info) ||
+	if !filepath.IsAbs(helper) || !printable(helper) || err != nil || !info.Mode().IsRegular() || !ownedByOwner(info) ||
 		info.Mode().Perm()&0o100 == 0 || info.Mode().Perm()&0o022 != 0 {
 		return errors.New("credential helper must be an absolute path to your own executable regular file, not a symlink and not group or world writable")
 	}
@@ -181,48 +181,33 @@ func runSetup(arguments []string, tty io.ReadWriter) error {
 	return nil
 }
 
+// checkNewConfig reports whether path could be published, walking its
+// existing parents as publishConfig does without creating any of them.
+func checkNewConfig(path string) error {
+	dir, err := openParents(path, false)
+	if errors.Is(err, unix.ENOENT) {
+		return nil // a missing parent has no configuration in it
+	} else if err != nil {
+		return errSetupPath
+	}
+	defer func() { _ = unix.Close(dir) }()
+	var stat unix.Stat_t
+	if err := unix.Fstatat(dir, filepath.Base(path), &stat, unix.AT_SYMLINK_NOFOLLOW); err == nil {
+		return errSetupExists
+	} else if !errors.Is(err, unix.ENOENT) {
+		return errSetupPath
+	}
+	return nil
+}
+
 // publishConfig creates the missing parents of path with mode 0700 and links
-// in a complete 0600 file, opening every component without following links.
-// Each existing directory must be root's or the owner's, and writable by
-// others only when sticky. An existing or racing file always wins.
+// in a complete 0600 file. An existing or racing file always wins.
 func publishConfig(path string, data []byte) error {
-	dir, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	dir, err := openParents(path, true)
 	if err != nil {
 		return errSetupPath
 	}
 	defer func() { _ = unix.Close(dir) }()
-
-	for _, name := range strings.Split(filepath.Dir(path), "/") {
-		if name == "" {
-			continue // the root
-		}
-		if !trustedDirectory(dir) {
-			return errSetupPath
-		}
-		const flags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC | unix.O_NOFOLLOW
-		next, err := unix.Openat(dir, name, flags, 0)
-		if errors.Is(err, unix.ENOENT) {
-			err = unix.Mkdirat(dir, name, 0o700)
-			created := err == nil
-			if created || errors.Is(err, unix.EEXIST) {
-				next, err = unix.Openat(dir, name, flags, 0)
-			}
-			// Mkdirat honours the umask; a new parent is exactly 0700.
-			if err == nil && created {
-				if err = unix.Fchmod(next, 0o700); err != nil {
-					_ = unix.Close(next)
-				}
-			}
-		}
-		if err != nil {
-			return errSetupPath
-		}
-		_ = unix.Close(dir)
-		dir = next
-	}
-	if !trustedDirectory(dir) {
-		return errSetupPath
-	}
 
 	// Link a private, fully written file into place, so readers never see a
 	// partial file and an existing name, symlinks included, is never replaced.
@@ -254,6 +239,51 @@ func publishConfig(path string, data []byte) error {
 	}
 	_ = unix.Fsync(dir)
 	return nil
+}
+
+// openParents opens the parent directory of path from the root, never
+// following links. Each directory must be root's or the owner's, and writable
+// by others only when sticky. With create, missing parents are made with mode
+// 0700; without it, a missing parent is reported as unix.ENOENT.
+func openParents(path string, create bool) (int, error) {
+	dir, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, err
+	}
+	for _, name := range strings.Split(filepath.Dir(path), "/") {
+		if name == "" {
+			continue // the root
+		}
+		if !trustedDirectory(dir) {
+			_ = unix.Close(dir)
+			return -1, errSetupPath
+		}
+		const flags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC | unix.O_NOFOLLOW
+		next, err := unix.Openat(dir, name, flags, 0)
+		if create && errors.Is(err, unix.ENOENT) {
+			err = unix.Mkdirat(dir, name, 0o700)
+			created := err == nil
+			if created || errors.Is(err, unix.EEXIST) {
+				next, err = unix.Openat(dir, name, flags, 0)
+			}
+			// Mkdirat honours the umask; a new parent is exactly 0700.
+			if err == nil && created {
+				if err = unix.Fchmod(next, 0o700); err != nil {
+					_ = unix.Close(next)
+				}
+			}
+		}
+		_ = unix.Close(dir)
+		if err != nil {
+			return -1, err
+		}
+		dir = next
+	}
+	if !trustedDirectory(dir) {
+		_ = unix.Close(dir)
+		return -1, errSetupPath
+	}
+	return dir, nil
 }
 
 func trustedDirectory(fd int) bool {
