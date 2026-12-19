@@ -101,8 +101,7 @@ func TestUploadBudget(t *testing.T) {
 	t.Run("Boundary", func(t *testing.T) {
 		x := newUploadFixture(t)
 		session := seenClient(t, x.public, "organize.test", "2026-07-28")
-		id := x.shareBatch(t, files)
-		args := uploadArgs(id)
+		args := uploadArgs(x.shareBatch(t, files))
 		args["text"] = fit + "a"
 		requireOversize(t, callTool(t, session, createDraftTool, args), bridge.MaxDraftMIMEBytes+1)
 		x.requireNoBridge(t, "an oversized draft")

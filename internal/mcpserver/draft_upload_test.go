@@ -412,7 +412,6 @@ func TestDraftUpload(t *testing.T) {
 		if status, _ := x.upload(t, "other.bin", exportPayload(10)); status != http.StatusConflict {
 			t.Fatalf("an occupied slot returned HTTP %d", status)
 		}
-		x.requireHeld(t, id, "a refused second upload")
 		x.requireNoBridge(t, "a refused second upload")
 		x.requireHeldBatch(t, id, []sentFile{{content: exact}})
 
