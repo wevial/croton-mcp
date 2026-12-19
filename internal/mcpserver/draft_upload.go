@@ -80,7 +80,7 @@ func (uploads *DraftUploads) Keep(ctx context.Context, filenames []string, conte
 		return owneroauth.DraftUpload{}, false
 	}
 	upload := owneroauth.DraftUpload{Files: make([]owneroauth.DraftUploadFile, len(contents))}
-	fields := make([]string, len(contents))
+	fields, kept := make([]string, len(contents)), make([][]byte, len(contents))
 	total := 0
 	for index, content := range contents {
 		var ok bool
@@ -90,6 +90,7 @@ func (uploads *DraftUploads) Keep(ctx context.Context, filenames []string, conte
 		}
 		sum := sha256.Sum256(content)
 		upload.Files[index] = owneroauth.DraftUploadFile{Filename: filenames[index], DecodedSize: len(content), SHA256: hex.EncodeToString(sum[:])}
+		kept[index] = bytes.Clone(content)
 	}
 	login, closed, err := uploads.mail.Sender(ctx)
 	if err != nil || !bridge.ValidForwardMailbox(login) {
@@ -98,10 +99,7 @@ func (uploads *DraftUploads) Keep(ctx context.Context, filenames []string, conte
 	id := make([]byte, draftUploadIDBytes)
 	_, _ = rand.Read(id)
 	held := &draftUpload{
-		id: base64.RawURLEncoding.EncodeToString(id), fields: fields, login: login, closed: closed, done: make(chan struct{}),
-	}
-	for _, content := range contents {
-		held.contents = append(held.contents, bytes.Clone(content))
+		id: base64.RawURLEncoding.EncodeToString(id), fields: fields, contents: kept, login: login, closed: closed, done: make(chan struct{}),
 	}
 
 	uploads.mu.Lock()
