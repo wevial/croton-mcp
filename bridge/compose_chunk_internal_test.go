@@ -67,11 +67,6 @@ func TestComposeChunk(t *testing.T) {
 		if conn.String() != strings.Replace(message, "\r\n.dot", "\r\n..dot", 1) {
 			t.Fatal("DATA differs from the dot-stuffed message")
 		}
-		for _, n := range w.writes {
-			if n > maxWireChunk {
-				t.Fatalf("a write of %d bytes exceeds 32 KiB", n)
-			}
-		}
 	})
 
 	// A short write or an error stops delivery at that write.

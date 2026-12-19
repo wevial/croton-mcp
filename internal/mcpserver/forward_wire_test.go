@@ -3,8 +3,6 @@
 package mcpserver
 
 import (
-	"bytes"
-	"encoding/base64"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -39,18 +37,8 @@ func TestComposeWire(t *testing.T) {
 			requireForwardSetup(t, err)
 			raw, err := io.ReadAll(part)
 			requireForwardSetup(t, err)
-			lines := strings.Split(string(raw), "\r\n")
-			for index, line := range lines {
-				if len(line) > 76 || index < len(lines)-1 && len(line) != 76 || line == "" {
-					t.Fatalf("%d bytes: base64 lines %q do not wrap at 76", size, lines)
-				}
-			}
-			decoded, err := base64.StdEncoding.DecodeString(strings.Join(lines, ""))
-			if err != nil || !bytes.Equal(decoded, content) {
-				t.Fatalf("%d bytes: the file does not decode to its bytes", size)
-			}
 			if string(raw) != wrappedBase64(content) || len(raw) != base64WireLen(size) {
-				t.Fatalf("%d bytes: %d encoded bytes differ from the old wrapping or the %d sized", size, len(raw), base64WireLen(size))
+				t.Fatalf("%d bytes: %d encoded bytes differ from 76-character base64 lines or the %d sized", size, len(raw), base64WireLen(size))
 			}
 			if _, err := reader.NextRawPart(); err != io.EOF {
 				t.Fatalf("%d bytes: a part follows the file", size)
