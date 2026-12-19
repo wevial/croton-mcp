@@ -877,11 +877,15 @@ that could have shared this `stateDir` or any directory used before it.
 - Otherwise, whether you point `stateDir` at a previous directory, restore a
   backup as below, or initialize a new directory, that directory can lack
   reservations made in another directory, or in the same directory after the
-  backup was taken. Unless it is the directory every one of those accounts
-  last sent with, unchanged since, keep sending off for all of them until 24
-  hours after the last possible reservation it lacks. A restored backup counts
-  as changed, even at the same path. If that time is uncertain, count from
-  when you stopped all sessions. Then resume sending with that directory.
+  backup was taken. An account can hold reservations in several directories
+  at once, for example when its stdio and HTTP configurations name different
+  ones, so its most recent send shows only one of them. Unless you can confirm
+  that this directory holds every reservation any of those accounts made in
+  the last 24 hours, in any directory, keep sending off for all of them until
+  24 hours after the last possible reservation it lacks. A restored backup
+  lacks every reservation made after it was taken, even at the same path. If
+  that time is uncertain, count from when you stopped all sessions. Then
+  resume sending with that directory.
 
 On `quota_unavailable`, close other Croton sessions and owner commands, then
 run `doctor` again. If it still fails, correct the ownership, mode, symlink or
@@ -890,13 +894,14 @@ Pointing `stateDir` at another directory, restoring a backup or initializing
 a new directory in place of this one can each lose reservations that still
 count toward the daily limit, whether made in another directory or in this
 one after a backup was taken. Before doing any of them, consider every account
-that could have shared this `stateDir` or any directory used before it. Unless
-the directory you switch to is the one every one of those accounts last sent
-with, unchanged since, keep sending off for all of them until 24 hours after
-the last possible reservation it lacks, even once `doctor` reports
-`send_setup_ok`. A restored backup counts as changed, even at the same path.
-If that time is uncertain, count from when you stopped all sessions. Then
-resume sending with that directory.
+that could have shared this `stateDir` or any directory used before it, and
+every configuration of each, stdio and HTTP alike. Unless you can confirm that
+the directory you switch to holds every reservation any of those accounts made
+in the last 24 hours, in any directory, keep sending off for all of them until
+24 hours after the last possible reservation it lacks, even once `doctor`
+reports `send_setup_ok`. A restored backup lacks every reservation made after
+it was taken, even at the same path. If that time is uncertain, count from
+when you stopped all sessions. Then resume sending with that directory.
 
 ### Forward from a remote connector
 
