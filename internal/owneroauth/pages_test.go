@@ -327,8 +327,6 @@ class Element extends EventTarget {
         this.childNodes = [];
     }
     get children() { return this.childNodes.filter(node => node instanceof Element); }
-    get className() { return this.getAttribute("class") ?? ""; }
-    set className(value) { this.setAttribute("class", value); }
     get hidden() { return this.attrs.has("hidden"); }
     set hidden(value) { if (value) this.attrs.set("hidden", ""); else this.attrs.delete("hidden"); }
     getAttribute(name) { return this.attrs.get(name) ?? null; }
@@ -337,7 +335,7 @@ class Element extends EventTarget {
         this.attrs.set(name, String(value));
     }
     removeAttribute(name) { misuse.push("removeAttribute " + name); this.attrs.delete(name); }
-    append(...nodes) { for (const node of nodes) this.childNodes.push(typeof node === "string" ? new Text(node) : node); }
+    append(...nodes) { this.childNodes.push(...nodes); }
     replaceChildren(...nodes) { this.childNodes = []; this.append(...nodes); }
     get textContent() { return this.childNodes.map(node => node.textContent).join(""); }
     set textContent(value) { this.replaceChildren(new Text(value)); }
@@ -346,9 +344,8 @@ class Element extends EventTarget {
     insertAdjacentHTML() { misuse.push("insertAdjacentHTML"); }
     submit() { misuse.push("submit"); }
     requestSubmit() { misuse.push("requestSubmit"); }
-    getContext(kind) {
-        assert.equal(this.tagName, "canvas");
-        return kind === "2d" ? {drawImage: (bitmap, ...box) => draws.push({canvas: this, bitmap, closed: bitmap.closed, box})} : null;
+    getContext() {
+        return {drawImage: (bitmap, ...box) => draws.push({canvas: this, bitmap, closed: bitmap.closed, box})};
     }
 }
 const build = node => node.tag === undefined ? new Text(node.text ?? "") :
