@@ -798,15 +798,19 @@ check.
 
 On `quota_missing`, check for earlier reservations before initializing.
 Every send attempt reserves a slot, including one that failed or ended with
-an uncertain outcome. If any client has attempted a send with this account
-from another state directory, such as a previous `stateDir` or a backup,
-point `stateDir` back at that directory, or restore it as below: a new
-directory starts with no reservations. Only if no client has ever attempted
-a send with this account, remove the empty directory, since initialization
-refuses an existing one, and run `init-forward-state`. If you cannot rule
-out an earlier attempt, initialize only after keeping sending off for all
-accounts that could share the directory until 24 hours after the last
-possible reservation.
+an uncertain outcome, and one state directory holds the reservations of
+every Bridge login and configuration that points at it. Consider every
+account that could have shared this `stateDir` or an earlier one it
+replaced, not only the account you are setting up. If any of them has
+attempted a send with a state directory that still exists, such as a
+previous `stateDir` or a backup, point `stateDir` back at that directory, or
+restore it as below: a new directory starts with no reservations. Only if
+none of them has ever attempted a send, remove the empty directory, since
+initialization refuses an existing one, and run `init-forward-state`. If you
+cannot rule out an earlier attempt by any of them, keep sending off for all
+of those accounts until 24 hours after the last possible reservation, counting
+from when you stopped all sessions if that time is uncertain, and only then
+initialize.
 
 On `quota_unavailable`, close other Croton sessions and owner commands, then
 run `doctor` again. If it still fails, correct the `stateDir` path or the
