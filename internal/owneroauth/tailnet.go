@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os/exec"
 	"slices"
+	"strconv"
 	"time"
 
 	"authelia.com/provider/oauth2"
@@ -49,13 +50,20 @@ func (a *Authority) tailscale(ctx context.Context, target any, args ...string) b
 	return cmd.Run() == nil && jsonv2.Unmarshal(out.data.Bytes(), target) == nil
 }
 
-// tailnetOwner identifies the peer of the accepted connection, never a header.
-// The peer must be another untagged, unshared node of the configured owner,
-// and the local daemon must still be running in the configured tailnet.
+// tailnetOwner reports whether tailnetPeer verifies the peer.
 func (a *Authority) tailnetOwner(ctx context.Context, remote string) bool {
+	_, ok := a.tailnetPeer(ctx, remote)
+	return ok
+}
+
+// tailnetPeer identifies the peer of the accepted connection, never a header,
+// and returns its stable node ID. The peer must be another untagged, unshared
+// node of the configured owner, and the local daemon must still be running in
+// the configured tailnet.
+func (a *Authority) tailnetPeer(ctx context.Context, remote string) (string, bool) {
 	peer, err := netip.ParseAddrPort(remote)
 	if err != nil || peer.Addr().Zone() != "" {
-		return false
+		return "", false
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, tailnetLookupTimeout)
@@ -64,7 +72,7 @@ func (a *Authority) tailnetOwner(ctx context.Context, remote string) bool {
 	case a.lookups <- struct{}{}:
 		defer func() { <-a.lookups }()
 	case <-ctx.Done():
-		return false
+		return "", false
 	}
 
 	var status struct {
@@ -82,30 +90,56 @@ func (a *Authority) tailnetOwner(ctx context.Context, remote string) bool {
 		UserProfile *struct{ ID int64 }
 	}
 	if !a.tailscale(ctx, &status, "status", "--json", "--peers=false") || !a.tailscale(ctx, &whois, "whois", "--json", peer.String()) {
-		return false
+		return "", false
 	}
 
 	t := a.settings.Tailnet
 	node := whois.Node
-	return status.BackendState == "Running" && status.Self != nil && status.CurrentTailnet != nil &&
+	owner := status.BackendState == "Running" && status.Self != nil && status.CurrentTailnet != nil &&
 		matches(t.TailnetID, status.CurrentTailnet.StableID) &&
 		node != nil && whois.UserProfile != nil && status.Self.ID != "" && node.StableID != "" && node.StableID != status.Self.ID &&
 		len(node.Tags) == 0 && node.Sharer == 0 && (node.Hostinfo == nil || !node.Hostinfo.ShareeNode) && t.Owner > 0 && node.User == t.Owner && whois.UserProfile.ID == t.Owner
+	if !owner {
+		return "", false
+	}
+	return node.StableID, true
 }
 
-// PrivateHandler serves approval and, with uploads, the draft upload page on
-// the dedicated tailnet listener. Each request checks its peer, and only POST
-// can approve or upload.
+// PrivateHandler serves approval, upload client registration and, with
+// uploads, the draft upload page on the dedicated tailnet listener. Each
+// request checks its peer, and only POST can approve, register or upload.
 func (a *Authority) PrivateHandler(uploads DraftUploads) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		a.serve(w, r, func(w http.ResponseWriter, r *http.Request) error {
-			if r.URL.EscapedPath() == a.settings.BasePath+"/owner/draft-upload" {
+			switch r.URL.EscapedPath() {
+			case a.settings.BasePath + "/owner/draft-upload":
 				a.routeUpload(w, r, uploads)
 				return nil
+			case a.settings.BasePath + "/register":
+				return a.registerUpload(w, r)
 			}
 			return a.routePrivate(w, r)
 		})
 	})
+}
+
+// registerUpload registers a native client for draft.upload alone, bound to
+// the owner's device that sent it over TLS to the private origin's exact Host.
+// A browser's cross-origin request carries another Origin and is refused.
+func (a *Authority) registerUpload(w http.ResponseWriter, r *http.Request) error {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusNotFound)
+		return nil
+	}
+	t := a.settings.Tailnet
+	if origins := r.Header.Values("Origin"); a.uploadResource() == "" || r.TLS == nil || "https://"+r.Host != t.Origin || len(origins) > 1 || len(origins) == 1 && origins[0] != t.Origin {
+		return errDenied
+	}
+	node, ok := a.tailnetPeer(r.Context(), r.RemoteAddr)
+	if !ok {
+		return errDenied
+	}
+	return a.registerHTTP(w, r, node, "user "+strconv.FormatInt(t.Owner, 10)+" in tailnet "+t.TailnetID)
 }
 
 func (a *Authority) routePrivate(w http.ResponseWriter, r *http.Request) error {
