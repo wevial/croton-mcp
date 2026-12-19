@@ -166,9 +166,8 @@ var uploadPage = page("Share files with one draft", `
 	<button>Upload</button>
 </form>
 <script nonce="{{.Nonce}}">
-// The preview reads the chosen files in this browser only. It shows every
-// name as text and draws PNG, JPEG and WebP files within the upload limit as
-// small thumbnails, one decode at a time.
+// The preview reads the chosen files in this browser only, shows every name
+// as text and decodes one thumbnail at a time.
 const picker = document.getElementById("file");
 const preview = document.getElementById("file-preview");
 const announcement = document.getElementById("file-status");
