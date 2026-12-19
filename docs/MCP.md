@@ -121,7 +121,10 @@ scope (see [INSTALL.md](INSTALL.md)).
 [Mailbox management](#mailbox-management)), `create_draft` (see
 [`create_draft`](#create_draft)), `edit_draft` (see
 [`edit_draft`](#edit_draft)) and `discard_draft` (see
-[`discard_draft`](#discard_draft)), which need no SMTP settings. Remote
+[`discard_draft`](#discard_draft)), which need no SMTP settings, and the
+read-only `list_sender_addresses` (see
+[`list_sender_addresses`](#list_sender_addresses)) only when the config sets
+`writes.exposeDraftSenders`. Remote
 `archive_mail` and `trash_mail` join it only when the config explicitly sets
 `"writes": {"enabled": true}`, and `save_attachment` (see
 [`save_attachment`](#save_attachment)) only when it names
@@ -1555,6 +1558,46 @@ is omitted or zero, otherwise `imap.commandTimeoutMs`. Over HTTP the whole
 call shares that allowance from request start, and the response may still
 arrive up to two seconds after it. An earlier deadline of the caller still
 ends the call first, and a confirmation that misses either is `unknown`.
+
+### `list_sender_addresses`
+
+`list_sender_addresses` lists the From choices [`create_draft`](#create_draft)
+accepts for the login authenticated on the current Bridge session, so a
+client can offer them before it stages files. It is offered only where
+`create_draft` is, needing writes on and `mail.organize` granted by the stdio
+`writes.groups` list or the HTTP grant, and only once the owner sets
+`writes.exposeDraftSenders` to true (see
+[INSTALL.md](INSTALL.md#send-drafts-from-another-address)). It adds no grant.
+Otherwise the catalog omits it and a call by name is refused before Bridge:
+stdio returns an unknown tool error and HTTP returns `access_denied`. A
+client with only `mail.read` or `mail.send` never sees the list.
+
+It takes no arguments; any argument, such as a login, returns
+`invalid_argument` before Bridge. It reads the login from a leased Bridge
+session, logging in first when none is open or Bridge closed it, and sends no
+other command: no mailbox is selected and no mail or SMTP is touched. A
+failed login or an unreachable Bridge returns `unavailable`, and a login that
+is not one bare mailbox address returns `unsupported`. The result is:
+
+```json
+{"defaultFrom": "bridge-user@example.test", "alternates": ["Alias@example.test"]}
+```
+
+`defaultFrom` is the login, the From `create_draft` uses without `from`.
+`alternates` holds, in configuration order, the address of every
+`writes.draftSenders` entry for that login, with the local part the owner
+spelled and the domain in lowercase, and is empty when there is none.
+Entries for any other login never appear. Croton never infers an address from
+mail or Sent.
+
+The list is a snapshot, not an approval: `create_draft` and `send_draft`
+check `from` against the login authenticated when they run. The tool is
+annotated read-only, and audit lines carry only its name, outcome and code,
+never an address. Over HTTP the call takes the shared write slot, so it
+returns `busy` while another write holds it and holds off other writes
+while it runs, and the bearer is checked at dispatch and again once the call holds its Bridge
+session, before the login is read, so a grant revoked while the call waited
+returns `access_denied` and discloses nothing.
 
 ### `edit_draft`
 

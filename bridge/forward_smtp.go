@@ -58,6 +58,44 @@ func (adapter *Adapter) DraftSender(login, from string) (string, bool) {
 	return "", false
 }
 
+// ExposesDraftSenders reports the owner's writes.exposeDraftSenders opt-in.
+func (adapter *Adapter) ExposesDraftSenders() bool {
+	return adapter.config.ExposeDraftSenders
+}
+
+// DraftSenders returns the login authenticated on a leased Bridge session
+// and, in configuration order, every address writes.draftSenders approves
+// for it, local parts as the owner spelled them. It issues no command after
+// LOGIN. A remote call reads the login only through its write guard, so a
+// grant lost while the call waited for the session discloses nothing. The
+// list is a snapshot: DraftSender still decides each save and submission.
+func (adapter *Adapter) DraftSenders(ctx context.Context) (string, []string, error) {
+	var login string
+	err := adapter.execute(ctx, "draft_senders", func(_ context.Context, worker *bridgeWorker) error {
+		if !sessionOpen(worker.connectionClosed) {
+			return errorCode(CodeBridgeUnreachable)
+		}
+		if !DispatchWrite(ctx, func() { login = worker.login }) {
+			return errorCode(CodeAccessDenied)
+		}
+		return nil
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	owner, ok := CanonicalForwardMailbox(login)
+	if !ok {
+		return "", nil, errorCode(CodeUnsupported)
+	}
+	alternates := []string{}
+	for _, sender := range adapter.config.DraftSenders {
+		if sender.Login == owner {
+			alternates = append(alternates, sender.Address)
+		}
+	}
+	return login, alternates, nil
+}
+
 // sendsAs reports whether a message composed while login is authenticated
 // may carry sender as its From and envelope sender.
 func (adapter *Adapter) sendsAs(login, sender string) bool {

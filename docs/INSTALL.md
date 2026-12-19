@@ -101,6 +101,7 @@ JSON: unknown, null, duplicate and case-folded-alias fields fail.
 | `audit.enabled` | false | tool-call, OAuth lifecycle and Bridge gate timing audit lines on stderr |
 | `writes.enabled` | true | mail writes over stdio and HTTP; see [Mail writes](#7-mail-writes) |
 | `writes.draftSenders` | `[]` | up to 32 login and address pairs that `create_draft` and `send_draft` may use as From; see [Send drafts from another address](#send-drafts-from-another-address) |
+| `writes.exposeDraftSenders` | false | with true, offer `list_sender_addresses` wherever `create_draft` is offered; see [Send drafts from another address](#send-drafts-from-another-address) |
 | `forward.enabled` | false | with writes on, expose `send_forward` in local stdio |
 | `forward.smtpPort` | none | Bridge SMTP port on `imap.host`; required for stdio forwarding, and with writes on, naming it with a valid `stateDir` offers `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail`, `send_draft` and `unsubscribe` over stdio, and naming it offers `mail.send` over HTTP |
 | `forward.smtpTLSMode` | `starttls` | verified STARTTLS or `implicit` TLS |
@@ -387,7 +388,8 @@ mail writes over both stdio and HTTP. Omitted or true, stdio also lists
 configured, `send_mail`, `send_mail_with_attachments`, `reply_mail`,
 `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail`, `send_draft` and `unsubscribe` when `forward.smtpPort` and `forward.stateDir` are valid (see [MCP.md](MCP.md#send_mail) and [MCP.md](MCP.md#unsubscribe)),
 `create_draft`, `edit_draft` and `discard_draft`, which need no SMTP settings (see
-[MCP.md](MCP.md#create_draft), [MCP.md](MCP.md#edit_draft) and [MCP.md](MCP.md#discard_draft)), and `save_attachment` when
+[MCP.md](MCP.md#create_draft), [MCP.md](MCP.md#edit_draft) and [MCP.md](MCP.md#discard_draft)), the read-only
+`list_sender_addresses` when `writes.exposeDraftSenders` is true, and `save_attachment` when
 `attachments.exportDir` is set (see
 [Save attachments on the Croton host](#save-attachments-on-the-croton-host)).
 
@@ -396,7 +398,8 @@ HTTP clients pair for mail groups rather than tools. One paired with
 `mark_read`, `mark_unread`, `star_mail`, `unstar_mail`, `move_mail`,
 `restore_from_trash`, `mark_spam`, `unmark_spam`, `apply_label`,
 `remove_label`, `create_mailbox`, `rename_mailbox`, `delete_mailbox`,
-`create_draft`, `edit_draft` and `discard_draft`, and
+`create_draft`, `edit_draft` and `discard_draft`, the read-only
+`list_sender_addresses` when `writes.exposeDraftSenders` is true, and
 `save_attachment` when `attachments.exportDir` is set. One paired with
 `mail.send` lists `send_forward`, `send_mail`, `send_mail_with_attachments`,
 `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`,
@@ -438,7 +441,7 @@ To narrow stdio writes, add a `groups` list to the same section:
 
 | Group | Stdio tools |
 | --- | --- |
-| `mail.organize` | `mark_read`, `mark_unread`, `star_mail`, `unstar_mail`, `move_mail`, `archive_mail`, `trash_mail`, `restore_from_trash`, `mark_spam`, `unmark_spam`, `apply_label`, `remove_label`, `create_mailbox`, `rename_mailbox`, `delete_mailbox`, `create_draft`, `edit_draft`, `discard_draft`, `save_attachment` |
+| `mail.organize` | `mark_read`, `mark_unread`, `star_mail`, `unstar_mail`, `move_mail`, `archive_mail`, `trash_mail`, `restore_from_trash`, `mark_spam`, `unmark_spam`, `apply_label`, `remove_label`, `create_mailbox`, `rename_mailbox`, `delete_mailbox`, `create_draft`, `edit_draft`, `discard_draft`, `list_sender_addresses`, `save_attachment` |
 | `mail.send` | `send_forward`, `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail`, `send_draft`, `unsubscribe` |
 
 Omitting `groups` allows every eligible local writer; an empty list allows
@@ -570,6 +573,26 @@ refuses a draft from any other address rather than replace it from the
 login. Croton reads the list only at startup, so restart each stdio
 session and the HTTP listener after changing it. See
 [MCP.md](MCP.md#create_draft).
+
+To let a client show these choices before it stages files, opt in:
+
+```json
+"writes": {"exposeDraftSenders": true}
+```
+
+Every client that may call `create_draft` then also lists
+`list_sender_addresses`, which returns the authenticated login and the
+addresses paired with it here (see
+[MCP.md](MCP.md#list_sender_addresses)). This shares your identities with
+those clients, including every HTTP client already paired with
+`mail.organize`, without a new pairing. An HTTP client without that group
+and any client of a read-only configuration never see them. A `writes.groups`
+list without `mail.organize` hides them from stdio clients only: HTTP ignores
+that list, so paired `mail.organize` clients still see them. Omitted or
+false, the tool is neither listed nor callable.
+The listing approves nothing: `create_draft` and `send_draft` still check
+each `from` when they run. Croton reads the setting only at startup, so
+restart each stdio session and the HTTP listener after changing it.
 
 ### Attach files to a draft
 

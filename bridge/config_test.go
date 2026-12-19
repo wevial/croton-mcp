@@ -206,8 +206,16 @@ func TestValidateConfigChecksDraftSenders(t *testing.T) {
 		TLS:               bridge.TLSConfig{SPKISHA256: strings.Repeat("a", 64)},
 	}}
 	validated, err := bridge.ValidateConfig(config)
-	if err != nil || len(validated.DraftSenders) != 0 {
-		t.Fatal("an absent draftSenders list approved a sender", err)
+	if err != nil || len(validated.DraftSenders) != 0 || validated.ExposeDraftSenders {
+		t.Fatal("an absent draftSenders list approved or exposed a sender", err)
+	}
+	var writes bridge.WritesConfig
+	if err := json.Unmarshal([]byte(`{"exposeDraftSenders":true}`), &writes); err != nil {
+		t.Fatal(err)
+	}
+	config.Writes = writes
+	if validated, err = bridge.ValidateConfig(config); err != nil || !validated.ExposeDraftSenders {
+		t.Fatal("the exposeDraftSenders opt-in was not kept", err)
 	}
 
 	aliases := func(login, domain string, count int) []bridge.DraftSender {

@@ -61,7 +61,8 @@ type Options struct {
 	// it; nil refuses every host that is not public.
 	oneClickDial oneClickDialer
 	// drafts registers the remote create_draft, edit_draft and
-	// discard_draft. Only NewHTTP sets it.
+	// discard_draft, and list_sender_addresses when it exposes draft
+	// senders. Only NewHTTP sets it.
 	drafts *bridge.Adapter
 	// uploads lets the remote create_draft take the owner's uploaded files
 	// by uploadId. Only NewHTTP sets it.
@@ -87,40 +88,42 @@ type Options struct {
 	threadFolderTimeout time.Duration
 }
 
-// mailGroups maps each writer to the mail group that grants it, on stdio by
-// the owner's writes.groups and over HTTP by the bearer's scopes, which share
-// the group identifiers. Discovery and dispatch both follow it; a writer the
+// mailGroups maps each writer, and list_sender_addresses, which create_draft's
+// group gates, to the mail group that grants it, on stdio by the owner's
+// writes.groups and over HTTP by the bearer's scopes, which share the group
+// identifiers. Discovery and dispatch both follow it; a writer the
 // configuration does not make available is never registered, so the SDK
 // refuses a call by name before any handler runs.
 var mailGroups = map[string]string{
-	markReadTool:           bridge.WriteGroupOrganize,
-	markUnreadTool:         bridge.WriteGroupOrganize,
-	starMailTool:           bridge.WriteGroupOrganize,
-	unstarMailTool:         bridge.WriteGroupOrganize,
-	moveMailTool:           bridge.WriteGroupOrganize,
-	archiveMailTool:        bridge.WriteGroupOrganize,
-	trashMailTool:          bridge.WriteGroupOrganize,
-	restoreFromTrashTool:   bridge.WriteGroupOrganize,
-	markSpamTool:           bridge.WriteGroupOrganize,
-	unmarkSpamTool:         bridge.WriteGroupOrganize,
-	applyLabelTool:         bridge.WriteGroupOrganize,
-	removeLabelTool:        bridge.WriteGroupOrganize,
-	createMailboxTool:      bridge.WriteGroupOrganize,
-	renameMailboxTool:      bridge.WriteGroupOrganize,
-	deleteMailboxTool:      bridge.WriteGroupOrganize,
-	createDraftTool:        bridge.WriteGroupOrganize,
-	editDraftTool:          bridge.WriteGroupOrganize,
-	discardDraftTool:       bridge.WriteGroupOrganize,
-	saveAttachmentTool:     bridge.WriteGroupOrganize,
-	sendMailTool:           bridge.WriteGroupSend,
-	replyMailTool:          bridge.WriteGroupSend,
-	replyAllMailTool:       bridge.WriteGroupSend,
-	sendForwardTool:        bridge.WriteGroupSend,
-	sendDraftTool:          bridge.WriteGroupSend,
-	sendAttachmentsTool:    bridge.WriteGroupSend,
-	replyAttachmentsTool:   bridge.WriteGroupSend,
-	forwardAttachmentsTool: bridge.WriteGroupSend,
-	unsubscribeTool:        bridge.WriteGroupSend,
+	markReadTool:            bridge.WriteGroupOrganize,
+	markUnreadTool:          bridge.WriteGroupOrganize,
+	starMailTool:            bridge.WriteGroupOrganize,
+	unstarMailTool:          bridge.WriteGroupOrganize,
+	moveMailTool:            bridge.WriteGroupOrganize,
+	archiveMailTool:         bridge.WriteGroupOrganize,
+	trashMailTool:           bridge.WriteGroupOrganize,
+	restoreFromTrashTool:    bridge.WriteGroupOrganize,
+	markSpamTool:            bridge.WriteGroupOrganize,
+	unmarkSpamTool:          bridge.WriteGroupOrganize,
+	applyLabelTool:          bridge.WriteGroupOrganize,
+	removeLabelTool:         bridge.WriteGroupOrganize,
+	createMailboxTool:       bridge.WriteGroupOrganize,
+	renameMailboxTool:       bridge.WriteGroupOrganize,
+	deleteMailboxTool:       bridge.WriteGroupOrganize,
+	createDraftTool:         bridge.WriteGroupOrganize,
+	editDraftTool:           bridge.WriteGroupOrganize,
+	discardDraftTool:        bridge.WriteGroupOrganize,
+	listSenderAddressesTool: bridge.WriteGroupOrganize,
+	saveAttachmentTool:      bridge.WriteGroupOrganize,
+	sendMailTool:            bridge.WriteGroupSend,
+	replyMailTool:           bridge.WriteGroupSend,
+	replyAllMailTool:        bridge.WriteGroupSend,
+	sendForwardTool:         bridge.WriteGroupSend,
+	sendDraftTool:           bridge.WriteGroupSend,
+	sendAttachmentsTool:     bridge.WriteGroupSend,
+	replyAttachmentsTool:    bridge.WriteGroupSend,
+	forwardAttachmentsTool:  bridge.WriteGroupSend,
+	unsubscribeTool:         bridge.WriteGroupSend,
 }
 
 // localWrite reports whether the launched configuration grants a stdio writer.
@@ -166,6 +169,9 @@ func New(options Options) *Server {
 		registerForward(sdkServer, options)
 		if options.localWrite(createDraftTool) {
 			registerCreateDraft(sdkServer, options, options.Forward.adapter)
+		}
+		if options.localWrite(listSenderAddressesTool) && options.Forward.adapter.ExposesDraftSenders() {
+			registerListSenderAddresses(sdkServer, options, options.Forward.adapter)
 		}
 		if options.localWrite(editDraftTool) {
 			registerEditDraft(sdkServer, options, options.Forward.adapter)
@@ -219,6 +225,9 @@ func New(options Options) *Server {
 		registerCreateDraft(sdkServer, options, options.drafts)
 		registerEditDraft(sdkServer, options, options.drafts)
 		registerDiscardDraft(sdkServer, options, options.drafts)
+		if options.drafts.ExposesDraftSenders() {
+			registerListSenderAddresses(sdkServer, options, options.drafts)
+		}
 	}
 	if options.attachments != nil {
 		registerSaveAttachment(sdkServer, options)

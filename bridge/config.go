@@ -84,11 +84,13 @@ type AuditConfig struct {
 // Groups narrows stdio writes only; HTTP grants stay independent of it.
 // DraftSenders lists the additional From addresses create_draft and
 // send_draft may name for each login; it is empty by default and grants
-// nothing else.
+// nothing else. ExposeDraftSenders, false when absent, lets each client
+// that may call create_draft list the current login's approved senders.
 type WritesConfig struct {
-	Enabled      *bool         `json:"enabled,omitempty"`
-	Groups       *WriteGroups  `json:"groups,omitempty"`
-	DraftSenders []DraftSender `json:"draftSenders,omitempty"`
+	Enabled            *bool         `json:"enabled,omitempty"`
+	Groups             *WriteGroups  `json:"groups,omitempty"`
+	DraftSenders       []DraftSender `json:"draftSenders,omitempty"`
+	ExposeDraftSenders bool          `json:"exposeDraftSenders,omitempty"`
 }
 
 func (cfg WritesConfig) On() bool {
@@ -267,10 +269,11 @@ func (cfg ForwardConfig) validTLSMode() bool {
 
 // ValidatedConfig has defaults and hard ceilings applied and is safe to use for connections.
 type ValidatedConfig struct {
-	IMAP         IMAPConfig
-	Bounds       Bounds
-	Audit        AuditConfig
-	DraftSenders []DraftSender
+	IMAP               IMAPConfig
+	Bounds             Bounds
+	Audit              AuditConfig
+	DraftSenders       []DraftSender
+	ExposeDraftSenders bool
 }
 
 // ValidateConfig validates configuration without reading files or inheriting process configuration.
@@ -343,7 +346,7 @@ func ValidateConfig(input Config) (ValidatedConfig, error) {
 		}
 	}
 
-	return ValidatedConfig{IMAP: imap, Bounds: bounds, Audit: input.Audit, DraftSenders: senders}, nil
+	return ValidatedConfig{IMAP: imap, Bounds: bounds, Audit: input.Audit, DraftSenders: senders, ExposeDraftSenders: input.Writes.ExposeDraftSenders}, nil
 }
 
 func timeoutMilliseconds(value int, fallback time.Duration) (int, error) {
