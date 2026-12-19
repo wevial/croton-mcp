@@ -109,8 +109,9 @@ func (a *Authority) refresh(ctx context.Context, form url.Values, presented cred
 		}
 		// A mail family never gains draft.upload, nor an upload family a mail scope.
 		resource, allowed := a.issuer+"/mcp", a.settings.Scopes()
+		s.enabled = a.settings.EffectiveScopes(s.family.Scopes, s.family.Grouped)
 		if s.family.Node != "" {
-			resource, allowed = upload, oauth2.Arguments{ScopeUpload}
+			resource, allowed, s.enabled = upload, oauth2.Arguments{ScopeUpload}, a.uploadScopes(s.family.Scopes)
 		}
 		s.client = &oauth2.DefaultClient{
 			ID: client, Scopes: allowed, Public: true, GrantTypes: []string{"refresh_token"}, Resource: []string{resource},
@@ -133,10 +134,6 @@ func (a *Authority) refresh(ctx context.Context, form url.Values, presented cred
 		// A retired write grant needs a fresh pairing whatever scope it requests.
 		if retired(s.family.Scopes, s.family.Grouped) {
 			return errDenied
-		}
-		s.enabled = a.settings.EffectiveScopes(s.family.Scopes, s.family.Grouped)
-		if s.family.Node != "" {
-			s.enabled = a.uploadScopes(s.family.Scopes)
 		}
 		req := oauth2.NewAccessRequest(&oauth2.DefaultSession{})
 		req.Client = s.client
