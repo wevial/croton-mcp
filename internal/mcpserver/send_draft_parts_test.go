@@ -67,21 +67,38 @@ type sentFile struct {
 	content               []byte
 }
 
-// requireSentParts parses one submitted message, requires it to carry only
-// the approved To, in order, and plain text first, and returns its files in
-// order.
+// requireFiles requires got to be want, in order.
+func requireFiles(t *testing.T, got, want []sentFile) {
+	t.Helper()
+	if !slices.EqualFunc(got, want, func(a, b sentFile) bool {
+		return a.filename == b.filename && a.contentType == b.contentType && string(a.content) == string(b.content)
+	}) {
+		t.Fatalf("%d files differ from the %d wanted", len(got), len(want))
+	}
+}
+
+// requireSentParts parses one submitted message, requires its envelope and
+// MIME as requireComposedParts does, and returns its files in order.
 func requireSentParts(t *testing.T, got smtpDelivery, to ...string) []sentFile {
 	t.Helper()
 	if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != rcptLines(to...) {
 		t.Fatalf("SMTP envelope %q, %q differs from the approved To", got.from, got.to)
 	}
-	requireDraftTo(t, got.message, to)
-	msg, err := mail.ReadMessage(strings.NewReader(got.message))
+	return requireComposedParts(t, got.message, to...)
+}
+
+// requireComposedParts parses one composed message, requires it to carry
+// only the approved To, in order, and plain text first, and returns its
+// files in order.
+func requireComposedParts(t *testing.T, message string, to ...string) []sentFile {
+	t.Helper()
+	requireDraftTo(t, message, to)
+	msg, err := mail.ReadMessage(strings.NewReader(message))
 	requireForwardSetup(t, err)
 	subject, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject"))
 	requireForwardSetup(t, err)
 	if msg.Header.Get("From") != forwardLogin || subject != partsSubject ||
-		strings.Contains(got.message, "files@bridge.test") {
+		strings.Contains(message, "files@bridge.test") {
 		t.Fatal("MIME header differs from the approved payload")
 	}
 	kind, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
@@ -149,12 +166,7 @@ func TestSendDraftParts(t *testing.T) {
 		}
 
 		sent := requireSentParts(t, <-p.deliveries, forwardTo)
-		want := []sentFile{{"report.pdf", "application/pdf", report}, {"notes.txt", "text/plain", notes}}
-		if !slices.EqualFunc(sent, want, func(a, b sentFile) bool {
-			return a.filename == b.filename && a.contentType == b.contentType && string(a.content) == string(b.content)
-		}) {
-			t.Fatalf("sent files = %+v", sent)
-		}
+		requireFiles(t, sent, []sentFile{{"report.pdf", "application/pdf", report}, {"notes.txt", "text/plain", notes}})
 		time.Sleep(100 * time.Millisecond)
 		if p.connections.Load() != 1 || p.data.Load() != 1 || len(p.deliveries) != 0 {
 			t.Fatal("expected exactly one SMTP transaction")

@@ -128,10 +128,18 @@ func (x *uploadFixture) endpoint(t *testing.T, uploads *DraftUploads, before fun
 // form is a multipart body holding name and content as the file field,
 // then each extra field.
 func form(name string, content []byte, extra ...string) (string, []byte) {
+	return batchForm([]sentFile{{filename: name, content: content}}, extra...)
+}
+
+// batchForm is a multipart body holding each file, in order, as a file
+// field, then each extra field.
+func batchForm(files []sentFile, extra ...string) (string, []byte) {
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
-	file, _ := writer.CreateFormFile("file", name)
-	_, _ = file.Write(content)
+	for _, f := range files {
+		file, _ := writer.CreateFormFile("file", f.filename)
+		_, _ = file.Write(f.content)
+	}
 	for _, field := range extra {
 		_ = writer.WriteField(field, "synthetic")
 	}
@@ -171,7 +179,13 @@ func (x *uploadFixture) request(t *testing.T, method, contentType string, body i
 // upload posts name and content from the owner's device.
 func (x *uploadFixture) upload(t *testing.T, name string, content []byte, extra ...string) (int, string) {
 	t.Helper()
-	contentType, body := form(name, content, extra...)
+	return x.uploadBatch(t, []sentFile{{filename: name, content: content}}, extra...)
+}
+
+// uploadBatch posts files together from the owner's device.
+func (x *uploadFixture) uploadBatch(t *testing.T, files []sentFile, extra ...string) (int, string) {
+	t.Helper()
+	contentType, body := batchForm(files, extra...)
 	return send(t, x.private.Client(), x.request(t, http.MethodPost, contentType, bytes.NewReader(body)))
 }
 
@@ -183,30 +197,46 @@ var (
 	sharedExpiry = regexp.MustCompile(`<dt>Expires</dt><dd><code>([^<]+)</code>`)
 )
 
-// share uploads name and content, requires the owner's card to show exactly
-// their name, size and digest, a 15-minute expiry and a selectable ID, and
-// returns that ID. Bridge sees nothing but the login check.
+// share uploads name and content as shareBatch does.
 func (x *uploadFixture) share(t *testing.T, name string, content []byte) string {
 	t.Helper()
+	return x.shareBatch(t, []sentFile{{filename: name, content: content}})
+}
+
+// shareBatch uploads files together, requires the owner's card to show
+// exactly their names, sizes and digests in order, one 15-minute expiry and
+// one selectable ID, and returns that ID. Bridge sees nothing but the login
+// check.
+func (x *uploadFixture) shareBatch(t *testing.T, files []sentFile) string {
+	t.Helper()
 	started := x.clock()
-	status, page := x.upload(t, name, content)
+	status, page := x.uploadBatch(t, files)
 	if status != http.StatusOK {
 		t.Fatalf("upload returned HTTP %d", status)
 	}
-	field := func(pattern *regexp.Regexp) string {
+	fields := func(pattern *regexp.Regexp, want int) []string {
 		t.Helper()
-		match := pattern.FindStringSubmatch(page)
-		if match == nil {
-			t.Fatalf("the owner card lacks %s", pattern)
+		matches := pattern.FindAllStringSubmatch(page, -1)
+		if len(matches) != want {
+			t.Fatalf("the owner card shows %s %d times, want %d", pattern, len(matches), want)
 		}
-		return match[1]
+		values := make([]string, 0, want)
+		for _, match := range matches {
+			values = append(values, match[1])
+		}
+		return values
 	}
-	sum := sha256.Sum256(content)
-	expires, err := time.Parse("2006-01-02 15:04:05 UTC", field(sharedExpiry))
+	names, sizes, digests := fields(sharedName, len(files)), fields(sharedSize, len(files)), fields(sharedDigest, len(files))
+	for index, file := range files {
+		sum := sha256.Sum256(file.content)
+		if names[index] != file.filename || sizes[index] != strconv.Itoa(len(file.content)) || digests[index] != hex.EncodeToString(sum[:]) {
+			t.Fatalf("the owner card shows file %d as %q, %s bytes, %s", index, names[index], sizes[index], digests[index])
+		}
+	}
+	expires, err := time.Parse("2006-01-02 15:04:05 UTC", fields(sharedExpiry, 1)[0])
 	requireForwardSetup(t, err)
-	id := field(sharedID)
-	if field(sharedName) != name || field(sharedSize) != strconv.Itoa(len(content)) || field(sharedDigest) != hex.EncodeToString(sum[:]) ||
-		expires.Before(started.Add(15*time.Minute).Truncate(time.Second)) || expires.After(x.clock().Add(15*time.Minute)) ||
+	id := fields(sharedID, 1)[0]
+	if expires.Before(started.Add(15*time.Minute).Truncate(time.Second)) || expires.After(x.clock().Add(15*time.Minute)) ||
 		!regexp.MustCompile(`^[A-Za-z0-9_-]{22}$`).MatchString(id) || !strings.Contains(page, "not permit sending") {
 		t.Fatal("the owner card differs from the upload")
 	}
@@ -249,7 +279,7 @@ func (x *uploadFixture) requireHeld(t *testing.T, id, label string) {
 }
 
 func uploadArgs(id string) map[string]any {
-	return map[string]any{"to": uploadTo, "subject": "Report", "text": "Attached", "uploadId": id}
+	return map[string]any{"to": uploadTo, "subject": partsSubject, "text": partsText, "uploadId": id}
 }
 
 // uploadedReport is the synthetic report.pdf of one upload.
@@ -302,7 +332,7 @@ func TestDraftUpload(t *testing.T) {
 		report := uploadedReport(0)
 		contentType, body := form("report.pdf", report)
 		status, page := send(t, x.private.Client(), x.request(t, http.MethodGet, "", nil))
-		if status != http.StatusOK || !strings.Contains(page, `<label for="file">File to attach</label>`) || !strings.Contains(page, `<input id="file" name="file" type="file" required>`) ||
+		if status != http.StatusOK || !strings.Contains(page, `<label for="file">Files to attach</label>`) || !strings.Contains(page, `<input id="file" name="file" type="file" multiple required>`) ||
 			!strings.Contains(page, `enctype="multipart/form-data"`) || !strings.Contains(page, "<button>Upload</button>") {
 			t.Fatal("the upload page lacks its labelled picker and Upload button")
 		}
@@ -363,8 +393,9 @@ func TestDraftUpload(t *testing.T) {
 		x.share(t, "report.pdf", report)
 	})
 
-	// One file of 1 to 96 KiB under a safe basename, alone in a request of
-	// at most 104 KiB, fills a free slot; anything else keeps nothing.
+	// One file of 1 to 96 KiB under a safe basename, with no other field in
+	// a request of at most 104 KiB, fills a free slot; anything else keeps
+	// nothing.
 	t.Run("Bounds", func(t *testing.T) {
 		x := newUploadFixture(t)
 		exact := exportPayload(96 << 10)
@@ -374,10 +405,7 @@ func TestDraftUpload(t *testing.T) {
 		}
 		x.requireHeld(t, id, "a refused second upload")
 		x.requireNoBridge(t, "a refused second upload")
-		held, ok := x.uploads.take(id)
-		if !ok || !bytes.Equal(held.content, exact) {
-			t.Fatal("a second upload replaced the first")
-		}
+		x.requireHeldBatch(t, id, []sentFile{{content: exact}})
 
 		refuse := func(label string, want int, status int) {
 			t.Helper()
@@ -393,13 +421,8 @@ func TestDraftUpload(t *testing.T) {
 			status, _ := send(t, x.private.Client(), x.request(t, http.MethodPost, contentType, io.MultiReader(body)))
 			refuse(label, http.StatusRequestEntityTooLarge, status)
 		}
-		contentType, body := form("big.bin", exportPayload(96<<10+1))
-		over("a chunked file one byte over 96 KiB", bytes.NewReader(body), contentType)
-		contentType, body = form("big.bin", exportPayload(200<<10))
+		contentType, body := form("big.bin", exportPayload(200<<10))
 		over("a chunked 200 KiB file", bytes.NewReader(body), contentType)
-		// A preamble of short lines takes a 96 KiB file past 104 KiB.
-		contentType, body = form("exact.bin", exact)
-		over("a chunked request over 104 KiB", io.MultiReader(strings.NewReader(strings.Repeat(strings.Repeat("p", 78)+"\r\n", 128)), bytes.NewReader(body)), contentType)
 		// Bytes after the closing boundary still count toward 104 KiB.
 		contentType, body = form("small.bin", exportPayload(10))
 		over("a chunked epilogue past 104 KiB", io.MultiReader(bytes.NewReader(body), strings.NewReader(strings.Repeat("e", 104<<10))), contentType)
@@ -412,15 +435,6 @@ func TestDraftUpload(t *testing.T) {
 		}
 		status, _ = x.upload(t, "report.pdf", exportPayload(10), "note")
 		refuse("a second part", http.StatusBadRequest, status)
-		var two bytes.Buffer
-		writer := multipart.NewWriter(&two)
-		for _, name := range []string{"one.bin", "two.bin"} {
-			file, _ := writer.CreateFormFile("file", name)
-			_, _ = file.Write(exportPayload(10))
-		}
-		requireForwardSetup(t, writer.Close())
-		status, _ = send(t, x.private.Client(), x.request(t, http.MethodPost, writer.FormDataContentType(), &two))
-		refuse("a second file", http.StatusBadRequest, status)
 		status, _ = send(t, x.private.Client(), x.request(t, http.MethodPost, "application/octet-stream", bytes.NewReader(exportPayload(10))))
 		refuse("a bare body", http.StatusBadRequest, status)
 
@@ -538,12 +552,152 @@ func TestDraftUpload(t *testing.T) {
 		x.requireIncompleteAppend(t)
 		x.requireEmpty(t, "a redemption across a closed session")
 	})
+}
 
-	// Taking the file is atomic and comes before the APPEND, so racing
-	// calls save it once, and an unconfirmed save is never replayed.
+// uploadBatch is n synthetic files, in the order the owner picks them, as
+// any draft or message carries them.
+func uploadBatch(n int) []sentFile {
+	names := []string{"report.pdf", "notes.txt", "photo.jpg"}
+	files := make([]sentFile, n)
+	for index := range n {
+		files[index] = sentFile{names[index], "application/octet-stream", uploadedReport(index)}
+	}
+	return files
+}
+
+// requireHeldBatch takes the batch id names and requires it to hold
+// exactly the contents of files, in order.
+func (x *uploadFixture) requireHeldBatch(t *testing.T, id string, files []sentFile) {
+	t.Helper()
+	held, ok := x.uploads.take(id)
+	if !ok || !slices.EqualFunc(held.contents, files, func(content []byte, file sentFile) bool { return bytes.Equal(content, file.content) }) {
+		t.Fatal("the slot holds other files than the upload")
+	}
+}
+
+func TestDraftUploadBatch(t *testing.T) {
+	// The card wraps long names and digests within it.
+	t.Run("Receipt", func(t *testing.T) {
+		x := newUploadFixture(t)
+		long := []sentFile{{filename: strings.Repeat("n", 96) + ".pdf", content: exportPayload(1)}, {filename: "b.bin", content: exportPayload(2)}}
+		status, page := x.uploadBatch(t, long)
+		id := sharedID.FindStringSubmatch(page)
+		if status != http.StatusOK || id == nil || !strings.Contains(page, "<code>"+long[0].filename+"</code>") ||
+			!strings.Contains(page, "code { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }") {
+			t.Fatal("the card does not wrap long names and digests")
+		}
+		x.requireHeldBatch(t, id[1], long)
+	})
+
+	// Three files and four To addresses saved by one HTTP create_draft are
+	// sent by exactly that send_draft approval, and by no shorter one.
+	t.Run("Submit", func(t *testing.T) {
+		x := newUploadFixture(t)
+		files := uploadBatch(3)
+		id := x.shareBatch(t, files)
+		requireRemoteOutcome(t, callTool(t, seenClient(t, x.public, "organize.test", "2026-07-28"), createDraftTool, uploadArgs(id)), "accepted")
+		literal, _ := x.requireOneAppend(t)
+		requireFiles(t, requireComposedParts(t, literal, uploadTo...), files)
+		x.requireEmpty(t, "a saved batch")
+
+		x.serveSavedDraft(t, literal)
+		var found wireSearch
+		callJSON(t, x.client, "search_mail", map[string]any{"mailbox": draftsMailbox}, &found)
+		if len(found.Results) != 1 {
+			t.Fatal("saved draft not found")
+		}
+		draft := found.Results[0].ID
+		p := newSMTPPeer(t, "", "")
+		session := seenClient(t, forwardEndpoint(t, x.forwardFixture, p.config, nil, authorizeGroupToken), "all.test", "2026-07-28")
+		listed := listFingerprints(t, session, draft)
+		if len(listed) != 3 {
+			t.Fatalf("%d files listed, want 3", len(listed))
+		}
+		approve := func(files []map[string]any) map[string]any {
+			args := sendPartsArgs(draft, files)
+			args["to"] = uploadTo
+			return args
+		}
+		x.takeLog()
+		requireToolError(t, callTool(t, session, sendDraftTool, approve(listed[:2])), errInvalidArgument)
+		requireNoSMTP(t, p, "a two-file approval")
+
+		requireRemoteOutcome(t, callTool(t, session, sendDraftTool, approve(listed)), "accepted")
+		requireFiles(t, requireSentParts(t, <-p.deliveries, uploadTo...), files)
+		time.Sleep(100 * time.Millisecond)
+		if p.connections.Load() != 1 || p.data.Load() != 1 || len(p.deliveries) != 0 {
+			t.Fatal("expected exactly one SMTP transaction")
+		}
+		x.requireNoWrite(t)
+	})
+
+	// Files of 96 KiB together fill a free slot. Anything past that, a
+	// fourth file, a bad later file or another field keeps no file, and the
+	// next upload still succeeds.
+	t.Run("Bounds", func(t *testing.T) {
+		x := newUploadFixture(t)
+		third := 32 << 10
+		exact := []sentFile{{filename: "a.bin", content: exportPayload(third)}, {filename: "b.bin", content: exportPayload(third + 1)}, {filename: "c.bin", content: exportPayload(third - 1)}}
+		x.requireHeldBatch(t, x.shareBatch(t, exact), exact)
+
+		refuse := func(label string, want int, status int) {
+			t.Helper()
+			if status != want && !(want == http.StatusRequestEntityTooLarge && status == 0) {
+				t.Fatalf("%s returned HTTP %d, want %d", label, status, want)
+			}
+			x.requireEmpty(t, label)
+			x.requireNoBridge(t, label)
+			next := uploadBatch(2)
+			x.requireHeldBatch(t, x.shareBatch(t, next), next)
+		}
+		chunked := func(contentType string, body ...io.Reader) int {
+			t.Helper()
+			// Neither reader declares a length, so the body is chunked.
+			status, _ := send(t, x.private.Client(), x.request(t, http.MethodPost, contentType, io.MultiReader(body...)))
+			return status
+		}
+		over := slices.Clone(exact)
+		over[2].content = exportPayload(third)
+		contentType, body := batchForm(over)
+		refuse("a chunked byte over 96 KiB together", http.StatusRequestEntityTooLarge, chunked(contentType, bytes.NewReader(body)))
+		// A preamble of short lines takes 96 KiB of files past 104 KiB.
+		contentType, body = batchForm(exact)
+		refuse("a chunked request over 104 KiB", http.StatusRequestEntityTooLarge,
+			chunked(contentType, strings.NewReader(strings.Repeat(strings.Repeat("p", 78)+"\r\n", 128)), bytes.NewReader(body)))
+
+		small := func(names ...string) []sentFile {
+			files := make([]sentFile, len(names))
+			for index, name := range names {
+				files[index] = sentFile{filename: name, content: exportPayload(10 + index)}
+			}
+			return files
+		}
+		status, _ := x.uploadBatch(t, small("a.bin", "b.bin", "c.bin", "d.bin"))
+		refuse("a fourth file", http.StatusBadRequest, status)
+		empty := small("a.bin", "b.bin", "c.bin")
+		empty[2].content = nil
+		status, _ = x.uploadBatch(t, empty)
+		refuse("an empty later file", http.StatusBadRequest, status)
+		status, _ = x.uploadBatch(t, small("a.bin", "../b.bin"))
+		refuse("an unsafe later name", http.StatusBadRequest, status)
+		var other bytes.Buffer
+		writer := multipart.NewWriter(&other)
+		for _, field := range []string{"file", "attachment"} {
+			file, _ := writer.CreateFormFile(field, "a.bin")
+			_, _ = file.Write(exportPayload(10))
+		}
+		requireForwardSetup(t, writer.Close())
+		status, _ = send(t, x.private.Client(), x.request(t, http.MethodPost, writer.FormDataContentType(), &other))
+		refuse("a later file under another field", http.StatusBadRequest, status)
+	})
+
+	// Taking a batch is atomic and comes before the APPEND, so racing calls
+	// save every file at most once, and an unconfirmed save is never
+	// replayed.
 	t.Run("Once", func(t *testing.T) {
 		x := newUploadFixture(t)
-		id := x.share(t, "report.pdf", uploadedReport(0))
+		files := uploadBatch(3)
+		id := x.shareBatch(t, files)
 		taken := make(chan bool, 8)
 		var wg sync.WaitGroup
 		for range 8 {
@@ -564,12 +718,13 @@ func TestDraftUpload(t *testing.T) {
 			t.Fatalf("%d racing takes won, want 1", wins)
 		}
 
-		// Two listeners, each with its own write slot, race to redeem one
-		// file: one saves it and the other is refused before Bridge.
-		id = x.share(t, "report.pdf", uploadedReport(1))
+		// Three listeners, each with its own write slot, race to redeem one
+		// batch: one saves it and the others are refused before Bridge.
+		id = x.shareBatch(t, files)
 		sessions := []*mcp.ClientSession{
 			seenClient(t, x.public, "organize.test", "2026-07-28"),
 			seenClient(t, x.endpoint(t, x.uploads, nil), "both.test", "2026-07-28"),
+			seenClient(t, x.endpoint(t, x.uploads, nil), "all.test", "2026-07-28"),
 		}
 		texts := make([]string, len(sessions))
 		start := make(chan struct{})
@@ -585,20 +740,23 @@ func TestDraftUpload(t *testing.T) {
 		close(start)
 		wg.Wait()
 		slices.Sort(texts)
-		if !slices.Equal(texts, []string{`{"error":{"code":"not_found"}}`, `{"outcome":"accepted"}`}) {
-			t.Fatalf("racing redemptions = %q, want one accepted and one not_found", texts)
+		if !slices.Equal(texts, []string{`{"error":{"code":"not_found"}}`, `{"error":{"code":"not_found"}}`, `{"outcome":"accepted"}`}) {
+			t.Fatalf("racing redemptions = %q, want one accepted and two not_found", texts)
 		}
-		x.requireOneAppend(t)
+		literal, _ := x.requireOneAppend(t)
+		requireFiles(t, requireComposedParts(t, literal, uploadTo...), files)
 		x.requireEmpty(t, "racing redemptions")
 
-		// A save whose completion is lost is unknown, and the file is gone.
-		id = x.share(t, "report.pdf", uploadedReport(2))
+		// A save whose completion is lost is unknown, and the batch is gone.
+		id = x.shareBatch(t, files)
 		x.locked(func() { x.appendReply = "drop" })
-		session := seenClient(t, x.public, "organize.test", "2026-07-28")
+		session := sessions[0]
 		requireRemoteOutcome(t, callTool(t, session, createDraftTool, uploadArgs(id)), "unknown")
-		if _, appended := x.takeLog(); len(appended) != 1 {
+		_, appended := x.takeLog()
+		if len(appended) != 1 {
 			t.Fatalf("%d complete APPENDs, want 1", len(appended))
 		}
+		requireFiles(t, requireComposedParts(t, appended[0], uploadTo...), files)
 		x.locked(func() { x.appendReply = "" })
 		requireToolError(t, callTool(t, session, createDraftTool, uploadArgs(id)), errNotFound)
 		x.requireNoBridge(t, "a retry after an unknown save")
