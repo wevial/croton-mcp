@@ -277,19 +277,12 @@ func TestUploadPreview(t *testing.T) {
 				converted.Children = append(converted.Children, convert(child))
 			}
 		}
+		if n.Data == "form" {
+			form = &converted
+		}
 		return converted
 	}
 	tree := convert(doc.LastChild)
-	var walk func(*node)
-	walk = func(n *node) {
-		if n.Tag == "form" {
-			form = n
-		}
-		for index := range n.Children {
-			walk(&n.Children[index])
-		}
-	}
-	walk(&tree)
 
 	nonce := regexp.MustCompile(`'nonce-([A-Za-z0-9_-]+)'`).FindStringSubmatch(w.Header().Get("Content-Security-Policy"))
 	if nonce == nil || len(scripts) != 1 || slices.ContainsFunc(nonces, func(n string) bool { return n != nonce[1] }) {
@@ -452,8 +445,7 @@ case "Selection": {
 case "Replace": {
     choose([file("a.png", "image/png", 10), file("b.jpg", "image/jpeg", 20)]);
     await flush();
-    const c = file("c.webp", "image/webp", 30);
-    choose([c, file("d.txt", "text/plain", 40)]);
+    choose([file("c.webp", "image/webp", 30), file("d.txt", "text/plain", 40)]);
     await flush();
     assert.deepEqual(rows().map(row => row.name), ["c.webp", "d.txt"]);
     assert.equal(decodes.length, 1, "the next decode waits for the pending one");
