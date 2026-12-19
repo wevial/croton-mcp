@@ -463,9 +463,15 @@ A folder and a label can share a leaf name; `kind` tells them apart.
 `FLAGS` and `RFC822.SIZE` supplies all but `hasAttachments`; then each
 result's `UID BODYSTRUCTURE` is read as `list_attachments` reads it, one FETCH
 within a 128 KiB response budget. No body is read. Every FETCH of one call
-shares its command timeout, so once one structure was read, the page ends,
-`truncated` with a `nextCursor`, while twice the slowest structure FETCH (or,
-before a new window, the slowest window) is still left.
+shares its command timeout, so once one structure was read or one window
+searched, even with no match, the page ends, `truncated` with a `nextCursor`,
+while twice the slowest structure FETCH (or, before a new window, the slowest
+window) is still left. From then on its Bridge commands must finish 250 ms
+before the call's Bridge deadline. One that does not ends the IMAP session,
+and the page keeps every result and window finished before it, `truncated`
+with a `nextCursor` that resumes at the unfinished one. A stall before any
+window or structure finished, a cancelled call or a protocol error still
+fails the whole call.
 
 - `from` is the decoded `From` header, at most 512 bytes; omitted when
   missing, repeated or invalid. It is sender-controlled and proves nothing.
