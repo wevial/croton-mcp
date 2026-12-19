@@ -230,6 +230,10 @@ func TestRemoteServerStatus(t *testing.T) {
 		reader: {Client: "r", Scopes: []string{owneroauth.ScopeRead}},
 		sender: {Client: "s", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeSend}},
 	}
+	access := func(token string) (owneroauth.BearerAccess, bool) {
+		grant, ok := grants[token]
+		return grant, ok
+	}
 
 	// A reader and a reader that may send query one service; only the
 	// sender sees quota status, and a revoked grant sees none.
@@ -304,10 +308,6 @@ func TestRemoteServerStatus(t *testing.T) {
 		f := draftFixture(t)
 		adapter := statusAdapter(t, f, filepath.Join(t.TempDir(), "helper"))
 		p := newSMTPPeer(t, "", "")
-		access := func(token string) (owneroauth.BearerAccess, bool) {
-			grant, ok := grants[token]
-			return grant, ok
-		}
 		for _, server := range []*httptest.Server{
 			timedEndpoint(t, adapter, false, &p.config, nil, access, 10*time.Second),
 			timedEndpoint(t, adapter, true, nil, nil, access, 10*time.Second),
@@ -323,10 +323,6 @@ func TestRemoteServerStatus(t *testing.T) {
 		f := draftFixture(t)
 		adapter := statusAdapter(t, f, filepath.Join(t.TempDir(), "helper"))
 		p := newSMTPPeer(t, "", "")
-		access := func(token string) (owneroauth.BearerAccess, bool) {
-			grant, ok := grants[token]
-			return grant, ok
-		}
 		server := timedEndpoint(t, adapter, true, &p.config, nil, access, time.Second)
 		session := seenClient(t, server, sender, "2026-07-28")
 		defer holdQuota(t, p.config.StateDir)()
