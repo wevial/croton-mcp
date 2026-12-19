@@ -93,9 +93,7 @@ func runSetup(arguments []string, tty io.ReadWriter) error {
 	if err != nil {
 		return err
 	}
-	if imap.Port, err = strconv.Atoi(port); err != nil {
-		imap.Port = -1
-	}
+	imap.Port, _ = strconv.Atoi(port)
 	if _, err := bridge.ParseLoopbackEndpoint(imap.Host, imap.Port); err != nil {
 		return errors.New("host must be a loopback IP address such as 127.0.0.1, with a port from 1 to 65535")
 	}
