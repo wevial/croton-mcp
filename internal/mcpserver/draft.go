@@ -223,8 +223,7 @@ func composeDraft(ctx context.Context, mail *bridge.Adapter, message *forwardPre
 		return "", "", nil, code
 	}
 	message.From, message.Attachments = sender, files.Files
-	wire := serializeForward(*message, time.Now())
-	return wire, files.Login, files.ConnectionClosed, ""
+	return serializeForward(*message, time.Now()), files.Login, files.ConnectionClosed, ""
 }
 
 // draftSizeError reports the measured size of an oversized frozen draft.

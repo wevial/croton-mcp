@@ -267,11 +267,11 @@ func TestCreateDraftParts(t *testing.T) {
 		// The largest subject and every text octet escaped are saved with
 		// the selected files.
 		largest := map[string]any{"to": forwardTo, "subject": strings.Repeat("s", maxSendSubjectBytes), "text": strings.Repeat("=", maxSendTextBytes),
-			"messageId": f.id, "partIds": ids[:3]}
+			"messageId": f.id, "partIds": ids}
 		requireRemoteOutcome(t, callTool(t, session, createDraftTool, largest), "accepted")
-		literal, _ := f.requirePartsAppend(t, filesRead(peeks[:3]...))
+		literal, _ := f.requirePartsAppend(t, filesRead(peeks...))
 		if decoded := decodeAttached(t, literal); len(decoded.attachments) != 3 ||
-			!bytes.Equal(slices.Concat(decoded.attachments...), slices.Concat(payloads[:3]...)) || len(literal) > bridge.MaxDraftMIMEBytes {
+			!bytes.Equal(slices.Concat(decoded.attachments...), slices.Concat(payloads...)) || len(literal) > bridge.MaxDraftMIMEBytes {
 			t.Fatal("the largest draft lost attachment bytes")
 		}
 
