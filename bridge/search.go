@@ -256,7 +256,8 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 		timeLeft := func(cost time.Duration) bool { return !bounded || time.Until(deadline) > 2*cost }
 		var slowestWindow, slowestStructure time.Duration
 		ended, decided := false, false
-		reserved, stop := context.WithDeadline(operationContext, deadline.Add(-searchResponseReserve))
+		reserveDeadline := deadline.Add(-searchResponseReserve)
+		reserved, stop := context.WithDeadline(operationContext, reserveDeadline)
 		defer stop()
 		work := operationContext
 		decide := func() {
@@ -265,9 +266,11 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 			}
 		}
 		// cutOff reports whether err is work's own cutoff and then drops
-		// the session the interrupted command left unusable.
+		// the session the interrupted command left unusable. The transport
+		// deadline can expire before the context's timer updates Err.
 		cutOff := func(err error) bool {
-			if CodeOf(err) != CodeCommandTimedOut || work.Err() != context.DeadlineExceeded || operationContext.Err() != nil {
+			now := time.Now()
+			if !decided || CodeOf(err) != CodeCommandTimedOut || now.Before(reserveDeadline) || !now.Before(deadline) || operationContext.Err() != nil {
 				return false
 			}
 			adapter.invalidate(session)
