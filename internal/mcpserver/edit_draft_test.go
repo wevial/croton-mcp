@@ -25,9 +25,8 @@ const editDraftListing = draftListing +
 	"* LIST (\\HasNoChildren \\Trash) \"/\" \"Papierkorb\"\r\n" +
 	"* LIST (\\HasNoChildren) \"/\" \"Trash\"\r\n"
 
-// editReads returns the commands that select the served plain draft, read it
-// whole, after one octet past 24,000,000 octets, and look for a copy of it in Trash
-// before its replacement is appended.
+// editReads returns the plain draft's selection, size probe, whole read and
+// Trash copy check before APPEND.
 func (f *forwardFixture) editReads() []string {
 	f.mu.Lock()
 	peek := fmt.Sprintf("UID FETCH 1 (UID BODY.PEEK[1]<0.%d>)", len(f.body)+1)

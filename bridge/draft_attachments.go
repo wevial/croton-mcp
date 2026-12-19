@@ -357,9 +357,8 @@ func (adapter *Adapter) readWholeDraft(ctx context.Context, session bridgeSessio
 
 // draftFiles checks, from structure alone, that a draft is one text/plain
 // entity, alone or first in a multipart/mixed whose other children are one to
-// maxFiles named base64 or 7bit files with complete metadata. It
-// returns the plan of the plain body and, in wire order, each file's leaf and
-// metadata.
+// maxFiles named base64 or 7bit files with complete metadata. It returns the
+// plain body plan and each file's leaf and metadata in wire order.
 func draftFiles(structure bodyStructure, bounds Bounds, maxFiles int) (*forwardSelection, []*attachmentLeaf, []AttachmentMetadata, error) {
 	files := 0
 	switch root := structure.(type) {

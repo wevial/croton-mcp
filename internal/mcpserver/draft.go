@@ -226,7 +226,6 @@ func composeDraft(ctx context.Context, mail *bridge.Adapter, message *forwardPre
 	return serializeForward(*message, time.Now()), files.Login, files.ConnectionClosed, ""
 }
 
-// draftSizeError reports the measured size of an oversized frozen draft.
 func draftSizeError(encodedBytes int) *mcp.CallToolResult {
 	encoded, _ := json.Marshal(map[string]any{"error": map[string]any{"code": errBoundsExceeded, "encodedBytes": encodedBytes}})
 	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: string(encoded)}}}

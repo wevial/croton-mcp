@@ -1371,12 +1371,11 @@ section is read. A fresh `EXAMINE` confirms the generation and UID, returning
 selected part savable before any is read; one no longer savable returns
 `unsupported`. Croton then reads each selected part, in the order given,
 with the section and decoding checks of [`save_attachment`](#save_attachment),
-only by `BODY.PEEK`, so Seen state is unchanged. The selected parts share one
-24,000,000-octet section read budget for the whole call, including bytes read
-on retry, with no separate per-file size limit. A transport retry reads every
-part again on the new session, charging the same budget. A part that does
-not decode returns `unsupported`, and exceeding that read budget returns
-`bounds_exceeded`. Any of these refusals appends nothing.
+only by `BODY.PEEK`, so Seen state is unchanged. The parts share one
+24,000,000-octet section read budget, with no separate per-file size limit.
+A transport retry reads every part again on the new session, charging the same
+budget. A part that does not decode returns `unsupported`, and exceeding the
+budget returns `bounds_exceeded`. Any of these refusals appends nothing.
 
 Within the call, Croton fixes
 the MIME of `send_mail`: From, one To field only when `to` is given, naming
@@ -1493,14 +1492,12 @@ than Drafts, under the `trash_mail` rules. Otherwise the call returns
 UIDVALIDITY, that Drafts is not empty and the UID, and reads `BODYSTRUCTURE`.
 A stale ID returns `stale_id`, and a multipart original without
 `attachments` returns `invalid_argument`. Croton then reads the original
-whole with bounded `BODY.PEEK` fetches, as
-[`list_attachments`](#list_attachments) does with `draftFingerprints`,
-within the inclusive 24,000,000-byte whole-message limit and a separate
-24,000,000-octet verification budget: the one octet past 24,000,000, every
-header, the text and every file, even one it does not keep. The original
-must pass those `draftFingerprints` checks: one complete `text/plain`
-entity, alone or first in a `multipart/mixed` followed only by one to ten
-named files.
+whole with bounded `BODY.PEEK` fetches under the
+[`list_attachments`](#list_attachments) `draftFingerprints` rules: one complete
+`text/plain` entity, alone or first in a `multipart/mixed` followed only by
+one to ten named files, within the inclusive 24,000,000-byte whole-message
+limit. The size probe, every header, the text and every file, even one it does
+not keep, share a separate 24,000,000-octet verification budget.
 It may hold any recipients. Any other structure, an attached message or a
 body or file that does not decode under its declarations returns
 `unsupported` or `bounds_exceeded`. A section shorter than its declared
@@ -1525,14 +1522,11 @@ empty Drafts or a missing UID returns `stale_id`. The kept and added files
 share one 24,000,000-octet selection read budget, including section octets
 read on retry. Verification of the original has its own budget, so the
 reads of its headers, text and unselected files do not consume the selection
-budget. Croton then fixes the whole replacement's MIME as `create_draft`
-does: the text, followed in a `multipart/mixed` body by each chosen file in
-order, as base64 `application/octet-stream` under a generated name,
-`attachment-1.bin` to `attachment-10.bin`. A kept file keeps only its
-decoded bytes. The entire encoded replacement, including the actual text and
-generated headers, may be at most 24,000,000 bytes, inclusive. An oversized
-replacement returns `bounds_exceeded` with its exact `encodedBytes`, as
-`create_draft` does. Each of these refusals writes nothing.
+budget. Croton fixes the replacement's MIME as [`create_draft`](#create_draft)
+does, carrying each chosen file in order under a generated name. A kept file
+keeps only its decoded bytes. The same inclusive 24,000,000-byte encoded
+limit and `bounds_exceeded` refusal with exact `encodedBytes` apply. Each of
+these refusals writes nothing.
 
 This check sees only the memberships Bridge's local IMAP view shows when it
 runs. If another mail client copies the original to Trash after Croton's

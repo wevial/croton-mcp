@@ -71,9 +71,8 @@ func editPartsArgs(id string, files ...any) map[string]any {
 	return args
 }
 
-// wholeDraftReads returns the commands that select the served draft with
-// files, read it whole, after one octet past 24,000,000 octets, and look for a copy
-// of it in Trash before its replacement is appended.
+// wholeDraftReads returns the draft's selection, size probe, whole read and
+// Trash copy check before APPEND.
 func (f *forwardFixture) wholeDraftReads() []string {
 	f.mu.Lock()
 	sections := slices.Sorted(maps.Keys(f.bodies))
