@@ -205,6 +205,10 @@ func readRegistration(w http.ResponseWriter, r *http.Request) (registration, []b
 			field = &c.Grants
 		case strings.EqualFold(key, "response_types"):
 			field = &c.Responses
+		case strings.EqualFold(key, "scope"):
+			// Only a string scope can name draft.upload; any other is ignored.
+			_ = json.Unmarshal(value, &c.Scope)
+			continue
 		default:
 			continue
 		}
@@ -344,37 +348,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 			},
 		})
 	case "POST " + base + "/register":
-		c, body, err := readRegistration(w, r)
-		if err != nil {
-			if a.settings.Audit != nil {
-				reported := reportedRegistration(body)
-				a.audit(AuditEvent{Event: "oauth_register", Outcome: "rejected", Reason: "body", ClientName: reported.Name, Redirect: reported.callback()})
-			}
-			return err
-		}
-		// Only the hash is kept; the secret never expires.
-		var clientSecret string
-		if confidential(c.Auth) {
-			clientSecret = secret()
-			c.Secret = digest(clientSecret)
-		}
-
-		id, err := a.register(&c)
-		if err != nil {
-			return err
-		}
-
-		registered := map[string]any{
-			"client_id": id, "client_name": c.Name, "redirect_uris": c.Redirects,
-			"token_endpoint_auth_method": "none",
-			"grant_types":                c.grantTypes(), "response_types": []string{"code"},
-		}
-		if clientSecret != "" {
-			registered["token_endpoint_auth_method"] = c.Auth
-			registered["client_secret"] = clientSecret
-			registered["client_secret_expires_at"] = 0
-		}
-		writeJSON(w, http.StatusCreated, registered)
+		return a.registerHTTP(w, r, "", "")
 	case "GET " + base + "/authorize":
 		q, err := parseValues(r.URL.RawQuery)
 		if err != nil {
@@ -430,11 +404,51 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		pair.Type = "Bearer"
-		pair.ExpiresIn = int64(a.settings.AccessLifetime / time.Second)
 		writeJSON(w, 200, pair)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
+	return nil
+}
+
+// registerHTTP registers the client a request describes. Only the private
+// listener names a device and its account, and so registers an upload client.
+func (a *Authority) registerHTTP(w http.ResponseWriter, r *http.Request, node, account string) error {
+	c, body, err := readRegistration(w, r)
+	if err != nil {
+		if a.settings.Audit != nil {
+			reported := reportedRegistration(body)
+			a.audit(AuditEvent{Event: "oauth_register", Outcome: "rejected", Reason: "body", ClientName: reported.Name, Redirect: reported.callback()})
+		}
+		return err
+	}
+	c.Node, c.Account = node, account
+	// Only the hash is kept; the secret never expires.
+	var clientSecret string
+	if confidential(c.Auth) {
+		clientSecret = secret()
+		c.Secret = digest(clientSecret)
+	}
+
+	id, err := a.register(&c)
+	if err != nil {
+		return err
+	}
+
+	registered := map[string]any{
+		"client_id": id, "client_name": c.Name, "redirect_uris": c.Redirects,
+		"token_endpoint_auth_method": "none",
+		"grant_types":                c.grantTypes(), "response_types": []string{"code"},
+	}
+	if clientSecret != "" {
+		registered["token_endpoint_auth_method"] = c.Auth
+		registered["client_secret"] = clientSecret
+		registered["client_secret_expires_at"] = 0
+	}
+	if c.Node != "" {
+		registered["scope"] = ScopeUpload
+	}
+	writeJSON(w, http.StatusCreated, registered)
 	return nil
 }
 

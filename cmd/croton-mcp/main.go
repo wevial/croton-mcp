@@ -48,13 +48,16 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 	if len(arguments) > 0 && !strings.HasPrefix(arguments[0], "-") {
 		command, arguments = arguments[0], arguments[1:]
 		switch command {
-		case "pair", "approve", "clients", "unpair":
+		case "pair", "approve", "clients", "unpair", "upload-pair", "upload-unpair":
 			tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 			if err != nil {
 				return errors.New("owner terminal unavailable")
 			}
 			defer tty.Close()
 
+			if strings.HasPrefix(command, "upload-") {
+				return runUpload(ctx, command, arguments, tty, uploadClient, openKeychain)
+			}
 			return runOwnerCommand(ctx, command, arguments, tty)
 		case "limits", "allow", "forget":
 			forwardOwner = true

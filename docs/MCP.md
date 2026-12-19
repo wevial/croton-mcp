@@ -108,7 +108,10 @@ is on unless the private config sets it to false (see
 [INSTALL.md](INSTALL.md#7-mail-writes)). With writes on, they add
 `mail.organize`, and they add `mail.send` only when the configuration also
 names `forward.smtpPort`. An omitted authorization scope or a grant from
-before scope support allows the six read tools.
+before scope support allows the six read tools. No list names `draft.upload`,
+and a public registration or authorization that names it is refused: only a
+Mac paired with `croton-mcp upload-pair` holds it, alone and never with a mail
+scope (see [INSTALL.md](INSTALL.md)).
 
 `mail.organize` grants `mark_read`, `mark_unread`, `star_mail`,
 `unstar_mail`, `move_mail`, `restore_from_trash`, `mark_spam`,

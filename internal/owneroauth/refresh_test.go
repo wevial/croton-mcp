@@ -499,7 +499,7 @@ func TestRefreshFamilyScope(t *testing.T) {
 	a = reopenTest(t, a, dir, on)
 	requireEnded()
 	requireScope(t, a, pair, ScopeRead)
-	rotate(t, a, client, pair, "mail.read mail.organize")
+	pair = rotate(t, a, client, pair, "mail.read mail.organize")
 	rotate(t, a, writer, organized, ScopeOrganize)
 	explicit = rotate(t, a, narrowed, explicit, ScopeRead)
 	requireInvalidScope(t, a, narrowed, explicit, ScopeOrganize)
@@ -508,4 +508,17 @@ func TestRefreshFamilyScope(t *testing.T) {
 	}
 	read = rotate(t, a, legacy, read, ScopeRead)
 	rotate(t, a, legacy, read, ScopeRead)
+
+	// With uploads configured, a mail family still never gains draft.upload
+	// or the private upload audience.
+	uploads := on
+	uploads.Tailnet = Tailnet{Origin: "https://croton.tail.test:8443", CLI: "/nonexistent/tailscale", TailnetID: "Towner.test", Owner: 7}
+	a = reopenTest(t, a, dir, uploads)
+	for _, scope := range []string{ScopeUpload, "mail.read draft.upload"} {
+		requireInvalidScope(t, a, client, pair, scope)
+	}
+	form = refreshForm(client, pair.Refresh)
+	form.Set("resource", uploads.Tailnet.Origin+"/owner/agent-upload")
+	requireGrantDenial(t, PostToken(a, form))
+	rotate(t, a, client, pair, "mail.read mail.organize")
 }
