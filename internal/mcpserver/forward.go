@@ -580,7 +580,6 @@ func serializeForward(preview forwardPreview, now time.Time) string {
 	return wire.String()
 }
 
-// maxBase64Scratch bounds the encoded lines writeBase64 stages at once.
 const maxBase64Scratch = 32 << 10
 
 // base64WireLen is the length writeBase64 gives n bytes: 76-character lines
