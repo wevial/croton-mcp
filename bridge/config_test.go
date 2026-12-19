@@ -2,6 +2,7 @@ package bridge_test
 
 import (
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -209,19 +210,26 @@ func TestValidateConfigChecksDraftSenders(t *testing.T) {
 		t.Fatal("an absent draftSenders list approved a sender", err)
 	}
 
-	eleven := make([]bridge.DraftSender, 0, bridge.MaxDraftSenders+1)
-	for index := range bridge.MaxDraftSenders + 1 {
-		eleven = append(eleven, bridge.DraftSender{Login: "owner@bridge.test", Address: "alias" + strconv.Itoa(index) + "@Example.TEST"})
+	aliases := func(login, domain string, count int) []bridge.DraftSender {
+		senders := make([]bridge.DraftSender, 0, count)
+		for index := range count {
+			senders = append(senders, bridge.DraftSender{Login: login, Address: "alias" + strconv.Itoa(index) + "@" + domain})
+		}
+		return senders
 	}
-	config.Writes.DraftSenders = eleven[:bridge.MaxDraftSenders]
-	validated, err = bridge.ValidateConfig(config)
-	if err != nil || len(validated.DraftSenders) != bridge.MaxDraftSenders ||
-		validated.DraftSenders[0] != (bridge.DraftSender{Login: "owner@bridge.test", Address: "alias0@example.test"}) {
-		t.Fatal("ten distinct pairs were not kept with canonical domains", err)
+	for _, count := range []int{12, 32} {
+		config.Writes.DraftSenders = aliases("owner@bridge.test", "Example.TEST", count)
+		validated, err = bridge.ValidateConfig(config)
+		if err != nil || !slices.Equal(validated.DraftSenders, aliases("owner@bridge.test", "example.test", count)) {
+			t.Fatalf("%d distinct pairs were not kept in order with canonical domains: %v", count, err)
+		}
 	}
 
+	duplicateLast := aliases("owner@bridge.test", "example.test", 32)
+	duplicateLast[31] = bridge.DraftSender{Login: "owner@BRIDGE.test", Address: "alias0@EXAMPLE.test"}
 	for _, senders := range [][]bridge.DraftSender{
-		eleven,
+		append(aliases("owner@bridge.test", "example.test", 17), aliases("other@bridge.test", "example.test", 16)...),
+		duplicateLast,
 		{{Login: "owner@bridge.test", Address: "alias@example.test"}, {Login: "owner@BRIDGE.test", Address: "alias@EXAMPLE.test"}},
 		{{Login: "owner@bridge.test", Address: "owner@Bridge.TEST"}},
 		{{Login: "owner@bridge.test", Address: "Alias <alias@example.test>"}},
