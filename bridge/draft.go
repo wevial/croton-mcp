@@ -6,6 +6,7 @@ import (
 	"net/mail"
 	"slices"
 	"strings"
+	"time"
 )
 
 // DraftNotSaved reports an APPEND that ended before its final write, so it
@@ -60,10 +61,16 @@ func (adapter *Adapter) AppendDraft(ctx context.Context, login, sender, message 
 	return adapter.appendDraft(ctx, session, closed, target, message)
 }
 
+// DraftTimeout is the allowance for one draft APPEND, Bounds.DraftTimeoutMs.
+func (adapter *Adapter) DraftTimeout() time.Duration {
+	return time.Duration(adapter.config.Bounds.DraftTimeoutMs) * time.Millisecond
+}
+
 // appendDraft issues the one APPEND of message to target on session for
-// AppendDraft and EditDraft.
+// AppendDraft and EditDraft, within DraftTimeout and any earlier deadline of
+// ctx.
 func (adapter *Adapter) appendDraft(ctx context.Context, session bridgeSession, closed <-chan struct{}, target, message string) (string, error) {
-	appendContext, cancel := adapter.operationContext(ctx)
+	appendContext, cancel := context.WithTimeout(ctx, adapter.DraftTimeout())
 	defer cancel()
 	// A remote call starts the APPEND only while its bearer is authorized and
 	// sends the literal's final byte through its guard. The guard can wait for

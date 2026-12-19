@@ -478,8 +478,7 @@ func TestEditDraft(t *testing.T) {
 			quiet()
 		}
 		set(func() { f.appendReply = "hang" })
-		hung := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeGroupToken, time.Second), "organize.test", "2026-07-28")
-		requireEdit(t, callTool(t, hung, editDraftTool, args), bridge.OutcomeUnknown, bridge.OutcomeNotAttempted, "")
+		requireEdit(t, callTool(t, session, editDraftTool, args), bridge.OutcomeUnknown, bridge.OutcomeNotAttempted, "")
 		_, conn := f.requireEditWire(t, 1)
 		f.requireEnded(t, conn)
 		set(func() { f.appendReply = "early" })
@@ -520,7 +519,7 @@ func TestEditDraft(t *testing.T) {
 		f.requireEditWire(t, 1, f.editMoved()...)
 		quiet()
 		set(func() { f.moveReply = "hang" })
-		requireEdit(t, callTool(t, hung, editDraftTool, args), "accepted", bridge.OutcomeUnknown, errTimedOut)
+		requireEdit(t, callTool(t, session, editDraftTool, args), "accepted", bridge.OutcomeUnknown, errTimedOut)
 		_, conn = f.requireEditWire(t, 1, f.editMoved()...)
 		f.requireEnded(t, conn)
 		quiet()

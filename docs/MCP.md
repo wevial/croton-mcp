@@ -398,7 +398,9 @@ Host, any Origin header, bearer, and the 64 KiB JSON frame, or 80 KiB for an
 `apply_label` call with `messageIds`, before MCP dispatch.
 Tool calls share the configured IMAP command timeout across queuing and execution,
 except an `apply_label` call with `messageIds`, which shares more; see
-[`apply_label`](#apply_label), and a read behind the public listener, which
+[`apply_label`](#apply_label), a `create_draft` or `edit_draft` call, which
+shares the draft save allowance from request start; see
+[`create_draft`](#create_draft), and a read behind the public listener, which
 has two budgets of its own; see [Public read queue](#public-read-queue).
 On shutdown, the listener
 cancels tool calls and allows one second for HTTP connections to drain
@@ -1414,7 +1416,13 @@ Bridge's reply was lost or late, or Bridge answered with a refusal, which it
 can send even after storing the draft. Croton then drops the session and
 never appends again, deletes or cleans up; check Drafts yourself before
 retrying. Each Bridge
-command runs under `imap.commandTimeoutMs`.
+command before the `APPEND` runs under `imap.commandTimeoutMs`. The `APPEND`
+runs under the draft save allowance, since Bridge can take longer than five
+seconds to confirm a stored draft: 20 seconds when `imap.commandTimeoutMs`
+is omitted or zero, otherwise `imap.commandTimeoutMs`. Over HTTP the whole
+call shares that allowance from request start, and the response may still
+arrive up to two seconds after it. An earlier deadline of the caller still
+ends the call first, and a confirmation that misses either is `unknown`.
 
 ### `edit_draft`
 
@@ -1563,10 +1571,13 @@ any outcome other than `accepted` with `applied`, check Drafts and Trash
 before retrying: a retry appends another replacement. Deadlines of
 `imap.commandTimeoutMs` cover groups of commands, not each one: the reads
 of the added files share one, the `LIST`,
-selections and reads of the original and Trash before the `APPEND` share another, the `APPEND` has its own, the Trash and
+selections and reads of the original and Trash before the `APPEND` share another, the `APPEND` has the draft save allowance of
+[`create_draft`](#create_draft), the Trash and
 source rechecks after it share another, the UID check and `LIST` before the
-`MOVE` share another, and the `MOVE` has its own. Set the timeout for the
-slowest group, such as a Trash search after the other reads.
+`MOVE` share another, and the `MOVE` has its own. Over HTTP the whole call
+shares the draft save allowance from request start, as `create_draft` does.
+Set the timeout for the slowest group, such as a Trash search after the
+other reads.
 
 ### `discard_draft`
 
