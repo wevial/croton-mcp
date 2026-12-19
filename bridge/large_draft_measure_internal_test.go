@@ -82,12 +82,10 @@ func newLargeDraft() largeDraft {
 	return draft
 }
 
-// largeDraftSample is one sanitized measurement: byte counts, timings and
+// largeDraftSample is one sanitized measurement: timings and
 // bytes allocated, never content. Allocations are process-wide, so they
 // include the in-process synthetic peer and TLS on both ends.
 type largeDraftSample struct {
-	mimeOctets  int
-	fileBytes   int
 	appendTime  time.Duration
 	reopenTime  time.Duration
 	appendAlloc uint64
@@ -190,8 +188,6 @@ func measureLargeDraft(ctx context.Context, b *testing.B, server *testkit.Server
 		return largeDraftSample{}, err
 	}
 	return largeDraftSample{
-		mimeOctets:  len(server.Appended()[0]),
-		fileBytes:   len(draft.file),
 		appendTime:  appendTime,
 		reopenTime:  reopenTime,
 		appendAlloc: appended.TotalAlloc - start.TotalAlloc,
@@ -248,7 +244,7 @@ func (draft largeDraft) check(server *testkit.Server, reopened reopenedDraft) er
 	if appends != 1 || len(literals) != 1 {
 		return fmt.Errorf("peer saw %d APPEND commands and %d literals, want one", appends, len(literals))
 	}
-	if len(literals[0]) != len(draft.message) || literals[0] != draft.message {
+	if literals[0] != draft.message {
 		return fmt.Errorf("retained literal of %d octets differs from the %d sent", len(literals[0]), len(draft.message))
 	}
 
@@ -376,14 +372,14 @@ func BenchmarkLargeDraftRoundTrip(b *testing.B) {
 	// threshold.
 	b.Run("Metrics", func(b *testing.B) {
 		measured := sample(b)
-		b.ReportMetric(float64(measured.mimeOctets), "mime-octets")
-		b.ReportMetric(float64(measured.fileBytes), "file-bytes")
+		b.ReportMetric(float64(len(draft.message)), "mime-octets")
+		b.ReportMetric(float64(len(draft.file)), "file-bytes")
 		b.ReportMetric(float64(measured.appendTime.Nanoseconds()), "append-ns")
 		b.ReportMetric(float64(measured.reopenTime.Nanoseconds()), "reopen-ns")
 		b.ReportMetric(float64(measured.appendAlloc), "append-B")
 		b.ReportMetric(float64(measured.reopenAlloc), "reopen-B")
 		b.Logf("synthetic loopback TLS peer, not Proton Bridge: %d MIME octets with a %d-byte file; APPEND %v, reopen %v; "+
 			"%d and %d bytes allocated, the in-process peer included; not a latency threshold",
-			measured.mimeOctets, measured.fileBytes, measured.appendTime, measured.reopenTime, measured.appendAlloc, measured.reopenAlloc)
+			len(draft.message), len(draft.file), measured.appendTime, measured.reopenTime, measured.appendAlloc, measured.reopenAlloc)
 	})
 }
