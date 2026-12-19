@@ -416,25 +416,25 @@ func TestDraftUpload(t *testing.T) {
 		x.requireNoBridge(t, "a refused second upload")
 		x.requireHeldBatch(t, id, []sentFile{{content: exact}})
 
-		refuse := func(label string, want int, status int) {
+		refuse := func(label string, status int) {
 			t.Helper()
-			if status != want && !(want == http.StatusRequestEntityTooLarge && status == 0) {
-				t.Fatalf("%s returned HTTP %d, want %d", label, status, want)
+			if status != http.StatusBadRequest {
+				t.Fatalf("%s returned HTTP %d, want %d", label, status, http.StatusBadRequest)
 			}
 			x.requireEmpty(t, label)
 			x.requireNoBridge(t, label)
 		}
 
 		status, _ := x.upload(t, "empty.bin", nil)
-		refuse("an empty file", http.StatusBadRequest, status)
+		refuse("an empty file", status)
 		for _, name := range []string{"../report.pdf", "dir/report.pdf", `dir\report.pdf`, ".report.pdf", "-report.pdf", "report pdf", "rapport-é.pdf", "report.pdf\x00", strings.Repeat("a", 101), ""} {
 			status, _ := x.upload(t, name, exportPayload(10))
-			refuse(fmt.Sprintf("the name %q", name), http.StatusBadRequest, status)
+			refuse(fmt.Sprintf("the name %q", name), status)
 		}
 		status, _ = x.upload(t, "report.pdf", exportPayload(10), "note")
-		refuse("a second part", http.StatusBadRequest, status)
+		refuse("a second part", status)
 		status, _ = send(t, x.private.Client(), x.request(t, http.MethodPost, "application/octet-stream", bytes.NewReader(exportPayload(10))))
-		refuse("a bare body", http.StatusBadRequest, status)
+		refuse("a bare body", status)
 
 		// The longest safe name is 100 characters.
 		x.share(t, "a"+strings.Repeat("b", 98)+".", exportPayload(1))
