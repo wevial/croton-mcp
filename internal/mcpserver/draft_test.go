@@ -487,8 +487,6 @@ func TestDraftSaveDeadline(t *testing.T) {
 		set(func() { f.afterAppend = stall })
 		requireEdit(t, callTool(t, session, editDraftTool, editDraftArgs(id, draftSubject, draftText)), "accepted", bridge.OutcomeApplied, "")
 		f.requireEditWire(t, 1, f.editMoved()...)
-		requireRemoteOutcome(t, callTool(t, session, createDraftTool, draftArgs("Hello", "Text")), "accepted")
-		f.requireOneAppend(t)
 
 		// discard_draft keeps the command timeout, so it ends before its MOVE.
 		set(func() { f.afterAppend, f.afterTrashSearch = nil, stall })

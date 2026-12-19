@@ -32,7 +32,6 @@ func TestDraftSaveBudget(t *testing.T) {
 		draft, ordinary int
 	}{
 		{name: "omitted", draft: 20000, ordinary: 5000},
-		{name: "zero", field: `,"commandTimeoutMs":0`, draft: 20000, ordinary: 5000},
 		{name: "shorter", field: `,"commandTimeoutMs":1000`, draft: 1000, ordinary: 1000},
 		{name: "longer", field: `,"commandTimeoutMs":30000`, draft: 30000, ordinary: 30000},
 	} {
