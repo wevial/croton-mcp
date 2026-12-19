@@ -524,7 +524,7 @@ func (server *Server) handle(rawConnection net.Conn, connectionID int) {
 				return
 			}
 
-			handled, keep := server.serveStateful(session, writer, tag, name, raw, tlsEstablished, authenticated)
+			handled, keep := server.serveStateful(session, reader, writer, tag, name, raw, tlsEstablished, authenticated)
 			if !keep {
 				return
 			}

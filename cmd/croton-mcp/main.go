@@ -59,6 +59,9 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 				return runUpload(ctx, command, arguments, tty, uploadClient, openKeychain)
 			}
 			return runOwnerCommand(ctx, command, arguments, tty)
+		case "upload":
+			// A local agent runs this without a terminal: stdout gets the handle alone.
+			return runUpload(ctx, command, arguments, os.Stdout, uploadClient, openKeychain)
 		case "limits", "allow", "forget":
 			forwardOwner = true
 		case "serve", "init-forward-state":

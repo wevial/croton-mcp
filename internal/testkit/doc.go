@@ -21,7 +21,8 @@
 //     supports SELECT, EXAMINE, LIST, STATUS, UID SEARCH, UID FETCH with
 //     BODY.PEEK of the message, its header, text or a numbered section, or
 //     BODYSTRUCTURE, UID STORE of \Seen only, UID MOVE when
-//     Move is set, and CREATE, RENAME and DELETE when ManageMailboxes is set.
+//     Move is set, CREATE, RENAME and DELETE when ManageMailboxes is set, and
+//     APPEND when Append is set.
 //     Every other mutation is refused without changing state. Snapshot and
 //     the mailbox controls let tests witness and alter that state directly.
 //

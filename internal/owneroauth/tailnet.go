@@ -106,14 +106,18 @@ func (a *Authority) tailnetPeer(ctx context.Context, remote string) (string, boo
 }
 
 // PrivateHandler serves approval, upload client registration and, with
-// uploads, the draft upload page on the dedicated tailnet listener. Each
-// request checks its peer, and only POST can approve, register or upload.
+// uploads, the draft upload page and the paired Mac's upload intake on the
+// dedicated tailnet listener. Each request checks its peer, and only POST
+// can approve, register or upload.
 func (a *Authority) PrivateHandler(uploads DraftUploads) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		a.serve(w, r, func(w http.ResponseWriter, r *http.Request) error {
 			switch r.URL.EscapedPath() {
 			case a.settings.BasePath + "/owner/draft-upload":
 				a.routeUpload(w, r, uploads)
+				return nil
+			case a.settings.BasePath + "/owner/agent-upload":
+				a.routeAgentUpload(w, r, uploads)
 				return nil
 			case a.settings.BasePath + "/register":
 				return a.registerUpload(w, r)

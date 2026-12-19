@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/mail"
 	"net/textproto"
@@ -17,9 +18,9 @@ import (
 
 // StatefulOptions opts a Server into a mutable synthetic mailbox model. It is
 // test infrastructure only: UID STORE of \Seen or \Flagged alone, UID MOVE,
-// UID COPY, with UIDPlus, UID STORE of \Deleted alone and UID EXPUNGE and,
-// with ManageMailboxes, CREATE, RENAME and DELETE change fixture state, while
-// every other mutation is recorded and refused.
+// UID COPY, with UIDPlus, UID STORE of \Deleted alone and UID EXPUNGE, with
+// ManageMailboxes, CREATE, RENAME and DELETE and, with Append, APPEND change
+// fixture state, while every other mutation is recorded and refused.
 type StatefulOptions struct {
 	// Mailboxes seeds the namespace in LIST order. INBOX is not implicit.
 	Mailboxes []MailboxSeed
@@ -63,6 +64,12 @@ type StatefulOptions struct {
 	// RefuseEmptyUIDSearch answers a UID SEARCH with a UID key in an empty
 	// mailbox with NO, as Bridge v3.27.2 does.
 	RefuseEmptyUIDSearch bool
+	// Append enables APPEND with a synchronizing literal of at most 1 MiB to
+	// an existing selectable mailbox. The literal becomes a message at that
+	// mailbox's UIDNEXT with the given flags and the seeds' default
+	// InternalDate. A date-time argument is answered BAD, and a
+	// non-synchronizing literal is still refused.
+	Append bool
 }
 
 // MailboxSeed describes one synthetic mailbox.
@@ -119,6 +126,7 @@ var (
 	permanentFlags      = "* OK [PERMANENTFLAGS (\\Seen \\Flagged)] only \\Seen and \\Flagged are mutable"
 	storableFlags       = []string{"\\Seen", "\\Flagged"}
 	systemFlagsResponse = "* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)"
+	defaultInternalDate = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 )
 
 type mailboxStore struct {
@@ -193,7 +201,7 @@ func newMailboxStore(options StatefulOptions) (*mailboxStore, error) {
 
 			internalDate := messageSeed.InternalDate
 			if internalDate.IsZero() {
-				internalDate = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+				internalDate = defaultInternalDate
 			}
 			mailbox.messages = append(mailbox.messages, &statefulMessage{uid: uid, flags: flags, body: messageSeed.Body, internalDate: internalDate})
 			previous = uid
@@ -482,7 +490,10 @@ func (server *Server) withMailbox(name string, change func(*statefulMailbox) err
 // serveStateful handles one command in stateful mode. It reports whether the
 // command was handled and whether the connection should remain open. Commands
 // it leaves unhandled use the shared TLS, authentication, NOOP and LOGOUT paths.
-func (server *Server) serveStateful(session *statefulSession, writer *bufio.Writer, tag, name, raw string, tlsEstablished, authenticated bool) (bool, bool) {
+func (server *Server) serveStateful(session *statefulSession, reader *bufio.Reader, writer *bufio.Writer, tag, name, raw string, tlsEstablished, authenticated bool) (bool, bool) {
+	if match := trailingLiteral.FindStringSubmatch(raw); name == "APPEND" && authenticated && server.options.Stateful.Append && match != nil && match[1] == "" {
+		return true, server.statefulAppend(reader, writer, tag, raw, match[0])
+	}
 	if handled, keep := server.refuseLiteral(writer, tag, raw); handled {
 		return true, keep
 	}
@@ -632,6 +643,64 @@ func (server *Server) statefulManage(tag, name string, arguments []imapToken) []
 		dropEmptied(mailbox.name)
 	}
 	return []string{tagged(tag, "OK "+name+" completed")}
+}
+
+// statefulAppend answers APPEND ending in the synchronizing literal and
+// reports whether the connection should remain open.
+func (server *Server) statefulAppend(reader *bufio.Reader, writer *bufio.Writer, tag, raw, literal string) bool {
+	arguments, err := tokenizeArguments(strings.TrimSuffix(raw, literal))
+	if err != nil || len(arguments) < 1 || len(arguments) > 2 || arguments[0].isList || len(arguments) == 2 && !arguments[1].isList {
+		return server.writeLine(writer, tagged(tag, "BAD APPEND requires a mailbox, optional flags and a literal")) == nil
+	}
+	var flags []string
+	if len(arguments) == 2 {
+		for _, flag := range arguments[1].list {
+			if flag.isList || flag.quoted {
+				return server.writeLine(writer, tagged(tag, "BAD APPEND flags must be atoms")) == nil
+			}
+			flags = append(flags, flag.value)
+		}
+	}
+	if flags, err = validateAtoms(flags, false); err != nil {
+		return server.writeLine(writer, tagged(tag, "BAD APPEND flags: "+err.Error())) == nil
+	}
+	size, err := strconv.Atoi(literal[1 : len(literal)-1])
+	if err != nil || size > 1<<20 {
+		return server.writeLine(writer, tagged(tag, "NO [TOOBIG] APPEND literal exceeds 1 MiB")) == nil
+	}
+
+	store := server.stateful
+	store.mu.Lock()
+	mailbox := store.find(arguments[0].value)
+	missing := mailbox == nil || !mailbox.selectable()
+	store.mu.Unlock()
+	if missing {
+		return server.writeLine(writer, tagged(tag, "NO [TRYCREATE] no such mailbox")) == nil
+	}
+
+	if err := server.writeLine(writer, "+ Ready for literal data"); err != nil {
+		return false
+	}
+	body := make([]byte, size)
+	if _, err := io.ReadFull(reader, body); err != nil {
+		return false
+	}
+	if rest, err := reader.ReadString('\n'); err != nil || rest != "\r\n" {
+		_ = server.writeLine(writer, tagged(tag, "BAD APPEND must end after its literal"))
+		return false
+	}
+
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	// The mailbox may have been removed or renamed while the literal arrived.
+	if !slices.Contains(store.mailboxes, mailbox) || !mailbox.selectable() {
+		return server.writeLine(writer, tagged(tag, "NO [TRYCREATE] no such mailbox")) == nil
+	}
+	uid := mailbox.uidNext
+	mailbox.messages = append(mailbox.messages, &statefulMessage{uid: uid, flags: flags, body: string(body), internalDate: defaultInternalDate})
+	mailbox.uidNext++
+
+	return server.writeLine(writer, tagged(tag, fmt.Sprintf("OK [APPENDUID %d %d] APPEND completed", mailbox.uidValidity, uid))) == nil
 }
 
 // refuseLiteral reports whether raw ends in a literal and whether the
@@ -1101,7 +1170,7 @@ func headerCriterion(field, value string) searchCriterion {
 	}
 }
 
-var bodyPeekItem = regexp.MustCompile(`^BODY\.PEEK\[(|HEADER|TEXT|[1-9][0-9]*(?:\.[1-9][0-9]*)*)\](?:<([0-9]+)\.([0-9]+)>)?$`)
+var bodyPeekItem = regexp.MustCompile(`^BODY\.PEEK\[(|HEADER|TEXT|[1-9][0-9]*(?:\.[1-9][0-9]*)*(?:\.MIME)?)\](?:<([0-9]+)\.([0-9]+)>)?$`)
 
 // statefulFetch supports UID, FLAGS, RFC822.SIZE, INTERNALDATE and
 // BODY.PEEK of the whole message, HEADER, TEXT or a numbered MIME section,
@@ -1178,7 +1247,11 @@ func bodyPeekResponse(body string, match []string) string {
 		}
 	case "":
 	default:
-		literal = sectionContent(body, match[1])
+		if section, found := strings.CutSuffix(match[1], ".MIME"); found {
+			literal = sectionMIME(body, section)
+		} else {
+			literal = sectionContent(body, match[1])
+		}
 	}
 
 	label := "BODY[" + match[1] + "]"

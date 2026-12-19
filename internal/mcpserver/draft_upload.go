@@ -23,11 +23,13 @@ const (
 )
 
 // DraftUploads holds, in memory only, at most one batch of one to three
-// files the owner uploaded together from the private page for one HTTP
-// create_draft. The batch is bound to the Bridge login and session that
-// Sender returned when it was kept, never to an OAuth token. It leaves the
-// slot when a call takes it, at expiry, or when that session closes, and a
-// restart forgets it.
+// files the owner uploaded together from the private page, or a paired Mac
+// staged, for one HTTP create_draft. The batch is bound to the Bridge login
+// and session that Sender returned when it was kept, never to an OAuth
+// token, and a staged batch also to its upload grant. It leaves the slot when
+// a call takes it, at expiry, or when that session closes, and a restart
+// forgets it. A staged batch whose grant ended works for no call and gives
+// up the slot to the next upload.
 type DraftUploads struct {
 	mail     *bridge.Adapter
 	now      func() time.Time
@@ -44,6 +46,7 @@ type draftUpload struct {
 	contents [][]byte
 	login    string
 	closed   <-chan struct{}
+	live     func() bool // set for a staged batch: whether its grant still holds
 	expires  time.Time
 	done     chan struct{} // closed when it leaves the slot
 }
@@ -53,10 +56,14 @@ func NewDraftUploads(mail *bridge.Adapter) *DraftUploads {
 	return &DraftUploads{mail: mail, now: time.Now}
 }
 
-// Reserve takes the slot while it is neither reserved nor holding a batch.
+// Reserve takes the slot while it is neither reserved nor holding a batch,
+// after dropping a staged batch whose grant ended.
 func (uploads *DraftUploads) Reserve() bool {
 	uploads.mu.Lock()
 	defer uploads.mu.Unlock()
+	if held := uploads.held; held != nil && held.live != nil && !held.live() {
+		uploads.drop(held)
+	}
 	if uploads.reserved || uploads.held != nil {
 		return false
 	}
@@ -74,8 +81,8 @@ func (uploads *DraftUploads) Release() {
 // Keep fills the reserved slot with copies of one to three nonempty contents
 // of at most maxComposeAttachmentBytes together, each under its filename and
 // sent as application/octet-stream, bound to the current Bridge login and
-// session. It keeps all of them or none.
-func (uploads *DraftUploads) Keep(ctx context.Context, filenames []string, contents [][]byte) (owneroauth.DraftUpload, bool) {
+// session and, when set, to live. It keeps all of them or none.
+func (uploads *DraftUploads) Keep(ctx context.Context, filenames []string, contents [][]byte, live func() bool) (owneroauth.DraftUpload, bool) {
 	if len(contents) == 0 || len(contents) > maxComposeAttachments || len(filenames) != len(contents) {
 		return owneroauth.DraftUpload{}, false
 	}
@@ -99,10 +106,15 @@ func (uploads *DraftUploads) Keep(ctx context.Context, filenames []string, conte
 	id := make([]byte, draftUploadIDBytes)
 	_, _ = rand.Read(id)
 	held := &draftUpload{
-		id: base64.RawURLEncoding.EncodeToString(id), fields: fields, contents: kept, login: login, closed: closed, done: make(chan struct{}),
+		id: base64.RawURLEncoding.EncodeToString(id), fields: fields, contents: kept, login: login, closed: closed, live: live, done: make(chan struct{}),
 	}
 
 	uploads.mu.Lock()
+	// The grant is checked again last, as the login check may have waited.
+	if live != nil && !live() {
+		uploads.mu.Unlock()
+		return owneroauth.DraftUpload{}, false
+	}
 	held.expires = uploads.now().Add(draftUploadLifetime)
 	uploads.reserved, uploads.held = false, held
 	uploads.mu.Unlock()
@@ -124,7 +136,7 @@ func (uploads *DraftUploads) Keep(ctx context.Context, filenames []string, conte
 }
 
 // take removes the batch id names from the slot, so no other call can use it,
-// and returns it while it is unexpired and its session open.
+// and returns it while it is unexpired, its session open and any grant live.
 func (uploads *DraftUploads) take(id string) (*draftUpload, bool) {
 	uploads.mu.Lock()
 	defer uploads.mu.Unlock()
@@ -137,7 +149,7 @@ func (uploads *DraftUploads) take(id string) (*draftUpload, bool) {
 	case <-held.closed:
 		return nil, false
 	default:
-		return held, uploads.now().Before(held.expires)
+		return held, uploads.now().Before(held.expires) && (held.live == nil || held.live())
 	}
 }
 
