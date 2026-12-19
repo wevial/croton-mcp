@@ -442,3 +442,21 @@ func TestCreateDraft(t *testing.T) {
 		}
 	})
 }
+
+func TestDraftSaveDeadline(t *testing.T) {
+	t.Run("Slow", func(t *testing.T) {
+		// Default configuration, as the listener serves it, with a Bridge
+		// that confirms a stored draft six seconds after its literal.
+		f := draftFixture(t)
+		validated, err := bridge.ValidateConfig(f.config)
+		requireForwardSetup(t, err)
+		f.mu.Lock()
+		f.afterAppend = func() { time.Sleep(6 * time.Second) }
+		f.mu.Unlock()
+		timeout := time.Duration(validated.IMAP.CommandTimeoutMs) * time.Millisecond
+		session := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeGroupToken, timeout), "organize.test", "2026-07-28")
+
+		requireRemoteOutcome(t, callTool(t, session, createDraftTool, draftArgs("Hello", "Text")), "accepted")
+		f.requireOneAppend(t)
+	})
+}
