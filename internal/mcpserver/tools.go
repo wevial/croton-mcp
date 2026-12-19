@@ -30,18 +30,19 @@ const (
 
 // Stable, secret-free tool error codes.
 const (
-	errInvalidArgument = "invalid_argument"
-	errNotFound        = "not_found"
-	errStaleID         = "stale_id"
-	errBoundsExceeded  = "bounds_exceeded"
-	errTimedOut        = "timed_out"
-	errCanceled        = "canceled"
-	errUnavailable     = "unavailable"
-	errUnsupported     = "unsupported"
-	errInternal        = "internal"
-	errAccessDenied    = "access_denied"
-	errBusy            = "busy"
-	errCleanupFailed   = "cleanup_failed"
+	errInvalidArgument   = "invalid_argument"
+	errSenderNotApproved = "sender_not_approved"
+	errNotFound          = "not_found"
+	errStaleID           = "stale_id"
+	errBoundsExceeded    = "bounds_exceeded"
+	errTimedOut          = "timed_out"
+	errCanceled          = "canceled"
+	errUnavailable       = "unavailable"
+	errUnsupported       = "unsupported"
+	errInternal          = "internal"
+	errAccessDenied      = "access_denied"
+	errBusy              = "busy"
+	errCleanupFailed     = "cleanup_failed"
 )
 
 // toolFunc validates raw arguments authoritatively and returns either a
