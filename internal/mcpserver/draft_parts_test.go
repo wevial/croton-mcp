@@ -308,7 +308,7 @@ func TestCreateDraftParts(t *testing.T) {
 		if len(oversize) <= bridge.MaxForwardMIMEBytes {
 			t.Fatal("oversize fixture fits 256 KiB")
 		}
-		if _, err := f.store.adapter.AppendDraft(t.Context(), login, oversize, closed); bridge.CodeOf(err) != bridge.CodeInvalidRequest {
+		if _, err := f.store.adapter.AppendDraft(t.Context(), login, login, oversize, closed); bridge.CodeOf(err) != bridge.CodeInvalidRequest {
 			t.Fatalf("oversize draft = %v, want invalid request", err)
 		}
 		f.requireNoAppend(t, nil)

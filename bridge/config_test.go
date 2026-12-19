@@ -2,6 +2,7 @@ package bridge_test
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -159,5 +160,44 @@ func TestValidateConfigChecksSMTPOnlyWhereUsed(t *testing.T) {
 	config.Forward.Enabled = true
 	if _, err := bridge.ValidateConfig(config); bridge.CodeOf(err) != bridge.CodeInvalidConfig {
 		t.Fatal("stdio submission accepted settings without a state directory", err)
+	}
+}
+
+func TestValidateConfigChecksDraftSenders(t *testing.T) {
+	t.Parallel()
+
+	config := bridge.Config{IMAP: bridge.IMAPConfig{
+		CredentialCommand: credentialHelper(t, "valid"),
+		TLS:               bridge.TLSConfig{SPKISHA256: strings.Repeat("a", 64)},
+	}}
+	validated, err := bridge.ValidateConfig(config)
+	if err != nil || len(validated.DraftSenders) != 0 {
+		t.Fatal("an absent draftSenders list approved a sender", err)
+	}
+
+	eleven := make([]bridge.DraftSender, 0, bridge.MaxDraftSenders+1)
+	for index := range bridge.MaxDraftSenders + 1 {
+		eleven = append(eleven, bridge.DraftSender{Login: "owner@bridge.test", Address: "alias" + strconv.Itoa(index) + "@Example.TEST"})
+	}
+	config.Writes.DraftSenders = eleven[:bridge.MaxDraftSenders]
+	validated, err = bridge.ValidateConfig(config)
+	if err != nil || len(validated.DraftSenders) != bridge.MaxDraftSenders ||
+		validated.DraftSenders[0] != (bridge.DraftSender{Login: "owner@bridge.test", Address: "alias0@example.test"}) {
+		t.Fatal("ten distinct pairs were not kept with canonical domains", err)
+	}
+
+	for _, senders := range [][]bridge.DraftSender{
+		eleven,
+		{{Login: "owner@bridge.test", Address: "alias@example.test"}, {Login: "owner@BRIDGE.test", Address: "alias@EXAMPLE.test"}},
+		{{Login: "owner@bridge.test", Address: "owner@Bridge.TEST"}},
+		{{Login: "owner@bridge.test", Address: "Alias <alias@example.test>"}},
+		{{Login: "owner@bridge.test", Address: "alias@example.test, other@example.test"}},
+		{{Login: "owner@bridge.test"}},
+		{{Address: "alias@example.test"}},
+	} {
+		config.Writes.DraftSenders = senders
+		if _, err := bridge.ValidateConfig(config); bridge.CodeOf(err) != bridge.CodeInvalidConfig {
+			t.Fatalf("ValidateConfig accepted draftSenders %v: %v", senders, err)
+		}
 	}
 }

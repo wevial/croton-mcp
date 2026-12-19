@@ -55,6 +55,7 @@ const (
 	holdGreeting   = "hold greeting"
 	holdRcpt       = "hold rcpt"
 	refuseRcpt2    = "second rcpt refused"
+	refuseMail     = "mail refused"
 	// fullBudget spends the whole SMTP reply line budget by authentication.
 	fullBudget = "full budget"
 )
@@ -204,6 +205,11 @@ func (p *smtpPeer) serve(conn net.Conn, policy *tls.Config, mode, fault string) 
 		case authenticated && envelope.from == "" && strings.HasPrefix(line, "MAIL FROM:"):
 			envelope.from = line
 			p.mail.Add(1)
+			if fault == refuseMail {
+				refused = true
+				io.WriteString(conn, "550 sender refused\r\n")
+				continue
+			}
 			io.WriteString(conn, "250 sender ok\r\n")
 		case envelope.from != "" && strings.HasPrefix(line, "RCPT TO:"):
 			second := envelope.to != ""

@@ -79,9 +79,13 @@ type AuditConfig struct {
 // and Trash need an explicit true; false keeps both transports read-only. It never
 // approves an individual call or grants an HTTP scope.
 // Groups narrows stdio writes only; HTTP grants stay independent of it.
+// DraftSenders lists the additional From addresses create_draft and
+// send_draft may name for each login; it is empty by default and grants
+// nothing else.
 type WritesConfig struct {
-	Enabled *bool        `json:"enabled,omitempty"`
-	Groups  *WriteGroups `json:"groups,omitempty"`
+	Enabled      *bool         `json:"enabled,omitempty"`
+	Groups       *WriteGroups  `json:"groups,omitempty"`
+	DraftSenders []DraftSender `json:"draftSenders,omitempty"`
 }
 
 func (cfg WritesConfig) On() bool {
@@ -123,6 +127,37 @@ func (groups WriteGroups) valid() bool {
 // Grants reports whether the list, or its absence, grants one known group.
 func (groups *WriteGroups) Grants(group string) bool {
 	return slices.Contains(writeGroups, group) && (groups == nil || slices.Contains(*groups, group))
+}
+
+// MaxDraftSenders bounds writes.draftSenders.
+const MaxDraftSenders = 10
+
+// DraftSender is one owner-approved pair: while Login is the authenticated
+// Bridge login, a draft may be saved and submitted from Address instead.
+// Both are bare mailboxes, and Address is never Login.
+type DraftSender struct {
+	Login   string `json:"login"`
+	Address string `json:"address"`
+}
+
+// canonicalDraftSenders returns senders under CanonicalForwardMailbox, or
+// false unless they are at most MaxDraftSenders distinct pairs of distinct
+// bare mailboxes.
+func canonicalDraftSenders(senders []DraftSender) ([]DraftSender, bool) {
+	if len(senders) > MaxDraftSenders {
+		return nil, false
+	}
+	canonical := make([]DraftSender, 0, len(senders))
+	for _, sender := range senders {
+		login, loginOK := CanonicalForwardMailbox(sender.Login)
+		address, addressOK := CanonicalForwardMailbox(sender.Address)
+		pair := DraftSender{Login: login, Address: address}
+		if !loginOK || !addressOK || login == address || slices.Contains(canonical, pair) {
+			return nil, false
+		}
+		canonical = append(canonical, pair)
+	}
+	return canonical, true
 }
 
 const (
@@ -229,9 +264,10 @@ func (cfg ForwardConfig) validTLSMode() bool {
 
 // ValidatedConfig has defaults and hard ceilings applied and is safe to use for connections.
 type ValidatedConfig struct {
-	IMAP   IMAPConfig
-	Bounds Bounds
-	Audit  AuditConfig
+	IMAP         IMAPConfig
+	Bounds       Bounds
+	Audit        AuditConfig
+	DraftSenders []DraftSender
 }
 
 // ValidateConfig validates configuration without reading files or inheriting process configuration.
@@ -279,6 +315,10 @@ func ValidateConfig(input Config) (ValidatedConfig, error) {
 	if input.Writes.Groups != nil && !input.Writes.Groups.valid() {
 		return ValidatedConfig{}, errorCode(CodeInvalidConfig)
 	}
+	senders, ok := canonicalDraftSenders(input.Writes.DraftSenders)
+	if !ok {
+		return ValidatedConfig{}, errorCode(CodeInvalidConfig)
+	}
 
 	if dir := input.Attachments.ExportDir; dir != "" && (!filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == "/") {
 		return ValidatedConfig{}, errorCode(CodeInvalidConfig)
@@ -294,7 +334,7 @@ func ValidateConfig(input Config) (ValidatedConfig, error) {
 		}
 	}
 
-	return ValidatedConfig{IMAP: imap, Bounds: bounds, Audit: input.Audit}, nil
+	return ValidatedConfig{IMAP: imap, Bounds: bounds, Audit: input.Audit, DraftSenders: senders}, nil
 }
 
 func timeoutMilliseconds(value int, fallback time.Duration) (int, error) {

@@ -33,6 +33,38 @@ func (adapter *Adapter) Sender(ctx context.Context) (string, <-chan struct{}, er
 	return login, closed, err
 }
 
+// DraftSender returns the From that create_draft and send_draft use while
+// login is authenticated: login itself when from is empty or names login,
+// otherwise the address of login's writes.draftSenders entry that from
+// names, matching local parts exactly and domains in any case. Only the
+// owner's configuration approves an address; mail never does.
+func (adapter *Adapter) DraftSender(login, from string) (string, bool) {
+	owner, ok := CanonicalForwardMailbox(login)
+	if !ok {
+		return "", false
+	}
+	if from == "" {
+		return login, true
+	}
+	address, ok := CanonicalForwardMailbox(from)
+	switch {
+	case !ok:
+		return "", false
+	case address == owner:
+		return login, true
+	case slices.Contains(adapter.config.DraftSenders, DraftSender{Login: owner, Address: address}):
+		return address, true
+	}
+	return "", false
+}
+
+// sendsAs reports whether a message composed while login is authenticated
+// may carry sender as its From and envelope sender.
+func (adapter *Adapter) sendsAs(login, sender string) bool {
+	approved, ok := adapter.DraftSender(login, sender)
+	return ok && approved == sender
+}
+
 // ValidateSubmission checks SMTP settings against the validated IMAP host.
 func (adapter *Adapter) ValidateSubmission(cfg ForwardConfig) error {
 	return cfg.ValidateSMTP(adapter.config.IMAP.Host)
@@ -52,8 +84,10 @@ func sessionOpen(closed <-chan struct{}) bool {
 // Both forwards and composed messages use it. reserve receives the Bridge
 // operation context, so its lock wait ends by the command deadline.
 // recipients is the ordered envelope; every one must be accepted before DATA.
-func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, login string, recipients []string, message string, closed <-chan struct{}, reserve func(context.Context) error) (string, error) {
-	if closed == nil || reserve == nil || !ValidForwardMailbox(login) || !ValidForwardRecipients(recipients) ||
+// login authenticates and must still hold the session; sender is the
+// envelope sender, login itself or an address DraftSender approves for it.
+func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, login, sender string, recipients []string, message string, closed <-chan struct{}, reserve func(context.Context) error) (string, error) {
+	if closed == nil || reserve == nil || !ValidForwardMailbox(login) || !adapter.sendsAs(login, sender) || !ValidForwardRecipients(recipients) ||
 		len(message) > MaxForwardMIMEBytes || !strings.HasSuffix(message, "\r\n") {
 		return "", errorCode(CodeInvalidRequest)
 	}
@@ -149,7 +183,7 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 	// Each recipient after the first adds one reply line to the budget, so a
 	// To-only envelope keeps the bound it always had.
 	smtp.budget.count -= len(recipients) - 1
-	if smtp.command("MAIL FROM:<"+login+">", 250) == nil {
+	if smtp.command("MAIL FROM:<"+sender+">", 250) == nil {
 		return forwardNotSubmitted, nil
 	}
 	// A refused recipient ends the transaction before DATA: closing the
