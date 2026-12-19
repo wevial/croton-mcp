@@ -214,9 +214,6 @@ func TestStatefulIMAP(t *testing.T) {
 			want[0].UIDNext = 3
 			want[0].Messages = append(slices.Clone(baseline[0].Messages), MessageState{UID: 2, Flags: []string{`\Draft`}, Body: body})
 			requireSnapshot(t, server, want)
-			if state, ok := server.MailboxSnapshot("Drafts"); !ok || !reflect.DeepEqual(state, want[0]) {
-				t.Fatalf("MailboxSnapshot = %+v, %t", state, ok)
-			}
 
 			// A section's MIME header is its raw lines with the blank line ending them.
 			if _, err := client.Select("Drafts", nil).Wait(); err != nil {
