@@ -587,9 +587,6 @@ const maxBase64Scratch = 32 << 10
 // joined by CRLF, with no CRLF after the last.
 func base64WireLen(n int) int {
 	encoded := base64.StdEncoding.EncodedLen(n)
-	if encoded == 0 {
-		return 0
-	}
 	return encoded + 2*((encoded-1)/76)
 }
 
