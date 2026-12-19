@@ -94,10 +94,10 @@ type largeDraftSample struct {
 
 // reopenedDraft is what one fresh EXAMINE and PEEK fetches by UID returned.
 type reopenedDraft struct {
-	header    []byte
-	structure bodyStructure
-	text      []byte
-	file      []byte
+	header   []byte
+	filePart *singlePartStructure
+	text     []byte
+	file     []byte
 }
 
 // openLargeDraftPeer starts a synthetic peer whose Drafts takes one APPEND
@@ -205,11 +205,11 @@ func reopenDraft(ctx context.Context, session *imapSession, before MailboxStatus
 	}
 	uid := before.UIDNext
 
-	var reopened reopenedDraft
-	if reopened.structure, err = session.fetchUIDStructure(ctx, uid); err != nil {
+	structure, err := session.fetchUIDStructure(ctx, uid)
+	if err != nil {
 		return reopenedDraft{}, fmt.Errorf("BODYSTRUCTURE: %w", err)
 	}
-	root, ok := reopened.structure.(*multiPartStructure)
+	root, ok := structure.(*multiPartStructure)
 	if !ok || len(root.Children) != 2 {
 		return reopenedDraft{}, errors.New("reopened draft is not text and one file")
 	}
@@ -218,6 +218,7 @@ func reopenDraft(ctx context.Context, session *imapSession, before MailboxStatus
 	if !textOK || !fileOK {
 		return reopenedDraft{}, errors.New("reopened draft is not text and one file")
 	}
+	reopened := reopenedDraft{filePart: filePart}
 	if reopened.header, err = session.fetchMIMEHeader(ctx, uid, nil, maxControlResponseBytes); err != nil {
 		return reopenedDraft{}, fmt.Errorf("header: %w", err)
 	}
@@ -265,8 +266,7 @@ func (draft largeDraft) check(server *testkit.Server, reopened reopenedDraft) er
 	if err != nil || string(text) != draft.text {
 		return errors.New("reopened text differs")
 	}
-	file := reopened.structure.(*multiPartStructure).Children[1].(*singlePartStructure)
-	if disposition := file.Disposition(); disposition == nil || !strings.EqualFold(disposition.Value, "attachment") || file.Filename() != draft.filename {
+	if disposition := reopened.filePart.Disposition(); disposition == nil || !strings.EqualFold(disposition.Value, "attachment") || reopened.filePart.Filename() != draft.filename {
 		return errors.New("reopened filename differs")
 	}
 	decoded, err := base64.StdEncoding.Strict().DecodeString(strings.ReplaceAll(string(reopened.file), "\r\n", ""))
