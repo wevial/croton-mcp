@@ -57,8 +57,7 @@ func (f *tailnetFixture) registerUpload(t *testing.T, body string, headers http.
 	var out struct {
 		ID string `json:"client_id"`
 	}
-	data, _ := io.ReadAll(resp.Body)
-	_ = json.Unmarshal(data, &out)
+	_ = json.NewDecoder(resp.Body).Decode(&out)
 	return resp.StatusCode, out.ID
 }
 
