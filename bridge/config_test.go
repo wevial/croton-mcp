@@ -20,6 +20,41 @@ func TestTLSConfigSerializesSPKIPinWithExplicitName(t *testing.T) {
 	}
 }
 
+func TestDraftSaveBudget(t *testing.T) {
+	t.Parallel()
+
+	command, err := json.Marshal(credentialHelper(t, "valid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, field     string
+		draft, ordinary int
+	}{
+		{name: "omitted", draft: 20000, ordinary: 5000},
+		{name: "zero", field: `,"commandTimeoutMs":0`, draft: 20000, ordinary: 5000},
+		{name: "shorter", field: `,"commandTimeoutMs":1000`, draft: 1000, ordinary: 1000},
+		{name: "longer", field: `,"commandTimeoutMs":30000`, draft: 30000, ordinary: 30000},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			var input bridge.Config
+			raw := `{"imap":{"credentialCommand":` + string(command) + `,"tls":{"spkiSha256":"` + strings.Repeat("a", 64) + `"}` + test.field + `}}`
+			if err := json.Unmarshal([]byte(raw), &input); err != nil {
+				t.Fatal(err)
+			}
+			config, err := bridge.ValidateConfig(input)
+			if err != nil {
+				t.Fatalf("ValidateConfig: %v", err)
+			}
+			if config.Bounds.DraftTimeoutMs != test.draft || config.IMAP.CommandTimeoutMs != test.ordinary || config.IMAP.ConnectTimeoutMs != 5000 {
+				t.Fatalf("draft, command and connect timeouts = %d, %d and %d ms, want %d, %d and 5000",
+					config.Bounds.DraftTimeoutMs, config.IMAP.CommandTimeoutMs, config.IMAP.ConnectTimeoutMs, test.draft, test.ordinary)
+			}
+		})
+	}
+}
+
 func TestValidateConfigMergesDefaultsAndClampsBounds(t *testing.T) {
 	t.Parallel()
 

@@ -1,6 +1,8 @@
 package mcpserver
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"mime"
@@ -362,9 +364,19 @@ func TestCreateDraft(t *testing.T) {
 		setReply("drop")
 		requireRemoteOutcome(t, callTool(t, session, createDraftTool, args), bridge.OutcomeUnknown)
 		_, dropped := f.requireOneAppend(t)
+		// An explicit command timeout bounds the APPEND and the HTTP call.
 		setReply("hang")
-		hung := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeGroupToken, time.Second), "organize.test", "2026-07-28")
+		explicit := f.config
+		explicit.IMAP.CommandTimeoutMs = 1000
+		short, err := bridge.NewAdapter(explicit)
+		requireForwardSetup(t, err)
+		t.Cleanup(func() { _ = short.Close() })
+		hung := seenClient(t, timedEndpoint(t, short, true, nil, nil, authorizeGroupToken, time.Second), "organize.test", "2026-07-28")
+		started := time.Now()
 		requireRemoteOutcome(t, callTool(t, hung, createDraftTool, args), bridge.OutcomeUnknown)
+		if elapsed := time.Since(started); elapsed > 5*time.Second {
+			t.Fatalf("create_draft took %v, past the explicit timeout", elapsed)
+		}
 		_, held := f.requireOneAppend(t)
 		f.requireEnded(t, held)
 		setReply("")
@@ -458,5 +470,51 @@ func TestDraftSaveDeadline(t *testing.T) {
 
 		requireRemoteOutcome(t, callTool(t, session, createDraftTool, draftArgs("Hello", "Text")), "accepted")
 		f.requireOneAppend(t)
+	})
+
+	t.Run("Scope", func(t *testing.T) {
+		// Bridge stalls each call for a second, longer than the listener's
+		// command timeout and shorter than the default draft allowance.
+		f, id := editDraftFixture(t, true)
+		set := func(change func()) {
+			f.mu.Lock()
+			change()
+			f.mu.Unlock()
+		}
+		stall := func() { time.Sleep(time.Second) }
+		session := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeGroupToken, 300*time.Millisecond), "organize.test", "2026-07-28")
+
+		set(func() { f.afterAppend = stall })
+		requireEdit(t, callTool(t, session, editDraftTool, editDraftArgs(id, draftSubject, draftText)), "accepted", bridge.OutcomeApplied, "")
+		f.requireEditWire(t, 1, f.editMoved()...)
+		requireRemoteOutcome(t, callTool(t, session, createDraftTool, draftArgs("Hello", "Text")), "accepted")
+		f.requireOneAppend(t)
+
+		// discard_draft keeps the command timeout, so it ends before its MOVE.
+		set(func() { f.afterAppend, f.afterTrashSearch = nil, stall })
+		requireToolError(t, callTool(t, session, discardDraftTool, discardArgs(id)), errTimedOut)
+		f.requireNoEditWrite(t)
+	})
+
+	t.Run("Cancel", func(t *testing.T) {
+		// The caller's own deadline, a second away, is shorter than the
+		// draft allowance and passes after the literal is sent.
+		f, id := editDraftFixture(t, true)
+		f.mu.Lock()
+		f.appendReply = "hang"
+		f.mu.Unlock()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		args, err := json.Marshal(editDraftArgs(id, draftSubject, draftText))
+		requireForwardSetup(t, err)
+		started := time.Now()
+		requireEdit(t, editDraft(ctx, f.store.adapter, args, nil), bridge.OutcomeUnknown, bridge.OutcomeNotAttempted, "")
+		if elapsed := time.Since(started); elapsed > 5*time.Second {
+			t.Fatalf("edit_draft took %v, past the caller's deadline", elapsed)
+		}
+		_, conn := f.requireEditWire(t, 1)
+		f.requireEnded(t, conn)
+		time.Sleep(100 * time.Millisecond)
+		f.requireNoBridge(t, "a replayed APPEND or a MOVE")
 	})
 }

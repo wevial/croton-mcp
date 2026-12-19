@@ -18,6 +18,9 @@ const (
 	defaultPort           = 1143
 	defaultConnectTimeout = 5 * time.Second
 	defaultCommandTimeout = 5 * time.Second
+	// Bridge can take longer than defaultCommandTimeout to confirm a stored
+	// draft.
+	defaultDraftTimeout = 20 * time.Second
 )
 
 // MaxOperationTimeout caps every configured connect and command timeout.
@@ -303,6 +306,11 @@ func ValidateConfig(input Config) (ValidatedConfig, error) {
 	if imap.ConnectTimeoutMs, err = timeoutMilliseconds(imap.ConnectTimeoutMs, defaultConnectTimeout); err != nil {
 		return ValidatedConfig{}, err
 	}
+	// Read the draft allowance before the command default hides an omission.
+	draftTimeoutMs, err := timeoutMilliseconds(imap.CommandTimeoutMs, defaultDraftTimeout)
+	if err != nil {
+		return ValidatedConfig{}, err
+	}
 	if imap.CommandTimeoutMs, err = timeoutMilliseconds(imap.CommandTimeoutMs, defaultCommandTimeout); err != nil {
 		return ValidatedConfig{}, err
 	}
@@ -311,6 +319,7 @@ func ValidateConfig(input Config) (ValidatedConfig, error) {
 	if err != nil {
 		return ValidatedConfig{}, err
 	}
+	bounds.DraftTimeoutMs = draftTimeoutMs
 
 	if input.Writes.Groups != nil && !input.Writes.Groups.valid() {
 		return ValidatedConfig{}, errorCode(CodeInvalidConfig)
