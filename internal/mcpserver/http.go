@@ -54,7 +54,8 @@ func (dispatch httpDispatch) readCall(method string, req mcp.Request) bool {
 // Flagged writers, the ordinary-folder move_mail, restore_from_trash,
 // mark_spam, unmark_spam, apply_label, remove_label, create_mailbox,
 // rename_mailbox, delete_mailbox, create_draft, edit_draft and discard_draft
-// over a Bridge adapter, with explicitly
+// over a Bridge adapter, and with writes.exposeDraftSenders the read-only
+// list_sender_addresses under the same grant, with explicitly
 // enabled writes archive_mail and trash_mail, with forward SMTP settings,
 // send_forward, send_mail, send_mail_with_attachments, reply_mail,
 // reply_mail_with_attachments, forward_with_attachments, reply_all_mail,
@@ -135,6 +136,8 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 			return attachments != nil
 		case createDraftTool, editDraftTool, discardDraftTool:
 			return drafts != nil
+		case listSenderAddressesTool:
+			return drafts != nil && drafts.ExposesDraftSenders()
 		}
 		return mailGroups[name] != bridge.WriteGroupSend || smtp != nil
 	}

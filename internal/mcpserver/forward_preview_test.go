@@ -88,6 +88,9 @@ type forwardFixture struct {
 	ended                []int
 	appended             []string
 
+	// refuseLogin answers each LOGIN with NO.
+	refuseLogin bool
+
 	// move advertises native MOVE to connections opened after it is set.
 	// Each UID MOVE is answered by moveReply as appendReply answers an
 	// APPEND, or, for "bare", by an OK with no COPYUID, as Gluon answers a
@@ -332,6 +335,13 @@ func (f *forwardFixture) serve(conn net.Conn, session int) {
 			}
 			f.mu.Unlock()
 		case strings.HasPrefix(command, "LOGIN "):
+			f.mu.Lock()
+			refused := f.refuseLogin
+			f.mu.Unlock()
+			if refused {
+				fmt.Fprintf(conn, "%s NO [AUTHENTICATIONFAILED] refused\r\n", tag)
+				continue
+			}
 			authenticated = true
 		case command == "LOGOUT":
 			fmt.Fprintf(conn, "* BYE closing\r\n%s OK done\r\n", tag)

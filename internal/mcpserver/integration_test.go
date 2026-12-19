@@ -88,6 +88,23 @@ func startIntegrationAdapter(t *testing.T, options testkit.Options, bounds ...br
 	}
 	t.Cleanup(func() { _ = server.Close() })
 
+	var patch bridge.BoundsPatch
+	if len(bounds) > 0 {
+		patch = bounds[0]
+	}
+	adapter, err := bridge.NewAdapter(integrationConfig(t, server, patch))
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+	t.Cleanup(func() { _ = adapter.Close() })
+
+	return server, adapter
+}
+
+// integrationConfig pins server and logs in with the synthetic helper.
+func integrationConfig(t *testing.T, server *testkit.Server, bounds bridge.BoundsPatch) bridge.Config {
+	t.Helper()
+
 	host, portText, err := net.SplitHostPort(server.Addr())
 	if err != nil {
 		t.Fatalf("split fake address: %v", err)
@@ -101,24 +118,14 @@ func startIntegrationAdapter(t *testing.T, options testkit.Options, bounds ...br
 		t.Fatalf("resolve test executable: %v", err)
 	}
 
-	var patch bridge.BoundsPatch
-	if len(bounds) > 0 {
-		patch = bounds[0]
-	}
-	adapter, err := bridge.NewAdapter(bridge.Config{Bounds: patch, IMAP: bridge.IMAPConfig{
+	return bridge.Config{Bounds: bounds, IMAP: bridge.IMAPConfig{
 		Host:              host,
 		Port:              port,
 		TLSMode:           bridge.TLSModeImplicit,
 		CredentialCommand: []string{executable, "-test.run=TestMCPCredentialHelperProcess", "--", "valid"},
 		TLS:               bridge.TLSConfig{SPKISHA256: server.SPKISHA256()},
 		ConnectTimeoutMs:  2000,
-	}})
-	if err != nil {
-		t.Fatalf("NewAdapter: %v", err)
-	}
-	t.Cleanup(func() { _ = adapter.Close() })
-
-	return server, adapter
+	}}
 }
 
 func TestMCPCredentialHelperProcess(t *testing.T) {

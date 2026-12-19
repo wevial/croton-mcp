@@ -216,8 +216,16 @@ func TestToolCatalogIsExactlySixReadOnlyTools(t *testing.T) {
 // other tool or retired setting. A word with an underscore counts as a tool
 // name; a plain word counts only when it is a registered tool.
 func TestReadmeToolList(t *testing.T) {
-	_, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
-	forward := NewForwardPreviews(adapter)
+	server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
+	// The full catalog includes the opt-in list_sender_addresses.
+	cfg := integrationConfig(t, server, bridge.BoundsPatch{})
+	cfg.Writes.ExposeDraftSenders = true
+	exposing, err := bridge.NewAdapter(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = exposing.Close() })
+	forward := NewForwardPreviews(exposing)
 	forward.Submission = newSMTPPeer(t, "", "").config
 	session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Forward: forward, Writes: true, ExportDir: t.TempDir()})
 	listed, err := session.ListTools(t.Context(), nil)
