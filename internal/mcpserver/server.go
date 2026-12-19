@@ -165,10 +165,15 @@ func New(options Options) *Server {
 	})
 
 	registerTools(sdkServer, options)
+	// listed is the stdio catalog server_status reports; HTTP reports each
+	// caller's grant instead.
+	listed := map[string]bool{serverStatusTool: true}
+	var stateDir string
 	if options.Forward != nil {
 		registerForward(sdkServer, options)
 		if options.localWrite(createDraftTool) {
 			registerCreateDraft(sdkServer, options, options.Forward.adapter)
+			listed[createDraftTool] = true
 		}
 		if options.localWrite(listSenderAddressesTool) && options.Forward.adapter.ExposesDraftSenders() {
 			registerListSenderAddresses(sdkServer, options, options.Forward.adapter)
@@ -203,6 +208,7 @@ func New(options Options) *Server {
 			}
 			if options.localWrite(sendDraftTool) {
 				registerSendDraft(sdkServer, options, options.Forward.adapter, cfg)
+				listed[sendDraftTool], stateDir = true, cfg.StateDir
 			}
 			if options.localWrite(unsubscribeTool) {
 				registerUnsubscribe(sdkServer, options, options.Forward.adapter, cfg)
@@ -220,6 +226,7 @@ func New(options Options) *Server {
 		registerReplyAllMail(sdkServer, options, mail, *options.smtp)
 		registerSendDraft(sdkServer, options, mail, *options.smtp)
 		registerUnsubscribe(sdkServer, options, mail, *options.smtp)
+		stateDir = options.smtp.StateDir
 	}
 	if options.drafts != nil {
 		registerCreateDraft(sdkServer, options, options.drafts)
@@ -232,6 +239,7 @@ func New(options Options) *Server {
 	if options.attachments != nil {
 		registerSaveAttachment(sdkServer, options)
 	}
+	registerServerStatus(sdkServer, options, func(name string) bool { return listed[name] }, stateDir)
 
 	return &Server{sdk: sdkServer}
 }

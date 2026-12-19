@@ -101,14 +101,14 @@ The protected resource metadata and the `401` challenge list every scope the
 configuration enables, the same `scopes_supported` list as the authorization
 server metadata, so a client that requests the advertised scopes asks for
 every enabled group. Scopes name mail groups, not tools: `mail.read` covers
-the six read tools, `mail.organize` the writers that change mailbox state, and
+the seven read tools, `mail.organize` the writers that change mailbox state, and
 `mail.send` the writers that send mail. With writes off, the lists name only
 `mail.read`. Remote writes follow the owner’s `writes.enabled` setting, which
 is on unless the private config sets it to false (see
 [INSTALL.md](INSTALL.md#7-mail-writes)). With writes on, they add
 `mail.organize`, and they add `mail.send` only when the configuration also
 names `forward.smtpPort`. An omitted authorization scope or a grant from
-before scope support allows the six read tools. No list names `draft.upload`,
+before scope support allows the seven read tools. No list names `draft.upload`,
 and a public registration or authorization that names it is refused: only a
 Mac paired with `croton-mcp upload-pair` holds it, alone and never with a mail
 scope (see [INSTALL.md](INSTALL.md)).
@@ -412,9 +412,9 @@ IPC and OAuth database cleanup and up to one second for Bridge logout.
 
 ## Read tools
 
-Six tools are always registered, with `readOnlyHint: true` and
+Seven tools are always registered, with `readOnlyHint: true` and
 `openWorldHint: false`. Reads use `EXAMINE` and `BODY.PEEK`, so they never
-set `\Seen`.
+set `\Seen`; [`server_status`](#server_status) reads no mail.
 
 | Tool | Arguments |
 | --- | --- |
@@ -424,6 +424,7 @@ set `\Seen`.
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false) |
 | `list_attachments` | `messageId` (required), `draftFingerprints` (default false) |
 | `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail) |
+| `server_status` | none |
 
 Mailbox arguments are 1 to 512 bytes. `limit` is further clamped by the
 configured `bounds.maxSearchResults`.
@@ -2055,6 +2056,41 @@ body fetch. Returns `mailbox`, `candidates` (same shape and order as
 `search_mail` results, without `hasAttachments`), `totalMessages`,
 `unseenCount` and `truncated`. The
 two counters are mailbox STATUS values, not the number of matches examined.
+
+### `server_status`
+
+`server_status` lets a client check its sending setup before it composes,
+without trying a write. It is listed wherever the reads are: on stdio always,
+and over HTTP to a grant with `mail.read`. It takes no arguments; any
+argument returns `invalid_argument`. The result is:
+
+```json
+{"version": "v1.2.3", "createDraft": true, "sendDraft": true, "sendQuota": "checked"}
+```
+
+`version` is the Croton build. `createDraft` and `sendDraft` say whether this
+caller's `tools/list` offers [`create_draft`](#create_draft) and
+[`send_draft`](#send_draft): on stdio, as the owner's `writes.enabled`,
+`writes.groups` and SMTP settings register them; over HTTP, as the bearer's
+grant and the listener's configuration allow them. A tool the owner did not
+configure and one the caller was not granted both read as `false`.
+
+`sendQuota` is present only when `sendDraft` is true. It is `checked` when
+the existing quota state in `forward.stateDir` is initialized and intact,
+`missing` when the directory is absent or empty, and `unavailable` when it is
+damaged, unreadable or unsafe, or still locked when the call's deadline or
+five seconds, whichever comes first, passes.
+The check is the read-only one `croton-mcp doctor` runs (see
+[INSTALL.md](INSTALL.md#check-the-send-setup)): it never creates, repairs or resets state, runs
+no credential helper and connects to neither Bridge IMAP nor SMTP. Nothing
+reports a remaining allowance, and `checked` is no proof that a send would
+be delivered. Neither the result, an error nor the audit line names a path,
+address or token.
+
+Over HTTP the bearer is checked at dispatch and again once the quota check
+ends, before the result is released: a grant revoked meanwhile returns
+`access_denied`, and one that lost `mail.send` gets `sendDraft: false` and no
+`sendQuota`.
 
 ## Triage writes
 

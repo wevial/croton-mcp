@@ -11,7 +11,7 @@ import (
 	"github.com/wevial/croton-mcp/bridge"
 )
 
-// readCalls reaches every read tool with arguments that pass validation.
+// readCalls reaches every mail read tool with arguments that pass validation.
 var readCalls = map[string]map[string]any{
 	"list_folders":             {},
 	"search_mail":              {"mailbox": "INBOX"},
