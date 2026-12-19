@@ -177,7 +177,7 @@ func renderForwardParts(ctx context.Context, mail *bridge.Adapter, args json.Raw
 		return forwardPreview{}, nil, errInvalidArgument
 	}
 
-	source, err := mail.ReadForwardSource(ctx, in.MessageID, in.TextOnly, partIDs, maxComposeAttachmentBytes)
+	source, err := mail.ReadForwardSource(ctx, in.MessageID, in.TextOnly, partIDs)
 	if err != nil {
 		return forwardPreview{}, nil, mapAdapterError(err)
 	}
@@ -383,12 +383,18 @@ func (options Options) sendRemoteForward(ctx context.Context, args json.RawMessa
 }
 
 // submitOnce freezes the MIME unless code already refused the call, then
-// submits it with submitFrozen.
+// submits it with submitFrozen. A message with attachments may be at most
+// bridge.MaxDraftMIMEBytes, and one over it is refused with its measured
+// size; any other may be at most bridge.MaxForwardMIMEBytes.
 func submitOnce(ctx context.Context, tool string, mail *bridge.Adapter, cfg bridge.ForwardConfig, preview forwardPreview, closed <-chan struct{}, code string, omissions *bridge.ForwardOmissions, audit *Auditor) *mcp.CallToolResult {
 	var message string
 	if code == "" {
 		message = serializeForward(preview, time.Now())
-		if len(message) > bridge.MaxForwardMIMEBytes {
+		if len(preview.Attachments) > 0 && len(message) > bridge.MaxDraftMIMEBytes {
+			audit.ToolCall(ctx, tool, "error", errBoundsExceeded, false)
+			return draftSizeError(len(message))
+		}
+		if len(preview.Attachments) == 0 && len(message) > bridge.MaxForwardMIMEBytes {
 			code = errBoundsExceeded
 		}
 	}
