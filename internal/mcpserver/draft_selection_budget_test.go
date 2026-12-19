@@ -50,6 +50,7 @@ func selectionBoundary(t *testing.T, earlier ...[]byte) ([]byte, string) {
 }
 
 func TestSelectionBudget(t *testing.T) {
+	organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
 	t.Run("Create", func(t *testing.T) {
 		payloads := [][]byte{exportPayload(1<<20 + 4099), exportPayload(70001), exportPayload(3333), exportPayload(17)}
 		f, encoded, ids := partsDraftFixture(t, payloads...)
@@ -66,7 +67,6 @@ func TestSelectionBudget(t *testing.T) {
 		parts, _, _, contents := binaryParts(1<<20+4099, 3333, 70001)
 		first, second := exportPayload(17111), exportPayload(17)
 		f, id, kept, added, encoded := editPartsFixture(t, parts, first, second)
-		organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
 		local := framedClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true, WriteGroups: &organize})
 		args := editPartsArgs(id, add(f.id, added[1]), keep(kept[0]), add(f.id, added[0]), keep(kept[2]))
 		args["to"], args["text"] = uploadTo, partsText
@@ -89,7 +89,6 @@ func TestSelectionBudget(t *testing.T) {
 		t.Run("Create", func(t *testing.T) {
 			content, fit := selectionBoundary(t)
 			f, encoded, ids := partsDraftFixture(t, content)
-			organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
 			local := framedClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true, WriteGroups: &organize})
 			args := partsDraftArgs(f.id, ids[0])
 			args["to"], args["text"] = uploadTo, fit+"a"
@@ -109,7 +108,6 @@ func TestSelectionBudget(t *testing.T) {
 			keptContent := exportPayload(3333)
 			content, fit := selectionBoundary(t, keptContent)
 			f, id, kept, added, encoded := editPartsFixture(t, []draftPart{filePart("kept.bin", "application/octet-stream", keptContent)}, content)
-			organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
 			local := framedClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true, WriteGroups: &organize})
 			args := editPartsArgs(id, keep(kept[0]), add(f.id, added[0]))
 			args["to"], args["text"] = uploadTo, fit+"a"
@@ -132,7 +130,6 @@ func TestSelectionBudget(t *testing.T) {
 			contents[index] = exportPayload(index + 100)
 		}
 		f, id, kept, added, encoded := editPartsFixture(t, []draftPart{filePart("kept.bin", "application/octet-stream", exportPayload(500))}, contents...)
-		organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
 		local := framedClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true, WriteGroups: &organize})
 		if len(added) != maxDraftFiles+1 {
 			t.Fatal("expected eleven distinct source part IDs")
@@ -202,7 +199,6 @@ func TestSelectionBudget(t *testing.T) {
 			f.sourceBodies = map[string]string{"2": added.section}
 		})
 		kept, sources := f.listedPartIDs(t, id), f.listedPartIDs(t, f.id)
-		organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
 		local := framedClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true, WriteGroups: &organize})
 		readAdd := filesRead(sectionPeek("2", len(added.section)))
 		requireToolError(t, callTool(t, local, editDraftTool, editPartsArgs(id, add(f.id, sources[0]), keep(kept[0]))), errBoundsExceeded)
