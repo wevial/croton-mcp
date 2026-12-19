@@ -263,6 +263,9 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 				// its response outlives the listener's write timeout to match.
 				work = timeout * time.Duration(bridge.LabelBatchTimeouts(messages))
 				_ = http.NewResponseController(w).SetWriteDeadline(started.Add(work + responseGrace))
+			} else if drafts != nil && draftSaveCall(body) {
+				// A draft save takes its APPEND's allowance instead.
+				work = drafts.DraftTimeout()
 			}
 		}
 
@@ -293,6 +296,18 @@ func labelBatchSize(body []byte) int {
 		return 0
 	}
 	return min(len(input.MessageIDs), bridge.MaxTriageUIDs)
+}
+
+// draftSaveCall reports whether body is a tools/call of create_draft or
+// edit_draft. The SDK matches the envelope's keys exactly, so this does too.
+func draftSaveCall(body []byte) bool {
+	var call struct {
+		Method string `json:"method"`
+		Params struct {
+			Name string `json:"name"`
+		} `json:"params"`
+	}
+	return json.Unmarshal(body, &call) == nil && call.Method == "tools/call" && (call.Params.Name == createDraftTool || call.Params.Name == editDraftTool)
 }
 
 // auditLimited records a registration, authorization or token request that

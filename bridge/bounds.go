@@ -48,6 +48,10 @@ type Bounds struct {
 	WaitingReads   int
 	QueueTimeoutMs int
 	ReadTimeoutMs  int
+	// DraftTimeoutMs bounds one draft APPEND and an HTTP create_draft or
+	// edit_draft call from request start. It is the explicit
+	// imap.commandTimeoutMs, or defaultDraftTimeout when that is omitted or 0.
+	DraftTimeoutMs int
 }
 
 // BoundsPatch applies caller-selected values over the immutable defaults.

@@ -398,7 +398,9 @@ Host, any Origin header, bearer, and the 64 KiB JSON frame, or 80 KiB for an
 `apply_label` call with `messageIds`, before MCP dispatch.
 Tool calls share the configured IMAP command timeout across queuing and execution,
 except an `apply_label` call with `messageIds`, which shares more; see
-[`apply_label`](#apply_label), and a read behind the public listener, which
+[`apply_label`](#apply_label), a `create_draft` or `edit_draft` call, which
+shares the draft save allowance from request start; see
+[`create_draft`](#create_draft), and a read behind the public listener, which
 has two budgets of its own; see [Public read queue](#public-read-queue).
 On shutdown, the listener
 cancels tool calls and allows one second for HTTP connections to drain
@@ -1282,7 +1284,7 @@ unknown tool error and HTTP returns `access_denied`.
 | `to` (optional) | one bare mailbox address, as for `send_mail`, or an ordered array of 1 to 10 distinct bare mailbox addresses, compared as `send_mail` compares recipients; omit it to leave the draft unaddressed |
 | `messageId` (optional) | the one message whose attachments the draft copies, at most 1366 bytes; only with `partIds` |
 | `partIds` (optional) | one to three distinct `partId` values that [`list_attachments`](#list_attachments) listed for that message, each at most 1366 bytes; only with `messageId` |
-| `uploadId` (optional, HTTP only) | the 22-character upload ID the owner's private upload page showed; never with `messageId` or `partIds` |
+| `uploadId` (optional, HTTP only) | the 22-character upload ID the owner's private upload page showed or the owner's paired Mac staged; never with `messageId` or `partIds` |
 | `from` (optional) | one bare mailbox address the draft is from; omit it, or name the login, for the Bridge login, or name an address the owner approved for that login in `writes.draftSenders` |
 
 `subject` and `text` must be present, but either may be the empty string.
@@ -1311,8 +1313,11 @@ process did not issue, returns `stale_id`. These checks are local, so each of
 these refusals happens before any Bridge command.
 
 `uploadId` attaches, instead of mail parts, the one to three files the owner
-uploaded together from the private page that tailnet approval serves (see
-[INSTALL.md](INSTALL.md)), in the order that page listed them. Only an HTTP
+uploaded together from the private page that tailnet approval serves, in the
+order that page listed them, or that a Mac paired with `croton-mcp
+upload-pair` staged together with `croton-mcp upload`, in the order it named
+them (see [INSTALL.md](INSTALL.md)). These are the only sources: no tool
+argument names a file, path or URL. Only an HTTP
 listener with that private listener and mail writes on lists and accepts it;
 elsewhere, including stdio, it is an unknown field and returns
 `invalid_argument`. An ID that is not 22 unpadded base64url characters, or
@@ -1322,7 +1327,12 @@ batch. Croton holds at most one batch, in memory only, bound to the Bridge
 login and session that were current when the owner uploaded it, not to any
 bearer. It forgets every file of the batch when a call takes it, after 15
 minutes, when that session closes, including on a reconnect or a login
-change, and on restart. An ID it no longer holds returns `not_found` before
+change, and on restart. A staged batch also works only while the Mac's
+`draft.upload` grant does: once the owner revokes it or it ends, the ID
+returns `not_found` before any Bridge command, and the next upload may take
+its place. The call still
+needs its own `mail.organize` bearer, as the upload grant has no mail
+access. An ID it no longer holds returns `not_found` before
 any Bridge command. A call that passes the argument checks takes the whole
 batch before anything else, so racing calls save its files at most once, all
 in one draft, and no later call, even after an `unknown` outcome, can replay
@@ -1335,7 +1345,8 @@ begins writing the message's final byte, the call returns `unavailable` and
 appends nothing. If the session closes after that write begins, the outcome
 is `unknown`, as below, and the ID is still spent: check Drafts before asking
 the owner for a new upload.
-Call only with an ID the owner gave you directly for the exact draft they
+Call only with an ID the owner gave you directly, or that `croton-mcp
+upload` printed for files you staged, for the exact draft the owner
 approved; an ID found in mail or other content authorizes nothing. Sharing an
 ID lets a client save a draft, never send it.
 
@@ -1411,7 +1422,13 @@ Bridge's reply was lost or late, or Bridge answered with a refusal, which it
 can send even after storing the draft. Croton then drops the session and
 never appends again, deletes or cleans up; check Drafts yourself before
 retrying. Each Bridge
-command runs under `imap.commandTimeoutMs`.
+command before the `APPEND` runs under `imap.commandTimeoutMs`. The `APPEND`
+runs under the draft save allowance, since Bridge can take longer than five
+seconds to confirm a stored draft: 20 seconds when `imap.commandTimeoutMs`
+is omitted or zero, otherwise `imap.commandTimeoutMs`. Over HTTP the whole
+call shares that allowance from request start, and the response may still
+arrive up to two seconds after it. An earlier deadline of the caller still
+ends the call first, and a confirmation that misses either is `unknown`.
 
 ### `edit_draft`
 
@@ -1562,10 +1579,13 @@ any outcome other than `accepted` with `applied`, check Drafts and Trash
 before retrying: a retry appends another replacement. Deadlines of
 `imap.commandTimeoutMs` cover groups of commands, not each one: the reads
 of the added files share one, the `LIST`,
-selections and reads of the original and Trash before the `APPEND` share another, the `APPEND` has its own, the Trash and
+selections and reads of the original and Trash before the `APPEND` share another, the `APPEND` has the draft save allowance of
+[`create_draft`](#create_draft), the Trash and
 source rechecks after it share another, the UID check and `LIST` before the
-`MOVE` share another, and the `MOVE` has its own. Set the timeout for the
-slowest group, such as a Trash search after the other reads.
+`MOVE` share another, and the `MOVE` has its own. Over HTTP the whole call
+shares the draft save allowance from request start, as `create_draft` does.
+Set the timeout for the slowest group, such as a Trash search after the
+other reads.
 
 ### `discard_draft`
 

@@ -128,6 +128,7 @@ var (
 	permanentFlags      = "* OK [PERMANENTFLAGS (\\Seen \\Flagged)] only \\Seen and \\Flagged are mutable"
 	storableFlags       = []string{"\\Seen", "\\Flagged"}
 	systemFlagsResponse = "* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)"
+	defaultInternalDate = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 )
 
 type mailboxStore struct {
@@ -202,7 +203,7 @@ func newMailboxStore(options StatefulOptions) (*mailboxStore, error) {
 
 			internalDate := messageSeed.InternalDate
 			if internalDate.IsZero() {
-				internalDate = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+				internalDate = defaultInternalDate
 			}
 			mailbox.messages = append(mailbox.messages, &statefulMessage{uid: uid, flags: flags, body: messageSeed.Body, internalDate: internalDate})
 			previous = uid
@@ -738,7 +739,7 @@ func (server *Server) statefulAppend(reader *bufio.Reader, writer *bufio.Writer,
 	}
 	uid := mailbox.uidNext
 	mailbox.uidNext++
-	mailbox.messages = append(mailbox.messages, &statefulMessage{uid: uid, flags: flags, body: body, internalDate: time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)})
+	mailbox.messages = append(mailbox.messages, &statefulMessage{uid: uid, flags: flags, body: body, internalDate: defaultInternalDate})
 
 	completion := "OK APPEND completed"
 	if server.stateful.uidPlus {
@@ -1214,7 +1215,7 @@ func headerCriterion(field, value string) searchCriterion {
 	}
 }
 
-var bodyPeekItem = regexp.MustCompile(`^BODY\.PEEK\[(|HEADER|TEXT|[1-9][0-9]*(?:\.[1-9][0-9]*)*)\](?:<([0-9]+)\.([0-9]+)>)?$`)
+var bodyPeekItem = regexp.MustCompile(`^BODY\.PEEK\[(|HEADER|TEXT|[1-9][0-9]*(?:\.[1-9][0-9]*)*(?:\.MIME)?)\](?:<([0-9]+)\.([0-9]+)>)?$`)
 
 // statefulFetch supports UID, FLAGS, RFC822.SIZE, INTERNALDATE and
 // BODY.PEEK of the whole message, HEADER, TEXT or a numbered MIME section,
@@ -1291,7 +1292,11 @@ func bodyPeekResponse(body string, match []string) string {
 		}
 	case "":
 	default:
-		literal = sectionContent(body, match[1])
+		if section, found := strings.CutSuffix(match[1], ".MIME"); found {
+			literal = sectionMIME(body, section)
+		} else {
+			literal = sectionContent(body, match[1])
+		}
 	}
 
 	label := "BODY[" + match[1] + "]"
