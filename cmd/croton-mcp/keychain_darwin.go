@@ -134,9 +134,6 @@ func (k loginKeychain) load(account string) ([]byte, error) {
 }
 
 func (k loginKeychain) store(account string, data []byte) error {
-	if len(data) == 0 {
-		return errKeychainWrite
-	}
 	value := k.createData(0, unsafe.SliceData(data), len(data))
 	if value == 0 {
 		return errKeychainWrite
