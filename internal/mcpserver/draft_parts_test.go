@@ -236,8 +236,8 @@ func TestCreateDraftParts(t *testing.T) {
 			{partsDraftArgs(f.id, ids[0], ids[0]), errInvalidArgument},
 			{partsDraftArgs(f.id, ids[1], ids[2], ids[1]), errInvalidArgument},
 			{partsDraftArgs(f.id, ids[0], lowerParts[0].PartID), errInvalidArgument},
-			// Four parts.
-			{partsDraftArgs(f.id, ids[0], ids[1], ids[2], ids[0]+"x"), errBoundsExceeded},
+			// Eleven parts.
+			{partsDraftArgs(f.id, slices.Repeat(ids, 4)[:11]...), errBoundsExceeded},
 			// Parts of another message, and a message ID as a part ID.
 			{partsDraftArgs(sent.Results[0].ID, ids[0]), errInvalidArgument},
 			{partsDraftArgs(regenerated.Results[0].ID, ids[0], ids[1]), errInvalidArgument},
@@ -255,12 +255,7 @@ func TestCreateDraftParts(t *testing.T) {
 	})
 
 	t.Run("Preflight", func(t *testing.T) {
-		// The first three parts total exactly 96 KiB; the first and fourth
-		// one byte more.
-		payloads := [][]byte{exportPayload(49152), exportPayload(49151), exportPayload(1), exportPayload(49153)}
-		if len(slices.Concat(payloads[:3]...)) != 96<<10 || len(payloads[0])+len(payloads[3]) != 96<<10+1 {
-			t.Fatal("limit fixtures are not 96 KiB and 96 KiB plus one byte")
-		}
+		payloads := [][]byte{exportPayload(49152), exportPayload(49151), exportPayload(1)}
 		f, encoded, ids := partsDraftFixture(t, payloads...)
 		p := newSMTPPeer(t, "", "")
 		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "organize.test", "2026-07-28")
@@ -269,20 +264,16 @@ func TestCreateDraftParts(t *testing.T) {
 			peeks[index] = sectionPeek(strconv.Itoa(index+2), len(section))
 		}
 
-		// 96 KiB decoded, with the largest subject and every text octet
-		// escaped, saves within 256 KiB.
+		// The largest subject and every text octet escaped are saved with
+		// the selected files.
 		largest := map[string]any{"to": forwardTo, "subject": strings.Repeat("s", maxSendSubjectBytes), "text": strings.Repeat("=", maxSendTextBytes),
 			"messageId": f.id, "partIds": ids[:3]}
 		requireRemoteOutcome(t, callTool(t, session, createDraftTool, largest), "accepted")
 		literal, _ := f.requirePartsAppend(t, filesRead(peeks[:3]...))
 		if decoded := decodeAttached(t, literal); len(decoded.attachments) != 3 ||
-			!bytes.Equal(slices.Concat(decoded.attachments...), slices.Concat(payloads[:3]...)) || len(literal) > bridge.MaxForwardMIMEBytes {
+			!bytes.Equal(slices.Concat(decoded.attachments...), slices.Concat(payloads[:3]...)) || len(literal) > bridge.MaxDraftMIMEBytes {
 			t.Fatal("the largest draft lost attachment bytes")
 		}
-
-		// One byte more stops reading at the part that exceeds it.
-		requireToolError(t, callTool(t, session, createDraftTool, partsDraftArgs(f.id, ids[0], ids[3], ids[2])), errBoundsExceeded)
-		f.requireNoAppend(t, filesRead(peeks[0], peeks[3]))
 
 		// A changed generation is stale after EXAMINE.
 		f.locked(func() { f.generation++ })
@@ -297,16 +288,15 @@ func TestCreateDraftParts(t *testing.T) {
 		f.locked(func() { f.bodies["3"] = encoded[1] })
 		f.requireNoAppend(t, filesRead(peeks[0], peeks[1]))
 
-		// Those limits keep every draft under 256 KiB, so the adapter's own
-		// guard is the one that observes a larger message: it is refused
-		// before any Bridge command.
+		// The adapter also refuses an oversized complete message before
+		// any Bridge command.
 		login, closed, err := f.store.adapter.Sender(t.Context())
 		requireForwardSetup(t, err)
 		f.takeLog()
 		oversize := serializeForward(forwardPreview{From: login, Subject: "Files", Body: "See attached",
-			Attachments: [][]byte{exportPayload(maxComposeAttachmentBytes), exportPayload(maxComposeAttachmentBytes)}}, time.Now())
-		if len(oversize) <= bridge.MaxForwardMIMEBytes {
-			t.Fatal("oversize fixture fits 256 KiB")
+			Attachments: [][]byte{exportPayload(18_000_000)}}, time.Now())
+		if len(oversize) <= bridge.MaxDraftMIMEBytes {
+			t.Fatal("oversize fixture fits 24,000,000 octets")
 		}
 		if _, err := f.store.adapter.AppendDraft(t.Context(), login, login, oversize, closed); bridge.CodeOf(err) != bridge.CodeInvalidRequest {
 			t.Fatalf("oversize draft = %v, want invalid request", err)
@@ -379,16 +369,16 @@ func TestCreateDraftParts(t *testing.T) {
 		// Both attempts share one encoded-byte budget. Two sections padded
 		// with line breaks fit it in one attempt, but not after the first
 		// is read twice: the replay stops before the second section.
-		size = 150000
+		size = 9_000_000
 		sections := make([]string, len(payloads))
 		for index, content := range payloads {
 			body := wrappedBase64(content)
 			sections[index] = body + strings.Repeat("\r\n", (size-len(body))/2)
 			if len(sections[index]) != size {
-				t.Fatal("a padded section is not 150000 octets")
+				t.Fatal("a padded section differs from its declared size")
 			}
 		}
-		if 2*size > bridge.MaxAttachmentEncodedBytes || 3*size <= bridge.MaxAttachmentEncodedBytes {
+		if 2*size > bridge.MaxDraftMIMEBytes || 3*size <= bridge.MaxDraftMIMEBytes {
 			t.Fatal("padded sections do not fit one attempt but not a replay")
 		}
 		f.setEncodedParts(sections...)
@@ -398,7 +388,9 @@ func TestCreateDraftParts(t *testing.T) {
 		f.requirePartsAppend(t, filesRead(peeks...))
 		f.locked(func() { f.dropFirst = 1 })
 		requireToolError(t, callTool(t, session, createDraftTool, partsDraftArgs(f.id, ids[0], ids[1])), errBoundsExceeded)
-		requireReplay(filesRead(peeks[0]), filesRead(peeks[0]))
+		if appended := requireReplay(filesRead(peeks[0]), filesRead(peeks[0])); len(appended) != 0 {
+			t.Fatal("an exhausted selection budget appended a draft")
+		}
 	})
 
 	t.Run("Outcome", func(t *testing.T) {

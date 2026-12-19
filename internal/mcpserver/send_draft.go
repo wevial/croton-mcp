@@ -21,9 +21,8 @@ import (
 
 const (
 	sendDraftTool = "send_draft"
-	// maxDraftFiles bounds the files of a draft that list_attachments
-	// fingerprints and send_draft sends, which share one
-	// bridge.MaxDraftMIMEBytes message.
+	// maxDraftFiles bounds draft selections, fingerprints and sends,
+	// which share one bridge.MaxDraftMIMEBytes message.
 	maxDraftFiles = 10
 	// maxDraftFileFieldBytes bounds a sent file's name and media type, as
 	// the default attachment metadata limits do.
@@ -140,8 +139,7 @@ func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 	wire := serializeForward(message, time.Now())
 	if len(wire) > bridge.MaxDraftMIMEBytes {
 		audit.ToolCall(ctx, sendDraftTool, "error", errBoundsExceeded, false)
-		encoded, _ := json.Marshal(map[string]any{"error": map[string]any{"code": errBoundsExceeded, "encodedBytes": len(wire)}})
-		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: string(encoded)}}}
+		return draftSizeError(len(wire))
 	}
 	return submitFrozen(ctx, sendDraftTool, mail, cfg, message, wire, closed, nil, audit)
 }

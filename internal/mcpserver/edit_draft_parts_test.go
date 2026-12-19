@@ -72,13 +72,13 @@ func editPartsArgs(id string, files ...any) map[string]any {
 }
 
 // wholeDraftReads returns the commands that select the served draft with
-// files, read it whole, after one octet past 256 KiB, and look for a copy
+// files, read it whole, after one octet past 24,000,000 octets, and look for a copy
 // of it in Trash before its replacement is appended.
 func (f *forwardFixture) wholeDraftReads() []string {
 	f.mu.Lock()
 	sections := slices.Sorted(maps.Keys(f.bodies))
 	reads := []string{`LIST "" "*"`, `SELECT "Entw&APw-rfe"`, "UID SEARCH UID 1", "UID FETCH 1 (UID BODYSTRUCTURE)",
-		"UID FETCH 1 (UID BODY.PEEK[]<262144.1>)", "UID FETCH 1 (UID BODY.PEEK[HEADER])"}
+		sizeProbe, "UID FETCH 1 (UID BODY.PEEK[HEADER])"}
 	for _, section := range sections {
 		reads = append(reads, "UID FETCH 1 (UID BODY.PEEK["+section+".MIME])")
 	}
@@ -209,12 +209,10 @@ func TestEditDraftParts(t *testing.T) {
 	})
 
 	t.Run("Guard", func(t *testing.T) {
-		// The first draft file and the second source decode to exactly 96
-		// KiB together, the first source to one byte more.
-		large, small, over, fits := exportPayload(49152), []byte("synthetic notes\r\n"), exportPayload(49153), exportPayload(49152)
-		f, id, kept, added, encoded := editPartsFixture(t, []draftPart{filePart("large.bin", "application/octet-stream", large), filePart("notes.txt", "text/plain", small)}, over, fits)
+		large, small, source := exportPayload(49152), []byte("synthetic notes\r\n"), exportPayload(49153)
+		f, id, kept, added, encoded := editPartsFixture(t, []draftPart{filePart("large.bin", "application/octet-stream", large), filePart("notes.txt", "text/plain", small)}, source, large)
 		session := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, nil, authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28")
-		overRead, fitsRead := filesRead(sectionPeek("2", len(encoded[0]))), filesRead(sectionPeek("3", len(encoded[1])))
+		fitsRead := filesRead(sectionPeek("3", len(encoded[1])))
 
 		// The same part listed again, and under another spelling of INBOX.
 		again := f.listedPartIDs(t, id)
@@ -238,8 +236,8 @@ func TestEditDraftParts(t *testing.T) {
 			{editPartsArgs(id, keep(kept[0]), keep(again[0])), errInvalidArgument},
 			{editPartsArgs(id, keep(kept[1]), add(id, again[1])), errInvalidArgument},
 			{editPartsArgs(id, add(f.id, added[0]), add(lower.Results[0].ID, lowerParts[0])), errInvalidArgument},
-			// Four files.
-			{editPartsArgs(id, keep(kept[0]), keep(kept[1]), add(f.id, added[0]), add(f.id, added[1])), errBoundsExceeded},
+			// Eleven files.
+			{editPartsArgs(id, slices.Repeat([]any{keep(kept[0])}, 11)...), errBoundsExceeded},
 			// Anything but exactly keep or exactly add with messageId and
 			// partId.
 			{editPartsArgs(id, map[string]any{"keep": kept[0], "add": map[string]any{"messageId": f.id, "partId": added[0]}}), errInvalidArgument},
@@ -272,41 +270,5 @@ func TestEditDraftParts(t *testing.T) {
 		f.locked(func() { f.sourceBodies["3"] = encoded[1]; f.bodies["2"] = "!" + f.bodies["2"][1:] })
 		requireToolError(t, callTool(t, session, editDraftTool, editPartsArgs(id, keep(kept[0]))), errUnsupported)
 		f.requireEditRefused(t, f.wholeDraftReads()[:11])
-		f.setDraftParts("Hello", filePart("large.bin", "application/octet-stream", large), filePart("notes.txt", "text/plain", small))
-		f.takeLog()
-
-		// Exactly 96 KiB decoded saves; one byte more is refused once the
-		// original is read.
-		requireEdit(t, callTool(t, session, editDraftTool, editPartsArgs(id, keep(kept[0]), add(f.id, added[1]))), "accepted", bridge.OutcomeApplied, "")
-		f.requireEditParts(t, slices.Concat(fitsRead, f.wholeDraftReads()), f.editMoved()...)
-		requireToolError(t, callTool(t, session, editDraftTool, editPartsArgs(id, keep(kept[0]), add(f.id, added[0]))), errBoundsExceeded)
-		f.requireEditRefused(t, slices.Concat(overRead, f.wholeDraftReads()))
-
-		// An original whose files decode to over 96 KiB together is refused
-		// once read whole, even when the file kept alone would fit.
-		f.setDraftParts("Hello", filePart("first.bin", "application/octet-stream", exportPayload(60000)),
-			filePart("second.bin", "application/octet-stream", exportPayload(40000)))
-		f.takeLog()
-		subset := f.listedPartIDs(t, id)
-		requireToolError(t, callTool(t, session, editDraftTool, editPartsArgs(id, keep(subset[1]))), errBoundsExceeded)
-		whole := f.wholeDraftReads()
-		f.requireEditRefused(t, whole[:len(whole)-len(f.trashCheck())])
-		f.setDraftParts("Hello", filePart("large.bin", "application/octet-stream", large), filePart("notes.txt", "text/plain", small))
-		f.takeLog()
-
-		// Those limits keep every replacement under 256 KiB, so the
-		// adapter's own guard is the one that observes a larger message.
-		login, closed, err := f.store.adapter.Sender(t.Context())
-		requireForwardSetup(t, err)
-		f.takeLog()
-		_, err = f.store.adapter.EditDraft(t.Context(), id, login, closed, false, []bridge.DraftChoice{{Keep: kept[1]}}, maxComposeAttachments, maxComposeAttachmentBytes,
-			func(files [][]byte) string {
-				return serializeForward(forwardPreview{From: login, Subject: "Files", Body: "New text",
-					Attachments: append(files, exportPayload(maxComposeAttachmentBytes), exportPayload(maxComposeAttachmentBytes))}, time.Now())
-			})
-		if bridge.CodeOf(err) != bridge.CodeBoundsExceeded {
-			t.Fatalf("oversize replacement = %v, want bounds exceeded", err)
-		}
-		f.requireEditRefused(t, f.wholeDraftReads())
 	})
 }

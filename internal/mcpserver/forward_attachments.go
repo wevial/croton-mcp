@@ -31,7 +31,7 @@ func registerForwardAttachments(server *mcp.Server, options Options, mail *bridg
 			"messageId":      stringSchema(maxMessageIDArgumentBytes),
 			"to":             stringSchema(bridge.MaxForwardAddressBytes),
 			"text":           stringSchema(stdioframe.MaxFrameBytes),
-			"partIds":        partIDsSchema(),
+			"partIds":        partIDsSchema(maxComposeAttachments),
 			"omitUnselected": booleanSchema(),
 		}, []string{"messageId", "to", "partIds"}),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
@@ -42,7 +42,7 @@ func registerForwardAttachments(server *mcp.Server, options Options, mail *bridg
 		var closed <-chan struct{}
 		code := errInvalidArgument
 		if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) {
-			code = selectParts(args, in.PartIDs, "messageId", "to", "text", "omitUnselected")
+			code = selectParts(args, in.PartIDs, maxComposeAttachments, "messageId", "to", "text", "omitUnselected")
 		}
 		if code == "" && mail == nil {
 			code = errUnavailable
