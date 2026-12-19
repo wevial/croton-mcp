@@ -137,7 +137,6 @@ func openLargeDraftPeer(tb testing.TB, limit int, beforeReopen func(*testkit.Ser
 	return server, session
 }
 
-// appendCommands counts the APPEND commands the peer received.
 func appendCommands(server *testkit.Server) int {
 	appends := 0
 	for _, command := range server.Commands() {
