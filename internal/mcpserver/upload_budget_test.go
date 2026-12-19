@@ -20,25 +20,25 @@ import (
 // actual names and four To addresses, fit or overflow by changing only text.
 func budgetFiles(t *testing.T) ([]sentFile, string) {
 	t.Helper()
-	names := []string{"report.pdf", "notes.txt", "photo.jpg", "data.bin"}
-	files := make([]sentFile, len(names))
-	fields := make([]string, len(names))
-	for index, name := range names {
-		files[index] = sentFile{filename: name, contentType: "application/octet-stream"}
+	const contentType = "application/octet-stream"
+	files := []sentFile{
+		{"report.pdf", contentType, exportPayload(15 << 20)},
+		{"notes.txt", contentType, exportPayload(512 << 10)},
+		{"photo.jpg", contentType, exportPayload(512<<10 + 1)},
+		{"data.bin", contentType, nil},
+	}
+	fields := make([]string, len(files))
+	base := 0
+	for index, file := range files {
 		var ok bool
-		fields[index], ok = fileHeaders(name, files[index].contentType)
+		fields[index], ok = fileHeaders(file.filename, file.contentType)
 		if !ok {
 			t.Fatal("invalid fixture name")
 		}
-	}
-	for index, size := range []int{15 << 20, 512 << 10, 512<<10 + 1} {
-		files[index].content = exportPayload(size)
-	}
-	base := len(serializeForward(forwardPreview{From: forwardLogin, To: uploadTo[0], AlsoTo: uploadTo[1:], Subject: partsSubject,
-		Body: partsText, Attachments: make([][]byte, len(files)), FileHeaders: fields}, time.Now()))
-	for _, file := range files[:3] {
 		base += base64WireLen(len(file.content))
 	}
+	base += len(serializeForward(forwardPreview{From: forwardLogin, To: uploadTo[0], AlsoTo: uploadTo[1:], Subject: partsSubject,
+		Body: partsText, Attachments: make([][]byte, len(files)), FileHeaders: fields}, time.Now()))
 	size := (bridge.MaxDraftMIMEBytes-base)/78*57 - 57
 	for base+base64WireLen(size+3) <= bridge.MaxDraftMIMEBytes {
 		size += 3
