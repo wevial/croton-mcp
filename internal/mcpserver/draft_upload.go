@@ -134,22 +134,33 @@ func (uploads *DraftUploads) Keep(ctx context.Context, filenames []string, conte
 	return upload, true
 }
 
-// take removes the batch id names from the slot, so no other call can use it,
-// and returns it while it is unexpired, its session open and any grant live.
-func (uploads *DraftUploads) take(id string) (*draftUpload, bool) {
+// take checks the batch id names and its bound login's sender while holding
+// the slot. A live batch with a refused sender stays in the slot. With an
+// approved sender it is removed before serialization, so only one call can
+// use it.
+func (uploads *DraftUploads) take(id string, mail *bridge.Adapter, from *string) (*draftUpload, string, string) {
 	uploads.mu.Lock()
 	defer uploads.mu.Unlock()
 	held := uploads.held
 	if held == nil || subtle.ConstantTimeCompare([]byte(held.id), []byte(id)) != 1 {
-		return nil, false
+		return nil, "", errNotFound
 	}
-	uploads.drop(held)
 	select {
 	case <-held.closed:
-		return nil, false
+		uploads.drop(held)
+		return nil, "", errNotFound
 	default:
-		return held, uploads.now().Before(held.expires) && (held.live == nil || held.live())
 	}
+	if !uploads.now().Before(held.expires) || (held.live != nil && !held.live()) {
+		uploads.drop(held)
+		return nil, "", errNotFound
+	}
+	sender, code := draftSender(mail, held.login, from)
+	if code != "" {
+		return nil, "", code
+	}
+	uploads.drop(held)
+	return held, sender, ""
 }
 
 // drop empties the slot if it still holds held. Caller holds mu.
@@ -171,11 +182,7 @@ func validUploadID(id string) bool {
 // with its files in the owner's order, each under the owner's name. It
 // returns the bound login and session's lifetime.
 func composeUpload(mail *bridge.Adapter, uploads *DraftUploads, message *forwardPreview, id string, from *string) (string, string, <-chan struct{}, string) {
-	held, ok := uploads.take(id)
-	if !ok {
-		return "", "", nil, errNotFound
-	}
-	sender, code := draftSender(mail, held.login, from)
+	held, sender, code := uploads.take(id, mail, from)
 	if code != "" {
 		return "", "", nil, code
 	}

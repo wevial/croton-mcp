@@ -1067,14 +1067,16 @@ subject and text may hold form feeds and other characters that
 The sender is the login on the session that read the draft when `from` is
 omitted, or the address `writes.draftSenders` approves for that login under
 the `create_draft` `from` rules. The draft's one stored From mailbox must be
-exactly that sender, comparing addresses as for `to`. A stored From that is
-another address, an omitted `from` for a draft from an approved address, a
-`from` the owner no longer approves or approves only for another login, and
-a draft from the login sent with another `from`, each return
-`invalid_argument`. The stored From only has to match: it never approves a
-sender. Croton never substitutes a sender, recipient, subject or text from
-the draft. Each refusal happens before SMTP and before a quota slot is
-spent.
+exactly that sender, comparing addresses as for `to`. A stored From that
+differs from the approved sender, including when `from` is omitted for a
+draft from an approved alternate, returns `invalid_argument`. So does a
+malformed `from`. A valid explicit `from`
+outside the login and its approved addresses, including an address approved
+only for another login, returns `sender_not_approved` when sender
+authorization is reached. The stored From only has to match: it never
+approves a sender. Croton never substitutes a sender, recipient, subject or
+text from the draft. Each refusal happens before SMTP and before a quota
+slot is spent.
 
 The envelope and MIME are those of `send_mail` with the caller's `to`,
 `subject` and `text`, except that From and `MAIL FROM` are the sender, with
@@ -1338,13 +1340,17 @@ returns `not_found` before any Bridge command, and the next upload may take
 its place. The call still
 needs its own `mail.organize` bearer, as the upload grant has no mail
 access. An ID it no longer holds returns `not_found` before
-any Bridge command. A call that passes the argument checks takes the whole
-batch before anything else, so racing calls save its files at most once, all
-in one draft, and no later call, even after an `unknown` outcome, can replay
-any of them. Any refusal after the take,
-including `access_denied` from the bearer check or an unapproved `from`,
-spends the ID. The draft's From is the bound login, or the `from` approved
-for it, and the `APPEND` runs only on the bound session: if
+any Bridge command. After argument validation, Croton checks the ID,
+session, expiry and any grant, then authorizes the sender against the
+bound login, all within the upload slot lock. A `sender_not_approved` refusal
+leaves the live batch in the slot without changing its original expiry.
+The owner can separately approve a corrected call with the same ID.
+After sender authorization succeeds, Croton takes the whole batch before
+fixing the MIME, so racing calls save its files at most once, all in one
+draft, and no later call, even after an `unknown` outcome, can replay any of
+them. Any refusal after the take, including `access_denied` from the bearer
+check, spends the ID. The draft's From is the bound login, or the `from`
+approved for it, and the `APPEND` runs only on the bound session: if
 the login changes or the session closes after the take but before Croton
 begins writing the message's final byte, the call returns `unavailable` and
 appends nothing. If the session closes after that write begins, the outcome
@@ -1365,11 +1371,13 @@ and the domain in lowercase, comparing local parts exactly and domains in
 any case (see
 [INSTALL.md](INSTALL.md#send-drafts-from-another-address)). The list is empty
 unless the owner fills it, and Croton never takes an address from mail. Any
-other `from`, including an address approved only for another login, returns
-`invalid_argument` once the login is known and the files are read, before
-the `APPEND`. Only the From field changes: the login still holds the
-session, the upload and every check below, and Bridge receives no other
-sender field. The selection must have been issued for the
+valid explicit `from` outside the login and its approved addresses, including
+an address approved only for another login, returns `sender_not_approved`
+once the login is known and any selected mail parts are read, before the
+`APPEND`. With `uploadId`, this check uses the bound login before consuming
+a live batch and sends no Bridge commands on sender refusal. The login still
+holds the session, the upload and every check below, and Bridge receives no
+other sender field. The selection must have been issued for the
 login still authenticated, or the call returns `stale_id` before any
 section is read. A fresh `EXAMINE` confirms the generation and UID, returning
 `stale_id` otherwise, and a fresh `BODYSTRUCTURE` must still show every
@@ -1413,9 +1421,11 @@ after the files are read, the call returns `unavailable` and appends nothing.
 
 The tool is annotated as a non-destructive, non-idempotent write. Croton
 sends no form and keeps no handle beyond the owner's upload, so the client's
-approval prompt is the only one, including **Always allow**. Two identical calls without
-`uploadId` create two drafts; with one, the second returns `not_found`. There is no quota. Over HTTP, the call takes the shared write slot,
-and the bearer is checked at dispatch, before the `APPEND` starts and again
+approval prompt is the only one, including **Always allow**. Two identical
+successful calls without `uploadId` create two drafts; with one, a replay
+after consumption returns `not_found`. There is no quota. Over HTTP, the
+call takes the shared write slot, and the bearer is checked at dispatch,
+before the `APPEND` starts and again
 before the message's final byte, which completes the `APPEND`. A denial
 returns `access_denied`, and Bridge receives no complete message.
 
@@ -2407,6 +2417,8 @@ admission also uses `access_denied` and `busy`, and `save_attachment` on
 either transport returns `busy` while another save holds the export
 directory and `cleanup_failed` when a failed save leaves its temporary file.
 `unsubscribe` also returns `no_one_click` and `refused_address`.
+`create_draft` and `send_draft` also return `sender_not_approved` when
+sender authorization refuses a valid explicit `from`.
 `create_draft`, `edit_draft` and `send_draft` add only `encodedBytes`,
 beside `bounds_exceeded`, for a message fixed over 24,000,000 octets.
 Unknown
@@ -2426,8 +2438,9 @@ for sends and drafts. A triage
 call that returns per-UID rows logs `ok`; its UIDs and row outcomes are not
 logged.
 
-A send or `create_draft` call rejected before Bridge, for an argument or bound
-failure, logs `error` with its code. Stdio `send_forward` is the exception:
+A send or `create_draft` call rejected before its write, for an argument,
+bound or sender authorization failure, logs `error` with its code. Stdio
+`send_forward` is the exception:
 its approval step checks the submitted arguments against the prepared
 preview, and any failure there, including `invalid_argument`,
 `bounds_exceeded`, `unsupported` and `unavailable`, logs `refused` without a
