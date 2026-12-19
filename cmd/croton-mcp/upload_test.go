@@ -363,6 +363,9 @@ func TestUploadPairCLI(t *testing.T) {
 		if err == nil || strings.Contains(tty+err.Error(), "access.test") || strings.Contains(tty+err.Error(), "refresh.test") {
 			t.Fatalf("storage failure: %v", err)
 		}
+		if !strings.Contains(tty, "croton-mcp unpair client-test-1") || strings.Contains(tty, "Paired") {
+			t.Fatalf("storage failure did not name the server grant to revoke: %q", tty)
+		}
 		untouched(t, store, 1)
 		for _, dir := range []string{home, temp} {
 			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {

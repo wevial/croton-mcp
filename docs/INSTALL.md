@@ -335,7 +335,9 @@ the server: it shows the verified device, the destination and
 after approval**. Approval from a browser on your tailnet cannot grant
 `draft.upload`. The Mac prints the client ID and keeps only the rotating
 refresh token, in its non-syncing login Keychain; access tokens stay in
-memory and last ten minutes at most. The grant ends 30 days after approval
+memory and last ten minutes at most. If the Keychain cannot store the
+pairing, the Mac prints the `croton-mcp unpair CLIENT_ID` command that
+revokes the issued grant on the server. The grant ends 30 days after approval
 however often it rotates, so pair again then. Reusing a refresh token
 revokes the grant. The pairing confers no mail access and does not by itself
 transfer files. To remove it, run

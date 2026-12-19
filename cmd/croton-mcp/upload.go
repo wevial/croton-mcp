@@ -167,6 +167,7 @@ func pairUpload(ctx context.Context, tty io.Writer, client *http.Client, store k
 		return err
 	}
 	if err := saveUpload(store, uploadPairing{Issuer: issuer, Destination: destination, ClientID: registered.ClientID, Refresh: tokens.Refresh}); err != nil {
+		fmt.Fprintf(tty, "The server issued upload client %s, but this Mac did not keep it. Run `croton-mcp unpair %s` on the server to revoke it.\n", registered.ClientID, registered.ClientID)
 		return err
 	}
 

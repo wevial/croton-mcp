@@ -190,7 +190,9 @@ func TestUploadGrant(t *testing.T) {
 		if status != http.StatusCreated {
 			t.Fatalf("public registration returned %d", status)
 		}
-		for _, q := range []url.Values{f.uploadQuery(mail), authorizationQuery(mail, nativeRedirect)} {
+		private := f.uploadQuery(mail)
+		private.Set("redirect_uri", nativeRedirect)
+		for _, q := range []url.Values{private, authorizationQuery(mail, nativeRedirect)} {
 			q.Set("scope", ScopeUpload)
 			if _, err := f.a.authorize(q); err == nil {
 				t.Fatal("a public client was authorized for draft.upload")
