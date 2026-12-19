@@ -434,6 +434,16 @@ forged ID, or one issued before the Bridge session reopened as another login,
 fails with `stale_id` before any command reads the message, so run a fresh
 read after any account change.
 
+Each Croton process seals IDs with a key it generates at startup and never
+stores. After a restart, every earlier message ID and thread key returns
+`stale_id`, even for unchanged mail, and so does an earlier attachment
+`partId` wherever one selects a part; in [`send_draft`](#send_draft) an
+earlier `partId` no longer matches and returns `invalid_argument`. Search
+again for fresh IDs, then list attachments or draft fingerprints again. An owner upload that
+no draft has used is held only in memory, so a restart drops it and its
+`uploadId` returns `not_found`; the owner must upload the files again. A
+saved draft stays in Drafts and needs only a fresh ID.
+
 Search results, digest candidates, `get_thread` nodes and the parent of
 `get_message` and `list_attachments` also carry the exact `mailbox` and
 positive 32-bit `uidvalidity` and `uid` from the same read, or the read fails.
@@ -1151,6 +1161,93 @@ before SMTP, even when it matches. The login, session, quota, outcome and
 no-resend rules are those of a plain draft, so a lost final
 reply is `unknown`, spends the slot and is never resent. Reading a large
 draft and submitting it each run within `imap.commandTimeoutMs`.
+
+#### Example: send a draft from an approved address
+
+This example uses synthetic values throughout. The owner's HTTP listener has
+writes on, [sending turned on](INSTALL.md#turn-on-sending), the upload flags
+and one approved sender for the login that the credential helper prints:
+
+```json
+"writes": {"draftSenders": [{"login": "user@example.test", "address": "Alias@example.test"}]}
+```
+
+1. The owner uploads `report.pdf`, `notes.txt` and `photo.jpg`, in that
+   order, from the private page or, unreleased until `v0.1.0-beta.12`, a
+   paired Mac (see
+   [INSTALL.md](INSTALL.md#attach-files-to-a-draft)), and gives the upload ID
+   to the client.
+2. A client with `mail.organize` saves the draft, and the client asks the
+   owner to approve this write:
+
+   ```json
+   {
+     "from": "Alias@example.test",
+     "to": ["a@example.test", "b@example.test", "c@example.test", "d@example.test"],
+     "subject": "Files",
+     "text": "Hello",
+     "uploadId": "c3ludGhldGljLXVwbG9hZA"
+   }
+   ```
+
+   The result's `outcome` is `accepted`. Saving sends nothing.
+3. The client finds the draft with `search_mail` on the Drafts mailbox and
+   calls `list_attachments` with that `messageId` and
+   `"draftFingerprints": true`. It returns three entries in upload order,
+   each with an opaque `partId`, the `filename`, `contentType`
+   `application/octet-stream`, the `decodedSize` and the `sha256` of the
+   stored bytes.
+4. A client with `mail.send` calls `send_draft`. This is a separate write
+   that the client must ask the owner to approve, showing every argument:
+
+   ```json
+   {
+     "messageId": "DRAFT-MESSAGE-ID",
+     "from": "Alias@example.test",
+     "to": ["a@example.test", "b@example.test", "c@example.test", "d@example.test"],
+     "subject": "Files",
+     "text": "Hello",
+     "attachments": [
+       {"partId": "PART-ID-1", "filename": "report.pdf", "contentType": "application/octet-stream", "decodedSize": 1200, "sha256": "SHA256-1"},
+       {"partId": "PART-ID-2", "filename": "notes.txt", "contentType": "application/octet-stream", "decodedSize": 800, "sha256": "SHA256-2"},
+       {"partId": "PART-ID-3", "filename": "photo.jpg", "contentType": "application/octet-stream", "decodedSize": 2400, "sha256": "SHA256-3"}
+     ]
+   }
+   ```
+
+   The uppercase values stand for the opaque IDs and the 64-character
+   digests from step 3; copy the entries unchanged. Croton sends only
+   if `from`, the four `to` addresses in their order, `subject`, `text` and
+   every fingerprint match the draft as stored. It signs in to SMTP as
+   `user@example.test`, sends with `MAIL FROM` and From
+   `Alias@example.test`, and spends one slot of that login's daily limit.
+
+Each of these returns an error before SMTP and spends no slot:
+
+- leaving out `from`, or naming the login, for this draft returns
+  `invalid_argument`, because the stored From is the alternate address;
+- a `from` the owner never approved for this login returns
+  `sender_not_approved` (unreleased until `v0.1.0-beta.12`; earlier tags
+  return `invalid_argument`);
+- reordered, added or dropped `to` addresses, a changed subject or text, or
+  a missing, reordered or changed file returns `invalid_argument`;
+- a `messageId` from before a restart returns `stale_id`, and a `partId`
+  from before it no longer matches and returns `invalid_argument`: search
+  Drafts and list fingerprints again, as in
+  [Message identity](#message-identity).
+
+At step 2, a `sender_not_approved` refusal alone keeps the upload, with its
+original expiry, for a corrected call the owner approves; any refusal after
+Croton takes the files spends the ID. If Croton restarted before step 2,
+the upload is gone, so the owner uploads the files again and gives the
+client the new ID.
+
+At step 4, every outcome spends the slot and leaves the draft in Drafts.
+`accepted` means Bridge took the message, so another call would send it
+again; remove the draft once Sent shows it. `not_submitted` means nothing
+was sent, so a corrected call is a new approval. After `unknown`, never call
+`send_draft` again until the owner has checked Sent, since another call
+could send the draft twice; Croton never resends.
 
 ### `unsubscribe`
 
