@@ -19,8 +19,7 @@ func TestStoryUploadBatch(t *testing.T) {
 	if status != http.StatusOK || id == "" {
 		t.Fatalf("missing upload receipt, HTTP %d", status)
 	}
-	endpoint := x.endpoint(t, x.uploads, nil)
-	s := seenClient(t, endpoint, "organize.test", "2026-07-28")
+	s := seenClient(t, x.endpoint(t, x.uploads, nil), "organize.test", "2026-07-28")
 	requireRemoteOutcome(t, callTool(t, s, createDraftTool, uploadArgs(id)), "accepted")
 	literal, _ := x.requireOneAppend(t)
 	requireFiles(t, requireComposedParts(t, literal, uploadTo...), files)
