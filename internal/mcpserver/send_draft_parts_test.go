@@ -243,14 +243,14 @@ func TestSendDraftParts(t *testing.T) {
 			want  string
 		}{
 			{[]map[string]any{}, errInvalidArgument},
-			{slices.Repeat(files, 2), errBoundsExceeded},
+			{slices.Repeat(files, 6)[:maxDraftFiles+1], errBoundsExceeded},
 			{with(0, "sha256", nil), errInvalidArgument},
 			{with(1, "extra", true), errInvalidArgument},
 			{aliased, errInvalidArgument},
 			{with(0, "partId", strings.Repeat("p", maxMessageIDArgumentBytes+1)), errInvalidArgument},
 			{with(0, "decodedSize", "700"), errInvalidArgument},
 			{with(0, "decodedSize", -1), errInvalidArgument},
-			{with(0, "decodedSize", maxComposeAttachmentBytes+1), errInvalidArgument},
+			{with(0, "decodedSize", bridge.MaxDraftMIMEBytes+1), errInvalidArgument},
 			{with(0, "sha256", strings.Repeat("a", 2*sha256.Size+1)), errInvalidArgument},
 			{with(0, "sha256", strings.Repeat("a", 2*sha256.Size-1)), errInvalidArgument},
 			{[]string{"report.pdf"}, errInvalidArgument},
@@ -393,19 +393,11 @@ func TestSendDraftParts(t *testing.T) {
 			}
 		}
 
-		// Decoded files over 96 KiB together, or a stored draft over
-		// 256 KiB whole, are refused before any approval is compared. A
-		// matching draft cannot serialize past 256 KiB: its text and files
-		// encode to under 190 KiB.
-		third := 32 << 10
-		f.setSendParts(partsHeader, partsText, filePart("a.bin", "application/octet-stream", exportPayload(third)),
-			filePart("b.bin", "application/octet-stream", exportPayload(third)), filePart("c.bin", "application/octet-stream", exportPayload(third+1)))
-		f.takeLog()
-		requireToolError(t, callTool(t, session, sendDraftTool, sendPartsArgs(id, files)), errBoundsExceeded)
-		f.requireNoWrite(t)
+		// A stored draft over 24,000,000 octets whole is refused before
+		// any approval is compared.
 		f.setSendParts(partsHeader, partsText, two()...)
 		f.mu.Lock()
-		f.message += strings.Repeat("e", bridge.MaxForwardMIMEBytes)
+		f.message += strings.Repeat("e", bridge.MaxDraftMIMEBytes)
 		f.mu.Unlock()
 		f.takeLog()
 		requireToolError(t, callTool(t, session, sendDraftTool, sendPartsArgs(id, files)), errBoundsExceeded)

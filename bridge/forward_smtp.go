@@ -86,9 +86,11 @@ func sessionOpen(closed <-chan struct{}) bool {
 // recipients is the ordered envelope; every one must be accepted before DATA.
 // login authenticates and must still hold the session; sender is the
 // envelope sender, login itself or an address DraftSender approves for it.
+// message may be at most MaxDraftMIMEBytes, a saved draft's ceiling; every
+// other caller holds its message to its own smaller limit first.
 func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, login, sender string, recipients []string, message string, closed <-chan struct{}, reserve func(context.Context) error) (string, error) {
 	if closed == nil || reserve == nil || !ValidForwardMailbox(login) || !adapter.sendsAs(login, sender) || !ValidForwardRecipients(recipients) ||
-		len(message) > MaxForwardMIMEBytes || !strings.HasSuffix(message, "\r\n") {
+		len(message) > MaxDraftMIMEBytes || !strings.HasSuffix(message, "\r\n") {
 		return "", errorCode(CodeInvalidRequest)
 	}
 

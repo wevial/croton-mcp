@@ -129,7 +129,7 @@ func (adapter *Adapter) ReadAttachment(ctx context.Context, partID string) ([]by
 		if err != nil {
 			return err
 		}
-		content, err = leaf.read(ctx, session, id.UID, budget)
+		content, err = leaf.read(ctx, session, id.UID, budget, MaxAttachmentBytes)
 		return err
 	})
 	if err != nil {
@@ -173,8 +173,8 @@ func (projector *attachmentProjector) leaf(section string) (*attachmentLeaf, err
 }
 
 // read fetches the leaf's exact section with one BODY.PEEK, charged to
-// budget, and decodes it.
-func (leaf *attachmentLeaf) read(ctx context.Context, session bridgeSession, uid uint32, budget *sectionBudget) ([]byte, error) {
+// budget, and decodes it to at most maxDecoded bytes.
+func (leaf *attachmentLeaf) read(ctx context.Context, session bridgeSession, uid uint32, budget *sectionBudget, maxDecoded int) ([]byte, error) {
 	raw, err := session.fetchExactBody(ctx, uid, leaf.part, int(leaf.size), budget)
 	if err != nil {
 		return nil, err
@@ -182,7 +182,7 @@ func (leaf *attachmentLeaf) read(ctx context.Context, session bridgeSession, uid
 	if len(raw) != int(leaf.size) {
 		return nil, errorCode(CodeIMAPProtocol)
 	}
-	return leaf.decode(raw)
+	return leaf.decode(raw, maxDecoded)
 }
 
 // section is the leaf's dotted IMAP section, for example "2.1".
@@ -197,8 +197,10 @@ func (leaf *attachmentLeaf) section() string {
 
 // decode accepts strict base64, ignoring only line breaks, and RFC 2045 7bit
 // data: no NUL or 8-bit octets, CR and LF only as CRLF, and lines of at most
-// 998 octets.
-func (leaf *attachmentLeaf) decode(raw []byte) ([]byte, error) {
+// 998 octets. Base64 is decoded into storage of its exact decoded size, never
+// through a copy of the whole section, and refused before any of it is
+// decoded when that size exceeds maxDecoded.
+func (leaf *attachmentLeaf) decode(raw []byte, maxDecoded int) ([]byte, error) {
 	if leaf.encoding == "7bit" {
 		if !valid7bit(raw) {
 			return nil, errorCode(CodeUnsupported)
@@ -222,12 +224,13 @@ func (leaf *attachmentLeaf) decode(raw []byte) ([]byte, error) {
 	if quantum%4 != 0 || padding > 2 {
 		return nil, errorCode(CodeUnsupported)
 	}
-	if quantum/4*3-padding > MaxAttachmentBytes {
+	size := quantum/4*3 - padding
+	if size > maxDecoded {
 		return nil, errPreflightBounds
 	}
 
-	content, err := base64.StdEncoding.Strict().DecodeString(string(raw))
-	if err != nil {
+	content := make([]byte, size)
+	if n, err := base64.StdEncoding.Strict().Decode(content, raw); err != nil || n != size {
 		return nil, errorCode(CodeUnsupported)
 	}
 	return content, nil

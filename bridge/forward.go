@@ -119,7 +119,7 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 		var attachments [][]byte
 		total := 0
 		for _, leaf := range leaves {
-			content, err := leaf.read(ctx, session, id.UID, budget)
+			content, err := leaf.read(ctx, session, id.UID, budget, MaxAttachmentBytes)
 			if err != nil {
 				return err
 			}

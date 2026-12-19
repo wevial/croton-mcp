@@ -336,10 +336,12 @@ type DraftChoice struct {
 // and a different unique \Trash holder, under the rules of
 // resolveAttributeDestination. SELECT then confirms the UIDVALIDITY, a
 // nonempty Drafts and the UID, and the original must be read whole under the
-// rules of InspectDraftAttachments with at most maxFiles files and one
-// well-formed Message-ID, after BODYSTRUCTURE shows it is not multipart when
-// files is nil, at most one To mailbox unless addressed, and no From
-// mailbox but login, since the replacement is always from login.
+// rules of InspectDraftAttachments, within MaxForwardMIMEBytes and one
+// MaxAttachmentEncodedBytes section budget, with at most maxFiles files that
+// decode to at most maxBytes together and one well-formed Message-ID, after
+// BODYSTRUCTURE shows it is not multipart when files is nil, at most one To
+// mailbox unless addressed, and no From mailbox but login, since the
+// replacement is always from login.
 // checkTrashCopy must then find no copy of it in Trash. The kept and added files together may decode to at most maxBytes,
 // and the composed message must fit MaxForwardMIMEBytes. Any failure so far
 // is returned and nothing is written.
@@ -416,7 +418,7 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login string,
 			if _, multipart := structure.(*multiPartStructure); multipart && files == nil {
 				return nil, errorCode(CodeInvalidRequest)
 			}
-			whole, err = adapter.readWholeDraft(ctx, session, id, structure, &sectionBudget{remaining: MaxAttachmentEncodedBytes}, maxFiles, maxBytes)
+			whole, err = adapter.readWholeDraft(ctx, session, id, structure, true, &sectionBudget{remaining: MaxAttachmentEncodedBytes}, maxFiles, maxBytes)
 			// Several To mailboxes need an explicit replacement.
 			if err == nil && !addressed && !singleDraftTo(whole.raw) {
 				return nil, errorCode(CodeInvalidRequest)

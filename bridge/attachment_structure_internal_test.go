@@ -1,7 +1,9 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"net"
 	"os"
 	"reflect"
@@ -185,6 +187,39 @@ func TestAttachmentStructureAdapter(t *testing.T) {
 		}
 		if opened != 1 || len(connections) != 1 || logins != 1 {
 			t.Fatalf("calls opened %d sessions over %d connections with %d LOGINs, want one each", opened, len(connections), logins)
+		}
+	})
+
+	// A draft file has no size rule of its own: its base64 decodes strictly
+	// into storage of exactly its decoded size, with no copy of the whole
+	// section, while every other read keeps MaxAttachmentBytes.
+	t.Run("draft_file_decode", func(t *testing.T) {
+		content := make([]byte, MaxAttachmentBytes+1)
+		for index := range content {
+			content[index] = byte(index*7 + 3)
+		}
+		encoded := base64.StdEncoding.EncodeToString(content)
+		var raw []byte
+		for len(encoded) > 76 {
+			raw, encoded = append(append(raw, encoded[:76]...), "\r\n"...), encoded[76:]
+		}
+		raw = append(raw, encoded...)
+		leaf := &attachmentLeaf{part: []int{2}, encoding: "base64", size: uint32(len(raw))}
+
+		if _, err := leaf.decode(raw, MaxAttachmentBytes); err != errPreflightBounds {
+			t.Fatalf("decode within MaxAttachmentBytes = %v, want a bounds refusal", err)
+		}
+		decoded, err := leaf.decode(raw, MaxDraftMIMEBytes)
+		if err != nil || !bytes.Equal(decoded, content) || cap(decoded) != len(content) {
+			t.Fatalf("decode = %d bytes of capacity %d, %v; want exactly the %d encoded", len(decoded), cap(decoded), err, len(content))
+		}
+		if allocations := testing.AllocsPerRun(2, func() { _, _ = leaf.decode(raw, MaxDraftMIMEBytes) }); allocations != 1 {
+			t.Fatalf("decode allocated %v times, want only its result", allocations)
+		}
+		for _, malformed := range []string{"QR==", "QQ=A", "Q===", "QQ", "QQ==QQ==", "QQ!=", "Q Q="} {
+			if decoded, err := leaf.decode([]byte(malformed), MaxDraftMIMEBytes); decoded != nil || CodeOf(err) != CodeUnsupported {
+				t.Fatalf("decode(%q) = %q, %v, want unsupported", malformed, decoded, err)
+			}
 		}
 	})
 

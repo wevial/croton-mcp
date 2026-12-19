@@ -383,9 +383,7 @@ func (options Options) sendRemoteForward(ctx context.Context, args json.RawMessa
 }
 
 // submitOnce freezes the MIME unless code already refused the call, then
-// spends the login's slot of the quota both transports share and submits
-// once on the session that closed tracks, from the login or the approved
-// From beside it. A non-nil omissions is reported with the outcome.
+// submits it with submitFrozen.
 func submitOnce(ctx context.Context, tool string, mail *bridge.Adapter, cfg bridge.ForwardConfig, preview forwardPreview, closed <-chan struct{}, code string, omissions *bridge.ForwardOmissions, audit *Auditor) *mcp.CallToolResult {
 	var message string
 	if code == "" {
@@ -398,7 +396,14 @@ func submitOnce(ctx context.Context, tool string, mail *bridge.Adapter, cfg brid
 		audit.ToolCall(ctx, tool, "error", code, false)
 		return errorResult(code)
 	}
+	return submitFrozen(ctx, tool, mail, cfg, preview, message, closed, omissions, audit)
+}
 
+// submitFrozen spends the login's slot of the quota both transports share
+// and submits message, frozen from preview, once on the session that closed
+// tracks, from the login or the approved From beside it. A non-nil
+// omissions is reported with the outcome.
+func submitFrozen(ctx context.Context, tool string, mail *bridge.Adapter, cfg bridge.ForwardConfig, preview forwardPreview, message string, closed <-chan struct{}, omissions *bridge.ForwardOmissions, audit *Auditor) *mcp.CallToolResult {
 	recipients := slices.Concat([]string{preview.To}, preview.AlsoTo, preview.Cc, preview.Bcc)
 	login := cmp.Or(preview.Login, preview.From)
 	outcome, err := mail.SubmitForward(ctx, cfg, login, preview.From, recipients, message, closed, func(ctx context.Context) error {
