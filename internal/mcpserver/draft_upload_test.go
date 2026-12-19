@@ -60,9 +60,14 @@ type uploadFixture struct {
 	public   *httptest.Server
 }
 
-func newUploadFixture(t *testing.T) *uploadFixture {
+// newUploadFixture serves the upload page and endpoint over an adapter with
+// senders as writes.draftSenders, when any are given.
+func newUploadFixture(t *testing.T, senders ...bridge.DraftSender) *uploadFixture {
 	t.Helper()
 	f := draftFixture(t)
+	if senders != nil {
+		f.useDraftSenders(t, senders...)
+	}
 	x := &uploadFixture{forwardFixture: f, uploads: NewDraftUploads(f.store.adapter), cli: t.TempDir()}
 	for name, data := range map[string]string{"tailscale": uploadTailscale, "status": uploadStatus, "whois": ownerWhois} {
 		x.write(t, name, data)

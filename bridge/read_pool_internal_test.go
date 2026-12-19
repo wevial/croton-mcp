@@ -742,7 +742,7 @@ func TestReadPool(t *testing.T) {
 			appendQueue, editQueue := newQueueContext(ctx), newQueueContext(ctx)
 			appended, edited := make(chan error, 1), make(chan error, 1)
 			go func() {
-				outcome, err := adapter.AppendDraft(appendQueue, sender, message, previewClosed)
+				outcome, err := adapter.AppendDraft(appendQueue, sender, sender, message, previewClosed)
 				if outcome != "" {
 					t.Errorf("AppendDraft outcome = %q", outcome)
 				}
@@ -891,14 +891,14 @@ func TestReadPool(t *testing.T) {
 		message := "From: owner@croton.test\r\nSubject: synthetic\r\n\r\nsynthetic\r\n"
 		reserved := false
 		mark = len(server.Commands())
-		outcome, err := adapter.SubmitForward(ctx, ForwardConfig{SMTPPort: 1025}, login, []string{"recipient@croton.test"}, message, previewClosed, func(context.Context) error {
+		outcome, err := adapter.SubmitForward(ctx, ForwardConfig{SMTPPort: 1025}, login, login, []string{"recipient@croton.test"}, message, previewClosed, func(context.Context) error {
 			reserved = true
 			return nil
 		})
 		if CodeOf(err) != CodeAuthentication || outcome != "" || reserved {
 			t.Fatalf("SubmitForward on a disconnected preview = %q, %v, reserved %v", outcome, err, reserved)
 		}
-		if outcome, err := adapter.AppendDraft(ctx, login, message, previewClosed); CodeOf(err) != CodeAuthentication || outcome != "" {
+		if outcome, err := adapter.AppendDraft(ctx, login, login, message, previewClosed); CodeOf(err) != CodeAuthentication || outcome != "" {
 			t.Fatalf("AppendDraft on a disconnected preview = %q, %v", outcome, err)
 		}
 		if extra := server.Commands()[mark:]; len(extra) != 0 {
@@ -913,7 +913,7 @@ func TestReadPool(t *testing.T) {
 		}
 		holder.end(t)
 		mark = len(server.Commands())
-		if _, err := adapter.AppendDraft(ctx, login, message, liveClosed); CodeOf(err) != CodeUnsupported || records.worker(t, "append_draft") != 2 {
+		if _, err := adapter.AppendDraft(ctx, login, login, message, liveClosed); CodeOf(err) != CodeUnsupported || records.worker(t, "append_draft") != 2 {
 			t.Fatalf("AppendDraft without a Drafts mailbox = %v, want %q on worker 2", err, CodeUnsupported)
 		}
 		for _, command := range server.Commands()[mark:] {

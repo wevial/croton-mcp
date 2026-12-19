@@ -156,17 +156,22 @@ func validUploadID(id string) bool {
 }
 
 // composeUpload takes the owner's upload id names, then fixes message's MIME
-// from the login it was bound to, with its files in the owner's order, each
-// under the owner's name. It returns the bound session's lifetime.
-func composeUpload(uploads *DraftUploads, message *forwardPreview, id string) (string, <-chan struct{}, string) {
+// from the login it was bound to, or the from mail approves for that login,
+// with its files in the owner's order, each under the owner's name. It
+// returns the bound login and session's lifetime.
+func composeUpload(mail *bridge.Adapter, uploads *DraftUploads, message *forwardPreview, id string, from *string) (string, string, <-chan struct{}, string) {
 	held, ok := uploads.take(id)
 	if !ok {
-		return "", nil, errNotFound
+		return "", "", nil, errNotFound
 	}
-	message.From, message.Attachments, message.FileHeaders = held.login, held.contents, held.fields
+	sender, code := draftSender(mail, held.login, from)
+	if code != "" {
+		return "", "", nil, code
+	}
+	message.From, message.Attachments, message.FileHeaders = sender, held.contents, held.fields
 	wire := serializeForward(*message, time.Now())
 	if len(wire) > bridge.MaxForwardMIMEBytes {
-		return "", nil, errBoundsExceeded
+		return "", "", nil, errBoundsExceeded
 	}
-	return wire, held.closed, ""
+	return wire, held.login, held.closed, ""
 }

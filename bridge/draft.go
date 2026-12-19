@@ -18,14 +18,15 @@ const DraftNotSaved = "not_saved"
 // session lifetime that Sender returned when the message was composed; a
 // message composed for another login or session, or on a session whose login
 // is no longer current or changed while the write queued, is refused before
-// LIST. It
+// LIST, as is a sender other than login or an address DraftSender approves
+// for it. sender is the message's From; Croton does not parse it here. It
 // issues one APPEND with only the \Draft flag and never submits, replays or
 // cleans up. "accepted" is Bridge's tagged OK only: it carries no message ID
 // and does not promise that the draft has synced. Once the final write has
 // begun, any other ending is OutcomeUnknown and drops the session: Bridge can
 // store the draft and still answer NO, for example when a later fetch fails.
-func (adapter *Adapter) AppendDraft(ctx context.Context, login, message string, closed <-chan struct{}) (string, error) {
-	if closed == nil || !ValidForwardMailbox(login) || message == "" ||
+func (adapter *Adapter) AppendDraft(ctx context.Context, login, sender, message string, closed <-chan struct{}) (string, error) {
+	if closed == nil || !ValidForwardMailbox(login) || !adapter.sendsAs(login, sender) || message == "" ||
 		len(message) > MaxForwardMIMEBytes || !strings.HasSuffix(message, "\r\n") {
 		return "", errorCode(CodeInvalidRequest)
 	}
@@ -93,12 +94,13 @@ func (adapter *Adapter) appendDraft(ctx context.Context, session bridgeSession, 
 
 // Draft is one complete plain-text draft read for sending, with any files in
 // wire order, and the login and lifetime of the authenticated connection
-// that read it. To holds the canonical To mailboxes in field order.
+// that read it. From is the one canonical From mailbox and To holds the
+// canonical To mailboxes in field order.
 type Draft struct {
-	Login, Subject, Text string
-	To                   []string
-	Files                []DraftFile
-	ConnectionClosed     <-chan struct{}
+	Login, From, Subject, Text string
+	To                         []string
+	Files                      []DraftFile
+	ConnectionClosed           <-chan struct{}
 }
 
 // ReadDraft reads one selected draft whole for send_draft. The selection must
@@ -107,8 +109,9 @@ type Draft struct {
 // resolveAttributeDestination, before EXAMINE confirms its UIDVALIDITY and
 // UID. The draft must be one complete text/plain entity with no file or
 // attached message, a complete root header whose every line is a field or
-// continuation, exactly one To field naming one to MaxForwardRecipients
-// mailboxes, no Cc or Bcc field and at most one Subject field. Every fetch is
+// continuation, exactly one From field naming one mailbox, exactly one To
+// field naming one to MaxForwardRecipients mailboxes, no Cc or Bcc field and
+// at most one Subject field. Every fetch is
 // a PEEK, so Seen is unchanged. It never writes: the draft stays in place
 // whatever happens to the send.
 func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft, error) {
@@ -141,7 +144,7 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 			return err
 		}
 
-		to, subject, err := draftEnvelope(plain.raw, plain.message, plain.limit)
+		from, to, subject, err := draftEnvelope(plain.raw, plain.message, plain.limit)
 		if err != nil {
 			return err
 		}
@@ -157,51 +160,57 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 		text = strings.ReplaceAll(text, "\r", "\n")
 
 		draft = Draft{Login: worker.login, ConnectionClosed: worker.connectionClosed,
-			To: to, Subject: subject, Text: text}
+			From: from, To: to, Subject: subject, Text: text}
 		return nil
 	})
 
 	return draft, err
 }
 
-// draftEnvelope returns the canonical To mailboxes, in field order, and the
-// decoded subject of a draft's complete root header raw, parsed as message
-// and read under limit. The header must hold exactly one To field naming one
-// to MaxForwardRecipients mailboxes, no Cc or Bcc field and at most one
-// Subject field.
-func draftEnvelope(raw []byte, message *mail.Message, limit int) ([]string, string, error) {
+// draftEnvelope returns the canonical From mailbox, the canonical To
+// mailboxes, in field order, and the decoded subject of a draft's complete
+// root header raw, parsed as message and read under limit. The header must
+// hold exactly one From field naming one mailbox, exactly one To field
+// naming one to MaxForwardRecipients mailboxes, no Cc or Bcc field and at
+// most one Subject field.
+func draftEnvelope(raw []byte, message *mail.Message, limit int) (string, []string, string, error) {
+	from := rawHeaderFields(raw, "From")
 	to := rawHeaderFields(raw, "To")
-	if len(to) != 1 || len(rawHeaderFields(raw, "Cc")) != 0 || len(rawHeaderFields(raw, "Bcc")) != 0 {
-		return nil, "", errorCode(CodeUnsupported)
+	if len(from) != 1 || len(to) != 1 || len(rawHeaderFields(raw, "Cc")) != 0 || len(rawHeaderFields(raw, "Bcc")) != 0 {
+		return "", nil, "", errorCode(CodeUnsupported)
+	}
+	senders, ok := replyAllMailboxes(from[0])
+	if !ok || len(senders) != 1 {
+		return "", nil, "", errorCode(CodeUnsupported)
 	}
 	mailboxes, ok := replyAllMailboxes(to[0])
 	if !ok || len(mailboxes) == 0 || len(mailboxes) > MaxForwardRecipients {
-		return nil, "", errorCode(CodeUnsupported)
+		return "", nil, "", errorCode(CodeUnsupported)
 	}
 	subjects := rawHeaderFields(raw, "Subject")
 	if len(subjects) > 1 {
-		return nil, "", errorCode(CodeUnsupported)
+		return "", nil, "", errorCode(CodeUnsupported)
 	}
 	if len(subjects) == 0 {
-		return mailboxes, "", nil
+		return senders[0], mailboxes, "", nil
 	}
 	// Unfold as get_message does, so the subject it shows matches.
 	parsed := message.Header["Subject"]
 	if len(parsed) != 1 {
-		return nil, "", errorCode(CodeUnsupported)
+		return "", nil, "", errorCode(CodeUnsupported)
 	}
 	subject, truncated, err := canonicalHeaderValue(message.Header, "Subject", limit)
 	// create_draft keeps every subject character but CR and LF, and the
 	// decoded subject is only compared, never sent.
 	if err != nil || !validDecodedHeader(parsed[0], subject) {
-		return nil, "", errorCode(CodeUnsupported)
+		return "", nil, "", errorCode(CodeUnsupported)
 	}
 	// A decoded prefix is not the stored subject, so it can never be
 	// approved in its place.
 	if truncated {
-		return nil, "", errPreflightBounds
+		return "", nil, "", errPreflightBounds
 	}
-	return mailboxes, subject, nil
+	return senders[0], mailboxes, subject, nil
 }
 
 // plainDraft is the checked structure and complete root header of one
@@ -329,7 +338,9 @@ type DraftChoice struct {
 // nonempty Drafts and the UID, and the original must be read whole under the
 // rules of InspectDraftAttachments with at most maxFiles files and one
 // well-formed Message-ID, after BODYSTRUCTURE shows it is not multipart when
-// files is nil, and at most one To mailbox unless addressed. checkTrashCopy must then find no copy of it in Trash. The kept and added files together may decode to at most maxBytes,
+// files is nil, at most one To mailbox unless addressed, and no From
+// mailbox but login, since the replacement is always from login.
+// checkTrashCopy must then find no copy of it in Trash. The kept and added files together may decode to at most maxBytes,
 // and the composed message must fit MaxForwardMIMEBytes. Any failure so far
 // is returned and nothing is written.
 //
@@ -410,6 +421,10 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login string,
 			if err == nil && !addressed && !singleDraftTo(whole.raw) {
 				return nil, errorCode(CodeInvalidRequest)
 			}
+			// The replacement never silently drops another sender.
+			if err == nil && !loginDraft(whole.raw, login) {
+				return nil, errorCode(CodeUnsupported)
+			}
 			return whole.raw, err
 		})
 		if err != nil {
@@ -484,6 +499,19 @@ func singleDraftTo(raw []byte) bool {
 	}
 	mailboxes, ok := replyAllMailboxes(to[0])
 	return len(to) == 1 && ok && len(mailboxes) <= 1
+}
+
+// loginDraft reports whether every From field of a draft's complete root
+// header raw parses and names only login.
+func loginDraft(raw []byte, login string) bool {
+	owner, _ := CanonicalForwardMailbox(login)
+	for _, from := range rawHeaderFields(raw, "From") {
+		mailboxes, ok := replyAllMailboxes(from)
+		if !ok || len(mailboxes) == 0 || slices.ContainsFunc(mailboxes, func(mailbox string) bool { return mailbox != owner }) {
+			return false
+		}
+	}
+	return true
 }
 
 // draftChoices returns, in order, the part each of files chooses, checked

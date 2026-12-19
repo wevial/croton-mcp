@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -59,6 +60,10 @@ type forwardPreview struct {
 	// FileHeaders are the Content-Type and Content-Disposition fields, each
 	// line ending in CRLF, that fileHeaders encoded for each attachment.
 	FileHeaders []string `json:"-"`
+	// Login authenticates the submission, holds its session and is charged
+	// its quota. Only send_draft sets it, beside an approved From; empty, it
+	// is From.
+	Login string `json:"-"`
 }
 
 type forwardResult struct {
@@ -311,7 +316,7 @@ func (store *ForwardPreviews) send(ctx context.Context, cfg bridge.ForwardConfig
 		return result
 	}
 
-	outcome, err := store.adapter.SubmitForward(ctx, cfg, pending.Preview.From, []string{pending.Preview.To}, pending.message, pending.connectionClosed, func(ctx context.Context) error {
+	outcome, err := store.adapter.SubmitForward(ctx, cfg, pending.Preview.From, pending.Preview.From, []string{pending.Preview.To}, pending.message, pending.connectionClosed, func(ctx context.Context) error {
 		return store.reserve(ctx, cfg, pending, confirmedVersion != nil)
 	})
 	if err == nil && outcome == "accepted" && confirmedVersion != nil {
@@ -378,9 +383,9 @@ func (options Options) sendRemoteForward(ctx context.Context, args json.RawMessa
 }
 
 // submitOnce freezes the MIME unless code already refused the call, then
-// spends a slot of the quota both transports share and submits once on the
-// session that closed tracks. A non-nil omissions is reported with the
-// outcome.
+// spends the login's slot of the quota both transports share and submits
+// once on the session that closed tracks, from the login or the approved
+// From beside it. A non-nil omissions is reported with the outcome.
 func submitOnce(ctx context.Context, tool string, mail *bridge.Adapter, cfg bridge.ForwardConfig, preview forwardPreview, closed <-chan struct{}, code string, omissions *bridge.ForwardOmissions, audit *Auditor) *mcp.CallToolResult {
 	var message string
 	if code == "" {
@@ -395,8 +400,9 @@ func submitOnce(ctx context.Context, tool string, mail *bridge.Adapter, cfg brid
 	}
 
 	recipients := slices.Concat([]string{preview.To}, preview.AlsoTo, preview.Cc, preview.Bcc)
-	outcome, err := mail.SubmitForward(ctx, cfg, preview.From, recipients, message, closed, func(ctx context.Context) error {
-		return forwardpolicy.ReserveQuota(ctx, cfg, preview.From)
+	login := cmp.Or(preview.Login, preview.From)
+	outcome, err := mail.SubmitForward(ctx, cfg, login, preview.From, recipients, message, closed, func(ctx context.Context) error {
+		return forwardpolicy.ReserveQuota(ctx, cfg, login)
 	})
 	return submitted(ctx, tool, outcome, err, omissions, audit)
 }

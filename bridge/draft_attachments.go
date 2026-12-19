@@ -198,12 +198,12 @@ func (adapter *Adapter) ReadDraftFiles(ctx context.Context, identifier string, m
 		if err != nil {
 			return err
 		}
-		to, subject, err := draftEnvelope(whole.raw, whole.root, whole.limit)
+		from, to, subject, err := draftEnvelope(whole.raw, whole.root, whole.limit)
 		if err != nil {
 			return err
 		}
 		draft = Draft{Login: worker.login, ConnectionClosed: worker.connectionClosed,
-			To: to, Subject: subject, Text: strings.ReplaceAll(whole.text, "\r", "\n"), Files: whole.files}
+			From: from, To: to, Subject: subject, Text: strings.ReplaceAll(whole.text, "\r", "\n"), Files: whole.files}
 		return nil
 	})
 

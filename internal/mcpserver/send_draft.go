@@ -30,13 +30,15 @@ var fingerprintKeys = []string{"contentType", "decodedSize", "filename", "partId
 
 // Absent keys stay nil; an explicit empty subject or text can match a draft.
 // To is one mailbox or an array of them, checked by draftRecipients. Absent
-// attachments approve a plain draft only.
+// attachments approve a plain draft only, and absent from a draft from the
+// login only.
 type sendDraftInput struct {
 	MessageID   string                   `json:"messageId"`
 	To          json.RawMessage          `json:"to"`
 	Subject     *string                  `json:"subject"`
 	Text        *string                  `json:"text"`
 	Attachments []draftFingerprintResult `json:"attachments"`
+	From        *string                  `json:"from"`
 }
 
 // registerSendDraft adds send_draft on either transport. The client owns
@@ -45,13 +47,14 @@ type sendDraftInput struct {
 func registerSendDraft(server *mcp.Server, options Options, mail *bridge.Adapter, cfg bridge.ForwardConfig) {
 	server.AddTool(&mcp.Tool{
 		Name:        sendDraftTool,
-		Description: "Immediately send one selected plain-text draft from the Drafts mailbox from the Bridge login through local Bridge. to is one mailbox or an ordered array of one to ten distinct mailboxes; to, subject and text must be exactly the draft's To addresses, in order, subject and text. Croton refuses any difference and never substitutes, drops or adds a recipient; every address is sent in To. For a draft with files, attachments must be exactly the draft's list_attachments draftFingerprints entries, in order; without attachments only a draft with no file is sent. The draft stays in Drafts. Call only for an exact draft and files the user approved.",
+		Description: "Immediately send one selected plain-text draft from the Drafts mailbox through local Bridge, from the Bridge login or from the one address from names. Omit from only for a draft whose From is the Bridge login; otherwise from must be exactly the draft's From and an address the owner approved for this login. to is one mailbox or an ordered array of one to ten distinct mailboxes; to, subject and text must be exactly the draft's To addresses, in order, subject and text. Croton refuses any difference and never substitutes, drops or adds a recipient; every address is sent in To. For a draft with files, attachments must be exactly the draft's list_attachments draftFingerprints entries, in order; without attachments only a draft with no file is sent. The draft stays in Drafts. Call only for an exact draft, sender and files the user approved.",
 		InputSchema: objectSchema(map[string]json.RawMessage{
 			"messageId":   stringSchema(maxMessageIDArgumentBytes),
 			"to":          draftToSchema(),
 			"subject":     stringSchema(maxSendSubjectBytes),
 			"text":        stringSchema(maxSendTextBytes),
 			"attachments": draftFilesSchema(),
+			"from":        stringSchema(bridge.MaxForwardAddressBytes),
 		}, []string{"messageId", "to", "subject", "text"}),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -72,15 +75,17 @@ func draftFilesSchema() json.RawMessage {
 	return json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(maxComposeAttachments) + `,"items":` + string(file) + `}`)
 }
 
-// sendDraft checks the caller's explicit to, subject, text and any files,
-// then sends them only if the selected draft holds exactly that payload. It
+// sendDraft checks the caller's explicit to, subject, text, any files and any
+// from, then sends them only if the selected draft holds exactly that payload
+// and its one stored From is the sender the owner approved: the login when
+// from is absent. It authenticates and charges the quota as the login, and
 // never changes or deletes the draft.
 func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConfig, args json.RawMessage, audit *Auditor) *mcp.CallToolResult {
 	var in sendDraftInput
 	var message forwardPreview
 	code := errInvalidArgument
-	if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && exactFields(args, "messageId", "to", "subject", "text", "attachments") &&
-		validMessageIdentifier(in.MessageID) && in.To != nil {
+	if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && exactFields(args, "messageId", "to", "subject", "text", "attachments", "from") &&
+		validMessageIdentifier(in.MessageID) && in.To != nil && validSender(in.From) {
 		message, code = draftMessage(args, createDraftInput{To: in.To, Subject: in.Subject, Text: in.Text})
 	}
 	if code == "" {
@@ -107,8 +112,16 @@ func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 		case !sameDraft(draft, message) || !sameFiles(draft.Files, in.Attachments):
 			code = errInvalidArgument
 		default:
-			message.Attachments, message.FileHeaders, code = draftAttachments(draft.Files)
-			message.From, closed = draft.Login, draft.ConnectionClosed
+			message.From, code = draftSender(mail, draft.Login, in.From)
+			// The stored From must be the approved sender itself; it never
+			// approves one.
+			if stored, _ := bridge.CanonicalForwardMailbox(message.From); code == "" && stored != draft.From {
+				code = errInvalidArgument
+			}
+			if code == "" {
+				message.Attachments, message.FileHeaders, code = draftAttachments(draft.Files)
+			}
+			message.Login, closed = draft.Login, draft.ConnectionClosed
 		}
 	}
 	return submitOnce(ctx, sendDraftTool, mail, cfg, message, closed, code, nil, audit)

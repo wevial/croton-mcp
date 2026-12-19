@@ -1012,12 +1012,14 @@ does not grant it.
 | `subject` (required) | the draft's subject, under the `create_draft` `subject` rules |
 | `text` (required) | the draft's text, under the `create_draft` `text` rules |
 | `attachments` | one to three objects, exactly the draft's [`list_attachments`](#list_attachments) `draftFingerprints: true` entries in their order, each with `partId`, `filename`, `contentType`, `decodedSize` and `sha256` |
+| `from` | the draft's From when it is not the login: one bare mailbox address the owner approved for the login, under the `create_draft` `from` rules; omit it, or name the login, for a draft from the login |
 
 Malformed arguments, including a missing, empty or null `to`, an empty
 array, a comma-separated string, a malformed or repeated address, any other
 field such as `cc`, `bcc` or `Subject`, an empty `attachments` list, an
-entry missing a key or spelling one differently, or an entry whose `decodedSize` is negative or
-over 96 KiB or whose `sha256` is not 64 characters, return
+entry missing a key or spelling one differently, an entry whose `decodedSize` is negative or
+over 96 KiB or whose `sha256` is not 64 characters, or a `from` that is not
+one bare mailbox address, return
 `invalid_argument`, and more than ten `to` addresses, an oversize `subject`
 or `text`, or more than three entries, returns `bounds_exceeded`, all before
 any Bridge connection. Field names are case-sensitive. There is
@@ -1042,7 +1044,8 @@ transfer-encoding and declaration checks, within `bounds.maxBodyBytes`,
 body together must also fit the 256 KiB source budget of `prepare_forward`,
 and a subject that decodes to more than `bounds.maxHeaderBytes` returns
 `bounds_exceeded` rather than being cut. Every header line must
-start or continue a field. The header must hold exactly one `To` field
+start or continue a field. The header must hold exactly one `From` field
+naming exactly one mailbox, exactly one `To` field
 naming one to ten mailboxes, no `Cc` or `Bcc` field, even an empty one, and
 at most one `Subject`. Otherwise the call returns `unsupported` or
 `bounds_exceeded`.
@@ -1055,15 +1058,27 @@ whitespace ignored, and `text` is the draft's decoded text, with CR, CRLF
 and LF each ending one line on both sides. Unlike a `prepare_forward` source, the
 subject and text may hold form feeds and other characters that
 `create_draft` keeps. Otherwise it returns `invalid_argument`.
-Croton never substitutes a recipient, subject or text from the draft. Each
-refusal happens before SMTP.
+
+The sender is the login on the session that read the draft when `from` is
+omitted, or the address `writes.draftSenders` approves for that login under
+the `create_draft` `from` rules. The draft's one stored From mailbox must be
+exactly that sender, comparing addresses as for `to`. A stored From that is
+another address, an omitted `from` for a draft from an approved address, a
+`from` the owner no longer approves or approves only for another login, and
+a draft from the login sent with another `from`, each return
+`invalid_argument`. The stored From only has to match: it never approves a
+sender. Croton never substitutes a sender, recipient, subject or text from
+the draft. Each refusal happens before SMTP and before a quota slot is
+spent.
 
 The envelope and MIME are those of `send_mail` with the caller's `to`,
-`subject` and `text`: From is the login on the session that read the draft,
-with a fresh `Message-ID`. Every address goes, in the order given, into the
+`subject` and `text`, except that From and `MAIL FROM` are the sender, with
+a fresh `Message-ID`. Croton still signs in to SMTP with the login's Bridge
+credentials, and the slot spent is the login's. Every address goes, in the order given, into the
 one To field and the envelope; none is moved to Cc or Bcc. If Bridge refuses
 any recipient, Croton ends the connection before `DATA` and returns
-`not_submitted`, and never retries with fewer. Nothing else in the draft is
+`not_submitted`, and never retries with fewer, from the login or from any
+other sender. Nothing else in the draft is
 sent. If the login changes, or the session closes before the final dot, the
 call returns `unavailable` and Bridge receives no complete message.
 Annotations, approval, the HTTP bearer checks, the shared quota, outcomes
@@ -1080,12 +1095,13 @@ selection, structure, name, size and read rules and with the same refusals:
 one complete `text/plain` body, alone or first in a `multipart/mixed`
 followed only by one to three files, decoded files of at most 96 KiB
 together and a whole stored message of at most 256 KiB. Its root header
-must then pass the plain-draft checks above: exactly one `To` field naming
+must then pass the plain-draft checks above: exactly one `From` field naming
+one mailbox, exactly one `To` field naming
 one to ten mailboxes, no `Cc` or `Bcc` field and at most one `Subject`.
 Every fetch is a `BODY.PEEK`, so nothing about the draft changes.
 
 Croton recomputes each file's decoded size and SHA-256 from the bytes it
-just read. The call sends only if `to`, `subject` and `text` match the
+just read. The call sends only if `from`, `to`, `subject` and `text` match the
 draft as above and `attachments` is exactly the draft's current
 fingerprints: the same number of files, in the same order, each with the
 same `partId`, `filename`, `contentType`, `decodedSize` and lowercase
@@ -1258,12 +1274,15 @@ unknown tool error and HTTP returns `access_denied`.
 | `messageId` (optional) | the one message whose attachments the draft copies, at most 1366 bytes; only with `partIds` |
 | `partIds` (optional) | one to three distinct `partId` values that [`list_attachments`](#list_attachments) listed for that message, each at most 1366 bytes; only with `messageId` |
 | `uploadId` (optional, HTTP only) | the 22-character upload ID the owner's private upload page showed; never with `messageId` or `partIds` |
+| `from` (optional) | one bare mailbox address the draft is from; omit it, or name the login, for the Bridge login, or name an address the owner approved for that login in `writes.draftSenders` |
 
 `subject` and `text` must be present, but either may be the empty string.
 Malformed arguments return `invalid_argument` and an oversize `subject` or
 `text` returns `bounds_exceeded`, both before any Bridge connection. This
 includes a missing `subject` or `text`, an empty or null `to`, an empty
-array, a comma-separated string, a malformed or repeated member, and any
+array, a comma-separated string, a malformed or repeated member, a `from`
+that is not one bare mailbox address, such as an empty string, a display
+name or a list, and any
 other field such as `cc`, `mailbox` or `To`. More than ten `to` addresses
 return `bounds_exceeded`. Field names are case-sensitive. There is no CC, BCC, HTML, inline media or folder input, no
 attachment from a host path, URL or the caller's bytes, and no way
@@ -1299,8 +1318,9 @@ any Bridge command. A call that passes the argument checks takes the whole
 batch before anything else, so racing calls save its files at most once, all
 in one draft, and no later call, even after an `unknown` outcome, can replay
 any of them. Any refusal after the take,
-including `access_denied` from the bearer check, spends the ID. The draft's
-From is the bound login, and the `APPEND` runs only on the bound session: if
+including `access_denied` from the bearer check or an unapproved `from`,
+spends the ID. The draft's From is the bound login, or the `from` approved
+for it, and the `APPEND` runs only on the bound session: if
 the login changes or the session closes after the take but before Croton
 begins writing the message's final byte, the call returns `unavailable` and
 appends nothing. If the session closes after that write begins, the outcome
@@ -1312,7 +1332,19 @@ ID lets a client save a draft, never send it.
 
 From is the login authenticated on the current Bridge session. A session
 that Bridge already closed is reopened first. With a selection, that is the
-session that reads the files. The selection must have been issued for the
+session that reads the files.
+
+With `from`, From is instead the address of the one `writes.draftSenders`
+entry that pairs it with that login, with the local part the owner spelled
+and the domain in lowercase, comparing local parts exactly and domains in
+any case (see
+[INSTALL.md](INSTALL.md#send-drafts-from-another-address)). The list is empty
+unless the owner fills it, and Croton never takes an address from mail. Any
+other `from`, including an address approved only for another login, returns
+`invalid_argument` once the login is known and the files are read, before
+the `APPEND`. Only the From field changes: the login still holds the
+session, the upload and every check below, and Bridge receives no other
+sender field. The selection must have been issued for the
 login still authenticated, or the call returns `stale_id` before any
 section is read. A fresh `EXAMINE` confirms the generation and UID, returning
 `stale_id` otherwise, and a fresh `BODYSTRUCTURE` must still show every
@@ -1443,7 +1475,10 @@ its declared size returns `unavailable`. A `keep` that is not one of the
 original's files returns `unsupported`. Without `to`, an original whose To
 fields name more than one mailbox, or cannot be read as at most one, returns
 `invalid_argument`: the replacement keeps no recipient, so give every
-address it should have in `to`.
+address it should have in `to`. The replacement is always from the login,
+so an original with a From field that does not parse, names no mailbox or
+names any other mailbox, such as an address approved in `writes.draftSenders`, returns
+`unsupported` rather than being replaced from the login.
 
 Gluon, Bridge's IMAP layer, drops a message's existing Trash membership
 before it moves that message to Trash, and Bridge can then delete the
