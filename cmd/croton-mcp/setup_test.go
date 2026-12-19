@@ -109,7 +109,7 @@ func newSetupFixture(t *testing.T) setupFixture {
 	root := canonicalTempDir(t)
 	f := setupFixture{
 		root: root, leaf: filepath.Join(root, "bridge-leaf.pem"), ca: filepath.Join(root, "bridge-ca.pem"),
-		spki: server.SPKISHA256(), helper: filepath.Join(root, "helper"), sentinel: filepath.Join(root, "helper-ran"),
+		spki: server.SPKISHA256(), sentinel: filepath.Join(root, "helper-ran"),
 	}
 	if err := os.WriteFile(f.leaf, server.LeafPEM(), 0o600); err != nil {
 		t.Fatal(err)
@@ -117,13 +117,20 @@ func newSetupFixture(t *testing.T) setupFixture {
 	if err := os.WriteFile(f.ca, server.CAPEM(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(f.helper, []byte("#!/bin/sh\n: > '"+f.sentinel+"'\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(f.helper, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	f.helper = f.writeHelper(t, "helper", 0o700)
 	return f
+}
+
+func (f setupFixture) writeHelper(t *testing.T, name string, mode fs.FileMode) string {
+	t.Helper()
+	path := filepath.Join(f.root, name)
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n: > '"+f.sentinel+"'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func (f setupFixture) assertHelperNeverRan(t *testing.T) {
@@ -474,19 +481,9 @@ func TestSetupGuided(t *testing.T) {
 		}
 		anchorLink := link("anchor-link.pem", f.leaf)
 		helperLink := link("helper-link", f.helper)
-		helper := func(name string, mode fs.FileMode) string {
-			path := filepath.Join(f.root, name)
-			if err := os.WriteFile(path, []byte("#!/bin/sh\n: > '"+f.sentinel+"'\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chmod(path, mode); err != nil {
-				t.Fatal(err)
-			}
-			return path
-		}
-		readable := helper("readable-helper", 0o600)
-		groupWritable := helper("group-helper", 0o720)
-		worldWritable := helper("world-helper", 0o702)
+		readable := f.writeHelper(t, "readable-helper", 0o600)
+		groupWritable := f.writeHelper(t, "group-helper", 0o720)
+		worldWritable := f.writeHelper(t, "world-helper", 0o702)
 
 		spki := []string{"", "", "", "spkiSha256", f.spki, f.helper}
 		for name, answers := range map[string][]string{
