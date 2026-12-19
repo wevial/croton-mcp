@@ -8,6 +8,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"hash/fnv"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,6 +29,7 @@ var (
 	ErrUnavailable    = errors.New("forward policy unavailable")
 	ErrLimit          = errors.New("forward quota reached")
 	ErrRecipientsFull = errors.New("remembered recipient list full")
+	ErrMissing        = errors.New("forward quota state missing")
 )
 
 // Initialize creates owner-private quota state and refuses to reuse an existing directory.
@@ -66,6 +69,50 @@ func Initialize(dir string) error {
 		}
 	}
 	return nil
+}
+
+// Check reports whether dir holds initialized, intact quota state without
+// creating, seeding or repairing anything. A missing or empty directory is
+// ErrMissing. The lock waits end when ctx ends, and after five seconds.
+func Check(ctx context.Context, dir string) error {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == "/" {
+		return ErrUnavailable
+	}
+	if err := checkDirectory(filepath.Dir(dir), false); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+		return ErrMissing
+	}
+	if err := checkDirectory(dir, true); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	lock, err := lockDirectory(ctx, dir)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if _, err := lock.ReadDir(1); err == io.EOF {
+		return ErrMissing
+	}
+
+	return quotaTransaction(ctx, filepath.Join(dir, "quota.db"), os.O_RDONLY, func(tx *bolt.Tx) error {
+		if err := checkStructure(tx); err != nil {
+			return err
+		}
+		b := tx.Bucket([]byte(bucket))
+		if b == nil {
+			return ErrUnavailable
+		}
+		checksum, err := stateChecksum(b)
+		if err != nil || !bytes.Equal(checksum, b.Get([]byte(checksumKey))) {
+			return ErrUnavailable
+		}
+		return nil
+	})
 }
 
 // Reserve commits a slot before any SMTP connection. There is no release on

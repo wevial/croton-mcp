@@ -699,7 +699,8 @@ its ancestors. Deny-only ACLs are supported.
 If first initialization fails after creating the directory, and no client has
 ever used it for forwarding, set the partial directory aside. Correct the
 cause, set `stateDir` to an unused path under a suitable parent, and rerun
-the command before starting any client.
+the command before starting any client. To confirm the result, see
+[Check the send setup](#check-the-send-setup).
 
 Once a client has used the directory for forwarding, keep the same state
 directory across restarts and clients for this account.
@@ -764,6 +765,48 @@ when DATA started and final acceptance could not be confirmed. The handle is
 spent before the SMTP connection opens. Check Sent yourself after an uncertain
 outcome. Croton never retries. Disable `forward.enabled` and restart the
 session to return to preview-only forwarding.
+
+### Check the send setup
+
+To check the local send setup without sending anything, run:
+
+```sh
+~/bin/croton-mcp doctor --config /home/you/.config/croton/mail.json
+```
+
+`doctor` validates the configuration as stdio startup does, so an invalid
+configuration stops it with the same error. It then checks the write policy,
+the SMTP settings and the existing quota state, in that order, and prints
+one code on stderr. It never runs the credential helper, connects to Bridge,
+or creates, repairs or resets state.
+
+| Code | Exit | Meaning |
+| --- | --- | --- |
+| `send_setup_ok` | zero | Writes are on, `writes.groups` grants `mail.send`, the SMTP settings are valid and `stateDir` holds intact, initialized quota state |
+| `writes_off` | nonzero | `writes.enabled` is false |
+| `send_not_granted` | nonzero | `writes.groups` omits `mail.send` |
+| `smtp_not_configured` | nonzero | `forward.smtpPort` is missing, or `smtpPort`, `smtpTLSMode`, `smtpSPKISHA256` or `stateDir` is invalid |
+| `quota_missing` | nonzero | `stateDir` does not exist or is an empty directory |
+| `quota_unavailable` | nonzero | The parent of `stateDir` is missing, the directory or a parent fails the ownership, mode, symlink or ACL checks, the directory holds anything but the quota database, another process held its lock for five seconds, or the database or its checksum is damaged |
+
+`send_setup_ok` is not a live Bridge connection, remaining daily allowance
+or proof of delivery. The first send still runs the helper and connects.
+Stdio `send_forward` also needs `forward.enabled`, which `doctor` does not
+check.
+
+On `quota_missing`, check for earlier reservations before initializing.
+If any client has sent with this account from another state directory, such
+as a previous `stateDir` or a backup, point `stateDir` back at it or restore
+it as in [Updating and rolling back](#updating-and-rolling-back): a new
+directory starts with no reservations. Only if no client has ever sent with
+this state, remove the empty directory, since initialization refuses an
+existing one, and run `init-forward-state`.
+
+On `quota_unavailable`, close other Croton sessions and owner commands, then
+run `doctor` again. If it still fails, correct the `stateDir` path or the
+ownership, mode, symlink or ACL of the directory and its parents, or restore
+the state directory from a backup. Croton never resets damaged state, and initializing a new directory
+in its place discards reservations that still count toward the daily limit.
 
 ### Forward from a remote connector
 
@@ -836,4 +879,7 @@ sessions. Then resume forwarding with the restored state.
   mode `0600`, JSON shape, loopback IP, `tlsMode`, trust and helper path.
 - **Calls fail with `unavailable`:** Bridge is down, the pin does not match,
   or the helper failed or timed out. Test the helper with synthetic values.
+- **Send tools are missing or sends fail with `unavailable`:** run
+  `croton-mcp doctor` (see [Check the send setup](#check-the-send-setup))
+  before diagnosing Bridge.
 - Share only error codes, never configuration contents or live output.
