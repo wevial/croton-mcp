@@ -11,13 +11,17 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -26,6 +30,10 @@ import (
 const (
 	uploadScope = "draft.upload"
 	uploadPath  = "/owner/agent-upload"
+
+	// The server takes one to three files of up to 96 KiB together.
+	maxUploadFiles = 3
+	maxUploadBytes = 96 << 10
 )
 
 var (
@@ -34,8 +42,11 @@ var (
 	errUploadRecord        = errors.New("stored upload pairing invalid")
 	errUploadStore         = errors.New("cannot store the upload pairing in the Keychain")
 	errUploadToken         = errors.New("upload token request failed")
+	errUploadFiles         = errors.New("choose one to three regular files of up to 96 KiB together, each named only with letters, digits, dots, hyphens and underscores")
 
 	uploadClientID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+	uploadName     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
+	uploadID       = regexp.MustCompile(`^[A-Za-z0-9_-]{22}$`)
 
 	// Redirects would carry the form to another endpoint.
 	uploadClient = &http.Client{
@@ -67,7 +78,7 @@ type uploadTokens struct {
 	Scope   string `json:"scope"`
 }
 
-func runUpload(ctx context.Context, command string, args []string, tty io.Writer, client *http.Client, open func() (keychain, error)) error {
+func runUpload(ctx context.Context, command string, args []string, out io.Writer, client *http.Client, open func() (keychain, error)) error {
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	destination := flags.String("destination", "", "private upload URL")
@@ -75,19 +86,33 @@ func runUpload(ctx context.Context, command string, args []string, tty io.Writer
 	if command == "upload-pair" {
 		flags.StringVar(issuer, "issuer", "", "OAuth issuer of the Croton server")
 	}
-	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
+	if err := flags.Parse(args); err != nil || command != "upload" && flags.NArg() != 0 {
 		return errors.New("invalid arguments")
 	}
 
-	if command == "upload-unpair" {
+	if command != "upload-pair" {
 		if u, ok := uploadURL(*destination); !ok || !strings.HasSuffix(u.Path, uploadPath) {
 			return errors.New("use --destination with the HTTPS upload URL you paired")
+		}
+	}
+	if command == "upload" {
+		// A bad selection fails before it can consume a rotation.
+		names, contents, err := readUploadFiles(flags.Args())
+		if err != nil {
+			return err
 		}
 		store, err := open()
 		if err != nil {
 			return err
 		}
-		return unpairUpload(tty, store, *destination)
+		return stageUpload(ctx, out, client, store, *destination, names, contents)
+	}
+	if command == "upload-unpair" {
+		store, err := open()
+		if err != nil {
+			return err
+		}
+		return unpairUpload(out, store, *destination)
 	}
 
 	register, err := uploadTarget(*issuer, *destination)
@@ -98,7 +123,7 @@ func runUpload(ctx context.Context, command string, args []string, tty io.Writer
 	if err != nil {
 		return err
 	}
-	return pairUpload(ctx, tty, client, store, *issuer, *destination, register)
+	return pairUpload(ctx, out, client, store, *issuer, *destination, register)
 }
 
 // uploadURL accepts only an HTTPS URL already in canonical form, with a
@@ -260,6 +285,101 @@ func rotateUpload(ctx context.Context, client *http.Client, store keychain, dest
 		return "", err
 	}
 	return tokens.Access, nil
+}
+
+// readUploadFiles reads each selected file, in order, with the caller's own
+// permissions. Its one error names no file.
+func readUploadFiles(paths []string) ([]string, [][]byte, error) {
+	if len(paths) == 0 || len(paths) > maxUploadFiles {
+		return nil, nil, errUploadFiles
+	}
+	var names []string
+	var contents [][]byte
+	total := 0
+	for _, selected := range paths {
+		name := filepath.Base(selected)
+		if !uploadName.MatchString(name) {
+			return nil, nil, errUploadFiles
+		}
+		content, err := readUploadFile(selected, maxUploadBytes-total)
+		if err != nil || len(content) == 0 {
+			return nil, nil, errUploadFiles
+		}
+		total += len(content)
+		names, contents = append(names, name), append(contents, content)
+	}
+	return names, contents, nil
+}
+
+// readUploadFile reads one regular file of at most limit bytes. Opening
+// without blocking keeps a FIFO from stalling before Stat refuses it.
+func readUploadFile(name string, limit int) ([]byte, error) {
+	file, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errUploadFiles
+	}
+	content, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
+	if err != nil || len(content) > limit {
+		return nil, errUploadFiles
+	}
+	return content, nil
+}
+
+// stageUpload sends the files, in order, as one form to the paired
+// destination and writes only the returned handle to out.
+func stageUpload(ctx context.Context, out io.Writer, client *http.Client, store keychain, destination string, names []string, contents [][]byte) error {
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	for i, name := range names {
+		part, err := form.CreateFormFile("file", name)
+		if err == nil {
+			_, err = part.Write(contents[i])
+		}
+		if err != nil {
+			return errUploadFiles
+		}
+	}
+	if form.Close() != nil {
+		return errUploadFiles
+	}
+
+	access, err := rotateUpload(ctx, client, store, destination)
+	if err != nil {
+		return err
+	}
+	var response *http.Response
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, destination, &body)
+	if err == nil {
+		request.Header.Set("Content-Type", form.FormDataContentType())
+		request.Header.Set("Authorization", "Bearer "+access)
+		response, err = client.Do(request)
+	}
+	if err != nil {
+		return errors.New("upload request failed")
+	}
+	defer response.Body.Close()
+
+	switch response.StatusCode {
+	case http.StatusOK:
+	case http.StatusConflict:
+		return errors.New("another upload is waiting: use it with create_draft, or wait for it to expire")
+	default:
+		return errors.New("upload refused")
+	}
+	var reply struct {
+		ID string `json:"uploadId"`
+	}
+	if json.NewDecoder(io.LimitReader(response.Body, 4<<10)).Decode(&reply) != nil || !uploadID.MatchString(reply.ID) {
+		return errors.New("upload reply invalid")
+	}
+	_, err = fmt.Fprintln(out, reply.ID)
+	return err
 }
 
 func unpairUpload(tty io.Writer, store keychain, destination string) error {

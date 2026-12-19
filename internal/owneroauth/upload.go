@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -32,10 +33,11 @@ type DraftUploadFile struct {
 // draft. Reserve takes its one slot before any file byte is read, or reports
 // false while another upload holds it. Keep then binds the files, in order,
 // to the slot and returns their handle, and Release frees a reservation that
-// Keep did not fill.
+// Keep did not fill. When live is set, the handle works only while live
+// reports true.
 type DraftUploads interface {
 	Reserve() bool
-	Keep(ctx context.Context, filenames []string, contents [][]byte) (DraftUpload, bool)
+	Keep(ctx context.Context, filenames []string, contents [][]byte, live func() bool) (DraftUpload, bool)
 	Release()
 }
 
@@ -85,13 +87,67 @@ func (a *Authority) routeUpload(w http.ResponseWriter, r *http.Request, uploads 
 		renderPage(w, status, uploadRefusedPage, pageData{})
 		return
 	}
-	upload, ok := uploads.Keep(r.Context(), filenames, contents)
+	upload, ok := uploads.Keep(r.Context(), filenames, contents, nil)
 	if !ok {
 		renderPage(w, http.StatusServiceUnavailable, uploadRefusedPage, pageData{})
 		return
 	}
 	kept = true
 	renderPage(w, http.StatusOK, uploadedPage, pageData{Upload: upload})
+}
+
+// routeAgentUpload takes the files a paired Mac stages, on the private
+// listener, as routeUpload takes the owner's. Each request must reach the
+// private origin's Host over TLS with no Origin, so no page can send it, and
+// carry a live draft.upload bearer from the device it was paired on. The
+// files are kept only while that grant is still live after the whole request
+// passed, and their handle works only while it stays live. The reply holds
+// the handle alone.
+func (a *Authority) routeAgentUpload(w http.ResponseWriter, r *http.Request, uploads DraftUploads) {
+	if uploads == nil || a.uploadResource() == "" || r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	if r.TLS == nil || "https://"+r.Host != a.settings.Tailnet.Origin || len(r.Header.Values("Origin")) != 0 {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	client, ok := "", false
+	if scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " "); len(r.Header.Values("Authorization")) == 1 && strings.EqualFold(scheme, "Bearer") && token != "" {
+		client, ok = a.uploadBearer(r.Context(), token, r.RemoteAddr)
+	}
+	if !ok {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	live := func() bool { return a.uploadGrant(client) }
+
+	if !uploads.Reserve() {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	kept := false
+	defer func() {
+		if !kept {
+			uploads.Release()
+		}
+	}()
+	filenames, contents, status := readUpload(w, r)
+	if status == 0 && !live() {
+		status = http.StatusUnauthorized
+	}
+	if status != 0 {
+		w.WriteHeader(status)
+		return
+	}
+	upload, ok := uploads.Keep(r.Context(), filenames, contents, live)
+	if !ok {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	kept = true
+	writeJSON(w, http.StatusOK, map[string]string{"uploadId": upload.ID})
 }
 
 // readUpload reads, within maxUploadRequestBytes for the whole body, a

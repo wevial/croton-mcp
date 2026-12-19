@@ -490,17 +490,35 @@ func (a *Authority) Access(token string) (BearerAccess, bool) {
 	return bearer, err == nil
 }
 
-// UploadAccess reports whether token is a live draft.upload bearer presented
-// from the tailnet device it was paired on, while uploads stay configured.
-func (a *Authority) UploadAccess(ctx context.Context, token, remote string) bool {
+// uploadBearer returns the client of token while it is a live draft.upload
+// bearer presented from the tailnet device it was paired on, while uploads
+// stay configured.
+func (a *Authority) uploadBearer(ctx context.Context, token, remote string) (string, bool) {
 	resource := a.uploadResource()
 	var record access
 	err := a.db.View(func(tx *bolt.Tx) error {
 		return json.Unmarshal(tx.Bucket([]byte("access")).Get(digest(token)), &record)
 	})
-	if err != nil || resource == "" || record.Resource != resource || record.Node == "" || !record.Scopes.ExactOne(ScopeUpload) || !a.settings.Now().Before(record.Expires) {
-		return false
+	if err != nil || resource == "" || record.Resource != resource || record.Node == "" || record.Client == "" || !record.Scopes.ExactOne(ScopeUpload) || !a.settings.Now().Before(record.Expires) {
+		return "", false
 	}
-	node, ok := a.tailnetPeer(ctx, remote)
-	return ok && matches(record.Node, node)
+	if node, ok := a.tailnetPeer(ctx, remote); !ok || !matches(record.Node, node) {
+		return "", false
+	}
+	return record.Client, true
+}
+
+// uploadGrant reports whether client still holds its unexpired draft.upload
+// grant while uploads stay configured. Revocation, replay revocation and
+// expiry all end it.
+func (a *Authority) uploadGrant(client string) bool {
+	var family refreshFamily
+	err := a.db.View(func(tx *bolt.Tx) error {
+		bucket := tx.Bucket([]byte("families")).Bucket(digest(client))
+		if bucket == nil {
+			return errDenied
+		}
+		return json.Unmarshal(bucket.Get([]byte("current")), &family)
+	})
+	return err == nil && family.Node != "" && a.uploadScopes(family.Scopes) != nil && a.settings.Now().Before(family.Expires)
 }

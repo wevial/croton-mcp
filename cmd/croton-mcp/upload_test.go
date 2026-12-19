@@ -4,22 +4,34 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/wevial/croton-mcp/bridge"
+	"github.com/wevial/croton-mcp/internal/config"
+	"github.com/wevial/croton-mcp/internal/mcpserver"
+	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"github.com/wevial/croton-mcp/internal/testkit"
 	"golang.org/x/oauth2"
 )
 
@@ -371,6 +383,355 @@ func TestUploadPairCLI(t *testing.T) {
 			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 				t.Fatal("pairing wrote outside the Keychain")
 			}
+		}
+	})
+}
+
+// uploadTailscale reports a running daemon in the owner's tailnet and every
+// peer as the owner's laptop.
+const uploadTailscale = `#!/bin/sh
+case "$*" in
+  'status --json --peers=false') echo '{"BackendState":"Running","Self":{"ID":"nodeServer.test"},"CurrentTailnet":{"StableID":"Towner.test"}}' ;;
+  'whois --json '*) echo '{"Node":{"StableID":"nodeLaptop.test","User":7},"UserProfile":{"ID":7}}' ;;
+  *) exit 2 ;;
+esac
+`
+
+// uploadCroton serves Croton in-process over a stateful synthetic Bridge:
+// HTTP MCP and the owner's authority on the public TLS origin, which is the
+// issuer, and the private listener on another TLS origin.
+type uploadCroton struct {
+	dir, issuer, destination string
+	client                   *http.Client // trusts both origins and refuses redirects
+}
+
+func newUploadCroton(t *testing.T) *uploadCroton {
+	t.Helper()
+	fake, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{UIDPlus: true, MaxAppendBytes: 1 << 20, Mailboxes: []testkit.MailboxSeed{
+		{Name: "INBOX"}, {Name: "Drafts", Attributes: []string{`\Drafts`}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { fake.Close() })
+	configPath, credentials := writeServerConfig(t, fake), filepath.Join(t.TempDir(), "credentials.json")
+	cat, err := exec.LookPath("cat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(credentials, []byte(`{"username":"owner@example.test","password":"synthetic-password"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	editConfig(t, configPath, func(cfg map[string]any) {
+		cfg["imap"].(map[string]any)["credentialCommand"] = []string{cat, credentials}
+	})
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter, err := bridge.NewAdapter(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = adapter.Close() })
+
+	cli := filepath.Join(t.TempDir(), "tailscale")
+	if err := os.WriteFile(cli, []byte(uploadTailscale), 0700); err != nil {
+		t.Fatal(err)
+	}
+	public, private := httptest.NewUnstartedServer(nil), httptest.NewUnstartedServer(nil)
+	c := &uploadCroton{dir: httpStateDir(t), issuer: "https://" + public.Listener.Addr().String()}
+	settings := owneroauth.Defaults()
+	settings.SetWrites(cfg.Writes)
+	settings.Tailnet = owneroauth.Tailnet{Origin: "https://" + private.Listener.Addr().String(), CLI: cli, TailnetID: "Towner.test", Owner: 7}
+	c.destination = settings.Tailnet.Origin + uploadPath
+	authority, err := owneroauth.Open(c.dir, c.issuer, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = authority.Close() })
+	stop, err := authority.ListenOwner(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+
+	// Only the upload grant is real; MCP takes a synthetic organize bearer.
+	organize := func(token string) (owneroauth.BearerAccess, bool) {
+		return owneroauth.BearerAccess{Client: "o", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeOrganize}}, token == "organize.test"
+	}
+	dispatch := func(group, token string, send func()) bool {
+		grant, ok := organize(token)
+		if !ok || !grant.Scopes.Has(group) {
+			return false
+		}
+		send()
+		return true
+	}
+	uploads := mcpserver.NewDraftUploads(adapter)
+	handler, err := mcpserver.NewHTTP(c.issuer, settings, false, adapter, dispatch, nil, "", uploads, nil, 10*time.Second, bridge.Bounds{}, organize, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public.Config.Handler, private.Config.Handler = handler, authority.PrivateHandler(uploads)
+	public.StartTLS()
+	private.StartTLS()
+	t.Cleanup(public.Close)
+	t.Cleanup(private.Close)
+	c.client = &http.Client{Transport: private.Client().Transport, Timeout: uploadClient.Timeout, CheckRedirect: uploadClient.CheckRedirect}
+	return c
+}
+
+// pair runs upload-pair into store and plays the owner: the browser on the
+// issuer and the approving server terminal.
+func (c *uploadCroton) pair(t *testing.T, store keychain) {
+	t.Helper()
+	if err := owneroauth.Terminal(t.Context(), c.dir, "pair", &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	var tty syncBuffer
+	done := make(chan error, 1)
+	go func() {
+		done <- runUpload(t.Context(), "upload-pair", []string{"--issuer", c.issuer, "--destination", c.destination}, &tty, c.client,
+			func() (keychain, error) { return store, nil })
+	}()
+	pattern := regexp.MustCompile(regexp.QuoteMeta(c.issuer) + `/authorize\?\S+`)
+	authorize := ""
+	for deadline := time.Now().Add(10 * time.Second); authorize == ""; time.Sleep(10 * time.Millisecond) {
+		if authorize = pattern.FindString(tty.String()); time.Now().After(deadline) {
+			t.Fatal("authorize URL not printed")
+		}
+	}
+
+	var cookies []*http.Cookie
+	browse := func(method, target string, form url.Values, status int) (*http.Response, string) {
+		t.Helper()
+		request, err := http.NewRequestWithContext(t.Context(), method, target, strings.NewReader(form.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if method == http.MethodPost {
+			request.Header.Set("Origin", c.issuer)
+			request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		for _, cookie := range cookies {
+			request.AddCookie(cookie)
+		}
+		response, err := c.client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		body, _ := io.ReadAll(response.Body)
+		if response.StatusCode != status {
+			t.Fatalf("%s %s returned HTTP %d", method, target, response.StatusCode)
+		}
+		return response, string(body)
+	}
+	field := func(body, pattern string) string {
+		t.Helper()
+		match := regexp.MustCompile(pattern).FindStringSubmatch(body)
+		if match == nil {
+			t.Fatalf("page lacks %s", pattern)
+		}
+		return match[1]
+	}
+
+	response, page := browse(http.MethodGet, authorize, nil, http.StatusOK)
+	cookies = response.Cookies()
+	form := url.Values{"request": {field(page, `name="request" value="([^"]+)"`)}}
+	_, page = browse(http.MethodPost, c.issuer+"/owner/signin", form, http.StatusOK)
+	code := field(page, `<strong>([^<]+)</strong>`)
+	form.Set("owner", field(page, `name="owner" value="([^"]+)"`))
+	if err := owneroauth.Terminal(t.Context(), c.dir, "approve", terminalIO{strings.NewReader(code + "\n"), io.Discard}); err != nil {
+		t.Fatal(err)
+	}
+	response, _ = browse(http.MethodPost, c.issuer+"/owner/finish", form, http.StatusSeeOther)
+	callback, err := http.Get(response.Header.Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = callback.Body.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (c *uploadCroton) session(t *testing.T) *mcp.ClientSession {
+	t.Helper()
+	transport := &oauth2.Transport{Base: c.client.Transport, Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "organize.test"})}
+	client := mcp.NewClient(&mcp.Implementation{Name: "client.test", Version: "1"}, nil)
+	session, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: c.issuer + "/mcp", HTTPClient: &http.Client{Transport: transport}, DisableStandaloneSSE: true},
+		&mcp.ClientSessionOptions{ProtocolVersion: "2026-07-28"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { session.Close() })
+	return session
+}
+
+// call returns the one text result of a successful tool call.
+func call(t *testing.T, session *mcp.ClientSession, name string, arguments map[string]any) string {
+	t.Helper()
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: arguments})
+	if err != nil || len(result.Content) != 1 {
+		t.Fatalf("%s failed: %v", name, err)
+	}
+	if text, ok := result.Content[0].(*mcp.TextContent); ok && !result.IsError {
+		return text.Text
+	}
+	t.Fatalf("%s failed: %v", name, result.Content[0])
+	return ""
+}
+
+func TestUploadCLI(t *testing.T) {
+	files := []struct {
+		name    string
+		content []byte
+	}{
+		{"report.pdf", append([]byte("%PDF-1.4\n% synthetic report\n"), bytes.Repeat([]byte{0, 1, 2, 0xfe}, 6000)...)},
+		{"notes.txt", bytes.Repeat([]byte("synthetic notes line\n"), 900)},
+		{"photo.jpg", append([]byte{0xff, 0xd8, 0xff, 0xe0}, bytes.Repeat([]byte("synthetic photo "), 1500)...)},
+	}
+	write := func(t *testing.T, dir, name string, content []byte) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, content, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	t.Run("stage three files into a draft", func(t *testing.T) {
+		c := newUploadCroton(t)
+		store := &memoryKeychain{items: map[string][]byte{}}
+		c.pair(t, store)
+		args := []string{"--destination", c.destination}
+		dir := t.TempDir()
+		for _, file := range files {
+			args = append(args, write(t, dir, file.name, file.content))
+		}
+		open := func() (keychain, error) { return store, nil }
+
+		var stdout bytes.Buffer
+		if err := runUpload(t.Context(), "upload", args, &stdout, c.client, open); err != nil {
+			t.Fatal(err)
+		}
+		if !regexp.MustCompile(`^[A-Za-z0-9_-]{22}\n$`).MatchString(stdout.String()) {
+			t.Fatalf("stdout = %q, want only the handle", stdout.String())
+		}
+		id := strings.TrimSuffix(stdout.String(), "\n")
+
+		// The one slot holds the batch until create_draft takes it.
+		var busy bytes.Buffer
+		if err := runUpload(t.Context(), "upload", args, &busy, c.client, open); err == nil || !strings.Contains(err.Error(), "another upload is waiting") || busy.Len() != 0 {
+			t.Fatalf("second upload: %v, stdout %q", err, busy.String())
+		}
+
+		session := c.session(t)
+		to := []string{"a@example.test", "b@example.test", "c@example.test", "d@example.test"}
+		if result := call(t, session, "create_draft", map[string]any{"to": to, "subject": "Synthetic files", "text": "Three synthetic files.", "uploadId": id}); result != `{"outcome":"accepted"}` {
+			t.Fatalf("create_draft = %s", result)
+		}
+
+		var found struct {
+			Results []struct {
+				ID string `json:"id"`
+			} `json:"results"`
+		}
+		if err := json.Unmarshal([]byte(call(t, session, "search_mail", map[string]any{"mailbox": "Drafts"})), &found); err != nil || len(found.Results) != 1 {
+			t.Fatalf("Drafts holds %d messages, want one", len(found.Results))
+		}
+		var message struct {
+			Headers struct {
+				To string `json:"to"`
+			} `json:"headers"`
+		}
+		if err := json.Unmarshal([]byte(call(t, session, "get_message", map[string]any{"messageId": found.Results[0].ID})), &message); err != nil || message.Headers.To != strings.Join(to, ", ") {
+			t.Fatalf("reopened To = %q, want all four addresses in order", message.Headers.To)
+		}
+
+		// Each file's bytes, read back over synthetic IMAP, are the staged ones.
+		var listed struct {
+			Attachments []struct {
+				Filename    string `json:"filename"`
+				DecodedSize int    `json:"decodedSize"`
+				SHA256      string `json:"sha256"`
+			} `json:"attachments"`
+		}
+		if err := json.Unmarshal([]byte(call(t, session, "list_attachments", map[string]any{"messageId": found.Results[0].ID, "draftFingerprints": true})), &listed); err != nil || len(listed.Attachments) != len(files) {
+			t.Fatalf("draft lists %d files, want %d", len(listed.Attachments), len(files))
+		}
+		for i, file := range files {
+			sum := sha256.Sum256(file.content)
+			if got := listed.Attachments[i]; got.Filename != file.name || got.DecodedSize != len(file.content) || got.SHA256 != hex.EncodeToString(sum[:]) {
+				t.Fatalf("draft file %d is not %s with its bytes", i, file.name)
+			}
+		}
+	})
+
+	// seeded pairs a fakeCroton whose destination is served by handler.
+	seeded := func(t *testing.T, handler http.HandlerFunc) (*fakeCroton, *memoryKeychain) {
+		t.Helper()
+		f := newFakeCroton(t)
+		destination := httptest.NewTLSServer(handler)
+		t.Cleanup(destination.Close)
+		f.destination = destination.URL + "/base" + uploadPath
+		f.refresh["refresh.test-0"] = "client-test-0"
+		pairing, _ := json.Marshal(uploadPairing{Issuer: f.issuer, Destination: f.destination, ClientID: "client-test-0", Refresh: "refresh.test-0"})
+		f.client = &http.Client{Transport: f.client.Transport, Timeout: uploadClient.Timeout, CheckRedirect: uploadClient.CheckRedirect}
+		return f, &memoryKeychain{items: map[string][]byte{f.destination: pairing}}
+	}
+
+	t.Run("refuse redirects", func(t *testing.T) {
+		var diverted atomic.Int32
+		elsewhere := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { diverted.Add(1) }))
+		t.Cleanup(elsewhere.Close)
+		f, store := seeded(t, func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, elsewhere.URL+"/base"+uploadPath, http.StatusTemporaryRedirect)
+		})
+		path := write(t, t.TempDir(), files[1].name, files[1].content)
+		var stdout bytes.Buffer
+		err := runUpload(t.Context(), "upload", []string{"--destination", f.destination, path}, &stdout, f.client, func() (keychain, error) { return store, nil })
+		if err == nil || err.Error() != "upload refused" || stdout.Len() != 0 {
+			t.Fatalf("redirect: %v, stdout %q", err, stdout.String())
+		}
+		if diverted.Load() != 0 {
+			t.Fatal("the upload followed a redirect")
+		}
+	})
+
+	t.Run("refuse a selection before the Keychain or network", func(t *testing.T) {
+		f, _ := seeded(t, func(http.ResponseWriter, *http.Request) { t.Error("refused selection reached the destination") })
+		dir := t.TempDir()
+		small := write(t, dir, "small.txt", []byte("synthetic"))
+		half := bytes.Repeat([]byte("x"), 48<<10)
+		fifo := filepath.Join(dir, "pipe.txt")
+		if err := syscall.Mkfifo(fifo, 0600); err != nil {
+			t.Fatal(err)
+		}
+		for name, files := range map[string][]string{
+			"none":         nil,
+			"four files":   {small, small, small, small},
+			"a directory":  {dir},
+			"a FIFO":       {fifo},
+			"missing":      {filepath.Join(dir, "missing.txt")},
+			"empty":        {write(t, dir, "empty.txt", nil)},
+			"over 96 KiB":  {write(t, dir, "one.bin", half), write(t, dir, "two.bin", append(half, 'x'))},
+			"bad filename": {write(t, dir, "bad name.txt", []byte("synthetic"))},
+			"hidden file":  {write(t, dir, ".hidden", []byte("synthetic"))},
+		} {
+			var stdout bytes.Buffer
+			err := runUpload(t.Context(), "upload", append([]string{"--destination", f.destination}, files...), &stdout, f.client, func() (keychain, error) {
+				t.Fatalf("%s opened the Keychain", name)
+				return nil, nil
+			})
+			if !errors.Is(err, errUploadFiles) || stdout.Len() != 0 || strings.Contains(err.Error(), dir) {
+				t.Fatalf("%s: %v, stdout %q", name, err, stdout.String())
+			}
+		}
+		if f.requests.Load() != 0 {
+			t.Fatal("a refused selection reached the issuer")
 		}
 	})
 }

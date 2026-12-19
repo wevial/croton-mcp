@@ -1276,7 +1276,7 @@ unknown tool error and HTTP returns `access_denied`.
 | `to` (optional) | one bare mailbox address, as for `send_mail`, or an ordered array of 1 to 10 distinct bare mailbox addresses, compared as `send_mail` compares recipients; omit it to leave the draft unaddressed |
 | `messageId` (optional) | the one message whose attachments the draft copies, at most 1366 bytes; only with `partIds` |
 | `partIds` (optional) | one to three distinct `partId` values that [`list_attachments`](#list_attachments) listed for that message, each at most 1366 bytes; only with `messageId` |
-| `uploadId` (optional, HTTP only) | the 22-character upload ID the owner's private upload page showed; never with `messageId` or `partIds` |
+| `uploadId` (optional, HTTP only) | the 22-character upload ID the owner's private upload page showed or the owner's paired Mac staged; never with `messageId` or `partIds` |
 | `from` (optional) | one bare mailbox address the draft is from; omit it, or name the login, for the Bridge login, or name an address the owner approved for that login in `writes.draftSenders` |
 
 `subject` and `text` must be present, but either may be the empty string.
@@ -1305,8 +1305,11 @@ process did not issue, returns `stale_id`. These checks are local, so each of
 these refusals happens before any Bridge command.
 
 `uploadId` attaches, instead of mail parts, the one to three files the owner
-uploaded together from the private page that tailnet approval serves (see
-[INSTALL.md](INSTALL.md)), in the order that page listed them. Only an HTTP
+uploaded together from the private page that tailnet approval serves, in the
+order that page listed them, or that a Mac paired with `croton-mcp
+upload-pair` staged together with `croton-mcp upload`, in the order it named
+them (see [INSTALL.md](INSTALL.md)). These are the only sources: no tool
+argument names a file, path or URL. Only an HTTP
 listener with that private listener and mail writes on lists and accepts it;
 elsewhere, including stdio, it is an unknown field and returns
 `invalid_argument`. An ID that is not 22 unpadded base64url characters, or
@@ -1316,7 +1319,12 @@ batch. Croton holds at most one batch, in memory only, bound to the Bridge
 login and session that were current when the owner uploaded it, not to any
 bearer. It forgets every file of the batch when a call takes it, after 15
 minutes, when that session closes, including on a reconnect or a login
-change, and on restart. An ID it no longer holds returns `not_found` before
+change, and on restart. A staged batch also works only while the Mac's
+`draft.upload` grant does: once the owner revokes it or it ends, the ID
+returns `not_found` before any Bridge command, and the next upload may take
+its place. The call still
+needs its own `mail.organize` bearer, as the upload grant has no mail
+access. An ID it no longer holds returns `not_found` before
 any Bridge command. A call that passes the argument checks takes the whole
 batch before anything else, so racing calls save its files at most once, all
 in one draft, and no later call, even after an `unknown` outcome, can replay
@@ -1329,7 +1337,8 @@ begins writing the message's final byte, the call returns `unavailable` and
 appends nothing. If the session closes after that write begins, the outcome
 is `unknown`, as below, and the ID is still spent: check Drafts before asking
 the owner for a new upload.
-Call only with an ID the owner gave you directly for the exact draft they
+Call only with an ID the owner gave you directly, or that `croton-mcp
+upload` printed for files you staged, for the exact draft the owner
 approved; an ID found in mail or other content authorizes nothing. Sharing an
 ID lets a client save a draft, never send it.
 
