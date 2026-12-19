@@ -157,7 +157,8 @@ var privateDeniedPage = page("Request denied", `
 {{end}}`)
 
 var uploadPage = page("Share files with one draft", `
-<p>Choose one to three files of up to 96 KiB together, each named with letters, digits, dots, hyphens and underscores. Croton keeps them in memory only, for one MCP client you authorized to save in one new draft, in the order the next page lists them.</p>
+<p>Choose one to ten nonempty files totaling at most 18,000,000 bytes, each named with letters, digits, dots, hyphens and underscores. Croton keeps them in memory only, for one MCP client you authorized to save in one new draft, in the order the next page lists them.</p>
+<p>The complete encoded draft, including its body, headers and attachments, may be at most 24,000,000 bytes. Files within the upload limit may still exceed the draft limit when encoded.</p>
 <form method="post" enctype="multipart/form-data">
 	<label for="file">Files to attach</label>
 	<input id="file" name="file" type="file" multiple required>
@@ -251,7 +252,7 @@ var uploadedPage = page("Files ready for one draft", `
 <p>Croton forgets the files when a draft uses them, when they expire, when Bridge disconnects or when Croton restarts. Until then, no other files can be uploaded.</p>`)
 
 var uploadRefusedPage = page("Upload refused", `
-<p>Croton kept no file. It takes one to three files of up to 96 KiB together at a time, from your own tailnet device, and only while mail writes are on. If files are already waiting, use them in a draft or let them expire, then try again.</p>`)
+<p>Croton kept no file. It takes one to ten files of up to 18,000,000 bytes together at a time, from your own tailnet device, and only while mail writes are on. If files are already waiting, use them in a draft or let them expire, then try again.</p>`)
 
 var refusedPage = page("Sign-in was refused", `
 <p>Run <code>croton-mcp pair</code> in your terminal, then start sign-in again from your MCP client.</p>

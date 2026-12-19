@@ -1,7 +1,6 @@
 package mcpserver
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -22,7 +21,7 @@ const (
 	draftUploadIDLength = 22
 )
 
-// DraftUploads holds, in memory only, at most one batch of one to three
+// DraftUploads holds, in memory only, at most one batch of one to ten
 // files the owner uploaded together from the private page, or a paired Mac
 // staged, for one HTTP create_draft. The batch is bound to the Bridge login
 // and session that Sender returned when it was kept, never to an OAuth
@@ -78,26 +77,27 @@ func (uploads *DraftUploads) Release() {
 	uploads.reserved = false
 }
 
-// Keep fills the reserved slot with copies of one to three nonempty contents
-// of at most maxComposeAttachmentBytes together, each under its filename and
-// sent as application/octet-stream, bound to the current Bridge login and
-// session and, when set, to live. It keeps all of them or none.
+// Keep fills the reserved slot with the exclusively owned contents of one to
+// ten nonempty files of at most owneroauth.MaxUploadBytes together, each
+// under its filename and sent as application/octet-stream, bound to the
+// current Bridge login and session and, when set, to live. It keeps all of
+// them or none.
 func (uploads *DraftUploads) Keep(ctx context.Context, filenames []string, contents [][]byte, live func() bool) (owneroauth.DraftUpload, bool) {
-	if len(contents) == 0 || len(contents) > maxComposeAttachments || len(filenames) != len(contents) {
+	if len(contents) == 0 || len(contents) > owneroauth.MaxUploadFiles || len(filenames) != len(contents) {
 		return owneroauth.DraftUpload{}, false
 	}
 	upload := owneroauth.DraftUpload{Files: make([]owneroauth.DraftUploadFile, len(contents))}
-	fields, kept := make([]string, len(contents)), make([][]byte, len(contents))
+	fields := make([]string, len(contents))
 	total := 0
 	for index, content := range contents {
 		var ok bool
 		fields[index], ok = fileHeaders(filenames[index], "application/octet-stream")
-		if total += len(content); !ok || len(content) == 0 || total > maxComposeAttachmentBytes {
+		if !ok || len(content) == 0 || len(content) > owneroauth.MaxUploadBytes-total {
 			return owneroauth.DraftUpload{}, false
 		}
 		sum := sha256.Sum256(content)
 		upload.Files[index] = owneroauth.DraftUploadFile{Filename: filenames[index], DecodedSize: len(content), SHA256: hex.EncodeToString(sum[:])}
-		kept[index] = bytes.Clone(content)
+		total += len(content)
 	}
 	login, closed, err := uploads.mail.Sender(ctx)
 	if err != nil || !bridge.ValidForwardMailbox(login) {
@@ -106,7 +106,7 @@ func (uploads *DraftUploads) Keep(ctx context.Context, filenames []string, conte
 	id := make([]byte, draftUploadIDBytes)
 	_, _ = rand.Read(id)
 	held := &draftUpload{
-		id: base64.RawURLEncoding.EncodeToString(id), fields: fields, contents: kept, login: login, closed: closed, live: live, done: make(chan struct{}),
+		id: base64.RawURLEncoding.EncodeToString(id), fields: fields, contents: contents, login: login, closed: closed, live: live, done: make(chan struct{}),
 	}
 
 	uploads.mu.Lock()
@@ -181,9 +181,5 @@ func composeUpload(mail *bridge.Adapter, uploads *DraftUploads, message *forward
 		return "", "", nil, code
 	}
 	message.From, message.Attachments, message.FileHeaders = sender, held.contents, held.fields
-	wire := serializeForward(*message, time.Now())
-	if len(wire) > bridge.MaxForwardMIMEBytes {
-		return "", "", nil, errBoundsExceeded
-	}
-	return wire, held.login, held.closed, ""
+	return serializeForward(*message, time.Now()), held.login, held.closed, ""
 }

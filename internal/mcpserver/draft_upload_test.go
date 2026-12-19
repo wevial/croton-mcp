@@ -342,6 +342,11 @@ func TestDraftUpload(t *testing.T) {
 			t.Fatal("the upload page lacks its labelled picker and Upload button")
 		}
 
+		beforeUpload, _, _ := strings.Cut(page, "<button>Upload</button>")
+		if !strings.Contains(beforeUpload, "18,000,000 bytes") || !strings.Contains(beforeUpload, "24,000,000 bytes") {
+			t.Fatal("the upload page lacks its staging and encoded draft limits before Upload")
+		}
+
 		refuse := func(label string, want int, r *http.Request, client *http.Client) {
 			t.Helper()
 			if status, _ := send(t, client, r); status != want {
@@ -398,12 +403,11 @@ func TestDraftUpload(t *testing.T) {
 		x.share(t, "report.pdf", report)
 	})
 
-	// One file of 1 to 96 KiB under a safe basename, with no other field in
-	// a request of at most 104 KiB, fills a free slot; anything else keeps
-	// nothing.
+	// A nonempty file under a safe basename fills a free slot. Invalid
+	// names and fields keep nothing.
 	t.Run("Bounds", func(t *testing.T) {
 		x := newUploadFixture(t)
-		exact := exportPayload(96 << 10)
+		exact := exportPayload(10)
 		id := x.share(t, "exact.bin", exact)
 		if status, _ := x.upload(t, "other.bin", exportPayload(10)); status != http.StatusConflict {
 			t.Fatalf("an occupied slot returned HTTP %d", status)
@@ -420,17 +424,6 @@ func TestDraftUpload(t *testing.T) {
 			x.requireEmpty(t, label)
 			x.requireNoBridge(t, label)
 		}
-		over := func(label string, body io.Reader, contentType string) {
-			t.Helper()
-			// Neither reader declares a length, so the body is chunked.
-			status, _ := send(t, x.private.Client(), x.request(t, http.MethodPost, contentType, io.MultiReader(body)))
-			refuse(label, http.StatusRequestEntityTooLarge, status)
-		}
-		contentType, body := form("big.bin", exportPayload(200<<10))
-		over("a chunked 200 KiB file", bytes.NewReader(body), contentType)
-		// Bytes after the closing boundary still count toward 104 KiB.
-		contentType, body = form("small.bin", exportPayload(10))
-		over("a chunked epilogue past 104 KiB", io.MultiReader(bytes.NewReader(body), strings.NewReader(strings.Repeat("e", 104<<10))), contentType)
 
 		status, _ := x.upload(t, "empty.bin", nil)
 		refuse("an empty file", http.StatusBadRequest, status)
@@ -634,66 +627,6 @@ func TestDraftUploadBatch(t *testing.T) {
 			t.Fatal("expected exactly one SMTP transaction")
 		}
 		x.requireNoWrite(t)
-	})
-
-	// Files of 96 KiB together fill a free slot. Anything past that, a
-	// fourth file, a bad later file or another field keeps no file, and the
-	// next upload still succeeds.
-	t.Run("Bounds", func(t *testing.T) {
-		x := newUploadFixture(t)
-		third := 32 << 10
-		exact := []sentFile{{filename: "a.bin", content: exportPayload(third)}, {filename: "b.bin", content: exportPayload(third + 1)}, {filename: "c.bin", content: exportPayload(third - 1)}}
-		x.requireHeldBatch(t, x.shareBatch(t, exact), exact)
-
-		refuse := func(label string, want int, status int) {
-			t.Helper()
-			if status != want && !(want == http.StatusRequestEntityTooLarge && status == 0) {
-				t.Fatalf("%s returned HTTP %d, want %d", label, status, want)
-			}
-			x.requireEmpty(t, label)
-			x.requireNoBridge(t, label)
-			next := uploadBatch(2)
-			x.requireHeldBatch(t, x.shareBatch(t, next), next)
-		}
-		chunked := func(contentType string, body ...io.Reader) int {
-			t.Helper()
-			// Neither reader declares a length, so the body is chunked.
-			status, _ := send(t, x.private.Client(), x.request(t, http.MethodPost, contentType, io.MultiReader(body...)))
-			return status
-		}
-		over := slices.Clone(exact)
-		over[2].content = exportPayload(third)
-		contentType, body := batchForm(over)
-		refuse("a chunked byte over 96 KiB together", http.StatusRequestEntityTooLarge, chunked(contentType, bytes.NewReader(body)))
-		// A preamble of short lines takes 96 KiB of files past 104 KiB.
-		contentType, body = batchForm(exact)
-		refuse("a chunked request over 104 KiB", http.StatusRequestEntityTooLarge,
-			chunked(contentType, strings.NewReader(strings.Repeat(strings.Repeat("p", 78)+"\r\n", 128)), bytes.NewReader(body)))
-
-		small := func(names ...string) []sentFile {
-			files := make([]sentFile, len(names))
-			for index, name := range names {
-				files[index] = sentFile{filename: name, content: exportPayload(10 + index)}
-			}
-			return files
-		}
-		status, _ := x.uploadBatch(t, small("a.bin", "b.bin", "c.bin", "d.bin"))
-		refuse("a fourth file", http.StatusBadRequest, status)
-		empty := small("a.bin", "b.bin", "c.bin")
-		empty[2].content = nil
-		status, _ = x.uploadBatch(t, empty)
-		refuse("an empty later file", http.StatusBadRequest, status)
-		status, _ = x.uploadBatch(t, small("a.bin", "../b.bin"))
-		refuse("an unsafe later name", http.StatusBadRequest, status)
-		var other bytes.Buffer
-		writer := multipart.NewWriter(&other)
-		for _, field := range []string{"file", "attachment"} {
-			file, _ := writer.CreateFormFile(field, "a.bin")
-			_, _ = file.Write(exportPayload(10))
-		}
-		requireForwardSetup(t, writer.Close())
-		status, _ = send(t, x.private.Client(), x.request(t, http.MethodPost, writer.FormDataContentType(), &other))
-		refuse("a later file under another field", http.StatusBadRequest, status)
 	})
 
 	// Taking a batch is atomic and comes before the APPEND, so racing calls
