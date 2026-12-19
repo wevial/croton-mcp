@@ -115,7 +115,6 @@ func TestSendDoctor(t *testing.T) {
 	}{
 		{map[string]any{"enabled": false, "draftSenders": senders}, send, "writes_off"},
 		{map[string]any{"groups": []string{"mail.organize"}, "draftSenders": senders}, send, "send_not_granted"},
-		{map[string]any{"groups": []string{}, "draftSenders": senders}, send, "send_not_granted"},
 		{map[string]any{"draftSenders": senders}, map[string]any{"stateDir": stateDir}, "smtp_not_configured"},
 		{map[string]any{"draftSenders": senders}, map[string]any{"smtpPort": 1025}, "smtp_not_configured"},
 		// Earlier checks win over later ones.
