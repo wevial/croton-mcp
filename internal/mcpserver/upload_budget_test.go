@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"slices"
 	"strings"
@@ -174,20 +173,6 @@ func TestUploadBudget(t *testing.T) {
 		bad[9].content = nil
 		status, _ = x.uploadBatch(t, bad)
 		refuse("an empty last file", http.StatusBadRequest, status)
-		bad[9] = sentFile{filename: "../bad.bin", content: exportPayload(10)}
-		status, _ = x.uploadBatch(t, bad)
-		refuse("an unsafe last name", http.StatusBadRequest, status)
-		var other bytes.Buffer
-		writer := multipart.NewWriter(&other)
-		for _, field := range []string{"file", "attachment"} {
-			file, err := writer.CreateFormFile(field, "a.bin")
-			requireForwardSetup(t, err)
-			_, err = file.Write(exportPayload(10))
-			requireForwardSetup(t, err)
-		}
-		requireForwardSetup(t, writer.Close())
-		status, _ = send(t, x.private.Client(), x.request(t, http.MethodPost, writer.FormDataContentType(), &other))
-		refuse("a later file under another field", http.StatusBadRequest, status)
 	})
 
 	t.Run("Once", func(t *testing.T) {

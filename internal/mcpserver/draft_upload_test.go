@@ -628,6 +628,38 @@ func TestDraftUploadBatch(t *testing.T) {
 		x.requireNoWrite(t)
 	})
 
+	// A bad later name or another field keeps no file, and the next
+	// upload still succeeds.
+	t.Run("Bounds", func(t *testing.T) {
+		x := newUploadFixture(t)
+		refuse := func(label string, status int) {
+			t.Helper()
+			if status != http.StatusBadRequest {
+				t.Fatalf("%s returned HTTP %d, want %d", label, status, http.StatusBadRequest)
+			}
+			x.requireEmpty(t, label)
+			x.requireNoBridge(t, label)
+			next := uploadBatch(2)
+			x.requireHeldBatch(t, x.shareBatch(t, next), next)
+		}
+
+		bad := uploadBatch(2)
+		bad[1].filename = "../bad.bin"
+		status, _ := x.uploadBatch(t, bad)
+		refuse("an unsafe later name", status)
+		var other bytes.Buffer
+		writer := multipart.NewWriter(&other)
+		for _, field := range []string{"file", "attachment"} {
+			file, err := writer.CreateFormFile(field, "a.bin")
+			requireForwardSetup(t, err)
+			_, err = file.Write(exportPayload(10))
+			requireForwardSetup(t, err)
+		}
+		requireForwardSetup(t, writer.Close())
+		status, _ = send(t, x.private.Client(), x.request(t, http.MethodPost, writer.FormDataContentType(), &other))
+		refuse("a later file under another field", status)
+	})
+
 	// Taking a batch is atomic and comes before the APPEND, so racing calls
 	// save every file at most once, and an unconfirmed save is never
 	// replayed.
