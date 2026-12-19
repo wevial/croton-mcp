@@ -307,14 +307,19 @@ and mail writes on, open `/owner/draft-upload` (after any base path) on the
 private origin, for example `https://croton.tail.test:8443/owner/draft-upload`,
 from another of your own tailnet devices. Choose one to three files of up to
 96 KiB together, each named only with letters, digits, dots, hyphens and
-underscores and starting with a letter or digit, then select **Upload**.
-Croton keeps all of them or none. The page lists each file in the order
-your browser sent them, with its name, decoded size and SHA-256, then one
-expiry and one upload ID for all of them. Give that ID to your MCP client
-yourself, with the exact draft you approve: one client with `mail.organize`
-can then save the files, in the listed order, in one new draft with
-`create_draft` (see [MCP.md](MCP.md#create_draft)). The ID cannot send the
-draft. Croton checks the Host, TLS, your device and the page's exact
+underscores and starting with a letter or digit. Before you select
+**Upload**, the page lists your choice in order, with each name, the type
+your browser reports (or unknown) and the size in bytes, a small thumbnail
+for PNG, JPEG and WebP images of up to 96 KiB and an icon for PDFs. Your
+browser draws this preview itself and sends nothing until you select
+**Upload**; without JavaScript the page shows no preview and uploads the
+same way. Croton keeps all of them or none. The next page lists each file
+in the order your browser sent them, with its name, decoded size and
+SHA-256, then one expiry and one upload ID for all of them. Give that ID to
+your MCP client yourself, with the exact draft you approve: one client with
+`mail.organize` can then save the files, in the listed order, in one new
+draft with `create_draft` (see [MCP.md](MCP.md#create_draft)). The ID cannot
+send the draft. Croton checks the Host, TLS, your device and the page's exact
 `Origin` on every upload, keeps the files only in memory and holds one upload
 at a time: another upload is refused, not swapped in, until the waiting files
 are used, expire after 15 minutes, or are dropped because Bridge disconnects

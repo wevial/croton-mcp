@@ -64,6 +64,16 @@ label { display: block; font-weight: 600; }
 input[name="code"], input[type="file"] { font: inherit; margin: .25rem 0 1rem; padding: .4rem; width: 100%; }
 .handle { user-select: all; }
 .files { padding-left: 1.25rem; }
+.preview { margin: 0 0 1rem; overflow-wrap: anywhere; }
+.preview li + li { margin-top: .5rem; }
+.preview-row { display: flex; align-items: center; gap: .75rem; }
+.preview-row > :last-child { min-width: 0; }
+.preview code { display: block; }
+.thumb {
+	flex: none; display: grid; place-items: center; width: 3rem; height: 3rem; font-size: .75rem; font-weight: 600;
+	background: var(--background); border: 1px solid var(--border); border-radius: .25rem;
+}
+.thumb canvas { display: block; max-width: 100%; max-height: 100%; }
 [role="status"] { font-size: .9rem; }
 </style>
 </head>
@@ -151,8 +161,80 @@ var uploadPage = page("Share files with one draft", `
 <form method="post" enctype="multipart/form-data">
 	<label for="file">Files to attach</label>
 	<input id="file" name="file" type="file" multiple required>
+	<ol class="files preview" id="file-preview" hidden></ol>
+	<p role="status" id="file-status"></p>
 	<button>Upload</button>
-</form>`)
+</form>
+<script nonce="{{.Nonce}}">
+// The preview reads the chosen files in this browser only. It shows every
+// name as text and draws PNG, JPEG and WebP files within the upload limit as
+// small thumbnails, one decode at a time.
+const picker = document.getElementById("file");
+const preview = document.getElementById("file-preview");
+const announcement = document.getElementById("file-status");
+const drawable = ["image/png", "image/jpeg", "image/webp"];
+const thumbnail = 96;
+let selection = 0;
+let decoding = Promise.resolve();
+
+function show() {
+	const current = ++selection;
+	const files = Array.from(picker.files);
+	const images = [];
+	preview.replaceChildren(...files.map(file => {
+		const thumb = document.createElement("span");
+		thumb.className = "thumb";
+		if (file.type === "application/pdf") {
+			thumb.setAttribute("role", "img");
+			thumb.setAttribute("aria-label", "PDF document");
+			thumb.textContent = "PDF";
+		} else if (drawable.includes(file.type) && file.size <= 96 * 1024) {
+			images.push([file, thumb]);
+		}
+		const name = document.createElement("code");
+		name.textContent = file.name;
+		const details = document.createElement("span");
+		details.textContent = (file.type || "unknown") + ", " + file.size + " bytes";
+		const meta = document.createElement("span");
+		meta.append(name, details);
+		const row = document.createElement("div");
+		row.className = "preview-row";
+		row.append(thumb, meta);
+		const item = document.createElement("li");
+		item.append(row);
+		return item;
+	}));
+	preview.hidden = files.length === 0;
+	announcement.textContent = files.length === 0 ? "No files selected." : files.length === 1 ? "1 file selected." : files.length + " files selected.";
+	decoding = decoding.then(() => draw(current, images));
+}
+
+// draw never rejects, so a later selection still gets its turn.
+async function draw(current, images) {
+	for (const [file, thumb] of images) {
+		if (current !== selection) return;
+		try {
+			const bitmap = await createImageBitmap(file);
+			try {
+				if (current !== selection) return;
+				const scale = Math.min(1, thumbnail / bitmap.width, thumbnail / bitmap.height);
+				const canvas = document.createElement("canvas");
+				canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+				canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+				canvas.setAttribute("aria-hidden", "true");
+				canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+				thumb.replaceChildren(canvas);
+			} finally {
+				bitmap.close();
+			}
+		} catch {
+			// A file the browser cannot draw keeps its name, type and size.
+		}
+	}
+}
+
+picker.addEventListener("change", show);
+</script>`)
 
 var uploadedPage = page("Files ready for one draft", `
 <ol class="files">
