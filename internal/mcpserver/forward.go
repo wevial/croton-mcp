@@ -595,17 +595,15 @@ func base64WireLen(n int) int {
 // whole file.
 func writeBase64(wire *strings.Builder, content []byte) {
 	scratch := make([]byte, 0, maxBase64Scratch)
-	first := true
 	for len(content) > 0 {
 		lines := scratch[:0]
 		for len(content) > 0 && len(lines)+78 <= cap(lines) {
-			if !first {
-				lines = append(lines, '\r', '\n')
-			}
-			first = false
 			n := min(57, len(content))
 			lines = base64.StdEncoding.AppendEncode(lines, content[:n])
 			content = content[n:]
+			if len(content) > 0 {
+				lines = append(lines, '\r', '\n')
+			}
 		}
 		wire.Write(lines)
 	}
