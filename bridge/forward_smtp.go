@@ -202,7 +202,7 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 
 	buffered := bufio.NewWriter(smtp.conn)
 	data := textproto.NewWriter(buffered).DotWriter()
-	if _, err := io.WriteString(data, message); err != nil || buffered.Flush() != nil {
+	if writeChunked(data, message) != nil || buffered.Flush() != nil {
 		return OutcomeUnknown, nil
 	}
 	// The guard can wait for the owner's authority, so check the source
@@ -224,6 +224,28 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 	}
 
 	return "accepted", nil
+}
+
+// maxWireChunk bounds each write of a frozen message, so delivering it never
+// converts the whole message to bytes at once.
+const maxWireChunk = 32 << 10
+
+// writeChunked writes message to w through one scratch buffer of at most
+// maxWireChunk bytes. The first error or short write stops delivery.
+func writeChunked(w io.Writer, message string) error {
+	chunk := make([]byte, min(len(message), maxWireChunk))
+	for message != "" {
+		n := copy(chunk, message)
+		written, err := w.Write(chunk[:n])
+		if err == nil && written != n {
+			err = io.ErrShortWrite
+		}
+		if err != nil {
+			return err
+		}
+		message = message[n:]
+	}
+	return nil
 }
 
 // Replies share one line, count and byte budget from greeting to acceptance.

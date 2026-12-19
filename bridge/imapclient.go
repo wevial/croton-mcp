@@ -695,7 +695,7 @@ func (session *imapSession) AppendDraft(ctx context.Context, mailbox, message st
 			_ = cmd.Close()
 		}
 		last := len(message) - 1
-		if _, err := io.WriteString(cmd, message[:last]); err != nil {
+		if err := writeChunked(cmd, message[:last]); err != nil {
 			abort()
 			// A tagged NO or BAD before the continuation is a definite refusal.
 			if _, tagged := cmd.Wait(); tagged != nil {

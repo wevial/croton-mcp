@@ -502,22 +502,25 @@ func (store *ForwardPreviews) reserve(ctx context.Context, cfg bridge.ForwardCon
 	return nil
 }
 
+// serializeForward freezes the variable headers, boundary and text once,
+// then sizes the one final buffer before encoding each file into it, so a
+// write holds a single copy of the encoded files.
 func serializeForward(preview forwardPreview, now time.Time) string {
-	var wire strings.Builder
-	fmt.Fprintf(&wire, "From: %s\r\n", preview.From)
+	var head strings.Builder
+	fmt.Fprintf(&head, "From: %s\r\n", preview.From)
 	// Only an unaddressed draft omits To. One mailbox per line keeps every
 	// line within 998 octets.
 	if preview.To != "" {
-		fmt.Fprintf(&wire, "To: %s\r\n", strings.Join(slices.Concat([]string{preview.To}, preview.AlsoTo), ",\r\n "))
+		fmt.Fprintf(&head, "To: %s\r\n", strings.Join(slices.Concat([]string{preview.To}, preview.AlsoTo), ",\r\n "))
 	}
 	if len(preview.Cc) > 0 {
-		fmt.Fprintf(&wire, "Cc: %s\r\n", strings.Join(preview.Cc, ",\r\n "))
+		fmt.Fprintf(&head, "Cc: %s\r\n", strings.Join(preview.Cc, ",\r\n "))
 	}
-	fmt.Fprintf(&wire, "Date: %s\r\nMessage-ID: <%s@croton.invalid>\r\n", now.Format(time.RFC1123Z), rand.Text())
+	fmt.Fprintf(&head, "Date: %s\r\nMessage-ID: <%s@croton.invalid>\r\n", now.Format(time.RFC1123Z), rand.Text())
 	if preview.Parent != "" {
-		fmt.Fprintf(&wire, "In-Reply-To: %s\r\nReferences: %s\r\n", preview.Parent, preview.Parent)
+		fmt.Fprintf(&head, "In-Reply-To: %s\r\nReferences: %s\r\n", preview.Parent, preview.Parent)
 	}
-	wire.WriteString("Subject: ")
+	head.WriteString("Subject: ")
 	// RFC 2047 words let even an unbroken ASCII subject fold. Each 39-byte
 	// word is 64 characters, so even the first line stays within 76.
 	subject := preview.Subject
@@ -526,47 +529,81 @@ func serializeForward(preview forwardPreview, now time.Time) string {
 		for end < len(subject) && !utf8.RuneStart(subject[end]) {
 			end--
 		}
-		fmt.Fprintf(&wire, "=?UTF-8?B?%s?=", base64.StdEncoding.EncodeToString([]byte(subject[:end])))
+		fmt.Fprintf(&head, "=?UTF-8?B?%s?=", base64.StdEncoding.EncodeToString([]byte(subject[:end])))
 		subject = subject[end:]
 		if subject != "" {
-			wire.WriteString("\r\n ")
+			head.WriteString("\r\n ")
 		}
 	}
-	wire.WriteString("\r\nMIME-Version: 1.0\r\n")
+	head.WriteString("\r\nMIME-Version: 1.0\r\n")
 	// Quoted-printable never writes "=_" and base64 never writes "-", so no
 	// part can contain the delimiter.
 	var boundary string
 	if len(preview.Attachments) > 0 {
 		boundary = "=_" + rand.Text()
-		fmt.Fprintf(&wire, "Content-Type: multipart/mixed; boundary=\"%s\"\r\n\r\n--%s\r\n", boundary, boundary)
+		fmt.Fprintf(&head, "Content-Type: multipart/mixed; boundary=\"%s\"\r\n\r\n--%s\r\n", boundary, boundary)
 	}
-	wire.WriteString("Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
+	head.WriteString("Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
 
-	qp := quotedprintable.NewWriter(&wire)
+	qp := quotedprintable.NewWriter(&head)
 	_, _ = qp.Write([]byte(preview.Body))
 	_ = qp.Close()
 	if len(preview.Attachments) == 0 {
 		// End SMTP DATA on a line boundary without adding a decoded body newline.
-		if !strings.HasSuffix(wire.String(), "\r\n") {
-			wire.WriteString("=\r\n")
+		if !strings.HasSuffix(head.String(), "\r\n") {
+			head.WriteString("=\r\n")
 		}
-		return wire.String()
+		return head.String()
 	}
 
 	// Each delimiter's leading CRLF belongs to the delimiter, not the part.
+	parts := make([]string, len(preview.Attachments))
+	closing := "\r\n--" + boundary + "--\r\n"
+	size := head.Len() + len(closing)
 	for index, content := range preview.Attachments {
 		fields := fmt.Sprintf("Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"attachment-%d.bin\"\r\n", index+1)
 		if preview.FileHeaders != nil {
 			fields = preview.FileHeaders[index]
 		}
-		fmt.Fprintf(&wire, "\r\n--%s\r\n%sContent-Transfer-Encoding: base64\r\n\r\n", boundary, fields)
-		encoded := base64.StdEncoding.EncodeToString(content)
-		for len(encoded) > 76 {
-			wire.WriteString(encoded[:76] + "\r\n")
-			encoded = encoded[76:]
-		}
-		wire.WriteString(encoded)
+		parts[index] = "\r\n--" + boundary + "\r\n" + fields + "Content-Transfer-Encoding: base64\r\n\r\n"
+		size += len(parts[index]) + base64WireLen(len(content))
 	}
-	fmt.Fprintf(&wire, "\r\n--%s--\r\n", boundary)
+
+	var wire strings.Builder
+	wire.Grow(size)
+	wire.WriteString(head.String())
+	for index, content := range preview.Attachments {
+		wire.WriteString(parts[index])
+		writeBase64(&wire, content)
+	}
+	wire.WriteString(closing)
 	return wire.String()
+}
+
+const maxBase64Scratch = 32 << 10
+
+// base64WireLen is the length writeBase64 gives n bytes: 76-character lines
+// joined by CRLF, with no CRLF after the last.
+func base64WireLen(n int) int {
+	encoded := base64.StdEncoding.EncodedLen(n)
+	return encoded + 2*((encoded-1)/76)
+}
+
+// writeBase64 encodes content into wire 57 bytes, one 76-character line, at
+// a time, staging whole lines in bounded scratch rather than encoding the
+// whole file.
+func writeBase64(wire *strings.Builder, content []byte) {
+	scratch := make([]byte, 0, maxBase64Scratch)
+	for len(content) > 0 {
+		lines := scratch[:0]
+		for len(content) > 0 && len(lines)+78 <= cap(lines) {
+			n := min(57, len(content))
+			lines = base64.StdEncoding.AppendEncode(lines, content[:n])
+			content = content[n:]
+			if len(content) > 0 {
+				lines = append(lines, '\r', '\n')
+			}
+		}
+		wire.Write(lines)
+	}
 }
