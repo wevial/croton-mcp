@@ -34,14 +34,20 @@ var hostileNames = []string{
 	`invoice.pdf%0d%0aBcc: trap@sender.test`,
 }
 
-// setParts serves each content base64-encoded as its own attachment section
-// from 2, after a plain text section 1, each under a hostile name and type.
-// It returns the encoded sections.
-func (f *forwardFixture) setParts(contents ...[]byte) []string {
+// encodeParts wraps each content as MIME base64.
+func encodeParts(contents ...[]byte) []string {
 	encoded := make([]string, len(contents))
 	for index, content := range contents {
 		encoded[index] = wrappedBase64(content)
 	}
+	return encoded
+}
+
+// setParts serves each content base64-encoded as its own attachment section
+// from 2, after a plain text section 1, each under a hostile name and type.
+// It returns the encoded sections.
+func (f *forwardFixture) setParts(contents ...[]byte) []string {
+	encoded := encodeParts(contents...)
 	f.setEncodedParts(encoded...)
 	return encoded
 }

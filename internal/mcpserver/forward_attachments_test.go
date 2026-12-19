@@ -28,10 +28,7 @@ const forwardText = "First line é\r\nSecond line"
 // message whose sections from 2 are contents, as setParts serves them. It
 // returns the encoded sections.
 func (f *forwardFixture) setForward(contents ...[]byte) []string {
-	encoded := make([]string, len(contents))
-	for index, content := range contents {
-		encoded[index] = wrappedBase64(content)
-	}
+	encoded := encodeParts(contents...)
 	f.setForwardEncoded(encoded...)
 	return encoded
 }

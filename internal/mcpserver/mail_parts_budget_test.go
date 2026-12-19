@@ -86,15 +86,6 @@ func (tool mailPartsTool) requireSent(t *testing.T, result *mcp.CallToolResult, 
 	requireRemoteOutcome(t, result, "accepted")
 }
 
-// encodeParts wraps each content as MIME base64.
-func encodeParts(contents ...[]byte) []string {
-	encoded := make([]string, len(contents))
-	for index, content := range contents {
-		encoded[index] = wrappedBase64(content)
-	}
-	return encoded
-}
-
 func (f *forwardFixture) requireReads(t *testing.T, label string, want []string) {
 	t.Helper()
 	if log, _ := f.takeLog(); !slices.Equal(commandLines(log), want) {
