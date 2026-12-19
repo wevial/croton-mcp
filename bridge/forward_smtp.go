@@ -62,7 +62,7 @@ func (adapter *Adapter) DraftSender(login, from string) (string, bool) {
 // may carry sender as its From and envelope sender.
 func (adapter *Adapter) sendsAs(login, sender string) bool {
 	approved, ok := adapter.DraftSender(login, sender)
-	return ok && sender != "" && approved == sender
+	return ok && approved == sender
 }
 
 // ValidateSubmission checks SMTP settings against the validated IMAP host.
