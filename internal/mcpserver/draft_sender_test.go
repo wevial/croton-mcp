@@ -162,6 +162,26 @@ func TestDraftSender(t *testing.T) {
 		x.requireEmpty(t, "a redemption across a login change")
 	})
 
+	// A refused sender leaves the batch available for a corrected approval.
+	t.Run("Correction", func(t *testing.T) {
+		x := newUploadFixture(t, aliasSender)
+		files := uploadBatch(3)
+		args := uploadArgs(x.shareBatch(t, files))
+		session := seenClient(t, x.public, "organize.test", "2026-07-28")
+		args["from"] = "stranger@example.test"
+		if result := callTool(t, session, createDraftTool, args); !result.IsError {
+			t.Fatal("expected the unapproved sender to be refused")
+		}
+		x.requireNoBridge(t, "a refused sender")
+
+		args["from"] = draftAlias
+		requireRemoteOutcome(t, callTool(t, session, createDraftTool, args), "accepted")
+		literal, _ := x.requireOneAppend(t)
+		requireFiles(t, requireComposedParts(t, requireAlias(t, literal), uploadTo...), files)
+		requireToolError(t, callTool(t, session, createDraftTool, args), errNotFound)
+		x.requireNoBridge(t, "a replay after a corrected save")
+	})
+
 	// A reopened four-To draft with three uploaded files, sent with the
 	// matching from, authenticates as the login, but MAIL FROM and the MIME
 	// From are the alternate. The login's single slot is the one spent.
