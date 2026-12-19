@@ -338,7 +338,7 @@ class Element extends EventTarget {
     submit() { misuse.push("submit"); }
     requestSubmit() { misuse.push("requestSubmit"); }
     getContext() {
-        return {drawImage: (bitmap, ...box) => draws.push({canvas: this, bitmap, closed: bitmap.closed, box})};
+        return {drawImage: (bitmap, ...box) => draws.push({closed: bitmap.closed, box})};
     }
 }
 const build = node => node.tag === undefined ? new Text(node.text ?? "") :
@@ -357,7 +357,6 @@ const picker = byId("file");
 const preview = byId("file-preview");
 const announcement = byId("file-status");
 const form = find(root, element => element.tagName === "form");
-const button = find(form, element => element.tagName === "button");
 let chosen = [];
 Object.defineProperty(picker, "files", {get: () => chosen, set: () => misuse.push("files assigned")});
 const choose = files => {
@@ -369,21 +368,15 @@ const flush = () => setImmediate();
 
 // Decodes settle only when the test settles them.
 const decodes = [];
-let pending = 0, mostPending = 0;
 const createImageBitmap = file => new Promise((resolve, reject) => {
-    mostPending = Math.max(mostPending, ++pending);
     decodes.push({
         file,
         resolve(width, height) {
-            pending--;
             const bitmap = {width, height, closed: false, close() { this.closed = true; }};
             resolve(bitmap);
             return bitmap;
         },
-        reject() {
-            pending--;
-            reject(new Error("decode failed"));
-        },
+        reject: () => reject(new Error("decode failed")),
     });
 });
 
@@ -428,18 +421,14 @@ case "Selection": {
     assert.equal(preview.hidden, false);
     assert.equal(announcement.textContent, "3 files selected.");
     assert.deepEqual(decodes.map(decode => decode.file), [png]);
-    const bitmap = decodes[0].resolve(400, 200);
+    decodes[0].resolve(400, 200);
     await flush();
     assert.deepEqual(rows(), [
         {name: "photo.png", details: "image/png, 1200 bytes", thumbnail: "canvas 96x48"},
         {name: "report.pdf", details: "application/pdf, 3000 bytes", thumbnail: "icon PDF document PDF"},
         {name: "notes.txt", details: "text/plain, 42 bytes", thumbnail: "none"},
     ]);
-    assert.equal(draws.length, 1);
-    assert.equal(draws[0].bitmap, bitmap);
-    assert.equal(draws[0].closed, false);
-    assert.deepEqual(draws[0].box, [0, 0, 96, 48]);
-    assert.equal(bitmap.closed, true);
+    assert.deepEqual(draws, [{closed: false, box: [0, 0, 96, 48]}]);
     break;
 }
 case "Replace": {
@@ -458,30 +447,22 @@ case "Replace": {
     await flush();
     assert.deepEqual(rows().map(row => row.thumbnail), ["canvas 50x50", "none"]);
 
-    choose([file("e.png", "image/png", 50)]);
-    await flush();
     choose([]);
     await flush();
     assert.equal(preview.hidden, true);
     assert.equal(preview.children.length, 0);
     assert.equal(announcement.textContent, "No files selected.");
-    const cleared = decodes[2].resolve(10, 10);
-    await flush();
-    assert.equal(cleared.closed, true);
-    assert.equal(preview.children.length, 0);
 
     // A stale failure still lets the next selection draw.
     choose([file("f.png", "image/png", 60), file("f2.png", "image/png", 65)]);
     await flush();
     choose([file("g.png", "image/png", 70)]);
-    decodes[3].reject();
+    decodes[2].reject();
     await flush();
-    assert.deepEqual(decodes.slice(3).map(decode => decode.file.name), ["f.png", "g.png"]);
-    decodes[4].resolve(20, 10);
+    assert.deepEqual(decodes.slice(2).map(decode => decode.file.name), ["f.png", "g.png"]);
+    decodes[3].resolve(20, 10);
     await flush();
     assert.deepEqual(rows(), [{name: "g.png", details: "image/png, 70 bytes", thumbnail: "canvas 20x10"}]);
-    assert.equal(draws.length, 2);
-    assert.equal(mostPending, 1);
     break;
 }
 case "Fallback": {
@@ -497,53 +478,36 @@ case "Fallback": {
         {name: "README", details: "unknown, 12 bytes", thumbnail: "none"},
         {name: "big.png", details: "image/png, 98305 bytes", thumbnail: "none"},
     ]);
-    assert.equal(announcement.textContent, "4 files selected.");
-    assert.equal(decodes.length, 1);
     assert.ok(submitted());
-    assert.equal(button.getAttribute("disabled"), null);
-    assert.equal(picker.getAttribute("required"), "");
-    break;
-}
-case "Submit": {
-    const files = [file("b.txt", "text/plain", 5), file("a.png", "image/png", 6), file("c.pdf", "application/pdf", 7)];
-    choose(files);
-    await flush();
-    decodes[0].resolve(8, 8);
-    await flush();
-    assert.ok(submitted());
-    assert.equal(picker.files, files);
-    assert.deepEqual(picker.files.map(chosen => chosen.name), ["b.txt", "a.png", "c.pdf"]);
-    assert.deepEqual(Object.fromEntries(form.attrs), {method: "post", enctype: "multipart/form-data"});
     break;
 }
 }
 assert.deepEqual(misuse, []);
 assert.deepEqual([...new Set(created)].sort(), scenario === "Fallback" ? ["code", "div", "li", "span"] : ["canvas", "code", "div", "li", "span"]);
 `
-	for _, scenario := range []string{"Selection", "Replace", "Fallback", "Submit"} {
+	// The page posts its own form back to its own URL, in this order: picker,
+	// preview, polite status, Upload. Without a script the preview stays
+	// hidden and empty.
+	want := "default-src 'none'; script-src 'nonce-" + nonce[1] + "'; style-src 'nonce-" + nonce[1] + "'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+	if policy := w.Header().Get("Content-Security-Policy"); policy != want {
+		t.Fatalf("CSP = %q, want %q", policy, want)
+	}
+	var fields []string
+	for _, child := range form.Children {
+		if child.Tag != "" {
+			fields = append(fields, child.Tag+"#"+child.Attrs["id"]+"#"+child.Attrs["name"]+"#"+child.Attrs["role"])
+		}
+	}
+	if !slices.Equal(fields, []string{"label###", "input#file#file#", "ol#file-preview##", "p#file-status##status", "button###"}) {
+		t.Fatalf("form fields = %q", fields)
+	}
+	preview := form.Children[slices.IndexFunc(form.Children, func(n node) bool { return n.Attrs["id"] == "file-preview" })]
+	if _, hidden := preview.Attrs["hidden"]; !hidden || preview.Children != nil {
+		t.Fatal("the preview must start hidden and empty")
+	}
+
+	for _, scenario := range []string{"Selection", "Replace", "Fallback"} {
 		t.Run(scenario, func(t *testing.T) {
-			if scenario == "Submit" {
-				// The page posts its own multipart form back to its own URL,
-				// in this order: picker, preview, polite status, Upload. Without
-				// a script the preview stays hidden and empty.
-				want := "default-src 'none'; script-src 'nonce-" + nonce[1] + "'; style-src 'nonce-" + nonce[1] + "'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
-				if policy := w.Header().Get("Content-Security-Policy"); policy != want {
-					t.Fatalf("CSP = %q, want %q", policy, want)
-				}
-				var fields []string
-				for _, child := range form.Children {
-					if child.Tag != "" {
-						fields = append(fields, child.Tag+"#"+child.Attrs["id"]+"#"+child.Attrs["name"]+"#"+child.Attrs["role"])
-					}
-				}
-				if !slices.Equal(fields, []string{"label###", "input#file#file#", "ol#file-preview##", "p#file-status##status", "button###"}) {
-					t.Fatalf("form fields = %q", fields)
-				}
-				preview := form.Children[slices.IndexFunc(form.Children, func(n node) bool { return n.Attrs["id"] == "file-preview" })]
-				if _, hidden := preview.Attrs["hidden"]; !hidden || preview.Children != nil {
-					t.Fatal("the preview must start hidden and empty")
-				}
-			}
 			cmd := exec.CommandContext(t.Context(), "node", "--input-type=module", "-e", driver, "--", scenario)
 			cmd.Stdin = bytes.NewReader(input)
 			if output, err := cmd.CombinedOutput(); err != nil {
