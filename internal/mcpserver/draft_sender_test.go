@@ -104,23 +104,6 @@ func senderArgs(id string, from any) map[string]any {
 	return args
 }
 
-// requireOneDraftAppend requires the Bridge commands since the last check to
-// end in one APPEND of one complete literal to Drafts, all on one
-// connection, and returns the literal.
-func (f *forwardFixture) requireOneDraftAppend(t *testing.T) string {
-	t.Helper()
-	log, appended := f.takeLog()
-	if len(appended) != 1 || len(log) == 0 || !strings.HasPrefix(log[len(log)-1].command, draftAppendPrefix) {
-		t.Fatalf("Bridge commands = %q with %d literals, want one APPEND last", commandLines(log), len(appended))
-	}
-	for _, c := range log {
-		if c.session != log[0].session {
-			t.Fatal("the draft was read and saved across connections")
-		}
-	}
-	return appended[0]
-}
-
 func TestDraftSender(t *testing.T) {
 	// An approved alternate, named in any domain case, is the From of plain,
 	// selected and uploaded drafts on stdio and HTTP, while the login still
@@ -139,10 +122,11 @@ func TestDraftSender(t *testing.T) {
 		}
 
 		payloads := [][]byte{exportPayload(600), exportPayload(900)}
-		f.setParts(payloads...)
+		encoded := f.setParts(payloads...)
 		args["messageId"], args["partIds"] = f.id, f.partIDs(t)
 		requireRemoteOutcome(t, callTool(t, remote, createDraftTool, args), "accepted")
-		sent := requireComposedParts(t, requireAlias(t, f.requireOneDraftAppend(t)), uploadTo...)
+		literal, _ := f.requirePartsAppend(t, filesRead(sectionPeek("2", len(encoded[0])), sectionPeek("3", len(encoded[1]))))
+		sent := requireComposedParts(t, requireAlias(t, literal), uploadTo...)
 		requireFiles(t, sent, []sentFile{
 			{"attachment-1.bin", "application/octet-stream", payloads[0]},
 			{"attachment-2.bin", "application/octet-stream", payloads[1]},
@@ -157,7 +141,7 @@ func TestDraftSender(t *testing.T) {
 		}
 		organized := seenClient(t, x.public, "organize.test", "2026-07-28")
 		requireRemoteOutcome(t, callTool(t, organized, createDraftTool, upload(x.shareBatch(t, files))), "accepted")
-		literal, _ := x.requireOneAppend(t)
+		literal, _ = x.requireOneAppend(t)
 		requireFiles(t, requireComposedParts(t, requireAlias(t, literal), uploadTo...), files)
 		x.requireEmpty(t, "a saved batch")
 
