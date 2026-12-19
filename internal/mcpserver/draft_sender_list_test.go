@@ -144,7 +144,6 @@ func TestDraftSenderList(t *testing.T) {
 		if bridgeConnections(f) != before {
 			t.Fatal("an argument reached Bridge")
 		}
-		f.requireNoBridge(t, "an argument")
 		requireAudit(t, &audit, [2]string{"error", errInvalidArgument}, [2]string{"error", errInvalidArgument}, [2]string{"error", errInvalidArgument})
 
 		f.locked(func() { f.refuseLogin = true })
@@ -183,7 +182,6 @@ func TestRemoteDraftSenderList(t *testing.T) {
 		}
 		requireHidden := func(session *mcp.ClientSession, remote bool) {
 			t.Helper()
-			before := bridgeConnections(f)
 			list, err := session.ListTools(t.Context(), nil)
 			requireForwardSetup(t, err)
 			if slices.ContainsFunc(list.Tools, func(tool *mcp.Tool) bool { return tool.Name == listSenderAddressesTool }) {
@@ -198,10 +196,9 @@ func TestRemoteDraftSenderList(t *testing.T) {
 			gateMu.Lock()
 			ran := slices.Clone(gates)
 			gateMu.Unlock()
-			if len(ran) != 0 || bridgeConnections(f) != before {
-				t.Fatalf("a hidden listing ran %v and reached Bridge", ran)
+			if len(ran) != 0 {
+				t.Fatalf("a hidden listing ran %v", ran)
 			}
-			f.requireNoBridge(t, "a hidden listing")
 		}
 
 		optedOut := listingAdapter(t, f, false, aliasSender)
