@@ -208,6 +208,14 @@ func TestRemoteDraftSenderList(t *testing.T) {
 		exposing := listingAdapter(t, f, true, aliasSender)
 		optedOut.AuditGate(gate)
 		exposing.AuditGate(gate)
+		// Open each authenticated session first, so a lookup would need no
+		// new connection or command.
+		for _, adapter := range []*bridge.Adapter{optedOut, exposing} {
+			_, _, err := adapter.Sender(t.Context())
+			requireForwardSetup(t, err)
+		}
+		f.takeLog()
+		gates = nil
 		send := bridge.WriteGroups{bridge.WriteGroupSend}
 		none := bridge.WriteGroups{}
 		for _, options := range []Options{
