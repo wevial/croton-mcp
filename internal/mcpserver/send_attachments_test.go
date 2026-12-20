@@ -423,63 +423,151 @@ func TestComposeWithAttachments(t *testing.T) {
 	})
 }
 
-// TestComposeGroup sends to a visible group in To, beside Cc and Bcc, in one
-// SMTP transaction.
+// TestComposeGroup sends both compose tools to a visible group in To, beside
+// Cc and Bcc, in one SMTP transaction.
 func TestComposeGroup(t *testing.T) {
+	tools := []string{sendMailTool, sendAttachmentsTool}
 	f := plainForwardFixture(t)
-	p := newSMTPPeer(t, "", "")
-	session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
-	groupArgs := func(to any, cc []string) map[string]any {
-		return map[string]any{"to": to, "cc": cc, "subject": "Group", "text": "Hello all"}
+	payloads := [][]byte{[]byte("not selected"), exportPayload(600)}
+	f.setParts(payloads...)
+	partID := f.partIDs(t)[1]
+	// groupArgs returns the tool's arguments with to and, when non-nil, cc
+	// and bcc, selecting the second part for the attachment tool.
+	groupArgs := func(tool string, to, cc, bcc any) map[string]any {
+		args := map[string]any{"to": to, "subject": "Group", "text": "Hello all"}
+		if tool == sendAttachmentsTool {
+			args["partIds"] = []string{partID}
+		}
+		if cc != nil {
+			args["cc"] = cc
+		}
+		if bcc != nil {
+			args["bcc"] = bcc
+		}
+		return args
 	}
 	var ten []string
 	for index := range 10 {
-		ten = append(ten, fmt.Sprintf("member%d@Group.test", 9-index))
+		ten = append(ten, fmt.Sprintf("member%d@group.test", 9-index))
 	}
 
-	// Eight unsorted To fill the envelope beside one Cc and one Bcc, and the
-	// one To field keeps the caller's order and case.
-	to, cc, bcc := ten[2:], []string{"copy@copy.test"}, []string{"hidden@blind.test"}
-	args := groupArgs(to, cc)
-	args["bcc"] = bcc
-	requireRemoteOutcome(t, callTool(t, session, sendMailTool, args), "accepted")
-	f.takeLog()
-	got := <-p.deliveries
-	if got.to != rcptLines(slices.Concat(to, cc, bcc)...) {
-		t.Fatalf("SMTP envelope = %q, want To, Cc then Bcc in one transaction", got.to)
-	}
-	msg, err := mail.ReadMessage(strings.NewReader(got.message))
-	requireForwardSetup(t, err)
-	visible, err := msg.Header.AddressList("To")
-	requireForwardSetup(t, err)
-	var gotTo []string
-	for _, address := range visible {
-		gotTo = append(gotTo, address.Address)
-	}
-	if len(msg.Header["To"]) != 1 || !slices.Equal(gotTo, to) || msg.Header.Get("Cc") != cc[0] {
-		t.Fatalf("MIME To = %q and Cc = %q, want one ordered To and the visible Cc", gotTo, msg.Header["Cc"])
-	}
-
-	for _, tc := range []struct {
-		to   any
-		cc   []string
-		want string
-	}{
-		// An eleventh recipient beside a full To.
-		{ten, []string{"eleventh@group.test"}, errBoundsExceeded},
-		// A Cc without To.
-		{nil, cc, errInvalidArgument},
-		// A Cc repeating a later To under the canonical rules.
-		{[]string{"a@group.test", forwardTo}, []string{"reviewer@RECIPIENT.test"}, errInvalidArgument},
-	} {
-		args := groupArgs(tc.to, tc.cc)
-		if tc.to == nil {
-			delete(args, "to")
+	t.Run("Wire", func(t *testing.T) {
+		p := newSMTPPeer(t, "", "")
+		// Each tool sends a pair, ten and the scalar To for one slot apiece.
+		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 6))
+		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+		// Neither order is sorted, so the To field keeps the caller's order.
+		to := []string{"zed@Group.test", forwardTo}
+		cc, bcc := []string{"copy@copy.test"}, []string{"hidden@blind.test"}
+		for index, tool := range tools {
+			requireRemoteOutcome(t, callTool(t, session, tool, groupArgs(tool, to, cc, bcc)), "accepted")
+			f.takeLog()
+			got := <-p.deliveries
+			if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != rcptLines(to[0], to[1], cc[0], bcc[0]) {
+				t.Fatalf("%s SMTP envelope = %q, want To, Cc then Bcc in order", tool, got.to)
+			}
+			msg, err := mail.ReadMessage(strings.NewReader(got.message))
+			requireForwardSetup(t, err)
+			visible, err := msg.Header.AddressList("To")
+			requireForwardSetup(t, err)
+			var gotTo []string
+			for _, address := range visible {
+				gotTo = append(gotTo, address.Address)
+			}
+			if len(msg.Header["To"]) != 1 || !slices.Equal(gotTo, to) || msg.Header.Get("Cc") != cc[0] {
+				t.Fatalf("%s MIME To = %q and Cc = %q, want one ordered To and the visible Cc", tool, gotTo, msg.Header["Cc"])
+			}
+			if _, ok := msg.Header["Bcc"]; ok || strings.Contains(got.message, "blind.test") {
+				t.Fatalf("%s MIME reveals the Bcc recipient", tool)
+			}
+			if tool == sendAttachmentsTool {
+				if decoded := decodeAttached(t, got.message); len(decoded.attachments) != 1 || !bytes.Equal(decoded.attachments[0], payloads[1]) {
+					t.Fatal("the group message lost the selected attachment")
+				}
+			}
+			if n := int32(index + 1); p.connections.Load() != n || p.mail.Load() != n || p.data.Load() != n {
+				t.Fatalf("%s did not send one SMTP transaction", tool)
+			}
 		}
-		requireToolError(t, callTool(t, session, sendMailTool, args), tc.want)
-	}
-	f.requireNoBridgeCommands(t, "a refused To")
-	if p.connections.Load() != 1 {
-		t.Fatal("a refused To reached SMTP")
-	}
+
+		for _, tool := range tools {
+			for _, to := range []any{ten, forwardTo} {
+				requireRemoteOutcome(t, callTool(t, session, tool, groupArgs(tool, to, nil, nil)), "accepted")
+				f.takeLog()
+				got := <-p.deliveries
+				want := []string{forwardTo}
+				if list, ok := to.([]string); ok {
+					want = list
+				}
+				msg, err := mail.ReadMessage(strings.NewReader(got.message))
+				requireForwardSetup(t, err)
+				if got.to != rcptLines(want...) || msg.Header.Get("To") != strings.Join(want, ", ") {
+					t.Fatalf("%s to %d recipients changed the envelope or To", tool, len(want))
+				}
+			}
+		}
+		// Six calls spent the six slots.
+		requireToolError(t, callTool(t, session, sendMailTool, groupArgs(sendMailTool, ten, nil, nil)), "quota_reached")
+		if p.connections.Load() != 6 || p.data.Load() != 6 {
+			t.Fatal("expected one SMTP transaction and one slot per call")
+		}
+	})
+
+	t.Run("Refused", func(t *testing.T) {
+		p := newSMTPPeer(t, "", "")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+		const omitted = "omitted"
+		for _, tc := range []struct {
+			to, cc, bcc any
+			want        string
+		}{
+			// An eleventh recipient in any role.
+			{append(slices.Clone(ten), "eleventh@group.test"), nil, nil, errBoundsExceeded},
+			{ten, []string{"eleventh@group.test"}, nil, errBoundsExceeded},
+			{ten, nil, []string{"eleventh@group.test"}, errBoundsExceeded},
+			{ten[:9], []string{"tenth@group.test"}, []string{"eleventh@group.test"}, errBoundsExceeded},
+			{omitted, nil, nil, errInvalidArgument},
+			{[]string{}, nil, nil, errInvalidArgument},
+			{nil, nil, nil, errInvalidArgument},
+			{[]any{nil}, nil, nil, errInvalidArgument},
+			{[]any{forwardTo, 1}, nil, nil, errInvalidArgument},
+			{[]any{[]string{forwardTo}}, nil, nil, errInvalidArgument},
+			{map[string]any{"to": forwardTo}, nil, nil, errInvalidArgument},
+			{"a@group.test, b@group.test", nil, nil, errInvalidArgument},
+			{[]string{"a@group.test", "Bee <b@group.test>"}, nil, nil, errInvalidArgument},
+			// Duplicates under the canonical rules, within To and across roles.
+			{[]string{"a@group.test", "a@GROUP.test"}, nil, nil, errInvalidArgument},
+			{[]string{"a@[IPv6:2001:db8::1]", "a@[IPv6:2001:0db8:0:0:0:0:0:1]"}, nil, nil, errInvalidArgument},
+			{[]string{"a@group.test", forwardTo}, []string{"reviewer@RECIPIENT.test"}, nil, errInvalidArgument},
+			{[]string{"a@group.test", forwardTo}, nil, []string{"a@Group.Test"}, errInvalidArgument},
+		} {
+			for _, tool := range tools {
+				args := groupArgs(tool, tc.to, tc.cc, tc.bcc)
+				if tc.to == omitted {
+					delete(args, "to")
+				}
+				requireToolError(t, callTool(t, session, tool, args), tc.want)
+			}
+		}
+		f.requireNoBridgeCommands(t, "a refused To")
+		if p.connections.Load() != 0 {
+			t.Fatal("a refused To reached SMTP")
+		}
+
+		// A refused second To ends the one transaction before DATA, sends
+		// the rest to no one and opens no replacement transaction.
+		refused := newSMTPPeer(t, "", refuseRcpt2)
+		session = seenClient(t, forwardEndpoint(t, f, refused.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+		for index, tool := range tools {
+			requireRemoteOutcome(t, callTool(t, session, tool, groupArgs(tool, ten[:3], []string{"copy@copy.test"}, nil)), "not_submitted")
+			f.takeLog()
+			if n := int32(index + 1); refused.connections.Load() != n || refused.mail.Load() != n || refused.rcpt.Load() != 2*n {
+				t.Fatalf("%s continued or replaced the refused transaction", tool)
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+		if refused.connections.Load() != 2 || refused.data.Load() != 0 || refused.afterRefusal.Load() != 0 || len(refused.deliveries) != 0 {
+			t.Fatal("a refused To reached DATA or a retry")
+		}
+	})
 }
