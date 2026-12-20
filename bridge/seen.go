@@ -11,6 +11,9 @@ const (
 	OutcomeRefused      = "refused"
 	OutcomeNotAttempted = "not_attempted"
 	OutcomeUnknown      = "unknown"
+	// OutcomeNoOp is a UID ApplySeen or ApplyFlagged found already in the
+	// target state and did not write.
+	OutcomeNoOp = "no_op"
 )
 
 // TriageResult is the outcome for one requested UID. Code is a stable bridge

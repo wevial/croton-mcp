@@ -13,7 +13,8 @@ type sessionFactory func(context.Context, *bridgeWorker) (bridgeSession, error)
 // Adapter leases up to Bounds.ReadSessions authenticated IMAP sessions to
 // independent reads and runs every write alone: on the session of the
 // preview it continues, or else on the first. Its only IMAP
-// writes are the opt-in, Seen-only SetSeen, Flagged-only SetFlagged, native
+// writes are the opt-in, Seen-only SetSeen and ApplySeen, Flagged-only
+// SetFlagged and ApplyFlagged, native
 // Move, the one label COPY of ApplyLabel, RemoveLabel's single-UID
 // \Deleted STORE and UID EXPUNGE in one label view, the \Drafts AppendDraft,
 // EditDraft's APPEND and native MOVE and DiscardDraft's native MOVE. The

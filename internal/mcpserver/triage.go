@@ -449,7 +449,7 @@ func validTriageInput(input triageInput) bool {
 // unexpected is reported as unknown, never as applied.
 func sanitizeTriageOutcome(outcome string) string {
 	switch outcome {
-	case bridge.OutcomeApplied, bridge.OutcomeRefused, bridge.OutcomeNotAttempted:
+	case bridge.OutcomeApplied, bridge.OutcomeNoOp, bridge.OutcomeRefused, bridge.OutcomeNotAttempted:
 		return outcome
 	default:
 		return bridge.OutcomeUnknown

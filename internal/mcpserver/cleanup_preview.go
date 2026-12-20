@@ -30,13 +30,21 @@ type previewCleanupInput struct {
 	Action string `json:"action"`
 }
 
+// previewCleanupResult carries planHandle only to a local writer that may
+// apply it, and only when some UID would change.
+type previewCleanupResult struct {
+	triageResult
+	PlanHandle string `json:"planHandle,omitempty"`
+}
+
 // previewCleanupToolDefinition is preview_cleanup on both transports. It is a
 // read: it takes the same exact payload as the flag writers and reports what
-// one of them would change, without a write, handle or approval.
+// one of them would change, without a write or approval. Only a local server
+// that registers apply_cleanup issues a plan handle.
 func previewCleanupToolDefinition() toolDefinition {
 	return toolDefinition{
 		name:        previewCleanupTool,
-		description: "Preview what one of mark_read, mark_unread, star_mail or unstar_mail would do to the given UIDs of one mailbox generation, without changing mail. Reads only each UID's flags with EXAMINE and reports, in input order, would_apply, no_op or not_found. The preview is not approval and a later write may find other flags; approve the exact write separately.",
+		description: "Preview what one of mark_read, mark_unread, star_mail or unstar_mail would do to the given UIDs of one mailbox generation, without changing mail. Reads only each UID's flags with EXAMINE and reports, in input order, would_apply, no_op or not_found. Where apply_cleanup is listed and some UID would change, it also returns a planHandle for that exact selection. The preview is not approval and a later write may find other flags; approve the exact write separately.",
 		schema: objectSchema(map[string]json.RawMessage{
 			"mailbox":     stringSchema(maxMailboxArgumentBytes),
 			"uidvalidity": json.RawMessage(uidSchema),
@@ -61,12 +69,17 @@ func runPreviewCleanup(ctx context.Context, deps Options, arguments json.RawMess
 		return nil, errUnavailable
 	}
 
-	states, err := mail.ObserveFlags(ctx, input.Mailbox, input.UIDValidity, input.UIDs)
+	var epoch uint64
+	if deps.cleanupPlans != nil {
+		epoch = deps.cleanupPlans.observe()
+	}
+	states, generation, err := mail.ObserveFlags(ctx, input.Mailbox, input.UIDValidity, input.UIDs)
 	if err != nil {
 		return nil, mapAdapterError(err)
 	}
 
-	result := triageResult{Results: make([]triageResultRow, 0, len(states))}
+	result := previewCleanupResult{triageResult: triageResult{Results: make([]triageResultRow, 0, len(states))}}
+	var changed []uint32
 	for _, state := range states {
 		row := triageResultRow{UID: state.UID, Outcome: previewNoOp}
 		switch {
@@ -74,8 +87,12 @@ func runPreviewCleanup(ctx context.Context, deps Options, arguments json.RawMess
 			row.Outcome = previewNotFound
 		case changes(state):
 			row.Outcome = previewWouldApply
+			changed = append(changed, state.UID)
 		}
 		result.Results = append(result.Results, row)
+	}
+	if deps.cleanupPlans != nil && len(changed) > 0 {
+		result.PlanHandle = deps.cleanupPlans.issue(epoch, cleanupPlan{generation: generation, mailbox: input.Mailbox, uidValidity: input.UIDValidity, action: input.Action, uids: changed})
 	}
 
 	return &result, ""
