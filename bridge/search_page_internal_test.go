@@ -227,40 +227,44 @@ func TestSparseResumeNeeded(t *testing.T) {
 	})
 
 	t.Run("StructureStall", func(t *testing.T) {
-		dense := []uint32{}
-		for uid := uint32(1400); uid > 1380; uid-- {
-			dense = append(dense, uid)
-		}
-		// The page reads UID 1400 alone, then 1399 to 1384 and 1383 to
-		// 1381 in batches. A stall on the first batch keeps 1400, and one
-		// on the second keeps the first batch too.
-		for _, kept := range []int{1, 17} {
-			t.Run(fmt.Sprint(kept), func(t *testing.T) {
-				synctest.Test(t, func(t *testing.T) {
-					stalled := dense[kept]
-					session := &sparseSearchSession{matches: map[uint32][]uint32{1400: dense, stalled: dense[kept:]}}
-					adapter, query, opened := sparseResumeCursor(t, session)
-					adapter.config.Bounds.MaxSearchResults = len(dense)
+		// The page reads its first match alone, then the next 16 and the
+		// last 3 in batches. A stall on the first batch keeps the first
+		// match, and one on the second keeps the first batch too. Matches
+		// from 1300 follow an empty window from 1400, which does not count
+		// as the first structure.
+		for _, top := range []uint32{1400, 1300} {
+			dense := []uint32{}
+			for uid := top; uid > top-20; uid-- {
+				dense = append(dense, uid)
+			}
+			for _, kept := range []int{1, 17} {
+				t.Run(fmt.Sprint(top, kept), func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						stalled := dense[kept]
+						session := &sparseSearchSession{matches: map[uint32][]uint32{top: dense, stalled: dense[kept:]}}
+						adapter, query, opened := sparseResumeCursor(t, session)
+						adapter.config.Bounds.MaxSearchResults = len(dense)
 
-					session.stallStructure = stalled
-					began := time.Now()
-					page, err := adapter.SearchMailPage(context.Background(), query)
-					if elapsed := time.Since(began); err != nil || elapsed >= 5*time.Second || !page.Truncated || len(page.Messages) != kept || page.Messages[kept-1].UID != stalled+1 {
-						t.Fatalf("stalled page = %d messages, truncated %v, %v after %v; want 1400 to %d and a cursor before 5s", len(page.Messages), page.Truncated, err, elapsed, stalled+1)
-					}
+						session.stallStructure = stalled
+						began := time.Now()
+						page, err := adapter.SearchMailPage(context.Background(), query)
+						if elapsed := time.Since(began); err != nil || elapsed >= 5*time.Second || !page.Truncated || len(page.Messages) != kept || page.Messages[kept-1].UID != stalled+1 {
+							t.Fatalf("stalled page = %d messages, truncated %v, %v after %v; want %d to %d and a cursor before 5s", len(page.Messages), page.Truncated, err, elapsed, top, stalled+1)
+						}
 
-					session.stallStructure, session.windows = 0, nil
-					query.Cursor = page.NextCursor
-					page, err = adapter.SearchMailPage(context.Background(), query)
-					found := []uint32{}
-					for _, item := range page.Messages {
-						found = append(found, item.UID)
-					}
-					if err != nil || !slices.Equal(found, dense[kept:]) || session.windows[0].End != stalled || *opened != 2 {
-						t.Fatalf("resumed page found UIDs %v from window %+v on %d sessions, %v; want %d to 1381 from End %d on 2", found, session.windows[0], *opened, err, stalled, stalled)
-					}
+						session.stallStructure, session.windows = 0, nil
+						query.Cursor = page.NextCursor
+						page, err = adapter.SearchMailPage(context.Background(), query)
+						found := []uint32{}
+						for _, item := range page.Messages {
+							found = append(found, item.UID)
+						}
+						if err != nil || !slices.Equal(found, dense[kept:]) || session.windows[0].End != stalled || *opened != 2 {
+							t.Fatalf("resumed page found UIDs %v from window %+v on %d sessions, %v; want %d to %d from End %d on 2", found, session.windows[0], *opened, err, stalled, top-19, stalled)
+						}
+					})
 				})
-			})
+			}
 		}
 	})
 

@@ -300,8 +300,10 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 		}
 		// After the first, structures are read maxStructureBatch UIDs per
 		// FETCH until a batch fails, and then one UID per FETCH for the rest
-		// of the page.
+		// of the page. read reports that the page has decided a structure,
+		// which an empty window does not.
 		batchSize := maxStructureBatch
+		read := false
 		for windows := 0; !ended && remaining > 1 && windows < maxSearchWindows && len(attemptResults) < budget; windows++ {
 			if decided && !timeLeft(slowestWindow) {
 				break
@@ -347,7 +349,7 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 				// The page's first structure is read alone, so a stall
 				// after it keeps it as the page's checkpoint.
 				size := batchSize
-				if !decided {
+				if !read {
 					size = 1
 				}
 				batch := make([]uint32, 0, size)
@@ -397,6 +399,7 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 				if err != nil {
 					return err
 				}
+				read = true
 				for _, uid := range batch {
 					metadata[index].HasAttachments = hasAttachments(parsed[uid], adapter.config.Bounds)
 					index++
