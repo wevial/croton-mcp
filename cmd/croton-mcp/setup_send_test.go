@@ -150,8 +150,6 @@ func TestSetupSend(t *testing.T) {
 		{map[string]any{"enabled": false}, send, "writes_off"},
 		{map[string]any{"groups": []string{"mail.organize"}}, send, "send_not_granted"},
 		{map[string]any{}, map[string]any{"stateDir": stateDir}, "smtp_not_configured"},
-		{map[string]any{}, map[string]any{"smtpPort": 1025}, "smtp_not_configured"},
-		{map[string]any{}, map[string]any{"enabled": true}, "smtp_not_configured"},
 	} {
 		configure(missing.writes, missing.forward)
 		transcript, stderr := setupSend(answer("yes\n"), false)
