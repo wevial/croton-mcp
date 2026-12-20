@@ -388,11 +388,12 @@ secrets, mail, account identifiers, token-bearing URLs and raw requests.
 
 Listing tools validates the configuration but does not run the helper or dial
 Bridge. Both transports list `list_folders`, `search_mail`, `get_message`,
-`get_thread`, `list_attachments` and `select_digest_candidates`. Local stdio
+`get_thread`, `list_attachments`, `select_digest_candidates` and
+`server_status`. Local stdio
 also lists `prepare_forward` and, unless writes are off, the triage tools
 that `writes.groups` grants in [step 7](#7-mail-writes). Resources and prompts are absent. The first
-`tools/call`, even `list_folders`, is the first helper run, Bridge connection
-and live read.
+`tools/call` that reads mail, even `list_folders`, is the first helper run,
+Bridge connection and live read; `server_status` does neither.
 
 A local preview handle expires after two minutes. Preparing another forward,
 reconnecting to Bridge, or restarting the stdio session invalidates it.
@@ -415,7 +416,7 @@ configured, `send_mail`, `send_mail_with_attachments`, `reply_mail`,
 [Save attachments on the Croton host](#save-attachments-on-the-croton-host)).
 
 HTTP clients pair for mail groups rather than tools. One paired with
-`mail.read` lists the six reads. One paired with `mail.organize` lists
+`mail.read` lists the seven reads. One paired with `mail.organize` lists
 `mark_read`, `mark_unread`, `star_mail`, `unstar_mail`, `move_mail`,
 `restore_from_trash`, `mark_spam`, `unmark_spam`, `apply_label`,
 `remove_label`, `create_mailbox`, `rename_mailbox`, `delete_mailbox`,

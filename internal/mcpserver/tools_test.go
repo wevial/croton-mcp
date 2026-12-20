@@ -142,7 +142,7 @@ func requireToolError(t *testing.T, result *mcp.CallToolResult, wantCode string)
 	}
 }
 
-func TestToolCatalogIsExactlySixReadOnlyTools(t *testing.T) {
+func TestToolCatalogIsExactlySevenReadOnlyTools(t *testing.T) {
 	t.Parallel()
 
 	session := connectTestClient(t, Options{Mail: &fakeMail{}})
@@ -152,7 +152,7 @@ func TestToolCatalogIsExactlySixReadOnlyTools(t *testing.T) {
 		t.Fatalf("list tools: %v", err)
 	}
 
-	want := map[string]bool{"get_message": true, "get_thread": true, "list_attachments": true, "list_folders": true, "search_mail": true, "select_digest_candidates": true}
+	want := map[string]bool{"get_message": true, "get_thread": true, "list_attachments": true, "list_folders": true, "search_mail": true, "select_digest_candidates": true, serverStatusTool: true}
 	if len(listed.Tools) != len(want) {
 		t.Fatalf("tool count = %d, want %d", len(listed.Tools), len(want))
 	}
