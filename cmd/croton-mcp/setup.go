@@ -135,9 +135,12 @@ func runSetup(arguments []string, tty io.ReadWriter) error {
 	if err != nil {
 		return err
 	}
+	// The kernel answers for execute permission, so a macOS ACL entry denying
+	// it counts as a missing mode bit; nothing runs the helper.
 	info, err := os.Lstat(helper)
 	if !filepath.IsAbs(helper) || !printable(helper) || err != nil || !info.Mode().IsRegular() || !ownedByOwner(info) ||
-		info.Mode().Perm()&0o100 == 0 || info.Mode().Perm()&0o022 != 0 || forwardpolicy.CheckACL(helper, info) != nil {
+		info.Mode().Perm()&0o100 == 0 || info.Mode().Perm()&0o022 != 0 || forwardpolicy.CheckACL(helper, info) != nil ||
+		unix.Faccessat(unix.AT_FDCWD, helper, unix.X_OK, unix.AT_EACCESS) != nil {
 		return errors.New("credential helper must be an absolute path to your own executable regular file, not a symlink and not group or world writable")
 	}
 	imap.CredentialCommand = []string{helper}

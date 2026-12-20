@@ -539,6 +539,13 @@ func TestSetupGuided(t *testing.T) {
 				t.Fatal(err)
 			}
 			cases["ACL-writable helper"] = []string{"", "", "", "", f.leaf, granted}
+			// A deny-only ACL passes the ACL rule, yet still stops the owner
+			// executing a mode 0700 helper.
+			denied := f.writeHelper(t, "denied-helper", 0o700)
+			if err := exec.Command("/bin/chmod", "+a", "everyone deny execute", denied).Run(); err != nil {
+				t.Fatal(err)
+			}
+			cases["ACL-non-executable helper"] = []string{"", "", "", "", f.leaf, denied}
 		}
 		for name, answers := range cases {
 			t.Run(name, func(t *testing.T) {
