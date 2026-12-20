@@ -69,7 +69,7 @@ type bridgeSession interface {
 	UIDSearchWindow(context.Context, SearchQuery, uidWindow, int) ([]uint32, error)
 	UIDSearchSize(context.Context, int64, int) ([]uint32, bool, error)
 	UIDFetchMetadata(context.Context, string, []uint32, int) ([]MessageMetadata, error)
-	UIDFetchFlags(context.Context, []uint32) (map[uint32]observedFlags, error)
+	UIDFetchFlags(context.Context, []uint32) (map[uint32]FlagState, error)
 	UIDFetchHeaders(context.Context, uint32, int) (MessageHeaders, error)
 	UIDFetchBody(context.Context, uint32, []int, int) ([]byte, error)
 	fetchMIMEHeader(context.Context, uint32, []int, int, *sectionBudget) ([]byte, error)
@@ -1171,13 +1171,6 @@ func validateFetchedMetadataUIDs(requested []uint32, results []MessageMetadata) 
 	return nil
 }
 
-// observedFlags is whether one FETCH row's FLAGS item held \Seen and
-// \Flagged. No other flag is kept.
-type observedFlags struct {
-	Seen    bool
-	Flagged bool
-}
-
 // UIDFetchFlags sends one UID FETCH of uids for UID and FLAGS only, so no
 // header or body is requested, under a fetchResponseOverheadBytes budget per
 // UID. go-imap claims for the command only the first row of each requested
@@ -1186,19 +1179,19 @@ type observedFlags struct {
 // empty list is an observed state, while an omitted one fails the read rather
 // than reading as unflagged. A UID the reply leaves out is absent from the
 // map.
-func (session *imapSession) UIDFetchFlags(ctx context.Context, uids []uint32) (map[uint32]observedFlags, error) {
+func (session *imapSession) UIDFetchFlags(ctx context.Context, uids []uint32) (map[uint32]FlagState, error) {
 	set := imap.UIDSet{}
 	for _, uid := range uids {
 		set.AddNum(imap.UID(uid))
 	}
 
 	options := &imap.FetchOptions{UID: true, Flags: true}
-	var observed map[uint32]observedFlags
+	var observed map[uint32]FlagState
 	err := session.fetch(ctx, set, options, fetchInputBudget(0, len(uids)), nil, func(command *imapclient.FetchCommand) error {
-		observed = make(map[uint32]observedFlags, len(uids))
+		observed = make(map[uint32]FlagState, len(uids))
 		for message := command.Next(); message != nil; message = command.Next() {
 			var uid uint32
-			var flags observedFlags
+			var flags FlagState
 			uidItems, flagsItems := 0, 0
 			for data := message.Next(); data != nil; data = message.Next() {
 				switch value := data.(type) {

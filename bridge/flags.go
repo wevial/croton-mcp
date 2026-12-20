@@ -43,8 +43,9 @@ func (adapter *Adapter) ObserveFlags(ctx context.Context, mailbox string, uidVal
 
 		states = make([]FlagState, 0, len(uids))
 		for _, uid := range uids {
-			flags, present := observed[uid]
-			states = append(states, FlagState{UID: uid, Present: present, Seen: flags.Seen, Flagged: flags.Flagged})
+			state, present := observed[uid]
+			state.UID, state.Present = uid, present
+			states = append(states, state)
 		}
 		return nil
 	})

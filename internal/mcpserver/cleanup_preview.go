@@ -27,10 +27,8 @@ var previewActions = map[string]func(bridge.FlagState) bool{
 
 // previewCleanupInput is a triage payload plus the one action it previews.
 type previewCleanupInput struct {
-	Mailbox     string   `json:"mailbox"`
-	UIDValidity uint32   `json:"uidvalidity"`
-	UIDs        []uint32 `json:"uids"`
-	Action      string   `json:"action"`
+	triageInput
+	Action string `json:"action"`
 }
 
 // previewCleanupToolDefinition is preview_cleanup on both transports. It is a
@@ -52,7 +50,7 @@ func previewCleanupToolDefinition() toolDefinition {
 
 func runPreviewCleanup(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input previewCleanupInput
-	if !decodeArguments(arguments, &input) || !validTriageInput(triageInput{Mailbox: input.Mailbox, UIDValidity: input.UIDValidity, UIDs: input.UIDs}) {
+	if !decodeArguments(arguments, &input) || !validTriageInput(input.triageInput) {
 		return nil, errInvalidArgument
 	}
 	changes, ok := previewActions[input.Action]
