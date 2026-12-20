@@ -59,8 +59,9 @@ func halveRunes(value string) string {
 	return value[:half]
 }
 
+// A countsFor result is its one selected folder, never shrunk to none.
 func (result *listFoldersResult) shrinkForOutput() bool {
-	if len(result.Folders) == 0 {
+	if len(result.Folders) == 0 || result.Folders[0].TotalMessages != nil {
 		return false
 	}
 
