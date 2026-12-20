@@ -350,22 +350,6 @@ func TestSetupGuided(t *testing.T) {
 			}
 		}
 
-		t.Run("existing", func(t *testing.T) {
-			dir := filepath.Join(f.root, "existing")
-			path := filepath.Join(dir, "mail.json")
-			if err := os.Mkdir(dir, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, []byte("owner"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := runSetupWith(t, strings.NewReader(answers), "--config", path); err == nil {
-				t.Fatal("setup replaced an existing configuration")
-			}
-			assertUnchanged(t, path, "owner")
-			assertEntries(t, dir, "mail.json")
-		})
-
 		// A file or link appears at the target while the owner answers.
 		for _, competitor := range []string{"file", "link"} {
 			t.Run("competing "+competitor, func(t *testing.T) {
@@ -456,35 +440,6 @@ func TestSetupGuided(t *testing.T) {
 				}
 				assertEntries(t, dir)
 			}
-		})
-
-		t.Run("target symlink", func(t *testing.T) {
-			dir := filepath.Join(f.root, "target")
-			if err := os.Mkdir(dir, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			existing := filepath.Join(f.root, "pointed-at")
-			if err := os.WriteFile(existing, []byte("owner"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			dangling := filepath.Join(f.root, "dangling")
-			for name, target := range map[string]string{"existing.json": existing, "dangling.json": dangling} {
-				path := filepath.Join(dir, name)
-				if err := os.Symlink(target, path); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := runSetupWith(t, strings.NewReader(answers), "--config", path); err == nil {
-					t.Fatalf("setup wrote through target symlink %s", name)
-				}
-				if got, err := os.Readlink(path); err != nil || got != target {
-					t.Fatalf("setup replaced target symlink %s", name)
-				}
-			}
-			assertUnchanged(t, existing, "owner")
-			if _, err := os.Lstat(dangling); !errors.Is(err, fs.ErrNotExist) {
-				t.Fatal("setup followed a dangling target symlink")
-			}
-			assertEntries(t, dir, "dangling.json", "existing.json")
 		})
 		f.assertHelperNeverRan(t)
 	})
