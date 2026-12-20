@@ -500,9 +500,8 @@ same account and see the same UIDVALIDITY (or the call fails with
 a 128 KiB response budget. No body is read. Every FETCH of one call shares
 its command timeout, so once one structure was read or one window
 searched, even with no match, the page ends, `truncated` with a `nextCursor`,
-while twice the slowest structure FETCH per UID it asked for (or, before a new
-window, the slowest window) is still left, and a batch asks for no more UIDs
-than the time left covers at that cost. From then on its Bridge commands must finish 250 ms
+while twice the slowest structure FETCH (or, before a new window, the slowest
+window) is still left. From then on its Bridge commands must finish 250 ms
 before the call's Bridge deadline. One that does not ends the IMAP session,
 and the page keeps every result and window finished before it, `truncated`
 with a `nextCursor` that resumes at the unfinished one. A stall before any
