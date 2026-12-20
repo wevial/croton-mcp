@@ -298,8 +298,9 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 			}
 			return nil
 		}
-		// Structures are read maxStructureBatch UIDs per FETCH until a batch
-		// fails, and then one UID per FETCH for the rest of the page.
+		// After the first, structures are read maxStructureBatch UIDs per
+		// FETCH until a batch fails, and then one UID per FETCH for the rest
+		// of the page.
 		batchSize := maxStructureBatch
 		for windows := 0; !ended && remaining > 1 && windows < maxSearchWindows && len(attemptResults) < budget; windows++ {
 			if decided && !timeLeft(slowestWindow) {
@@ -343,8 +344,14 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 
 			reconnect := false
 			for index := 0; structure && index < len(metadata); {
-				batch := make([]uint32, 0, batchSize)
-				for _, item := range metadata[index:min(len(metadata), index+batchSize)] {
+				// The page's first structure is read alone, so a stall
+				// after it keeps it as the page's checkpoint.
+				size := batchSize
+				if !decided {
+					size = 1
+				}
+				batch := make([]uint32, 0, size)
+				for _, item := range metadata[index:min(len(metadata), index+size)] {
 					batch = append(batch, item.uid)
 				}
 				var parsed map[uint32]bodyStructure
@@ -375,8 +382,7 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 					adapter.invalidate(session)
 					if len(batch) > 1 {
 						// None of the batch is used: its UIDs are read again
-						// one at a time on a fresh session. The page has not
-						// advanced, so this is not yet a step it may end after.
+						// one at a time on a fresh session.
 						batchSize, reconnect = 1, true
 						continue
 					}

@@ -1974,7 +1974,8 @@ func (connection *readBudgetConn) begin(limit, response int) {
 	connection.scanner.structures = 0
 }
 
-// structures is how many BODYSTRUCTURE items were read since begin.
+// structures is how many structure items of FETCH responses were read since
+// begin.
 func (connection *readBudgetConn) structures() int {
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
@@ -2121,18 +2122,23 @@ func (connection *readBudgetConn) Read(buffer []byte) (int, error) {
 // read on its transport is refused rather than charged a guess. It also
 // keeps the tag of the last tagged line read to its line feed, counts the
 // octets of the current response, from its first octet through the line feed
-// that ends it, literals included, and counts BODYSTRUCTURE items.
+// that ends it, literals included, and counts the BODYSTRUCTURE and BODY
+// structure items of FETCH responses.
 type sectionScanner struct {
 	state      scanState
 	length     int64
 	response   int64
 	structures int
-	word       []byte
-	numbered   bool
-	phase      sectionPhase
-	depth      int
-	value      bool
-	broken     bool
+	// fetch reports that the current line is a FETCH response, and nesting
+	// is its parenthesis depth outside strings.
+	fetch    bool
+	nesting  int
+	word     []byte
+	numbered bool
+	phase    sectionPhase
+	depth    int
+	value    bool
+	broken   bool
 	// tag is the current line's tag, and tagged reports that a tagged
 	// status line is open with it.
 	tag     []byte
@@ -2258,6 +2264,7 @@ func (scanner *sectionScanner) content(octets []byte) int {
 		switch scanner.state {
 		case scanLineStart:
 			scanner.word, scanner.numbered, scanner.phase, scanner.depth = scanner.word[:0], false, phaseNone, 0
+			scanner.fetch, scanner.nesting = false, 0
 			scanner.tag, scanner.tagged = append(scanner.tag[:0], octet), false
 			switch octet {
 			case '+':
@@ -2311,6 +2318,7 @@ func (scanner *sectionScanner) content(octets []byte) int {
 				}
 				continue
 			}
+			scanner.fetch = scanner.state == scanType && scanner.numbered && word == "FETCH"
 			scanner.word = scanner.word[:0]
 		case scanStatusSP:
 			switch octet {
@@ -2431,7 +2439,9 @@ func (scanner *sectionScanner) frame(octet byte) {
 		switch word := scanner.upperWord(); {
 		case octet == '[' && (word == "BODY" || word == "BINARY"):
 			scanner.phase, scanner.depth = phaseSpec, 0
-		case word == "BODYSTRUCTURE":
+		case scanner.fetch && scanner.nesting == 1 && octet == ' ' && (word == "BODYSTRUCTURE" || word == "BODY"):
+			// A msg-att name of a FETCH response; a flag keyword is
+			// nested deeper.
 			scanner.structures++
 		}
 		scanner.word = scanner.word[:0]
@@ -2464,6 +2474,13 @@ func (scanner *sectionScanner) frame(octet byte) {
 		if octet != '~' {
 			scanner.phase = phaseNone
 		}
+	}
+
+	switch octet {
+	case '(':
+		scanner.nesting++
+	case ')':
+		scanner.nesting--
 	}
 }
 

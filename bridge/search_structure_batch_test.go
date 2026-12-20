@@ -193,7 +193,8 @@ func TestSearchRoundTrips(t *testing.T) {
 					t.Fatalf("%s: %d pages, want several", name, pages)
 				}
 				requireStructureFlags(t, results, expectedWalk(40, filter, nil), nil)
-				// Each window's results fit one batch.
+				// Each window's results fit one batch, after the page's
+				// first structure.
 				commands := server.Commands()[before:]
 				windows := 0
 				for _, command := range commands {
@@ -201,8 +202,8 @@ func TestSearchRoundTrips(t *testing.T) {
 						windows++
 					}
 				}
-				if fetches := structureFetches(commands); len(fetches) != windows {
-					t.Fatalf("%s: %d structure FETCHes for %d metadata FETCHes", name, len(fetches), windows)
+				if fetches := len(structureFetches(commands)); fetches < windows || fetches > windows+pages {
+					t.Fatalf("%s: %d structure FETCHes for %d metadata FETCHes over %d pages", name, fetches, windows, pages)
 				}
 			}
 			if logins := logins(server.Commands()); logins != 1 {
@@ -284,6 +285,17 @@ func TestSearchStructureBounds(t *testing.T) {
 			// change brings, are not structures and void no batch.
 			return append([]string{`* 30 FETCH (FLAGS (\Seen))`, `* 31 FETCH (UID 131 FLAGS (\Seen))`}, responses...)
 		}},
+		{name: "structure names as flag keywords", kept: true, rewrite: func(responses []string) []string {
+			for index, response := range responses {
+				responses[index] = strings.Replace(response, " BODYSTRUCTURE ", " FLAGS (BODYSTRUCTURE BODY) BODYSTRUCTURE ", 1)
+			}
+			return append([]string{`* FLAGS (\Seen BODYSTRUCTURE BODY)`, `* 31 FETCH (UID 131 FLAGS (BODYSTRUCTURE BODY))`}, responses...)
+		}},
+		{name: "duplicate UID with a basic structure", rewrite: func(responses []string) []string {
+			// A second row for an answered UID carries the non-extended
+			// form of another message's structure.
+			return append(responses, fmt.Sprintf(`* 1 FETCH (UID %s BODY ("application" "pdf" NIL NIL NIL "base64" 40))`, uidOf(responses[0])))
+		}},
 		{name: "duplicate UID in place of another", rewrite: func(responses []string) []string {
 			// The plain message's row carries its attached neighbour's
 			// UID and structure, so the plain UID goes unanswered.
@@ -325,7 +337,7 @@ func TestSearchStructureBounds(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			options := testkit.Options{Messages: structureBatchMessages(20, nil), StructureResponses: func(responses []string) []string {
-				if len(responses) > 1 {
+				if len(responses) > 1 || test.kept {
 					return test.rewrite(responses)
 				}
 				return responses
@@ -339,15 +351,15 @@ func TestSearchStructureBounds(t *testing.T) {
 			requireStructureFlags(t, page.Messages, expectedWalk(20, nil, nil), nil)
 
 			if test.kept {
-				if fetches, logins := structureFetches(server.Commands()), logins(server.Commands()); len(fetches) != 2 || logins != 1 {
-					t.Fatalf("structure FETCHes %v over %d LOGINs, want two batches on one", fetches, logins)
+				if fetches, logins := structureFetches(server.Commands()), logins(server.Commands()); len(fetches) != 3 || logins != 1 {
+					t.Fatalf("structure FETCHes %v over %d LOGINs, want UID 120 and two batches on one", fetches, logins)
 				}
 				return
 			}
-			// The first batch is not used: each of its UIDs and every later
-			// one is read alone, after a fresh LOGIN.
-			if fetches := structureFetches(server.Commands()); len(fetches) != 21 || fetches[1] != "120" || fetches[20] != "101" {
-				t.Fatalf("structure FETCHes %v, want one batch and then 20 single UIDs", fetches)
+			// After UID 120 alone, the first batch is not used: each of its
+			// UIDs and every later one is read alone, after a fresh LOGIN.
+			if fetches := structureFetches(server.Commands()); len(fetches) != 21 || fetches[0] != "120" || fetches[2] != "119" || fetches[20] != "101" {
+				t.Fatalf("structure FETCHes %v, want UID 120, one batch and then 19 single UIDs", fetches)
 			}
 			if logins := logins(server.Commands()); logins != 2 {
 				t.Fatalf("%d LOGINs, want a fresh one after the failed batch", logins)

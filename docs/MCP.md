@@ -487,8 +487,8 @@ A folder and a label can share a leaf name; `kind` tells them apart.
 `readState`, `hasAttachments` and, when `from` or `subject` was cut,
 `metadataTruncated`. One metadata FETCH per window of `BODY.PEEK[HEADER]`,
 `FLAGS` and `RFC822.SIZE` supplies all but `hasAttachments`; then the
-results' `UID BODYSTRUCTURE` is read as `list_attachments` reads it, up to 16
-UIDs per FETCH, each response within a 128 KiB budget counted on the wire with
+results' `UID BODYSTRUCTURE` is read as `list_attachments` reads it: the
+page's first alone, then up to 16 UIDs per FETCH, each response within a 128 KiB budget counted on the wire with
 its literals, and a literal announced past it refused before it is read. A
 batch is used only when every UID it asked for is answered once, with one
 extended structure, and no other structure arrives. Otherwise none of it is
