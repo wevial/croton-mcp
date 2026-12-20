@@ -83,14 +83,7 @@ func TestDraftCcSave(t *testing.T) {
 	// holds, nine Cc mailboxes of 254 octets beside one To, one per line.
 	t.Run("Bounds", func(t *testing.T) {
 		f, id, session := draftRecipientClient(t)
-		domain := strings.Repeat("x", 63) + "." + strings.Repeat("y", 63) + "." + strings.Repeat("z", 56) + ".test"
-		var long []string
-		for letter := range "abcdefghi" {
-			long = append(long, strings.Repeat(string(rune('a'+letter)), 64)+"@"+domain)
-		}
-		if len(long[0]) != bridge.MaxForwardAddressBytes || !bridge.ValidForwardRecipients(append([]string{forwardTo}, long...)) {
-			t.Fatal("expected nine valid mailboxes at the address limit")
-		}
+		long := longMailboxes(t, 9)
 		for _, cc := range [][]string{nil, {}, long} {
 			create, edit := draftArgs("Hello", "Text"), editDraftArgs(id, "Hello", "Text")
 			create["to"], edit["to"] = forwardTo, forwardTo
@@ -109,13 +102,6 @@ func TestDraftCcSave(t *testing.T) {
 
 	t.Run("Invalid", func(t *testing.T) {
 		f, id, session := draftRecipientClient(t)
-		mailboxes := func(n int) []string {
-			list := make([]string, 0, n)
-			for letter := range n {
-				list = append(list, string(rune('k'+letter))+"@example.test")
-			}
-			return list
-		}
 		for _, tc := range []struct {
 			fields map[string]any
 			want   string
@@ -130,7 +116,7 @@ func TestDraftCcSave(t *testing.T) {
 			{map[string]any{"to": forwardTo, "bcc": []string{"c@example.test"}}, errInvalidArgument},
 			{map[string]any{"to": forwardTo, "cc": []string{"c@example.test", "c@EXAMPLE.test"}}, errInvalidArgument},
 			{map[string]any{"to": to, "cc": []string{"c@example.test", "b@EXAMPLE.test"}}, errInvalidArgument},
-			{map[string]any{"to": mailboxes(5), "cc": []string{"a@example.test", "b@example.test", "c@example.test", "d@example.test", "e@example.test", "f@example.test"}}, errBoundsExceeded},
+			{map[string]any{"to": mailboxes(11)[:5], "cc": mailboxes(11)[5:]}, errBoundsExceeded},
 			{map[string]any{"to": forwardTo, "cc": mailboxes(10)}, errBoundsExceeded},
 			{map[string]any{"cc": mailboxes(10)}, errBoundsExceeded},
 		} {

@@ -19,6 +19,29 @@ func draftRecipientClient(t *testing.T) (*forwardFixture, string, *mcp.ClientSes
 	return f, id, connectTestClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true, WriteGroups: &organize})
 }
 
+// mailboxes returns n distinct short mailboxes, a@example.test first.
+func mailboxes(n int) []string {
+	list := make([]string, 0, n)
+	for letter := range n {
+		list = append(list, string(rune('a'+letter))+"@example.test")
+	}
+	return list
+}
+
+// longMailboxes returns n distinct valid mailboxes of 254 octets each.
+func longMailboxes(t *testing.T, n int) []string {
+	t.Helper()
+	domain := strings.Repeat("x", 63) + "." + strings.Repeat("y", 63) + "." + strings.Repeat("z", 56) + ".test"
+	var long []string
+	for letter := range n {
+		long = append(long, strings.Repeat(string(rune('a'+letter)), 64)+"@"+domain)
+	}
+	if len(long[0]) != bridge.MaxForwardAddressBytes || !bridge.ValidForwardRecipients(long) {
+		t.Fatal("expected valid mailboxes at the address limit")
+	}
+	return long
+}
+
 // requireDraftTo requires literal to hold, within 998 octets a line, one To
 // field naming exactly to in order, or none when to is nil, one Cc field
 // naming exactly cc in order, or none when cc is empty, and no Bcc.
@@ -60,14 +83,7 @@ func TestDraftRecipientValidation(t *testing.T) {
 		f, id, session := draftRecipientClient(t)
 
 		// Ten distinct mailboxes of 254 octets each, the most one draft holds.
-		domain := strings.Repeat("x", 63) + "." + strings.Repeat("y", 63) + "." + strings.Repeat("z", 56) + ".test"
-		var long []string
-		for letter := range "abcdefghij" {
-			long = append(long, strings.Repeat(string(rune('a'+letter)), 64)+"@"+domain)
-		}
-		if len(long[0]) != bridge.MaxForwardAddressBytes || !bridge.ValidForwardRecipients(long) {
-			t.Fatal("expected ten valid mailboxes at the address limit")
-		}
+		long := longMailboxes(t, 10)
 		for _, tc := range []struct {
 			to   any
 			want []string
@@ -93,10 +109,6 @@ func TestDraftRecipientValidation(t *testing.T) {
 
 	t.Run("Invalid", func(t *testing.T) {
 		f, id, session := draftRecipientClient(t)
-		eleven := make([]string, 0, 11)
-		for letter := range 11 {
-			eleven = append(eleven, string(rune('a'+letter))+"@example.test")
-		}
 		for _, tc := range []struct {
 			to   any
 			want string
@@ -110,7 +122,7 @@ func TestDraftRecipientValidation(t *testing.T) {
 			{[]any{"a@example.test", 1}, errInvalidArgument},
 			{[]any{[]string{"a@example.test"}}, errInvalidArgument},
 			{[]string{"a@example.test", "a@EXAMPLE.test"}, errInvalidArgument},
-			{eleven, errBoundsExceeded},
+			{mailboxes(11), errBoundsExceeded},
 		} {
 			create, edit := draftArgs("Hello", "Text"), editDraftArgs(id, "Hello", "Text")
 			create["to"], edit["to"] = tc.to, tc.to
