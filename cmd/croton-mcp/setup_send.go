@@ -17,7 +17,10 @@ import (
 // setupSendRecovery directs the owner to recovery rather than repair.
 const setupSendRecovery = "; setup-send left it untouched. Follow the recovery for this code under Check the send setup in docs/INSTALL.md"
 
-var errSetupSendCancelled = errors.New("setup-send cancelled; nothing was created")
+var (
+	errSetupSendCancelled  = errors.New("setup-send cancelled; nothing was created")
+	errSetupSendNoTerminal = errors.New("owner terminal unavailable; nothing was created")
+)
 
 // runSetupSend runs doctor's checks, explains what the send setup lacks and,
 // only for a state directory that does not exist and that the owner attests
@@ -49,7 +52,7 @@ func runSetupSend(ctx context.Context, cfg bridge.Config, stderr io.Writer) erro
 
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
-		return errors.New("owner terminal unavailable; nothing was created")
+		return errSetupSendNoTerminal
 	}
 	defer tty.Close()
 
@@ -66,7 +69,7 @@ func runSetupSend(ctx context.Context, cfg bridge.Config, stderr io.Writer) erro
 		"prove that. If one might have, answer no and follow the quota_missing recovery under Check the send setup in\n"+
 		"docs/INSTALL.md.\n\n"+
 		"Type yes to confirm that no client has ever used this path and create it: ", limit); err != nil {
-		return errors.New("owner terminal unavailable; nothing was created")
+		return errSetupSendNoTerminal
 	}
 
 	// The signal context holds off Ctrl-C, so the prompt watches it instead.
