@@ -24,16 +24,22 @@ func TestDecodeMessageIDEnforcesEncodedCeilingBeforeDecoding(t *testing.T) {
 		"%%%",
 		strings.Repeat("A", 1<<20),
 	} {
-		runtime.GC()
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
+		// TotalAlloc is process-wide, so other goroutines can only add to a
+		// reading; keep the smallest of a few.
+		allocated := ^uint64(0)
+		for range 5 {
+			runtime.GC()
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
 
-		if _, err := adapter.decodeMessageID(value); CodeOf(err) != CodeStaleMessageID {
-			t.Fatalf("decode %d-byte identifier error = %v, want %q", len(value), err, CodeStaleMessageID)
+			if _, err := adapter.decodeMessageID(value); CodeOf(err) != CodeStaleMessageID {
+				t.Fatalf("decode %d-byte identifier error = %v, want %q", len(value), err, CodeStaleMessageID)
+			}
+
+			runtime.ReadMemStats(&after)
+			allocated = min(allocated, after.TotalAlloc-before.TotalAlloc)
 		}
-
-		runtime.ReadMemStats(&after)
-		if allocated := after.TotalAlloc - before.TotalAlloc; allocated > uint64(maxMessageIDBytes*4) {
+		if allocated > uint64(maxMessageIDBytes*4) {
 			t.Fatalf("decode %d-byte identifier allocated %d bytes after the encoded ceiling", len(value), allocated)
 		}
 	}
