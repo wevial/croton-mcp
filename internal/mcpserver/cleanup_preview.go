@@ -7,12 +7,6 @@ import (
 	"github.com/wevial/croton-mcp/bridge"
 )
 
-// FlagObserver reads the \Seen and \Flagged state of exact UIDs of one
-// mailbox generation without changing it. *bridge.Adapter satisfies it.
-type FlagObserver interface {
-	ObserveFlags(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) ([]bridge.FlagState, error)
-}
-
 const previewCleanupTool = "preview_cleanup"
 
 // Per-UID preview outcomes, reported in input order.
@@ -65,25 +59,18 @@ func runPreviewCleanup(ctx context.Context, deps Options, arguments json.RawMess
 	if !ok {
 		return nil, errInvalidArgument
 	}
-	observer, ok := deps.Mail.(FlagObserver)
+	mail, ok := deps.Mail.(*bridge.Adapter)
 	if !ok {
 		return nil, errUnavailable
 	}
 
-	states, err := observer.ObserveFlags(ctx, input.Mailbox, input.UIDValidity, input.UIDs)
+	states, err := mail.ObserveFlags(ctx, input.Mailbox, input.UIDValidity, input.UIDs)
 	if err != nil {
 		return nil, mapAdapterError(err)
 	}
-	if len(states) != len(input.UIDs) {
-		return nil, errInternal
-	}
 
 	result := triageResult{Results: make([]triageResultRow, 0, len(states))}
-	for index, state := range states {
-		if state.UID != input.UIDs[index] {
-			return nil, errInternal
-		}
-
+	for _, state := range states {
 		row := triageResultRow{UID: state.UID, Outcome: previewNoOp}
 		switch {
 		case !state.Present:
