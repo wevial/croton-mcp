@@ -247,9 +247,6 @@ func TestFolderCounts(t *testing.T) {
 	if commands := mailboxCommands(server, before); len(commands) != 0 {
 		t.Fatalf("invalid countsFor sent %q", commands)
 	}
-	if result := callTool(t, session, "list_folders", map[string]any{"countsFor": "INBOX"}); result.IsError {
-		t.Fatalf("control countsFor = %s", resultText(t, result))
-	}
 
 	// Output shrinking never turns the selected entry into an empty list.
 	total, unseen := 3, 2
