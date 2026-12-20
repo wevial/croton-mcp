@@ -145,21 +145,18 @@ func registerTools(server *mcp.Server, options Options) {
 		}, makeHandler(definition, options))
 	}
 
-	// Stdio lists only the writers the owner's groups grant, and apply_cleanup
-	// only with the plans preview_cleanup issues. HTTP registers the
-	// Seen and Flagged writers, the folder-only move_mail, the explicitly
+	// Stdio lists only the writers the owner's groups grant. HTTP registers
+	// the Seen and Flagged writers, the folder-only move_mail, the explicitly
 	// enabled archive_mail and trash_mail, restore_from_trash, mark_spam,
 	// unmark_spam, apply_label, remove_label, create_mailbox, rename_mailbox
-	// and delete_mailbox and checks each bearer's grant at dispatch.
+	// and delete_mailbox and checks each bearer's grant at dispatch. Both
+	// register apply_cleanup only with the plans preview_cleanup issues.
 	var definitions []triageTool
 	if options.Triage != nil {
 		for _, definition := range slices.Concat(seenToolDefinitions(), starToolDefinitions(), moveToolDefinitions(), spamToolDefinitions(), []triageTool{applyLabelToolDefinition(), removeLabelToolDefinition()}, mailboxToolDefinitions()) {
 			if options.localWrite(definition.name) {
 				definitions = append(definitions, definition)
 			}
-		}
-		if options.cleanupPlans != nil {
-			definitions = append(definitions, applyCleanupToolDefinition())
 		}
 	} else {
 		if options.seen != nil {
@@ -192,6 +189,9 @@ func registerTools(server *mcp.Server, options Options) {
 		if options.mailboxes != nil {
 			definitions = append(definitions, mailboxToolDefinitions()...)
 		}
+	}
+	if options.cleanupPlans != nil {
+		definitions = append(definitions, applyCleanupToolDefinition())
 	}
 
 	// Annotations describe the tools to clients; they neither prompt for nor

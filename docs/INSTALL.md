@@ -423,8 +423,9 @@ HTTP clients pair for mail groups rather than tools. One paired with
 `remove_label`, `create_mailbox`, `rename_mailbox`, `delete_mailbox`,
 `create_draft`, `edit_draft` and `discard_draft`, the read-only
 `list_sender_addresses` when `writes.exposeDraftSenders` is true, and
-`save_attachment` when `attachments.exportDir` is set. One paired with
-`mail.send` lists `send_forward`, `send_mail`, `send_mail_with_attachments`,
+`save_attachment` when `attachments.exportDir` is set. One paired with both
+`mail.read` and `mail.organize` also lists `apply_cleanup` (see
+[MCP.md](MCP.md#apply_cleanup)). One paired with `mail.send` lists `send_forward`, `send_mail`, `send_mail_with_attachments`,
 `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`,
 `reply_all_mail`, `send_draft` and `unsubscribe` when forward SMTP settings are configured
 (see [MCP.md](MCP.md#terminal-paired-loopback-http)). Request every group the

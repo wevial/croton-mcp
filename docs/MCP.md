@@ -114,7 +114,8 @@ Mac paired with `croton-mcp upload-pair` holds it, alone and never with a mail
 scope (see [INSTALL.md](INSTALL.md)).
 
 `mail.organize` grants `mark_read`, `mark_unread`, `star_mail`,
-`unstar_mail`, `move_mail`, `restore_from_trash`, `mark_spam`,
+`unstar_mail`, `apply_cleanup` together with `mail.read` (see
+[`apply_cleanup`](#apply_cleanup)), `move_mail`, `restore_from_trash`, `mark_spam`,
 `unmark_spam`, `apply_label` (see [`apply_label`](#apply_label)),
 `remove_label` (see [`remove_label`](#remove_label)), `create_mailbox`,
 `rename_mailbox` and `delete_mailbox` (see
@@ -2132,9 +2133,14 @@ order:
 The result carries no flag, header or body, and the audit line logs only
 `ok` or the error code. Where [`apply_cleanup`](#apply_cleanup) is listed and
 at least one row is `would_apply`, the result also carries `planHandle`, an
-opaque handle for that exact selection; no other preview, and no HTTP
-preview, carries one. Nor does a preview that ran while an `apply_cleanup`
-was running, since it may have read flags before that apply's outcome; preview
+opaque handle for that exact selection; no other preview carries one. Over
+HTTP, the bearer is checked again when the read ends, and only a caller that
+may then call `apply_cleanup` gets a handle; a grant with `mail.read` alone,
+or without a client, gets the preview without one. A paired client that holds
+no plan while 32 other clients each hold one that has not expired gets
+`busy` instead of a result, and no other client's plan is dropped; it can
+preview again once one of those plans is used or expires. Nor does a preview
+that ran while an `apply_cleanup` was running, since it may have read flags before that apply's outcome; preview
 again once the apply returns. A preview is not approval and reserves nothing:
 another client may change the flags before a write. The
 [triage](#triage-writes) flag writers do not read them again; they check only
@@ -2146,27 +2152,35 @@ the `would_apply` UIDs in its `uids`.
 
 ### `apply_cleanup`
 
-`apply_cleanup` applies the latest preview's plan once. Only local stdio
-registers it, unless writes are off, and only when `writes.groups` grants
-`mail.organize`; over HTTP it does not exist. It has `readOnlyHint: false`,
-`destructiveHint: false`, `idempotentHint: true` and `openWorldHint: false`.
+`apply_cleanup` applies the caller's latest preview's plan once. Local stdio
+registers it unless writes are off, and only when `writes.groups` grants
+`mail.organize`. Over HTTP, with writes on, it is listed and runs only for a
+paired client whose grant holds both `mail.read` and `mail.organize`; a grant
+with either alone, a grant without a client, and every grant with writes off
+neither lists it nor runs it, and a call by name gets `access_denied` before
+any IMAP command. It has `readOnlyHint: false`, `destructiveHint: false`,
+`idempotentHint: true` and `openWorldHint: false`.
 
 It takes exactly `planHandle`, `mailbox`, `uidvalidity`, `uids` and `action`.
 `mailbox`, `uidvalidity` and `action` must equal the preview's, and `uids`
 must list the preview's `would_apply` UIDs and no others, in the preview's
-order. The server keeps only the latest plan, for at most five minutes. A
-later preview with a `would_apply` row replaces it; a preview with none, or
-one that overlapped an apply, does not. A missing or malformed argument, or a different mailbox, UIDVALIDITY,
+order. The server keeps only the latest plan of each client, for at most five
+minutes: stdio has one client, and over HTTP each paired client has its own,
+for at most 32 clients at once. A later preview by the same client with a
+`would_apply` row replaces its plan; a preview with none, or one that
+overlapped an apply, does not. A missing or malformed argument, or a different mailbox, UIDVALIDITY,
 action, order or set of UIDs, fails with `invalid_argument` and leaves the
-plan usable. A handle that is not the current plan, because a later preview
-replaced it, it expired, the server restarted or it was used, fails with
-`stale_id`. Otherwise the plan is used up before any IMAP command, so of
+plan usable. A handle that is not the caller's current plan, because a later
+preview replaced it, it expired, the server restarted, it was used or another
+client holds it, fails with `stale_id` and leaves every plan as it was. Otherwise the plan is used up before any IMAP command, so of
 simultaneous matching calls only one reaches Bridge.
 
 The plan is bound to the login it was previewed under: if Bridge has since
 logged in as another account, the call fails with `stale_id` before any
-`SELECT` or `STORE`, even when the UIDs are the same. The write then runs alone on the
-one session. It selects the mailbox read-write and compares the fresh
+`SELECT` or `STORE`, even when the UIDs are the same. Over HTTP it is also
+bound to the client that previewed it. The write then runs alone on the
+one session; over HTTP it takes the write slot every paired client shares, so
+a competing write gets `busy`. It selects the mailbox read-write and compares the fresh
 UIDVALIDITY, failing with `stale_id` and writing nothing on a mismatch, and
 sends one `UID FETCH` of `UID` and `FLAGS` to read each UID again. Then, in
 order, each UID is reported as:
@@ -2182,6 +2196,10 @@ order, each UID is reported as:
   `BAD`, or a reread without the UID or without the target state. Croton
   drops the session, never sends the `STORE` again, and reports every later
   UID as `not_attempted`.
+- `not_attempted` with code `access_denied`: over HTTP, the bearer checked
+  just before this UID's `STORE` was revoked or no longer holds both
+  `mail.read` and `mail.organize`; nothing is sent for it or any later UID,
+  which is `not_attempted`, and earlier outcomes are kept.
 
 `applied` reports the flag Croton observed before and after its `STORE`, not
 that the `STORE` alone caused it; the reread does not protect against other

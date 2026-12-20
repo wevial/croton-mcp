@@ -71,8 +71,10 @@ func (adapter *Adapter) ObserveFlags(ctx context.Context, mailbox string, uidVal
 // and is applied only once that STORE completed OK whole and the reread shows
 // the target state. Any other ending is OutcomeUnknown: the session is
 // dropped, the STORE is never replayed and every later UID is left
-// OutcomeNotAttempted. Applied reports the observed states, not that this
-// STORE alone caused them: another client may write in between.
+// OutcomeNotAttempted. A remote guard that refuses a STORE leaves that UID
+// and every later one OutcomeNotAttempted, nothing sent. Applied reports the
+// observed states, not that this STORE alone caused them: another client may
+// write in between.
 func (adapter *Adapter) ApplySeen(ctx context.Context, generation uint64, mailbox string, uidValidity uint32, uids []uint32, seen bool) ([]TriageResult, error) {
 	return adapter.applyFlags(ctx, "apply_seen", generation, mailbox, uidValidity, uids, func(ctx context.Context, session bridgeSession, uid uint32) error {
 		return session.StoreSeen(ctx, uid, seen)
@@ -149,6 +151,10 @@ func (adapter *Adapter) applyOne(ctx context.Context, session bridgeSession, uid
 	defer cancel()
 
 	err := store(operationContext, session, uid)
+	if CodeOf(err) == CodeAccessDenied {
+		// A remote guard refused before the STORE was sent.
+		return TriageResult{UID: uid, Outcome: OutcomeNotAttempted, Code: CodeAccessDenied}
+	}
 	if err == nil {
 		err = session.Settle(operationContext)
 	}
