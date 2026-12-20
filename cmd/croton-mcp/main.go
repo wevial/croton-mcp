@@ -192,7 +192,7 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 		return runDoctor(ctx, loaded, stderr)
 	}
 	if command == "setup-send" {
-		return runSetupSend(ctx, loaded, func() (io.ReadWriteCloser, error) { return os.OpenFile("/dev/tty", os.O_RDWR, 0) }, stderr)
+		return runSetupSend(ctx, loaded, stderr)
 	}
 
 	if command == "init-forward-state" || forwardOwner {

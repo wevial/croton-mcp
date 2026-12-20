@@ -24,7 +24,7 @@ var errSetupSendCancelled = errors.New("setup-send cancelled; nothing was create
 // no client has ever used, initializes it after confirmation on the owner's
 // terminal. It never edits the configuration, runs the credential helper,
 // dials Bridge or touches an existing directory.
-func runSetupSend(ctx context.Context, cfg bridge.Config, terminal func() (io.ReadWriteCloser, error), stderr io.Writer) error {
+func runSetupSend(ctx context.Context, cfg bridge.Config, stderr io.Writer) error {
 	code, err := checkSendSetup(ctx, cfg)
 	if err != nil {
 		return err
@@ -47,7 +47,7 @@ func runSetupSend(ctx context.Context, cfg bridge.Config, terminal func() (io.Re
 		return errors.New("quota_missing: forward.stateDir exists but is empty, so a client may have used it before" + setupSendRecovery)
 	}
 
-	tty, err := terminal()
+	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
 		return errors.New("owner terminal unavailable; nothing was created")
 	}
