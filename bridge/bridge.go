@@ -201,6 +201,15 @@ func WithReadBudget(ctx context.Context, filed time.Time, queue, run time.Durati
 	return context.WithValue(ctx, readBudgetKey{}, &readBudget{filed: filed, queue: filed.Add(queue), run: run, admit: admit})
 }
 
+type readAdmissionKey struct{}
+
+// WithReadAdmission binds a read call with no read queue to admit. Every
+// lease runs admit before any command, and a refusal releases the session
+// with access_denied. Under WithReadBudget, the budget's own admit applies.
+func WithReadAdmission(ctx context.Context, admit func() bool) context.Context {
+	return context.WithValue(ctx, readAdmissionKey{}, admit)
+}
+
 // execute runs one read on a leased worker, replaying it once on a fresh
 // session of the same worker after a transport failure.
 func (adapter *Adapter) execute(ctx context.Context, name string, operation func(context.Context, *bridgeWorker) error) error {
@@ -333,7 +342,8 @@ func (adapter *Adapter) acquire(ctx context.Context, operation string) (func(), 
 // session, else the first. A read drops a worker whose session logged in
 // before the account last changed. A read under WithReadBudget waits as it
 // allows and takes a worker only while fewer than Bounds.ActiveReads such
-// reads hold one. The hold is measured at release, and each record is sent
+// reads hold one. A read under WithReadBudget or WithReadAdmission is admitted
+// once it holds a worker, before any command. The hold is measured at release, and each record is sent
 // only after the gate is free again.
 func (adapter *Adapter) lease(ctx context.Context, operation string, exclusive bool, pin <-chan struct{}) (*bridgeWorker, func(), error) {
 	requested := time.Now()
@@ -433,14 +443,16 @@ func (adapter *Adapter) lease(ctx context.Context, operation string, exclusive b
 		adapter.mu.Unlock()
 		adapter.recordGate(GateTiming{Operation: operation, Outcome: GateAcquired, Wait: acquired.Sub(requested), Hold: hold, Worker: number})
 	}
+	admit, _ := ctx.Value(readAdmissionKey{}).(func() bool)
 	if budget != nil {
 		if budget.execution.IsZero() {
 			budget.execution = acquired.Add(budget.run)
 		}
-		if !budget.admit() {
-			release()
-			return nil, nil, errorCode(CodeAccessDenied)
-		}
+		admit = budget.admit
+	}
+	if !exclusive && admit != nil && !admit() {
+		release()
+		return nil, nil, errorCode(CodeAccessDenied)
 	}
 	return worker, release, nil
 }

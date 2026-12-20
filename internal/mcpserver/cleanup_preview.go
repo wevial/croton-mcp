@@ -49,7 +49,7 @@ func previewCleanupToolDefinition() toolDefinition {
 
 func runPreviewCleanup(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input previewCleanupInput
-	if !decodeArguments(arguments, &input) || !validTriageInput(input.triageInput) {
+	if !decodeArguments(arguments, &input) || !exactFields(arguments, "mailbox", "uidvalidity", "uids", "action") || !validTriageInput(input.triageInput) {
 		return nil, errInvalidArgument
 	}
 	changes, ok := previewActions[input.Action]

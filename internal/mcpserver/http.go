@@ -401,6 +401,12 @@ func scopedTools(dispatchWrite func(group, token string, send func()) bool, offe
 					access, valid := authorize(dispatch.token)
 					return valid && access.Client != "" && access.Scopes.Has(owneroauth.ScopeRead)
 				})
+			} else {
+				// A private read rechecks its bearer as at dispatch once a
+				// session admits it.
+				ctx = bridge.WithReadAdmission(ctx, func() bool {
+					return allowedTo(authorize(dispatch.token))(name)
+				})
 			}
 
 			return next(ctx, method, req)

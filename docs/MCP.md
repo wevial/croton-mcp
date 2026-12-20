@@ -430,6 +430,11 @@ set `\Seen`; [`server_status`](#server_status) reads no mail.
 Mailbox arguments are 1 to 512 bytes. `limit` is further clamped by the
 configured `bounds.maxSearchResults`.
 
+Over HTTP, a read's bearer is checked at dispatch and again each time a
+Bridge connection admits the read, before any command, on a private listener
+as on a [public](#public-read-queue) one, so a grant revoked while the read
+waited returns `access_denied`.
+
 ### Message identity
 
 The `messageId` argument, every returned `id` and each thread node `key` are
@@ -2126,8 +2131,10 @@ order:
 
 The result carries no flag, header, body or handle, and the audit line logs
 only `ok` or the error code. A preview is not approval and reserves nothing:
-another client may change the flags before a write, which reads them again,
-so ask the user to approve the exact write separately.
+another client may change the flags before a write, and the write does not
+read them again; it checks only the UIDVALIDITY and that each UID exists
+before its `STORE`. Ask the user to approve the exact write separately, with
+only the `would_apply` UIDs in its `uids`.
 
 ## Triage writes
 

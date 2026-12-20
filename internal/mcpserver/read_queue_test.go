@@ -86,13 +86,13 @@ func newReadQueue(t *testing.T, patch bridge.BoundsPatch, audit *Auditor, readTi
 		q.checks[token]++
 		return owneroauth.BearerAccess{Client: "queue-client.test", Scopes: []string{owneroauth.ScopeRead}}, strings.HasSuffix(token, ".test") && !q.revoked[token]
 	}
-	q.adapter, q.endpoint = serveReads(t, server, patch, audit, readTimeout, access)
+	q.adapter, q.endpoint = serveReads(t, server, true, patch, audit, readTimeout, access)
 	return q
 }
 
-// serveReads serves an adapter over server through a public endpoint whose
-// listener has readTimeout as its http.Server ReadTimeout, if not zero.
-func serveReads(tb testing.TB, server *testkit.Server, patch bridge.BoundsPatch, audit *Auditor, readTimeout time.Duration, access func(string) (owneroauth.BearerAccess, bool)) (*bridge.Adapter, *httptest.Server) {
+// serveReads serves an adapter over server through a public or private
+// endpoint whose listener has readTimeout as its http.Server ReadTimeout, if not zero.
+func serveReads(tb testing.TB, server *testkit.Server, public bool, patch bridge.BoundsPatch, audit *Auditor, readTimeout time.Duration, access func(string) (owneroauth.BearerAccess, bool)) (*bridge.Adapter, *httptest.Server) {
 	tb.Helper()
 	host, portText, err := net.SplitHostPort(server.Addr())
 	if err != nil {
@@ -125,8 +125,13 @@ func serveReads(tb testing.TB, server *testkit.Server, patch bridge.BoundsPatch,
 	tb.Cleanup(func() { _ = adapter.Close() })
 	adapter.AuditGate(audit.Gate)
 
+	// A private listener has no read queue, so its reads end at timeout.
+	timeout := queueHTTPTimeout
+	if !public {
+		timeout = queueCommandTimeout
+	}
 	endpoint := httptest.NewUnstartedServer(nil)
-	handler, err := NewHTTP("http://"+endpoint.Listener.Addr().String(), owneroauth.Settings{}, true, adapter, nil, nil, "", nil, audit, queueHTTPTimeout, validated.Bounds, access, http.NotFoundHandler())
+	handler, err := NewHTTP("http://"+endpoint.Listener.Addr().String(), owneroauth.Settings{}, public, adapter, nil, nil, "", nil, audit, timeout, validated.Bounds, access, http.NotFoundHandler())
 	if err != nil {
 		tb.Fatal(err)
 	}

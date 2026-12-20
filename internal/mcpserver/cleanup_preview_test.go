@@ -34,6 +34,9 @@ func TestCleanupPreviewBounds(t *testing.T) {
 	stale["uidvalidity"] = 0
 	missing := previewArgs([]uint32{101}, markReadTool)
 	delete(missing, "action")
+	folded := previewArgs([]uint32{101}, markReadTool)
+	folded["Action"] = folded["action"]
+	delete(folded, "action")
 	for name, args := range map[string]map[string]any{
 		"empty":           previewArgs([]uint32{}, markReadTool),
 		"duplicate":       previewArgs([]uint32{101, 101}, markReadTool),
@@ -45,6 +48,7 @@ func TestCleanupPreviewBounds(t *testing.T) {
 		"folded action":   previewArgs([]uint32{101}, "Mark_Read"),
 		"zero generation": stale,
 		"no action":       missing,
+		"folded property": folded,
 	} {
 		requireToolError(t, callTool(t, session, previewCleanupTool, args), errInvalidArgument)
 		if commands := server.Commands(); len(commands) != 0 {
@@ -110,85 +114,87 @@ func TestCleanupPreviewAccess(t *testing.T) {
 	})
 
 	// A preview queued behind the only session whose bearer is revoked before
-	// it gets one is refused without a FETCH.
-	t.Run("RevokedQueued", func(t *testing.T) {
-		fetched := make(chan struct{}, 4)
-		gate := make(chan struct{})
-		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{
-			Mailboxes: starSeeds().Mailboxes[:1],
-			BeforeUIDFetch: func() {
-				fetched <- struct{}{}
-				<-gate
-			},
-		}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = server.Close() })
-		var open sync.Once
-		release := func() { open.Do(func() { close(gate) }) }
-		t.Cleanup(release)
-
-		var mu sync.Mutex
-		checks, revoked := map[string]int{}, map[string]bool{}
-		access := func(token string) (owneroauth.BearerAccess, bool) {
-			mu.Lock()
-			defer mu.Unlock()
-			checks[token]++
-			return owneroauth.BearerAccess{Client: "preview-client.test", Scopes: []string{owneroauth.ScopeRead}}, !revoked[token]
-		}
-		checked := func(token string) int {
-			mu.Lock()
-			defer mu.Unlock()
-			return checks[token]
-		}
-		_, endpoint := serveReads(t, server, bridge.BoundsPatch{ReadSessions: bridge.Int(1)}, nil, 0, access)
-		holder := seenClient(t, endpoint, "holder.test", "2026-07-28")
-		waiting := seenClient(t, endpoint, "waiting.test", "2026-07-28")
-
-		uids := []uint32{101}
-		call := func(session *mcp.ClientSession) <-chan *mcp.CallToolResult {
-			done := make(chan *mcp.CallToolResult, 1)
-			go func() {
-				result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: previewCleanupTool, Arguments: previewArgs(uids, starMailTool)})
-				if err != nil {
-					result = nil
-				}
-				done <- result
-			}()
-			return done
-		}
-		held := call(holder)
-		receiveWithin(t, fetched, "holder UID FETCH")
-
-		// The waiting call has passed HTTP admission and MCP dispatch once
-		// its bearer has been checked twice more.
-		base := checked("waiting.test")
-		queued := call(waiting)
-		for deadline := time.Now().Add(5 * time.Second); checked("waiting.test") < base+2; time.Sleep(time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatal("waiting preview was not dispatched")
+	// it gets one is refused without a FETCH, on a public or private listener.
+	for name, public := range map[string]bool{"RevokedQueuedPublic": true, "RevokedQueuedPrivate": false} {
+		t.Run(name, func(t *testing.T) {
+			fetched := make(chan struct{}, 4)
+			gate := make(chan struct{})
+			server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{
+				Mailboxes: starSeeds().Mailboxes[:1],
+				BeforeUIDFetch: func() {
+					fetched <- struct{}{}
+					<-gate
+				},
+			}})
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		mu.Lock()
-		revoked["waiting.test"] = true
-		mu.Unlock()
-		release()
+			t.Cleanup(func() { _ = server.Close() })
+			var open sync.Once
+			release := func() { open.Do(func() { close(gate) }) }
+			t.Cleanup(release)
 
-		if result := receiveWithin(t, held, "holder result"); result == nil {
-			t.Fatal("holder call failed")
-		} else {
-			requireOutcomes(t, result, uids, previewWouldApply)
-		}
-		if result := receiveWithin(t, queued, "waiting result"); result == nil {
-			t.Fatal("waiting call failed")
-		} else {
-			requireToolError(t, result, errAccessDenied)
-		}
-		select {
-		case <-fetched:
-			t.Fatal("a revoked queued preview reached UID FETCH")
-		default:
-		}
-	})
+			var mu sync.Mutex
+			checks, revoked := map[string]int{}, map[string]bool{}
+			access := func(token string) (owneroauth.BearerAccess, bool) {
+				mu.Lock()
+				defer mu.Unlock()
+				checks[token]++
+				return owneroauth.BearerAccess{Client: "preview-client.test", Scopes: []string{owneroauth.ScopeRead}}, !revoked[token]
+			}
+			checked := func(token string) int {
+				mu.Lock()
+				defer mu.Unlock()
+				return checks[token]
+			}
+			_, endpoint := serveReads(t, server, public, bridge.BoundsPatch{ReadSessions: bridge.Int(1)}, nil, 0, access)
+			holder := seenClient(t, endpoint, "holder.test", "2026-07-28")
+			waiting := seenClient(t, endpoint, "waiting.test", "2026-07-28")
+
+			uids := []uint32{101}
+			call := func(session *mcp.ClientSession) <-chan *mcp.CallToolResult {
+				done := make(chan *mcp.CallToolResult, 1)
+				go func() {
+					result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: previewCleanupTool, Arguments: previewArgs(uids, starMailTool)})
+					if err != nil {
+						result = nil
+					}
+					done <- result
+				}()
+				return done
+			}
+			held := call(holder)
+			receiveWithin(t, fetched, "holder UID FETCH")
+
+			// The waiting call has passed HTTP admission and MCP dispatch once
+			// its bearer has been checked twice more.
+			base := checked("waiting.test")
+			queued := call(waiting)
+			for deadline := time.Now().Add(5 * time.Second); checked("waiting.test") < base+2; time.Sleep(time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("waiting preview was not dispatched")
+				}
+			}
+			mu.Lock()
+			revoked["waiting.test"] = true
+			mu.Unlock()
+			release()
+
+			if result := receiveWithin(t, held, "holder result"); result == nil {
+				t.Fatal("holder call failed")
+			} else {
+				requireOutcomes(t, result, uids, previewWouldApply)
+			}
+			if result := receiveWithin(t, queued, "waiting result"); result == nil {
+				t.Fatal("waiting call failed")
+			} else {
+				requireToolError(t, result, errAccessDenied)
+			}
+			select {
+			case <-fetched:
+				t.Fatal("a revoked queued preview reached UID FETCH")
+			default:
+			}
+		})
+	}
 }

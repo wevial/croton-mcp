@@ -121,7 +121,7 @@ func runBursts(b *testing.B, pool int) burstTally {
 		authorized[token] = true
 		return owneroauth.BearerAccess{Client: token, Scopes: []string{owneroauth.ScopeRead}}, true
 	}
-	adapter, endpoint := serveReads(b, server, bridge.BoundsPatch{
+	adapter, endpoint := serveReads(b, server, true, bridge.BoundsPatch{
 		ReadSessions: bridge.Int(pool), ActiveReads: bridge.Int(pool),
 		QueueTimeoutMs: bridge.Int(int(burstQueue.Milliseconds())), ReadTimeoutMs: bridge.Int(int(burstExecution.Milliseconds())),
 	}, nil, 0, access)
