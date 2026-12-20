@@ -33,8 +33,9 @@ func requireStores(t *testing.T, server *testkit.Server, want ...string) {
 
 func TestRemoteCleanupGrants(t *testing.T) {
 	// A grant without mail.read, without mail.organize or without a client,
-	// and any grant with writes off, neither lists nor dispatches
-	// apply_cleanup, and a preview it may run carries no handle.
+	// and any grant with writes off, does not dispatch apply_cleanup, and a
+	// preview it may run carries no handle; TestGroupedMailPolicy checks the
+	// listing.
 	t.Run("Refused", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: starSeeds()})
 		before := server.Snapshot()
@@ -58,15 +59,6 @@ func TestRemoteCleanupGrants(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				session := seenClient(t, tc.endpoint, tc.token, "2026-07-28")
-				list, err := session.ListTools(t.Context(), nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, tool := range list.Tools {
-					if tool.Name == applyCleanupTool {
-						t.Fatal("apply_cleanup listed")
-					}
-				}
 				requireToolError(t, callTool(t, session, applyCleanupTool, applyArgs(handle, []uint32{101, 103}, markReadTool)), errAccessDenied)
 				if tc.token == "organize.test" {
 					requireToolError(t, callTool(t, session, previewCleanupTool, previewArgs([]uint32{101, 103}, markReadTool)), errAccessDenied)
