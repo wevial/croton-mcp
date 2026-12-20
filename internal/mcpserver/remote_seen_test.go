@@ -449,7 +449,6 @@ func TestGroupedMailPolicy(t *testing.T) {
 	// directory, and the sends only with valid SMTP settings.
 	t.Run("Stdio", func(t *testing.T) {
 		organize, sends := bridge.WriteGroups{bridge.WriteGroupOrganize}, bridge.WriteGroups{bridge.WriteGroupSend}
-		// Only stdio registers apply_cleanup, with the other organize writers.
 		stdioOrganize := append(slices.Clone(organizeTools), applyCleanupTool)
 		withExport := append(slices.Clone(stdioOrganize), saveAttachmentTool)
 		for _, tc := range []struct {
@@ -534,6 +533,8 @@ func TestGroupedMailPolicy(t *testing.T) {
 		disabled := endpoint(bridge.WritesConfig{Enabled: &off}, true, t.TempDir(), nil)
 
 		organize := append(slices.Clone(organizeTools), saveAttachmentTool)
+		// apply_cleanup needs mail.read as well as mail.organize.
+		cleanup := []string{applyCleanupTool}
 		for _, tc := range []struct {
 			name     string
 			endpoint *httptest.Server
@@ -544,11 +545,11 @@ func TestGroupedMailPolicy(t *testing.T) {
 			{"clientless reader", full, "legacy.test", readTools},
 			{"organize", full, "organize.test", organize},
 			{"send", full, "send.test", sendTools},
-			{"read and organize", full, "both.test", slices.Concat(readTools, organize)},
-			{"every group", full, "all.test", slices.Concat(readTools, organize, sendTools)},
+			{"read and organize", full, "both.test", slices.Concat(readTools, organize, cleanup)},
+			{"every group", full, "all.test", slices.Concat(readTools, organize, cleanup, sendTools)},
 			{"clientless writer", full, "clientless.test", readTools},
-			{"implicit writes", omitted, "all.test", slices.Concat(readTools, without(organizeTools, []string{archiveMailTool, trashMailTool}), sendTools)},
-			{"no SMTP", noSMTP, "all.test", slices.Concat(readTools, organize)},
+			{"implicit writes", omitted, "all.test", slices.Concat(readTools, without(organizeTools, []string{archiveMailTool, trashMailTool}), cleanup, sendTools)},
+			{"no SMTP", noSMTP, "all.test", slices.Concat(readTools, organize, cleanup)},
 			{"writes off", disabled, "all.test", readTools},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

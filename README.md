@@ -26,7 +26,7 @@ tool, and the [tool list](#tool-list) at the end names them by group.
 | Group | What the assistant can do | What it cannot do |
 | --- | --- | --- |
 | `mail.read` | list folders, search, read messages and threads, list attachment metadata, preview a local forward, preview what a read or star change would do, check the send setup | change or send anything |
-| `mail.organize` | mark read or starred, apply a previewed read or star change once (local only), move, archive, trash and restore, mark spam, label, manage folders and labels, save, edit and discard drafts, save an attachment on the Croton host | send, even a draft it saved |
+| `mail.organize` | mark read or starred, apply a previewed read or star change once, move, archive, trash and restore, mark spam, label, manage folders and labels, save, edit and discard drafts, save an attachment on the Croton host | send, even a draft it saved |
 | `mail.send` | send new mail, reply, forward, send a saved draft, leave a mailing list | — |
 
 A local client gets the reads and every write the configuration allows, and
@@ -229,8 +229,8 @@ Croton is licensed under the [Apache License 2.0](LICENSE).
 ### `mail.organize`
 
 - `mark_read`, `mark_unread`, `star_mail`, `unstar_mail`
-- `apply_cleanup` (local stdio only; applies the latest previewed read or
-  star change once)
+- `apply_cleanup` (applies the client's latest previewed read or star change
+  once; over HTTP also needs `mail.read`)
 - `move_mail`, `archive_mail`, `trash_mail`, `restore_from_trash`
 - `mark_spam`, `unmark_spam`, `apply_label`, `remove_label`
 - `create_mailbox`, `rename_mailbox`, `delete_mailbox` (exact `Folders/` or

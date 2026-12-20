@@ -60,7 +60,8 @@ func (dispatch httpDispatch) readCall(method string, req mcp.Request) bool {
 // send_forward, send_mail, send_mail_with_attachments, reply_mail,
 // reply_mail_with_attachments, forward_with_attachments, reply_all_mail,
 // send_draft and unsubscribe and, with an export directory, save_attachment
-// can be registered over HTTP. With uploads, the owner's upload slot, that
+// can be registered over HTTP, and over a Bridge adapter apply_cleanup, which
+// also needs mail.read. With uploads, the owner's upload slot, that
 // create_draft also takes an uploadId. A public listener queues reads as
 // bounds sets out.
 func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail, dispatchWrite func(group, token string, send func()) bool, forward *bridge.ForwardConfig, exportDir string, uploads *DraftUploads, audit *Auditor, timeout time.Duration, bounds bridge.Bounds, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
@@ -95,6 +96,7 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 	var smtp *bridge.ForwardConfig
 	var drafts *bridge.Adapter
 	var attachments AttachmentReader
+	var plans *cleanupPlans
 	if dispatchWrite != nil {
 		var seenOK, starOK, moveOK, archiveOK, trashOK, restoreOK, spamOK, labelOK, unlabelOK, mailboxesOK bool
 		seen, seenOK = mail.(SeenWriter)
@@ -115,6 +117,9 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 			archiver, trasher = nil, nil
 		}
 		smtp, drafts = forward, adapter
+		if adapterOK {
+			plans = newCleanupPlans(nil, true)
+		}
 		if exportDir != "" {
 			if attachments, _ = mail.(AttachmentReader); attachments == nil {
 				return nil, errors.New("HTTP mail writers unavailable")
@@ -122,7 +127,7 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 		}
 	}
 
-	server := New(Options{Mail: mail, seen: seen, starrer: starrer, folders: folders, archiver: archiver, trasher: trasher, restorer: restorer, spammer: spammer, labeler: labeler, labelRemover: labelRemover, mailboxes: mailboxes, smtp: smtp, drafts: drafts, ExportDir: exportDir, attachments: attachments, uploads: uploads, Audit: audit})
+	server := New(Options{Mail: mail, seen: seen, starrer: starrer, folders: folders, archiver: archiver, trasher: trasher, restorer: restorer, spammer: spammer, labeler: labeler, labelRemover: labelRemover, mailboxes: mailboxes, smtp: smtp, drafts: drafts, ExportDir: exportDir, attachments: attachments, uploads: uploads, cleanupPlans: plans, Audit: audit})
 	// offered reports whether New registered a writer, so a cached call to one
 	// this configuration leaves out, such as archive_mail without the explicit
 	// switch, is denied and audited like an ungranted one.
@@ -135,7 +140,7 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 		case saveAttachmentTool:
 			return attachments != nil
 		case applyCleanupTool:
-			return false
+			return plans != nil
 		case createDraftTool, editDraftTool, discardDraftTool:
 			return drafts != nil
 		case listSenderAddressesTool:
@@ -350,7 +355,9 @@ func scopedTools(dispatchWrite func(group, token string, send func()) bool, offe
 			allowedTo := func(access owneroauth.BearerAccess, valid bool) func(string) bool {
 				return func(name string) bool {
 					if group, write := mailGroups[name]; write {
-						return valid && access.Client != "" && dispatchWrite != nil && offered(name) && access.Scopes.Has(group)
+						// Only a client that can preview may apply a plan.
+						return valid && access.Client != "" && dispatchWrite != nil && offered(name) && access.Scopes.Has(group) &&
+							(name != applyCleanupTool || access.Scopes.Has(owneroauth.ScopeRead))
 					}
 					return valid && access.Scopes.Has(owneroauth.ScopeRead)
 				}
@@ -373,6 +380,17 @@ func scopedTools(dispatchWrite func(group, token string, send func()) bool, offe
 			// The line names the caller admitted at HTTP even once its bearer lapses.
 			ctx = context.WithValue(ctx, clientContextKey{}, dispatch.access)
 			name := req.(*mcp.CallToolRequest).Params.Name
+			if name == previewCleanupTool || name == applyCleanupTool {
+				// A plan belongs to the client admitted at HTTP while its
+				// bearer may apply one, never to another client.
+				ctx = context.WithValue(ctx, cleanupClientKey{}, func() string {
+					access, valid := authorize(dispatch.token)
+					if !allowedTo(access, valid)(applyCleanupTool) || access.Client != dispatch.access.Client {
+						return ""
+					}
+					return access.Client
+				})
+			}
 			if group, write := mailGroups[name]; write {
 				if !allowed(name) {
 					audit.ToolCall(ctx, name, "error", errAccessDenied, false)
@@ -387,6 +405,9 @@ func scopedTools(dispatchWrite func(group, token string, send func()) bool, offe
 				}
 
 				ctx = bridge.WithWriteDispatch(ctx, func(send func()) bool {
+					if name == applyCleanupTool && !allowedTo(authorize(dispatch.token))(name) {
+						return false
+					}
 					return dispatchWrite(group, dispatch.token, send)
 				})
 			} else if !allowed(name) {

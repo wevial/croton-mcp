@@ -286,7 +286,8 @@ func TestCleanupPlan(t *testing.T) {
 
 func TestCleanupBinding(t *testing.T) {
 	// Without a local mail.organize writer, apply_cleanup is not listed or
-	// dispatched and no preview issues a handle, so no STORE is sent.
+	// dispatched and no preview issues a handle, so no STORE is sent. HTTP
+	// is TestRemoteCleanupGrants.
 	t.Run("WritesOff", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: starSeeds()})
 		before := server.Snapshot()
@@ -312,7 +313,6 @@ func TestCleanupBinding(t *testing.T) {
 		for _, writes := range []string{`{"enabled":false}`, `{"groups":["mail.send"]}`, `{"groups":[]}`} {
 			requireNoPlan(connectFramedStdio(t, adapter, writes))
 		}
-		requireNoPlan(seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "both.test", "2026-07-28"))
 		for _, command := range server.Commands() {
 			if verb := testkit.ParseTranscriptCommand(command).Verb; verb == "UID STORE" || verb == "SELECT" || strings.Contains(command.Raw, "STORE") {
 				t.Fatalf("a refused apply sent %s", verb)

@@ -87,8 +87,9 @@ type Options struct {
 	// defaultThreadFolderTimeout.
 	threadFolderTimeout time.Duration
 	// cleanupPlans registers apply_cleanup and lets preview_cleanup issue
-	// plan handles. New sets it only for a stdio Triage over a Bridge adapter
-	// that the owner's groups grant mail.organize.
+	// plan handles. New sets it for a stdio Triage over a Bridge adapter
+	// that the owner's groups grant mail.organize, and NewHTTP over a Bridge
+	// adapter with writes on.
 	cleanupPlans *cleanupPlans
 	// cleanupNow is the clock of cleanupPlans. Only tests set it; nil uses
 	// time.Now.
@@ -151,10 +152,7 @@ func New(options Options) *Server {
 		options.Triage = nil
 	}
 	if _, adapter := options.Mail.(*bridge.Adapter); adapter && options.Triage != nil && options.localWrite(applyCleanupTool) {
-		options.cleanupPlans = &cleanupPlans{now: options.cleanupNow}
-		if options.cleanupNow == nil {
-			options.cleanupPlans.now = time.Now
-		}
+		options.cleanupPlans = newCleanupPlans(options.cleanupNow, false)
 	}
 	if options.Triage != nil {
 		options.seen, options.starrer, options.restorer, options.spammer, options.labeler, options.labelRemover, options.mailboxes = options.Triage, options.Triage, options.Triage, options.Triage, options.Triage, options.Triage, options.Triage

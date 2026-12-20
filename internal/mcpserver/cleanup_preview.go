@@ -30,8 +30,8 @@ type previewCleanupInput struct {
 	Action string `json:"action"`
 }
 
-// previewCleanupResult carries planHandle only to a local writer that may
-// apply it, and only when some UID would change.
+// previewCleanupResult carries planHandle only to a caller that may apply it,
+// and only when some UID would change.
 type previewCleanupResult struct {
 	triageResult
 	PlanHandle string `json:"planHandle,omitempty"`
@@ -39,8 +39,9 @@ type previewCleanupResult struct {
 
 // previewCleanupToolDefinition is preview_cleanup on both transports. It is a
 // read: it takes the same exact payload as the flag writers and reports what
-// one of them would change, without a write or approval. Only a local server
-// that registers apply_cleanup issues a plan handle.
+// one of them would change, without a write or approval. Only a server that
+// registers apply_cleanup issues a plan handle, over HTTP only to a paired
+// client that may call it.
 func previewCleanupToolDefinition() toolDefinition {
 	return toolDefinition{
 		name:        previewCleanupTool,
@@ -91,8 +92,16 @@ func runPreviewCleanup(ctx context.Context, deps Options, arguments json.RawMess
 		}
 		result.Results = append(result.Results, row)
 	}
-	if deps.cleanupPlans != nil && len(changed) > 0 {
-		result.PlanHandle = deps.cleanupPlans.issue(epoch, cleanupPlan{generation: generation, mailbox: input.Mailbox, uidValidity: input.UIDValidity, action: input.Action, uids: changed})
+	if deps.cleanupPlans == nil || len(changed) == 0 {
+		return &result, ""
+	}
+	// Over HTTP, the bearer is checked once the read ends.
+	if client, ok := deps.cleanupPlans.client(ctx); ok {
+		var code string
+		result.PlanHandle, code = deps.cleanupPlans.issue(epoch, client, cleanupPlan{generation: generation, mailbox: input.Mailbox, uidValidity: input.UIDValidity, action: input.Action, uids: changed})
+		if code != "" {
+			return nil, code
+		}
 	}
 
 	return &result, ""
