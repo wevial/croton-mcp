@@ -207,16 +207,22 @@ func TestRemoteCleanupPlans(t *testing.T) {
 		if _, code := preview(clients); code != errBusy {
 			t.Fatalf("client %d before expiry: %q, want busy", clients, code)
 		}
+		// Expiry alone returns the places: client 33 needs no redemption.
 		advance(time.Nanosecond)
+		handle, code := preview(clients)
+		if handle == "" || code != "" {
+			t.Fatalf("client %d after expiry: %q", clients, code)
+		}
+		// Neither a reclaimed plan nor one expired in place reaches Bridge.
+		advance(cleanupPlanLifetime)
 		commands := len(server.Commands())
-		if _, code := call(runApplyCleanup, 1, applyArgs(handles[1], []uint32{101}, starMailTool)); code != errStaleID {
-			t.Fatalf("expired apply: %q, want stale_id", code)
+		for n, handle := range map[int]string{1: handles[1], clients: handle} {
+			if _, code := call(runApplyCleanup, n, applyArgs(handle, []uint32{101}, starMailTool)); code != errStaleID {
+				t.Fatalf("client %d expired apply: %q, want stale_id", n, code)
+			}
 		}
 		if len(server.Commands()) != commands {
 			t.Fatal("expired plan reached Bridge")
-		}
-		if handle, code := preview(clients); handle == "" || code != "" {
-			t.Fatalf("client %d after expiry: %q", clients, code)
 		}
 		requireStores(t, server)
 		requireState(t, server, before)

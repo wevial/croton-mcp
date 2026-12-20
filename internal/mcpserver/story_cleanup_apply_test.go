@@ -1,6 +1,8 @@
 package mcpserver
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/wevial/croton-mcp/internal/testkit"
@@ -31,6 +33,20 @@ func TestStoryCleanupApply(t *testing.T) {
 		apply["planHandle"] = result.PlanHandle
 		return apply
 	}
+	stores := func(want ...string) {
+		t.Helper()
+		var sent []string
+		for _, raw := range server.Commands() {
+			cmd := testkit.ParseTranscriptCommand(raw)
+			if cmd.Verb == "UID STORE" {
+				_, line, _ := strings.Cut(cmd.Raw, " ")
+				sent = append(sent, line)
+			}
+		}
+		if !slices.Equal(sent, want) {
+			t.Fatalf("STORE sequence = %v, want %v", sent, want)
+		}
+	}
 	ids := []uint32{103, 101}
 	plan := preview([]uint32{103, 999, 102, 101}, ids, "would_apply", "not_found", "no_op", "would_apply")
 	if !callTool(t, other, "apply_cleanup", plan).IsError {
@@ -40,7 +56,7 @@ func TestStoryCleanupApply(t *testing.T) {
 	if !callTool(t, owner, "apply_cleanup", plan).IsError {
 		t.Fatal("reordered approval accepted")
 	}
-	requireStores(t, server)
+	stores()
 	requireState(t, server, before)
 	plan["uids"] = ids
 	requireOutcomes(t, callTool(t, owner, "apply_cleanup", plan), ids, "applied", "applied")
@@ -59,6 +75,6 @@ func TestStoryCleanupApply(t *testing.T) {
 	if !callTool(t, owner, "apply_cleanup", plan).IsError {
 		t.Fatal("uncertain plan reused")
 	}
-	requireStores(t, server, `UID STORE 103 +FLAGS.SILENT (\Flagged)`, `UID STORE 101 +FLAGS.SILENT (\Flagged)`, `UID STORE 105 +FLAGS.SILENT (\Flagged)`, `UID STORE 107 +FLAGS.SILENT (\Flagged)`)
+	stores(`UID STORE 103 +FLAGS.SILENT (\Flagged)`, `UID STORE 101 +FLAGS.SILENT (\Flagged)`, `UID STORE 105 +FLAGS.SILENT (\Flagged)`, `UID STORE 107 +FLAGS.SILENT (\Flagged)`)
 	requireState(t, server, wantFlag(before, `\Flagged`, true, 103, 101, 105, 107))
 }
