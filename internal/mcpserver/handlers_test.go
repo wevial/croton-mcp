@@ -186,8 +186,8 @@ func TestFolderCounts(t *testing.T) {
 	}
 
 	// A name the complete listing lacks, including a case variant of
-	// anything but INBOX and a listed mailbox STATUS cannot read, is an error
-	// after one LIST and never an empty success.
+	// anything but INBOX, and a listed mailbox STATUS cannot read are errors,
+	// never an empty success.
 	for _, tc := range []struct {
 		countsFor, code string
 		commands        []string
