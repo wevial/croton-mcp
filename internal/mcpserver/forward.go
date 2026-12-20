@@ -47,7 +47,8 @@ type forwardPreview struct {
 	// Parent is the replied-to Message-ID, which only reply_mail sets.
 	Parent string `json:"-"`
 	// AlsoTo follows To in the one To field and in the envelope. Only
-	// create_draft, edit_draft and send_draft set it.
+	// send_mail, send_mail_with_attachments, create_draft, edit_draft and
+	// send_draft set it.
 	AlsoTo []string `json:"-"`
 	// Cc and Bcc follow To in the envelope. Only send_mail and reply_mail
 	// set them, and the MIME never carries Bcc.

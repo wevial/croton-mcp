@@ -55,7 +55,7 @@ func registerSendDraft(server *mcp.Server, options Options, mail *bridge.Adapter
 		Description: "Immediately send one selected plain-text draft from the Drafts mailbox through local Bridge, from the Bridge login or from the one address from names. Omit from only for a draft whose From is the Bridge login; otherwise from must be exactly the draft's From and an address the owner approved for this login. to is one mailbox or an ordered array of one to ten distinct mailboxes; to, subject and text must be exactly the draft's To addresses, in order, subject and text. Croton refuses any difference and never substitutes, drops or adds a recipient; every address is sent in To. For a draft with files, attachments must be exactly the draft's list_attachments draftFingerprints entries, in order; without attachments only a draft with no file is sent. The draft stays in Drafts. Call only for an exact draft, sender and files the user approved.",
 		InputSchema: objectSchema(map[string]json.RawMessage{
 			"messageId":   stringSchema(maxMessageIDArgumentBytes),
-			"to":          draftToSchema(),
+			"to":          toSchema(),
 			"subject":     stringSchema(maxSendSubjectBytes),
 			"text":        stringSchema(maxSendTextBytes),
 			"attachments": draftFilesSchema(),
