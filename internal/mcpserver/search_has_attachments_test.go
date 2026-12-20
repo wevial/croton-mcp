@@ -275,8 +275,9 @@ func TestSearchHasAttachments(t *testing.T) {
 	_, adapter = startIntegrationAdapter(t, testkit.Options{Messages: slow, Scenario: testkit.Scenario{ResponseDelay: 60 * time.Millisecond}})
 	session = connectTestClient(t, Options{Mail: adapter})
 	// A page reads its first structure alone before the reserve can end it,
-	// so every page with a cursor returns at least one new match: paging
-	// takes at most one page per message and a last page that may find none.
+	// and every slow message matches, so every page with a cursor returns at
+	// least one new match: paging takes at most one page per message and a
+	// last page that may find none.
 	var got []uint32
 	seen := map[uint32]bool{}
 	short := false

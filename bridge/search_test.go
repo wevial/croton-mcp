@@ -27,8 +27,8 @@ func TestDecodeMessageIDEnforcesEncodedCeilingBeforeDecoding(t *testing.T) {
 			t.Fatalf("decode %d-byte identifier error = %v, want %q", len(value), err, CodeStaleMessageID)
 		}
 
-		// MemStats are process-wide; averaging over many decodes dilutes
-		// other goroutines' allocations to nothing per call.
+		// MemStats are process-wide; averaging over many decodes leaves
+		// other goroutines' allocations a negligible share per call.
 		result := testing.Benchmark(func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
