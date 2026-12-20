@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -98,11 +99,7 @@ func (plans *cleanupPlans) issue(epoch uint64, client string, plan cleanupPlan) 
 		return "", ""
 	}
 	if _, held := plans.latest[client]; !held && len(plans.latest) >= maxCleanupClients {
-		for other, current := range plans.latest {
-			if !now.Before(current.expires) {
-				delete(plans.latest, other)
-			}
-		}
+		maps.DeleteFunc(plans.latest, func(_ string, other *cleanupPlan) bool { return !now.Before(other.expires) })
 		if len(plans.latest) >= maxCleanupClients {
 			return "", errBusy
 		}
