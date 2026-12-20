@@ -569,9 +569,24 @@ func TestSendSimple(t *testing.T) {
 
 	t.Run("Literal", func(t *testing.T) {
 		text := "<img src=x onerror=alert(1)>\r\nTom & Jerry && co\nhttps://example.test/a?b=1&c=\"2\"\n**Note\nNote**\n- \n** **\n**a** and **b**\n<script>x</script>\n\n- <b>item</b> & more"
-		requireRemoteOutcome(t, callTool(t, session, sendMailTool, simpleArgs(text)), "accepted")
+		args := simpleArgs(text)
+		to := []string{"zed@recipient.test", forwardTo}
+		args["to"], args["bcc"] = to, []string{"hidden@blind.test"}
+		requireRemoteOutcome(t, callTool(t, session, sendMailTool, args), "accepted")
 		f.takeLog()
-		_, html := alternative(t, (<-p.deliveries).message)
+		got := <-p.deliveries
+		if got.to != rcptLines(to[0], to[1], "hidden@blind.test") {
+			t.Fatalf("SMTP envelope = %q, want To in order then Bcc", got.to)
+		}
+		msg, err := mail.ReadMessage(strings.NewReader(got.message))
+		requireForwardSetup(t, err)
+		if msg.Header.Get("To") != strings.Join(to, ", ") || len(msg.Header["Bcc"]) != 0 || strings.Contains(got.message, "blind.test") {
+			t.Fatal("MIME To differs from the ordered To or reveals the Bcc")
+		}
+		plain, html := alternative(t, got.message)
+		if plain != strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\n", "\r\n") {
+			t.Fatalf("text/plain = %q, want the normalized source", plain)
+		}
 		const want = "&lt;img src=x onerror=alert(1)&gt;<br>\r\nTom &amp; Jerry &amp;&amp; co<br>\r\n" +
 			"https://example.test/a?b=1&amp;c=&#34;2&#34;<br>\r\n**Note<br>\r\nNote**<br>\r\n- <br>\r\n** **<br>\r\n" +
 			"**a** and **b**<br>\r\n&lt;script&gt;x&lt;/script&gt;<br>\r\n<br>\r\n<ul>\r\n<li>&lt;b&gt;item&lt;/b&gt; &amp; more</li>\r\n</ul>\r\n"
