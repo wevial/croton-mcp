@@ -2136,10 +2136,13 @@ opaque handle for that exact selection; no other preview, and no HTTP
 preview, carries one. Nor does a preview that ran while an `apply_cleanup`
 was running, since it may have read flags before that apply's outcome; preview
 again once the apply returns. A preview is not approval and reserves nothing:
-another client may change the flags before a write. The flag writers do not
-read them again; they check only the UIDVALIDITY and that each UID exists
-before its `STORE`. Ask the user to approve the exact write separately, with
-only the `would_apply` UIDs in its `uids`.
+another client may change the flags before a write. The
+[triage](#triage-writes) flag writers do not read them again; they check only
+the UIDVALIDITY and that each UID exists before its `STORE`. `apply_cleanup`
+does read each UID's flags again before deciding whether to send a `STORE`,
+and reports `no_op`, sending nothing, for a UID whose flag already has the
+target state. Ask the user to approve the exact write separately, with only
+the `would_apply` UIDs in its `uids`.
 
 ### `apply_cleanup`
 
