@@ -214,9 +214,10 @@ func selectedCc(header mail.Header, limit int) (string, bool) {
 	return value, truncated
 }
 
-// decodableWords reports whether every word that mime.WordDecoder.DecodeHeader
-// treats as encoded in value also decodes on its own. DecodeHeader keeps a
-// word whose content fails, such as a bad Q escape, verbatim instead.
+// decodableWords reports whether every "=?" in value opens a whole encoded
+// word that decodes on its own. DecodeHeader keeps a word whose content
+// fails, such as a bad Q escape, verbatim, and stops at a malformed one, such
+// as a multi-letter encoding, so either would otherwise reach Cc unchanged.
 func decodableWords(value string) bool {
 	decoder := mime.WordDecoder{CharsetReader: charset.NewReaderLabel}
 	for {
@@ -225,18 +226,21 @@ func decodableWords(value string) bool {
 			return true
 		}
 
-		// The scan follows DecodeHeader: charset, one encoding byte, text.
-		rest := value[start+len("=?"):]
-		charsetEnd := strings.IndexByte(rest, '?')
-		if charsetEnd < 0 || len(rest) < charsetEnd+len("?Q??=") || rest[charsetEnd+2] != '?' {
-			return true
+		// Split as DecodeHeader does: charset, encoding, then text up to "?=".
+		end := start + len("=?")
+		for range 2 {
+			next := strings.IndexByte(value[end:], '?')
+			if next < 0 {
+				return false
+			}
+			end += next + 1
 		}
-		textEnd := strings.Index(rest[charsetEnd+3:], "?=")
+		textEnd := strings.Index(value[end:], "?=")
 		if textEnd < 0 {
-			return true
+			return false
 		}
 
-		end := start + len("=?") + charsetEnd + 3 + textEnd + len("?=")
+		end += textEnd + len("?=")
 		if _, err := decoder.Decode(value[start:end]); err != nil {
 			return false
 		}
