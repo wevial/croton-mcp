@@ -248,7 +248,8 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 		}
 		// Once a structure search read one structure or searched one window,
 		// the page may end early and still advance, so the walk stops while
-		// twice its slowest step of that kind is left before the deadline.
+		// twice its slowest step of that kind, per UID for structures, is
+		// left before the deadline.
 		// Its later Bridge work runs under work, which ends
 		// searchResponseReserve earlier, and work's own cutoff alone ends
 		// the page at the last result or window it finished.
@@ -352,12 +353,18 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 				if !read {
 					size = 1
 				}
+				cut := false
+				if decided && bounded && slowestStructure > 0 {
+					// A batch asks for no more UIDs than the time left
+					// covers at twice the slowest structure cost per UID.
+					size = max(0, min(size, int(time.Until(deadline)/(2*slowestStructure))))
+					cut = size == 0
+				}
 				batch := make([]uint32, 0, size)
 				for _, item := range metadata[index:min(len(metadata), index+size)] {
 					batch = append(batch, item.uid)
 				}
 				var parsed map[uint32]bodyStructure
-				cut := decided && !timeLeft(slowestStructure)
 				if !cut && reconnect {
 					err = reopen()
 					if cut = cutOff(err); !cut && err != nil {
@@ -368,7 +375,7 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 				if !cut {
 					began := time.Now()
 					parsed, err = session.fetchUIDStructures(work, batch)
-					slowestStructure = max(slowestStructure, time.Since(began))
+					slowestStructure = max(slowestStructure, time.Since(began)/time.Duration(len(batch)))
 					cut = cutOff(err)
 				}
 				if cut {
