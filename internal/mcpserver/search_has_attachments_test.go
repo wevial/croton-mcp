@@ -274,20 +274,31 @@ func TestSearchHasAttachments(t *testing.T) {
 	}
 	_, adapter = startIntegrationAdapter(t, testkit.Options{Messages: slow, Scenario: testkit.Scenario{ResponseDelay: 60 * time.Millisecond}})
 	session = connectTestClient(t, Options{Mail: adapter})
+	// A page reads its first structure alone before the reserve can end it,
+	// so every page with a cursor returns at least one new match: paging
+	// takes at most one page per message and a last page that may find none.
 	var got []uint32
+	seen := map[uint32]bool{}
 	short := false
 	arguments = map[string]any{"mailbox": "INBOX", "hasAttachments": false}
 	for calls := 0; ; calls++ {
-		if calls == 10 {
+		if calls == len(slow)+1 {
 			t.Fatal("slow paging did not finish")
 		}
 		var page wireAttachmentSearch
 		callJSON(t, session, "search_mail", arguments, &page)
 		for _, item := range page.Results {
+			if seen[item.UID] {
+				t.Fatalf("slow page %d repeated UID %d", calls, item.UID)
+			}
+			seen[item.UID] = true
 			got = append(got, item.UID)
 		}
 		if page.NextCursor == "" {
 			break
+		}
+		if len(page.Results) == 0 {
+			t.Fatalf("slow page %d returned a cursor and no new UID", calls)
 		}
 		short = short || len(page.Results) < len(slow)
 		arguments = map[string]any{"mailbox": "INBOX", "hasAttachments": false, "cursor": page.NextCursor}
