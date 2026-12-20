@@ -567,7 +567,7 @@ func serializeForward(preview forwardPreview, now time.Time) string {
 	qp := quotedprintable.NewWriter(&head)
 	_, _ = qp.Write([]byte(preview.Body))
 	_ = qp.Close()
-	if len(preview.Attachments) == 0 && preview.HTML != "" {
+	if preview.HTML != "" {
 		fmt.Fprintf(&head, "\r\n--%s\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n", boundary)
 		qp = quotedprintable.NewWriter(&head)
 		_, _ = qp.Write([]byte(preview.HTML))
