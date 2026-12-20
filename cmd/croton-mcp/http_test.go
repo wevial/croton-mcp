@@ -784,7 +784,8 @@ func TestWritesConfig(t *testing.T) {
 	organize := []string{"apply_label", "create_draft", "create_mailbox", "delete_mailbox", "discard_draft", "edit_draft", "mark_read", "mark_spam", "mark_unread", "move_mail", "remove_label", "rename_mailbox", "restore_from_trash", "star_mail", "unmark_spam", "unstar_mail"}
 	paired := approveClient(t, p, "mail.read", "mail.organize")
 	paired.tokens(t, p, paired.exchangeForm(t, p))
-	checkCatalog(p.session(t, paired.Access, "2026-07-28"), 8+len(organize), organize...)
+	// Reading plus organizing also lists apply_cleanup; organizing alone does not.
+	checkCatalog(p.session(t, paired.Access, "2026-07-28"), 9+len(organize), append([]string{"apply_cleanup"}, organize...)...)
 
 	revoked := approveClient(t, p, "mail.organize")
 	revoked.tokens(t, p, revoked.exchangeForm(t, p))
