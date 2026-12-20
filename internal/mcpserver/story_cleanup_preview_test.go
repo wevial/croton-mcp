@@ -17,9 +17,7 @@ func TestStoryCleanupPreview(t *testing.T) {
 	}
 	ids := []uint32{103, 999, 102, 101}
 	for _, action := range []string{"mark_read", "star_mail", "mark_unread", "unstar_mail"} {
-		args := triageArgs(ids, "")
-		args["action"] = action
-		got := callTool(t, client, "preview_cleanup", args)
+		got := callTool(t, client, "preview_cleanup", previewArgs(ids, action))
 		var response struct{ PlanHandle string }
 		decodeResult(t, got, &response)
 		if response.PlanHandle != "" {
