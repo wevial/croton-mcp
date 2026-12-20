@@ -2436,12 +2436,14 @@ func (scanner *sectionScanner) frame(octet byte) {
 			scanner.addWord(octet)
 			return
 		}
+		// Only a msg-att name of a FETCH response opens a section or
+		// names a structure; a flag keyword such as "BODY[x" is nested
+		// deeper.
+		attribute := scanner.fetch && scanner.nesting == 1
 		switch word := scanner.upperWord(); {
-		case octet == '[' && (word == "BODY" || word == "BINARY"):
+		case attribute && octet == '[' && (word == "BODY" || word == "BINARY"):
 			scanner.phase, scanner.depth = phaseSpec, 0
-		case scanner.fetch && scanner.nesting == 1 && octet == ' ' && (word == "BODYSTRUCTURE" || word == "BODY"):
-			// A msg-att name of a FETCH response; a flag keyword is
-			// nested deeper.
+		case attribute && octet == ' ' && (word == "BODYSTRUCTURE" || word == "BODY"):
 			scanner.structures++
 		}
 		scanner.word = scanner.word[:0]

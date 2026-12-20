@@ -291,6 +291,19 @@ func TestSearchStructureBounds(t *testing.T) {
 			}
 			return append([]string{`* FLAGS (\Seen BODYSTRUCTURE BODY)`, `* 31 FETCH (UID 131 FLAGS (BODYSTRUCTURE BODY))`}, responses...)
 		}},
+		{name: "section names as flag keywords", kept: true, rewrite: func(responses []string) []string {
+			// "[" is an atom character, so these are valid keywords and
+			// open no section.
+			for index, response := range responses {
+				responses[index] = strings.Replace(response, " BODYSTRUCTURE ", " FLAGS (BODY[x BINARY[y) BODYSTRUCTURE ", 1)
+			}
+			return responses
+		}},
+		{name: "duplicate UID behind section-named flag keywords", rewrite: func(responses []string) []string {
+			stray := strings.Replace(responses[1], "UID "+uidOf(responses[1]), "UID "+uidOf(responses[0]), 1)
+			stray = strings.Replace(stray, " BODYSTRUCTURE ", " FLAGS (BODY[x) BODYSTRUCTURE ", 1)
+			return append(responses, stray)
+		}},
 		{name: "duplicate UID with a basic structure", rewrite: func(responses []string) []string {
 			// A second row for an answered UID carries the non-extended
 			// form of another message's structure.
