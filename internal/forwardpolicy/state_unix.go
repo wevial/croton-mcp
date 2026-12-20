@@ -32,7 +32,7 @@ func checkDirectory(path string, private bool) error {
 	} else if (uid != 0 && uid != os.Geteuid()) || (info.Mode().Perm()&0022 != 0 && info.Mode()&os.ModeSticky == 0) {
 		return ErrUnavailable
 	}
-	return checkACL(path, info)
+	return CheckACL(path, info)
 }
 
 func lockDirectory(ctx context.Context, dir string) (*os.File, error) {
@@ -82,7 +82,7 @@ func openFile(ctx context.Context, path string, flags int) (*os.File, error) {
 		if flags == os.O_RDONLY {
 			how = unix.LOCK_SH
 		}
-		if int(stat.Uid) == os.Geteuid() && stat.Nlink == 1 && checkACL(path, info) == nil && lock(ctx, f, how) == nil {
+		if int(stat.Uid) == os.Geteuid() && stat.Nlink == 1 && CheckACL(path, info) == nil && lock(ctx, f, how) == nil {
 			return f, nil
 		}
 	}
