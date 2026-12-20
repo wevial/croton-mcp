@@ -194,6 +194,23 @@ func canonicalHeaderValue(header mail.Header, name string, limit int) (string, b
 	return strings.TrimSpace(decoded), truncated || wasTruncated, nil
 }
 
+// selectedCc decodes the single Cc field of header as To is decoded and
+// reports whether it was cut. An absent Cc is empty. Unlike To, a repeated
+// or undecodable Cc is empty and reported as cut rather than failing the
+// shared header read.
+func selectedCc(header mail.Header, limit int) (string, bool) {
+	if fields := len(header["Cc"]); fields != 1 {
+		return "", fields > 1
+	}
+
+	value, truncated, err := canonicalHeaderValue(header, "Cc", limit)
+	if err != nil {
+		return "", true
+	}
+
+	return value, truncated
+}
+
 func validEncodedWords(value string) bool {
 	for {
 		_, afterMarker, started := strings.Cut(value, "=?")
