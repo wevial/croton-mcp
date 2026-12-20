@@ -349,8 +349,7 @@ type DraftChoice struct {
 // section budget, with at most maxFiles files and one well-formed Message-ID, after
 // BODYSTRUCTURE shows it is not multipart when files is nil, no Bcc field,
 // at most one To mailbox unless addressed, no Cc field unless copied, and
-// no From mailbox but login, since the
-// replacement is always from login.
+// no From mailbox but login, since the replacement is always from login.
 // checkTrashCopy must then find no copy of it in Trash. Reads of the kept and
 // added files share one section budget of maxBytes, capped at MaxDraftMIMEBytes,
 // and the composed message must fit MaxDraftMIMEBytes. Any failure so far
