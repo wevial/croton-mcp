@@ -23,12 +23,9 @@ import (
 
 const (
 	repository   = "https://github.com/wevial/croton-mcp"
-	registryName = "io.github.wevial/croton-mcp"
-	serverSchema = "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json"
 	title        = "Croton: unofficial Proton Mail MCP server"
 	description  = "Unofficial MCP server for Proton Mail through a local, logged-in Proton Mail Bridge."
 	launcherPath = "server/croton-mcp"
-	listingName  = "server.json"
 )
 
 // The launcher picks one of these by uname; Windows is not built.
@@ -96,7 +93,7 @@ func run(arguments []string) error {
 	if err := create(filepath.Join(*dist, asset), bundle); err != nil {
 		return err
 	}
-	return create(filepath.Join(*dist, listingName), append(listing, '\n'))
+	return create(filepath.Join(*dist, "server.json"), append(listing, '\n'))
 }
 
 type entry struct {
@@ -267,8 +264,8 @@ type transport struct {
 
 func serverListing(tag, version, asset, sum string) listing {
 	return listing{
-		Schema:      serverSchema,
-		Name:        registryName,
+		Schema:      "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+		Name:        "io.github.wevial/croton-mcp",
 		Title:       title,
 		Description: description,
 		Repository:  listedRepository{URL: repository, Source: "github"},
