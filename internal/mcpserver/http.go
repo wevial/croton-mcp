@@ -134,6 +134,8 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 			return trasher != nil
 		case saveAttachmentTool:
 			return attachments != nil
+		case applyCleanupTool:
+			return false
 		case createDraftTool, editDraftTool, discardDraftTool:
 			return drafts != nil
 		case listSenderAddressesTool:

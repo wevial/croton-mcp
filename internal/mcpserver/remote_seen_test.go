@@ -164,7 +164,7 @@ var (
 	triageTools    = slices.Concat([]string{"apply_label", "archive_mail", "mark_read", "mark_spam", "mark_unread", "move_mail", "remove_label", "restore_from_trash", "trash_mail", "unmark_spam", createMailboxTool, renameMailboxTool, deleteMailboxTool}, starTools)
 	organizeTools  = slices.Concat(triageTools, []string{createDraftTool, editDraftTool, discardDraftTool})
 	sendTools      = []string{sendForwardTool, sendMailTool, sendAttachmentsTool, replyMailTool, replyAttachmentsTool, forwardAttachmentsTool, replyAllMailTool, sendDraftTool, unsubscribeTool}
-	mailWriteTools = slices.Concat(organizeTools, []string{saveAttachmentTool}, sendTools)
+	mailWriteTools = slices.Concat(organizeTools, []string{saveAttachmentTool, applyCleanupTool}, sendTools)
 	stdioReads     = append(slices.Clone(readTools), "prepare_forward")
 )
 
@@ -449,7 +449,9 @@ func TestGroupedMailPolicy(t *testing.T) {
 	// directory, and the sends only with valid SMTP settings.
 	t.Run("Stdio", func(t *testing.T) {
 		organize, sends := bridge.WriteGroups{bridge.WriteGroupOrganize}, bridge.WriteGroups{bridge.WriteGroupSend}
-		withExport := append(slices.Clone(organizeTools), saveAttachmentTool)
+		// Only stdio registers apply_cleanup, with the other organize writers.
+		stdioOrganize := append(slices.Clone(organizeTools), applyCleanupTool)
+		withExport := append(slices.Clone(stdioOrganize), saveAttachmentTool)
 		for _, tc := range []struct {
 			name         string
 			writes       bool
@@ -460,7 +462,7 @@ func TestGroupedMailPolicy(t *testing.T) {
 			{"omitted", true, nil, true, true, mailWriteTools},
 			{"empty", true, &bridge.WriteGroups{}, true, true, nil},
 			{"organize", true, &organize, true, true, withExport},
-			{"organize without export", true, &organize, true, false, organizeTools},
+			{"organize without export", true, &organize, true, false, stdioOrganize},
 			{"send", true, &sends, true, true, sendTools},
 			{"send without SMTP", true, &sends, false, true, nil},
 			{"both without SMTP", true, &bridge.WriteGroups{bridge.WriteGroupSend, bridge.WriteGroupOrganize}, false, true, withExport},

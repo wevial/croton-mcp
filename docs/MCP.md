@@ -2129,12 +2129,61 @@ order:
 - `no_op`: the flag already has the state the action sets.
 - `not_found`: the mailbox generation holds no such UID.
 
-The result carries no flag, header, body or handle, and the audit line logs
-only `ok` or the error code. A preview is not approval and reserves nothing:
-another client may change the flags before a write, and the write does not
-read them again; it checks only the UIDVALIDITY and that each UID exists
+The result carries no flag, header or body, and the audit line logs only
+`ok` or the error code. Where [`apply_cleanup`](#apply_cleanup) is listed and
+at least one row is `would_apply`, the result also carries `planHandle`, an
+opaque handle for that exact selection; no other preview, and no HTTP
+preview, carries one. A preview is not approval and reserves nothing:
+another client may change the flags before a write. The flag writers do not
+read them again; they check only the UIDVALIDITY and that each UID exists
 before its `STORE`. Ask the user to approve the exact write separately, with
 only the `would_apply` UIDs in its `uids`.
+
+### `apply_cleanup`
+
+`apply_cleanup` applies the latest preview's plan once. Only local stdio
+registers it, unless writes are off, and only when `writes.groups` grants
+`mail.organize`; over HTTP it does not exist. It has `readOnlyHint: false`,
+`destructiveHint: false`, `idempotentHint: true` and `openWorldHint: false`.
+
+It takes exactly `planHandle`, `mailbox`, `uidvalidity`, `uids` and `action`.
+`mailbox`, `uidvalidity` and `action` must equal the preview's, and `uids`
+must list the preview's `would_apply` UIDs and no others, in the preview's
+order. The server keeps only the latest plan, for at most five minutes. A
+later preview with a `would_apply` row replaces it; a preview with none does
+not. A missing or malformed argument, or a different mailbox, UIDVALIDITY,
+action, order or set of UIDs, fails with `invalid_argument` and leaves the
+plan usable. A handle that is not the current plan, because a later preview
+replaced it, it expired, the server restarted or it was used, fails with
+`stale_id`. Otherwise the plan is used up before any IMAP command, so of
+simultaneous matching calls only one reaches Bridge.
+
+The plan is bound to the login it was previewed under: if Bridge has since
+logged in as another account, the call fails with `stale_id` before any
+`SELECT` or `STORE`, even when the UIDs are the same. The write then runs alone on the
+one session. It selects the mailbox read-write and compares the fresh
+UIDVALIDITY, failing with `stale_id` and writing nothing on a mismatch, and
+sends one `UID FETCH` of `UID` and `FLAGS` to read each UID again. Then, in
+order, each UID is reported as:
+
+- `refused` with code `not_found`: the UID is gone; nothing is sent.
+- `no_op`: the flag already has the target state, for example because
+  another edit set it after the preview; nothing is sent.
+- `applied`: Croton sent the action's one `UID STORE`, as the
+  [triage writes](#triage-writes) do, Bridge completed it `OK`, a `NOOP`
+  showed that reply whole, and a `UID FETCH` of the UID's flags then showed
+  the target state.
+- `unknown`, with a code: any other ending, such as a lost reply, a `NO` or
+  `BAD`, or a reread without the UID or without the target state. Croton
+  drops the session, never sends the `STORE` again, and reports every later
+  UID as `not_attempted`.
+
+`applied` reports the flag Croton observed before and after its `STORE`, not
+that the `STORE` alone caused it; the reread does not protect against other
+clients. Croton keeps no undo data. After `unknown`, or any error, preview
+again before another apply. A plan only shows that the apply names the
+previewed selection; it is not approval, which the client must still obtain
+for the exact payload.
 
 ## Triage writes
 
