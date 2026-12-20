@@ -29,6 +29,7 @@ func TestMessageCc(t *testing.T) {
 		messageCcSeed(3, "Cc: <first@cc.test>\r\n", "CC: <second@cc.test>\r\n"),
 		messageCcSeed(4, "Cc: =?utf-8?B?***?= <invalid@cc.test>\r\n"),
 		messageCcSeed(5, strings.Repeat("X-Filler: synthetic\r\n", 100), "Cc: <late@cc.test>\r\n"),
+		messageCcSeed(6, "Cc: =?utf-8?Q?Bad=GG?= <bad-q@cc.test>\r\n"),
 	}}
 	server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{drafts}}})
 
@@ -75,6 +76,7 @@ func TestMessageCc(t *testing.T) {
 				{3, messageTruncation{Headers: true}},
 				{4, messageTruncation{Headers: true}},
 				{5, messageTruncation{HeaderCount: true}},
+				{6, messageTruncation{Headers: true}},
 			} {
 				var message getMessageResult
 				callJSON(t, transport.session, "get_message", map[string]any{"messageId": ids[tc.uid]}, &message)

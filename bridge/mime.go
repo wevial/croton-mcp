@@ -202,6 +202,9 @@ func selectedCc(header mail.Header, limit int) (string, bool) {
 	if fields := len(header["Cc"]); fields != 1 {
 		return "", fields > 1
 	}
+	if !decodableWords(header.Get("Cc")) {
+		return "", true
+	}
 
 	value, truncated, err := canonicalHeaderValue(header, "Cc", limit)
 	if err != nil {
@@ -209,6 +212,36 @@ func selectedCc(header mail.Header, limit int) (string, bool) {
 	}
 
 	return value, truncated
+}
+
+// decodableWords reports whether every word that mime.WordDecoder.DecodeHeader
+// treats as encoded in value also decodes on its own. DecodeHeader keeps a
+// word whose content fails, such as a bad Q escape, verbatim instead.
+func decodableWords(value string) bool {
+	decoder := mime.WordDecoder{CharsetReader: charset.NewReaderLabel}
+	for {
+		start := strings.Index(value, "=?")
+		if start < 0 {
+			return true
+		}
+
+		// The scan follows DecodeHeader: charset, one encoding byte, text.
+		rest := value[start+len("=?"):]
+		charsetEnd := strings.IndexByte(rest, '?')
+		if charsetEnd < 0 || len(rest) < charsetEnd+len("?Q??=") || rest[charsetEnd+2] != '?' {
+			return true
+		}
+		textEnd := strings.Index(rest[charsetEnd+3:], "?=")
+		if textEnd < 0 {
+			return true
+		}
+
+		end := start + len("=?") + charsetEnd + 3 + textEnd + len("?=")
+		if _, err := decoder.Decode(value[start:end]); err != nil {
+			return false
+		}
+		value = value[end:]
+	}
 }
 
 func validEncodedWords(value string) bool {
