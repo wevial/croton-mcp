@@ -525,9 +525,37 @@ tools do not need `forward.enabled`; it only adds the local inline forward in
 
 `stateDir` holds the send policy and quota database. Do not create it
 yourself: an empty directory has no quota database, so sending stays
-stopped, and `init-forward-state` refuses a directory that already exists.
+stopped, and initialization refuses a directory that already exists.
 
-Run the following command once, with a configuration that names
+For a guided first initialization, run this in a terminal:
+
+```sh
+~/bin/croton-mcp setup-send --config /home/you/.config/croton/mail.json
+```
+
+`setup-send` first runs the [`doctor`](#check-the-send-setup) checks. If
+writes are off, `writes.groups` omits `mail.send`, or the SMTP settings or
+`stateDir` are missing or invalid, it names the missing prerequisite with the
+`doctor` code and stops; set it in the configuration yourself and run
+`setup-send` again. These are the stdio requirements: for sending over HTTP
+alone, which ignores `writes.groups`, use `init-forward-state` below instead.
+If `stateDir` already holds intact quota state, it reports `send_setup_ok` and
+changes nothing. If `stateDir` exists but is empty (`quota_missing`), a client
+may have reserved sends there; if its parent is missing or it fails the
+checks `doctor` describes for `quota_unavailable`, it may hold damaged state.
+Either way `setup-send` leaves everything untouched and stops, so follow the
+recovery for that code in [Check the send setup](#check-the-send-setup).
+
+Only when `stateDir` does not exist does it ask, on the terminal and never on
+stdin, after describing the rolling daily quota. Type `yes` only if no Croton
+client, login or configuration has ever used that path; a missing directory
+alone does not prove it. Any other answer, end of input, Ctrl-C or no
+terminal creates nothing. On `yes` it initializes the directory exactly as
+`init-forward-state` below does. It never edits the configuration, turns on
+writes, runs the credential helper, connects to Bridge, or repairs, resets or
+replaces state. Restart every stdio session and the HTTP listener afterwards.
+
+To initialize without the guide, run the following command once, with a configuration that names
 `forward.smtpPort` and `forward.stateDir`, then restart every stdio session
 and the HTTP listener. The parent directory must already exist. Root or the user running
 Croton must own each directory from the parent up to the filesystem root.
@@ -918,7 +946,8 @@ reservations in the directory `stateDir` names now. Consider every account
 that could have shared this `stateDir` or any directory used before it.
 
 - If none of them has ever attempted a send, remove the empty directory,
-  since initialization refuses an existing one, and run `init-forward-state`.
+  since initialization refuses an existing one, and run `setup-send` or
+  `init-forward-state`.
 - Otherwise, whether you point `stateDir` at a previous directory, restore a
   backup as below, or initialize a new directory, that directory can lack
   reservations made in another directory, or in the same directory after the
