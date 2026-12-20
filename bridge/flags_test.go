@@ -226,8 +226,6 @@ func startScriptedFlagsPeer(t *testing.T, fetchLines ...string) *scriptedFlagsPe
 
 	peer := &scriptedFlagsPeer{}
 	var wg sync.WaitGroup
-	var connsMu sync.Mutex
-	conns := map[net.Conn]struct{}{}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -236,9 +234,6 @@ func startScriptedFlagsPeer(t *testing.T, fetchLines ...string) *scriptedFlagsPe
 			if err != nil {
 				return
 			}
-			connsMu.Lock()
-			conns[conn] = struct{}{}
-			connsMu.Unlock()
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
@@ -249,11 +244,6 @@ func startScriptedFlagsPeer(t *testing.T, fetchLines ...string) *scriptedFlagsPe
 	}()
 	t.Cleanup(func() {
 		_ = listener.Close()
-		connsMu.Lock()
-		for conn := range conns {
-			_ = conn.Close()
-		}
-		connsMu.Unlock()
 		wg.Wait()
 	})
 
