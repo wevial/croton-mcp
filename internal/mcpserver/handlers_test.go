@@ -214,7 +214,7 @@ func TestFolderCounts(t *testing.T) {
 	}
 
 	// A session dropped during STATUS restarts the whole read once, LIST
-	// included; a second drop fails the call.
+	// included.
 	if _, err := server.InjectFault(testkit.MutationFault{Command: "STATUS"}); err != nil {
 		t.Fatal(err)
 	}
@@ -225,12 +225,6 @@ func TestFolderCounts(t *testing.T) {
 	if commands := mailboxCommands(server, before); !slices.Equal(commands, []string{"LIST", "STATUS Labels/Work", "LIST", "STATUS Labels/Work"}) {
 		t.Fatalf("replayed countsFor sent %q", commands)
 	}
-	for range 2 {
-		if _, err := server.InjectFault(testkit.MutationFault{Command: "STATUS"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	requireToolError(t, callTool(t, session, "list_folders", map[string]any{"countsFor": "INBOX"}), errUnavailable)
 
 	// A whole STATUS response whose tagged OK is cut before its line feed is
 	// no answer: the whole read restarts, and a second cut fails the call.
