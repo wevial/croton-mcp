@@ -67,7 +67,7 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 			return runUpload(ctx, command, arguments, os.Stdout, uploadClient, openKeychain)
 		case "limits", "allow", "forget":
 			forwardOwner = true
-		case "serve", "init-forward-state", "doctor":
+		case "serve", "init-forward-state", "doctor", "setup-send":
 		default:
 			return errors.New("invalid command")
 		}
@@ -190,6 +190,9 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 
 	if command == "doctor" {
 		return runDoctor(ctx, loaded, stderr)
+	}
+	if command == "setup-send" {
+		return runSetupSend(ctx, loaded, func() (io.ReadWriteCloser, error) { return os.OpenFile("/dev/tty", os.O_RDWR, 0) }, stderr)
 	}
 
 	if command == "init-forward-state" || forwardOwner {
