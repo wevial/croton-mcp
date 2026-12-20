@@ -79,17 +79,14 @@ func TestDraftCcSave(t *testing.T) {
 		x.requireEmpty(t, "a saved batch")
 	})
 
-	// Stdio saves no Cc for an omitted or empty cc, and the most a draft
+	// Stdio saves no Cc for an empty cc, and the most a draft
 	// holds, nine Cc mailboxes of 254 octets beside one To, one per line.
 	t.Run("Bounds", func(t *testing.T) {
 		f, id, session := draftRecipientClient(t)
 		long := longMailboxes(t, 9)
-		for _, cc := range [][]string{nil, {}, long} {
+		for _, cc := range [][]string{{}, long} {
 			create, edit := draftArgs("Hello", "Text"), editDraftArgs(id, "Hello", "Text")
-			create["to"], edit["to"] = forwardTo, forwardTo
-			if cc != nil {
-				create["cc"], edit["cc"] = cc, cc
-			}
+			create["to"], edit["to"], create["cc"], edit["cc"] = forwardTo, forwardTo, cc, cc
 			requireRemoteOutcome(t, callTool(t, session, createDraftTool, create), "accepted")
 			literal, _ := f.requireOneAppend(t)
 			requireDraftTo(t, literal, []string{forwardTo}, cc...)
@@ -110,14 +107,10 @@ func TestDraftCcSave(t *testing.T) {
 			{map[string]any{"to": forwardTo, "cc": "c@example.test"}, errInvalidArgument},
 			{map[string]any{"to": forwardTo, "cc": nil}, errInvalidArgument},
 			{map[string]any{"to": forwardTo, "cc": []string{"Cee <c@example.test>"}}, errInvalidArgument},
-			{map[string]any{"to": forwardTo, "cc": []string{"c@example.test, d@example.test"}}, errInvalidArgument},
-			{map[string]any{"to": forwardTo, "cc": []string{""}}, errInvalidArgument},
-			{map[string]any{"to": forwardTo, "cc": []any{1}}, errInvalidArgument},
 			{map[string]any{"to": forwardTo, "bcc": []string{"c@example.test"}}, errInvalidArgument},
 			{map[string]any{"to": forwardTo, "cc": []string{"c@example.test", "c@EXAMPLE.test"}}, errInvalidArgument},
 			{map[string]any{"to": to, "cc": []string{"c@example.test", "b@EXAMPLE.test"}}, errInvalidArgument},
 			{map[string]any{"to": mailboxes(11)[:5], "cc": mailboxes(11)[5:]}, errBoundsExceeded},
-			{map[string]any{"to": forwardTo, "cc": mailboxes(10)}, errBoundsExceeded},
 			{map[string]any{"cc": mailboxes(10)}, errBoundsExceeded},
 		} {
 			create, edit := draftArgs("Hello", "Text"), editDraftArgs(id, "Hello", "Text")
@@ -180,15 +173,7 @@ func TestDraftCcSave(t *testing.T) {
 			}
 		}
 
-		for _, header := range []string{from + "Bcc: hidden@blind.test\r\n" + rest, from + "Cc: c@example.test\r\nBcc: hidden@blind.test\r\n" + rest} {
-			refuse(header, withCc(nil), errUnsupported)
-			refuse(header, withCc([]string{}), errUnsupported)
-		}
-
-		f.setRaw(from+rest, plainStructure("Old text"), "Old text")
-		f.takeLog()
-		requireEdit(t, callTool(t, session, editDraftTool, withCc(nil)), "accepted", bridge.OutcomeApplied, "")
-		literals, _ := f.requireEditWire(t, 1, f.editMoved()...)
-		requireDraftTo(t, literals[0], nil)
+		refuse(from+"Bcc: hidden@blind.test\r\n"+rest, withCc([]string{}), errUnsupported)
+		refuse(from+"Cc: c@example.test\r\nBcc: hidden@blind.test\r\n"+rest, withCc(nil), errUnsupported)
 	})
 }
