@@ -15,31 +15,44 @@ import (
 // It reports fixed codes only. Success is no proof of a live connection,
 // remaining allowance or delivery.
 func runDoctor(ctx context.Context, cfg bridge.Config, stderr io.Writer) error {
+	code, err := checkSendSetup(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	if code != "send_setup_ok" {
+		return errors.New(code)
+	}
+	_, err = fmt.Fprintln(stderr, code)
+	return err
+}
+
+// checkSendSetup returns doctor's code for cfg, or the error stdio
+// validation reports for an invalid configuration.
+func checkSendSetup(ctx context.Context, cfg bridge.Config) (string, error) {
 	// forward.enabled adds only ValidateSMTP to stdio validation, so defer
 	// it to the ordered SMTP check below rather than failing first.
 	unordered := cfg
 	unordered.Forward.Enabled = false
 	validated, err := bridge.ValidateConfig(unordered)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	switch {
 	case !cfg.Writes.On():
-		return errors.New("writes_off")
+		return "writes_off", nil
 	case !cfg.Writes.Groups.Grants(bridge.WriteGroupSend):
-		return errors.New("send_not_granted")
+		return "send_not_granted", nil
 	case !cfg.Forward.SMTPConfigured() || cfg.Forward.ValidateSMTP(validated.IMAP.Host) != nil:
-		return errors.New("smtp_not_configured")
+		return "smtp_not_configured", nil
 	}
 
-	switch err := forwardpolicy.Check(ctx, cfg.Forward.StateDir); err {
+	switch forwardpolicy.Check(ctx, cfg.Forward.StateDir) {
 	case nil:
-		_, err = fmt.Fprintln(stderr, "send_setup_ok")
-		return err
+		return "send_setup_ok", nil
 	case forwardpolicy.ErrMissing:
-		return errors.New("quota_missing")
+		return "quota_missing", nil
 	default:
-		return errors.New("quota_unavailable")
+		return "quota_unavailable", nil
 	}
 }
