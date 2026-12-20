@@ -487,7 +487,9 @@ A folder and a label can share a leaf name; `kind` tells them apart.
 `readState`, `hasAttachments` and, when `from` or `subject` was cut,
 `metadataTruncated`. One metadata FETCH per window of `BODY.PEEK[HEADER]`,
 `FLAGS` and `RFC822.SIZE` supplies all but `hasAttachments`; then the
-results' `UID BODYSTRUCTURE` is read as `list_attachments` reads it: the
+results' `UID BODYSTRUCTURE` is read as `list_attachments` reads it.
+`v0.1.0-beta.12` reads each result's structure with its own FETCH within a
+128 KiB response budget. Builds after `v0.1.0-beta.12` batch them, reading the
 page's first alone, then up to 16 UIDs per FETCH, each response within a 128 KiB budget counted on the wire with
 its literals, and a literal announced past it refused before it is read. A
 batch is used only when every UID it asked for is answered once, with one
@@ -1191,7 +1193,7 @@ and one approved sender for the login that the credential helper prints:
 ```
 
 1. The owner uploads `report.pdf`, `notes.txt` and `photo.jpg`, in that
-   order, from the private page or, unreleased until `v0.1.0-beta.12`, a
+   order, from the private page or, since `v0.1.0-beta.12`, a
    paired Mac (see
    [INSTALL.md](INSTALL.md#attach-files-to-a-draft)), and gives the upload ID
    to the client.
@@ -1245,8 +1247,8 @@ Each of these returns an error before SMTP and spends no slot:
 - leaving out `from`, or naming the login, for this draft returns
   `invalid_argument`, because the stored From is the alternate address;
 - a `from` the owner never approved for this login returns
-  `sender_not_approved` (unreleased until `v0.1.0-beta.12`; earlier tags
-  return `invalid_argument`);
+  `sender_not_approved` (since `v0.1.0-beta.12`; earlier tags return
+  `invalid_argument`);
 - reordered, added or dropped `to` addresses, a changed subject or text, or
   a missing, reordered or changed file returns `invalid_argument`;
 - a `messageId` from before a restart returns `stale_id`, and a `partId`

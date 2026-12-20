@@ -671,9 +671,8 @@ its headers, text, MIME delimiters and base64 file bodies, must fit within
 at its 18,000,000-byte limit can never be saved. A draft over the limit
 returns `bounds_exceeded` with its exact `encodedBytes` before anything is
 saved, and spends any upload ID it used. Ten-file drafts, this budget, the
-18,000,000-byte upload limit, the page's preview and Mac staging are
-unreleased until `v0.1.0-beta.12` is tagged; earlier tags allow up to three
-files of 96 KiB in total.
+18,000,000-byte upload limit, the page's preview and Mac staging are in
+`v0.1.0-beta.12`; earlier tags allow up to three files of 96 KiB in total.
 
 #### Upload files from a browser on your tailnet
 

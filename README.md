@@ -52,10 +52,12 @@ A local inline forward of a prepared preview also needs
 
 ## Install
 
-Croton is in beta, and these docs target `v0.1.0-beta.12`. Pick a version on
+Croton is in beta, and these docs target the published `v0.1.0-beta.12`
+prerelease. Pick a version on
 [GitHub Releases](https://github.com/wevial/croton-mcp/releases), which lists
-prereleases too. Until `v0.1.0-beta.12` is tagged, features marked
-**(unreleased)** below exist only on `main` and are missing from earlier tags.
+prereleases too. Features marked **(since beta.12)** below are missing from
+earlier tags. The reference marks changes made after `v0.1.0-beta.12`, which
+are only on `main`.
 
 Download a release binary and its `SHA256SUMS` with the GitHub CLI. Set
 `RELEASE_TAG` to the tag you picked, and `ASSET` to your OS (`linux` or
@@ -63,7 +65,7 @@ Download a release binary and its `SHA256SUMS` with the GitHub CLI. Set
 with `shasum -a 256 -c -`:
 
 ```sh
-RELEASE_TAG=v0.1.0-beta.12   # until it is published, the newest tag listed
+RELEASE_TAG=v0.1.0-beta.12
 ASSET="croton-mcp-$RELEASE_TAG-linux-amd64"
 gh release download "$RELEASE_TAG" --repo wevial/croton-mcp --pattern "$ASSET" --pattern SHA256SUMS &&
   grep " $ASSET\$" SHA256SUMS | sha256sum -c - &&
@@ -147,12 +149,12 @@ places:
 - **Files on your own devices.** These reach Croton only through an owner
   upload to the remote listener's private tailnet origin, never over stdio: [from a browser on your tailnet](docs/INSTALL.md#upload-files-from-a-browser-on-your-tailnet),
   or [from a paired Mac with `croton-mcp upload`](docs/INSTALL.md#stage-files-from-a-paired-mac)
-  **(unreleased)**. Each upload returns one upload ID, which one draft can use
+  **(since beta.12)**. Each upload returns one upload ID, which one draft can use
   once.
 
 Either way, a draft holds up to 10 files, and the whole encoded message, with
 its headers, text, MIME boundaries and base64-encoded files, must fit within
-24,000,000 bytes **(unreleased; earlier tags allow up to three files of
+24,000,000 bytes **(since beta.12; earlier tags allow up to three files of
 96 KiB in total)**. Base64 adds
 about a third to each file, so the files themselves must total well under
 that.
@@ -171,7 +173,7 @@ walks through one draft with four recipients and three uploaded files.
 Message IDs and uploads do not survive a restart: search again for fresh
 IDs, and upload the files again. A refusal only because the sender is not
 approved leaves a valid upload in place for a corrected call
-**(unreleased)**. After an uncertain send, check Sent before doing anything
+**(since beta.12)**. After an uncertain send, check Sent before doing anything
 else. Never retry blindly; Croton never resends.
 
 ## Security summary
