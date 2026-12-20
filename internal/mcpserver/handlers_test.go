@@ -188,19 +188,18 @@ func TestFolderCounts(t *testing.T) {
 	// A name the complete listing lacks, including a case variant of
 	// anything but INBOX and a listed mailbox STATUS cannot read, is an error
 	// after one LIST and never an empty success.
-	for countsFor, wantCommands := range map[string][]string{
-		"Folders/Missing": {"LIST"},
-		"folders/work":    {"LIST"},
-		"Folders":         {"LIST", "STATUS Folders"},
+	for _, tc := range []struct {
+		countsFor, code string
+		commands        []string
+	}{
+		{"Folders/Missing", errNotFound, []string{"LIST"}},
+		{"folders/work", errNotFound, []string{"LIST"}},
+		{"Folders", errUnavailable, []string{"LIST", "STATUS Folders"}},
 	} {
 		before := len(server.Commands())
-		code := errNotFound
-		if countsFor == "Folders" {
-			code = errUnavailable
-		}
-		requireToolError(t, callTool(t, session, "list_folders", map[string]any{"countsFor": countsFor}), code)
-		if commands := mailboxCommands(server, before); !slices.Equal(commands, wantCommands) {
-			t.Fatalf("countsFor %q sent %q, want %q", countsFor, commands, wantCommands)
+		requireToolError(t, callTool(t, session, "list_folders", map[string]any{"countsFor": tc.countsFor}), tc.code)
+		if commands := mailboxCommands(server, before); !slices.Equal(commands, tc.commands) {
+			t.Fatalf("countsFor %q sent %q, want %q", tc.countsFor, commands, tc.commands)
 		}
 	}
 
