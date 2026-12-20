@@ -128,7 +128,11 @@ func registerTools(server *mcp.Server, options Options) {
 	server.AddReceivingMiddleware(allowlistMiddleware())
 
 	falseHint := false
-	for _, definition := range toolDefinitions() {
+	reads := toolDefinitions()
+	if _, ok := options.Mail.(FlagObserver); ok {
+		reads = append(reads, previewCleanupToolDefinition())
+	}
+	for _, definition := range reads {
 		server.AddTool(&mcp.Tool{
 			Name:        definition.name,
 			Description: definition.description,

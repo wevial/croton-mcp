@@ -101,14 +101,14 @@ The protected resource metadata and the `401` challenge list every scope the
 configuration enables, the same `scopes_supported` list as the authorization
 server metadata, so a client that requests the advertised scopes asks for
 every enabled group. Scopes name mail groups, not tools: `mail.read` covers
-the seven read tools, `mail.organize` the writers that change mailbox state, and
+the eight read tools, `mail.organize` the writers that change mailbox state, and
 `mail.send` the writers that send mail. With writes off, the lists name only
 `mail.read`. Remote writes follow the owner’s `writes.enabled` setting, which
 is on unless the private config sets it to false (see
 [INSTALL.md](INSTALL.md#7-mail-writes)). With writes on, they add
 `mail.organize`, and they add `mail.send` only when the configuration also
 names `forward.smtpPort`. An omitted authorization scope or a grant from
-before scope support allows the seven read tools. No list names `draft.upload`,
+before scope support allows the eight read tools. No list names `draft.upload`,
 and a public registration or authorization that names it is refused: only a
 Mac paired with `croton-mcp upload-pair` holds it, alone and never with a mail
 scope (see [INSTALL.md](INSTALL.md)).
@@ -412,7 +412,7 @@ IPC and OAuth database cleanup and up to one second for Bridge logout.
 
 ## Read tools
 
-Seven tools are always registered, with `readOnlyHint: true` and
+Eight tools are always registered, with `readOnlyHint: true` and
 `openWorldHint: false`. Reads use `EXAMINE` and `BODY.PEEK`, so they never
 set `\Seen`; [`server_status`](#server_status) reads no mail.
 
@@ -425,6 +425,7 @@ set `\Seen`; [`server_status`](#server_status) reads no mail.
 | `list_attachments` | `messageId` (required), `draftFingerprints` (default false) |
 | `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail) |
 | `server_status` | none |
+| `preview_cleanup` | `mailbox`, `uidvalidity`, `uids` and `action` (all required) |
 
 Mailbox arguments are 1 to 512 bytes. `limit` is further clamped by the
 configured `bounds.maxSearchResults`.
@@ -2091,6 +2092,42 @@ Over HTTP the bearer is checked at dispatch and again once the quota check
 ends, before the result is released: a grant revoked meanwhile returns
 `access_denied`, and one that lost `mail.send` gets `sendDraft: false` and no
 `sendQuota`.
+
+### `preview_cleanup`
+
+`preview_cleanup` shows what one flag write would change before the user
+approves it. It is a read, listed wherever the reads are: on stdio always,
+even with writes off, and over HTTP to a grant with `mail.read`, whatever the
+grant's other groups and whether or not writes are on. A grant without
+`mail.read` neither lists it nor runs it, and gets `access_denied`.
+
+It takes exactly `mailbox`, `uidvalidity` and `uids`, as the
+[triage writes](#arguments) do, and `action`, one of `mark_read`,
+`mark_unread`, `star_mail` or `unstar_mail`. A missing, null, zero,
+duplicate or unknown value, more than 50 UIDs, or any other action, a move
+included, fails with `invalid_argument` before any IMAP command.
+
+It opens the mailbox with `EXAMINE` and compares the fresh UIDVALIDITY with
+`uidvalidity`; a mismatch fails with `stale_id`. It then sends one
+`UID FETCH` of `UID` and `FLAGS` only, under the call's read budget, and
+never selects the mailbox read-write, stores a flag, or reads a header or
+body. Each UID's first returned row must carry exactly one `UID` and one
+`FLAGS` item and nothing else, or the whole call fails with `unavailable` rather than guessing a state; an
+empty `FLAGS ()` is an observed state. Any other row, such as another
+client's flag change for a UID already returned, is discarded.
+
+The result is `{"results": [{"uid", "outcome"}]}`, one row per UID in input
+order:
+
+- `would_apply`: the action would change this UID's `\Seen` or `\Flagged`
+  flag.
+- `no_op`: the flag already has the state the action sets.
+- `not_found`: the mailbox generation holds no such UID.
+
+The result carries no flag, header, body or handle, and the audit line logs
+only `ok` or the error code. A preview is not approval and reserves nothing:
+another client may change the flags before a write, which reads them again,
+so ask the user to approve the exact write separately.
 
 ## Triage writes
 

@@ -267,7 +267,7 @@ func triageSchema(destination bool) json.RawMessage {
 	properties := map[string]json.RawMessage{
 		"mailbox":     stringSchema(maxMailboxArgumentBytes),
 		"uidvalidity": json.RawMessage(uidSchema),
-		"uids":        json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(bridge.MaxTriageUIDs) + `,"uniqueItems":true,"items":` + uidSchema + `}`),
+		"uids":        triageUIDsSchema(),
 	}
 	required := []string{"mailbox", "uidvalidity", "uids"}
 	if destination {
@@ -276,6 +276,11 @@ func triageSchema(destination bool) json.RawMessage {
 	}
 
 	return objectSchema(properties, required)
+}
+
+// triageUIDsSchema advertises 1 to MaxTriageUIDs distinct positive UIDs.
+func triageUIDsSchema() json.RawMessage {
+	return json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(bridge.MaxTriageUIDs) + `,"uniqueItems":true,"items":` + uidSchema + `}`)
 }
 
 func runSetSeen(ctx context.Context, deps Options, arguments json.RawMessage, seen bool) (any, string) {
