@@ -73,19 +73,16 @@ func runSetupSend(ctx context.Context, cfg bridge.Config, stderr io.Writer) erro
 	}
 
 	// The signal context holds off Ctrl-C, so the prompt watches it instead.
-	answer := make(chan string, 1)
+	answer := make(chan bool, 1)
 	go func() {
 		line, err := bufio.NewReader(tty).ReadSlice('\n')
-		if err != nil {
-			line = nil
-		}
-		answer <- strings.TrimSpace(string(line))
+		answer <- err == nil && strings.TrimSpace(string(line)) == "yes"
 	}()
 	select {
 	case <-ctx.Done():
 		return errSetupSendCancelled
-	case line := <-answer:
-		if line != "yes" {
+	case yes := <-answer:
+		if !yes {
 			return errSetupSendCancelled
 		}
 	}
