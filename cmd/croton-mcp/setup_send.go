@@ -14,7 +14,6 @@ import (
 	"github.com/wevial/croton-mcp/internal/forwardpolicy"
 )
 
-// setupSendRecovery directs the owner to recovery rather than repair.
 const setupSendRecovery = "; setup-send left it untouched. Follow the recovery for this code under Check the send setup in docs/INSTALL.md"
 
 var (
