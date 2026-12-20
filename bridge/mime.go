@@ -194,58 +194,67 @@ func canonicalHeaderValue(header mail.Header, name string, limit int) (string, b
 	return strings.TrimSpace(decoded), truncated || wasTruncated, nil
 }
 
-// selectedCc decodes the single Cc field of header as To is decoded and
-// reports whether it was cut. An absent Cc is empty. Unlike To, a repeated
-// or undecodable Cc is empty and reported as cut rather than failing the
-// shared header read.
+// selectedCc decodes the single Cc field of header with the charsets and
+// byte limit used for To and reports whether it was cut. An absent Cc is
+// empty. Unlike To, a repeated or undecodable Cc is empty and reported as cut
+// rather than failing the shared header read.
 func selectedCc(header mail.Header, limit int) (string, bool) {
-	if fields := len(header["Cc"]); fields != 1 {
-		return "", fields > 1
+	values := header["Cc"]
+	if len(values) != 1 {
+		return "", len(values) > 1
 	}
-	if !decodableWords(header.Get("Cc")) {
+
+	decoded, ok := decodeCc(values[0])
+	if !ok {
 		return "", true
 	}
 
-	value, truncated, err := canonicalHeaderValue(header, "Cc", limit)
-	if err != nil {
-		return "", true
-	}
-
-	return value, truncated
+	decoded, truncated := truncateUTF8(decoded, limit)
+	return strings.TrimSpace(decoded), truncated
 }
 
-// decodableWords reports whether every "=?" in value opens a whole encoded
-// word that decodes on its own. DecodeHeader keeps a word whose content
-// fails, such as a bad Q escape, verbatim, and stops at a malformed one, such
-// as a multi-letter encoding, so either would otherwise reach Cc unchanged.
-func decodableWords(value string) bool {
+// decodeCc decodes value word by word. A whitespace-separated word that,
+// past any opening quote or parenthesis and before any closing quote,
+// parenthesis or comma, starts with "=?" must be one whole RFC 2047 encoded
+// word that decodes, or value is refused. "=?" inside another word, such as
+// an address, is text. Whitespace between adjacent encoded words is dropped.
+// DecodeHeader is not used because it passes malformed words through
+// verbatim and decodes words joined to other text.
+func decodeCc(value string) (string, bool) {
 	decoder := mime.WordDecoder{CharsetReader: charset.NewReaderLabel}
-	for {
-		start := strings.Index(value, "=?")
-		if start < 0 {
-			return true
+	var decoded strings.Builder
+	afterEncoded := false
+	for value != "" {
+		word := strings.TrimLeft(value, " \t")
+		space := value[:len(value)-len(word)]
+		end := strings.IndexAny(word, " \t")
+		if end < 0 {
+			end = len(word)
+		}
+		word, value = word[:end], word[end:]
+
+		core := strings.TrimLeft(word, `"(`)
+		opening := word[:len(word)-len(core)]
+		core = strings.TrimRight(core, `"),`)
+		closing := word[len(opening)+len(core):]
+		if !strings.HasPrefix(core, "=?") {
+			decoded.WriteString(space + word)
+			afterEncoded = false
+			continue
 		}
 
-		// Split as DecodeHeader does: charset, encoding, then text up to "?=".
-		end := start + len("=?")
-		for range 2 {
-			next := strings.IndexByte(value[end:], '?')
-			if next < 0 {
-				return false
-			}
-			end += next + 1
+		text, err := decoder.Decode(core)
+		if err != nil {
+			return "", false
 		}
-		textEnd := strings.Index(value[end:], "?=")
-		if textEnd < 0 {
-			return false
+		if afterEncoded && opening == "" {
+			space = ""
 		}
-
-		end += textEnd + len("?=")
-		if _, err := decoder.Decode(value[start:end]); err != nil {
-			return false
-		}
-		value = value[end:]
+		decoded.WriteString(space + opening + text + closing)
+		afterEncoded = closing == ""
 	}
+
+	return decoded.String(), true
 }
 
 func validEncodedWords(value string) bool {

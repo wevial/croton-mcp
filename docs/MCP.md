@@ -568,12 +568,15 @@ header fields, `bounds.maxMimeParts` parts at depth 10,
 
 `headers` holds `date`, `from`, `to`, `cc`, `subject`, `messageId`,
 `inReplyTo` and `references` when present. `cc` is the one Cc field among the
-100 kept header fields, unfolded and decoded under the same rules and byte
-limit as `to`, with recipients in header order. It is untrusted display text
-and authorizes no send. Without a kept, nonempty Cc field `cc` is omitted,
-and a Cc beyond the 100 fields sets `headerCount`. A repeated Cc, or one with
-an invalid encoded word or unknown charset, omits `cc` and sets `headers`;
-the message is still returned. Bcc is never shown, and `get_thread` returns no Cc.
+100 kept header fields, unfolded and decoded with the charsets and byte limit
+of `to`, with recipients in header order. A word that starts with `=?`, past
+any opening quote or parenthesis, must be one whole RFC 2047 encoded word;
+`=?` inside another word, such as an address, is kept as text. `cc` is
+untrusted display text and authorizes no send. Without a kept, nonempty Cc
+field `cc` is omitted, and a Cc beyond the 100 fields sets `headerCount`. A
+repeated Cc, or one with an encoded word that is malformed or names an
+unknown charset, omits `cc` and sets `headers`; the message is still
+returned. Bcc is never shown, and `get_thread` returns no Cc.
 
 `truncation` is always present and holds only `true` keys among `headers`,
 `headerCount`, `text`, `mimeParts`, `mimeDepth`, `attachments`, `references`
