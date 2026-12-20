@@ -419,7 +419,7 @@ set `\Seen`; [`server_status`](#server_status) reads no mail.
 
 | Tool | Arguments |
 | --- | --- |
-| `list_folders` | none |
+| `list_folders` | `countsFor` |
 | `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `hasAttachments`, `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false) |
@@ -479,6 +479,18 @@ from that name and the server's `delimiter`:
   any other top-level mailbox.
 
 A folder and a label can share a leaf name; `kind` tells them apart.
+
+`countsFor` takes one exact `name` from that list; only INBOX matches in any
+case. The result is then that one entry alone, with `totalMessages` and
+`unseenCount` (`0` when there are none) from one `STATUS`, sent on the same
+Bridge session after the bounded `LIST` and without `EXAMINE`, `SEARCH` or
+`FETCH`. A folder and a label of the same leaf name each report their own
+counts; nothing is summed. A name the listing lacks returns `not_found`, a
+listing over the bound `bounds_exceeded` and a failed `STATUS` a mapped
+error, never an empty list or a zero count; a listed mailbox that cannot be
+opened, such as the `Folders` and `Labels` roots, returns `unavailable`. A session dropped mid-read
+restarts the whole read once on a new session, `LIST` included.
+Without `countsFor` the result has no counters and no `STATUS` is sent.
 
 ### `search_mail`
 
