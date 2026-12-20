@@ -17,7 +17,7 @@ const (
 )
 
 // previewActions maps each previewable action to whether it would change a
-// UID with the observed flags. Only the four flag writers are previewable.
+// UID with the observed flags.
 var previewActions = map[string]func(bridge.FlagState) bool{
 	markReadTool:   func(state bridge.FlagState) bool { return !state.Seen },
 	markUnreadTool: func(state bridge.FlagState) bool { return state.Seen },
@@ -25,7 +25,6 @@ var previewActions = map[string]func(bridge.FlagState) bool{
 	unstarMailTool: func(state bridge.FlagState) bool { return state.Flagged },
 }
 
-// previewCleanupInput is a triage payload plus the one action it previews.
 type previewCleanupInput struct {
 	triageInput
 	Action string `json:"action"`
