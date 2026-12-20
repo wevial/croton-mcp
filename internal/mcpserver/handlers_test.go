@@ -232,6 +232,25 @@ func TestFolderCounts(t *testing.T) {
 	}
 	requireToolError(t, callTool(t, session, "list_folders", map[string]any{"countsFor": "INBOX"}), errUnavailable)
 
+	// A whole STATUS response whose tagged OK is cut before its line feed is
+	// no answer: the whole read restarts, and a second cut fails the call.
+	if _, err := server.InjectFault(testkit.MutationFault{Command: "STATUS", Truncate: true}); err != nil {
+		t.Fatal(err)
+	}
+	before = len(server.Commands())
+	if text := resultText(t, callTool(t, session, "list_folders", map[string]any{"countsFor": "Folders/Work"})); text != `{"folders":[{"name":"Folders/Work","delimiter":"/","kind":"folder","totalMessages":2,"unseenCount":1}]}` {
+		t.Fatalf("countsFor after a cut STATUS = %s", text)
+	}
+	if commands := mailboxCommands(server, before); !slices.Equal(commands, []string{"LIST", "STATUS Folders/Work", "LIST", "STATUS Folders/Work"}) {
+		t.Fatalf("countsFor after a cut STATUS sent %q", commands)
+	}
+	for range 2 {
+		if _, err := server.InjectFault(testkit.MutationFault{Command: "STATUS", Truncate: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireToolError(t, callTool(t, session, "list_folders", map[string]any{"countsFor": "INBOX"}), errUnavailable)
+
 	// A LIST over the folder bound is bounds_exceeded, never absence.
 	bounded, boundedAdapter := startIntegrationAdapter(t, testkit.Options{Stateful: folderCountSeeds()}, bridge.BoundsPatch{MaxFolderResults: bridge.Int(2)})
 	requireToolError(t, callTool(t, connectTestClient(t, Options{Mail: boundedAdapter}), "list_folders", map[string]any{"countsFor": "INBOX"}), errBoundsExceeded)
@@ -244,8 +263,8 @@ func TestFolderCounts(t *testing.T) {
 	for _, countsFor := range []any{"", nil, strings.Repeat("m", maxMailboxArgumentBytes+1), 1} {
 		requireToolError(t, callTool(t, session, "list_folders", map[string]any{"countsFor": countsFor}), errInvalidArgument)
 	}
-	if commands := mailboxCommands(server, before); len(commands) != 0 {
-		t.Fatalf("invalid countsFor sent %q", commands)
+	if sent := server.Commands()[before:]; len(sent) != 0 {
+		t.Fatalf("invalid countsFor reached Bridge: %d commands", len(sent))
 	}
 
 	// Output shrinking never turns the selected entry into an empty list.

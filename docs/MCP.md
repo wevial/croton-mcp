@@ -488,7 +488,8 @@ Bridge session after the bounded `LIST` and without `EXAMINE`, `SEARCH` or
 counts; nothing is summed. A name the listing lacks returns `not_found`, a
 listing over the bound `bounds_exceeded` and a failed `STATUS` a mapped
 error, never an empty list or a zero count; a listed mailbox that cannot be
-opened, such as the `Folders` and `Labels` roots, returns `unavailable`. A session dropped mid-read
+opened, such as the `Folders` and `Labels` roots, returns `unavailable`. A session dropped mid-read,
+even after a whole `STATUS` response but before its tagged reply ends,
 restarts the whole read once on a new session, `LIST` included.
 Without `countsFor` the result has no counters and no `STATUS` is sent.
 

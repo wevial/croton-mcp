@@ -19,7 +19,7 @@ type MutationFault struct {
 	// LIST is only truncated: its whole result is written and its tagged OK
 	// cut before its line feed, and a LIST may then be held. An EXAMINE is
 	// only dropped, without any reply. A STATUS is only dropped, without any
-	// reply, or refused. An APPEND is only refused, before any
+	// reply, refused or truncated. An APPEND is only refused, before any
 	// continuation, so its literal is never sent.
 	Command string
 	// UIDs is the exact UID set operand as sent, for example "2" or "1:3",
@@ -83,8 +83,8 @@ func (server *Server) InjectFault(fault MutationFault) (*FaultHandle, error) {
 			return nil, fmt.Errorf("testkit: an EXAMINE fault may only drop")
 		}
 	case "STATUS":
-		if fault.Truncate || fault.Hold || fault.No || fault.Reset || fault.UIDs != "" {
-			return nil, fmt.Errorf("testkit: a STATUS fault may only drop or refuse")
+		if fault.Hold || fault.No || fault.Reset || fault.Refuse && fault.Truncate || fault.UIDs != "" {
+			return nil, fmt.Errorf("testkit: a STATUS fault may only drop, refuse or truncate")
 		}
 	case "APPEND":
 		if !fault.Refuse || fault.Truncate || fault.Hold || fault.No || fault.Reset || fault.UIDs != "" {
