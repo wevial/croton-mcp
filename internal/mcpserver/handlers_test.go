@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/wevial/croton-mcp/bridge"
+	"github.com/wevial/croton-mcp/internal/testkit"
 )
 
 // readCalls reaches every mail read tool with arguments that pass validation.
@@ -90,6 +92,180 @@ func TestListFoldersKind(t *testing.T) {
 		if !maps.Equal(entry, wireFolder(oversize[index].Name, "/", kind)) {
 			t.Fatalf("entry %d altered by truncation: %.40q %q", index, entry["name"], entry["kind"])
 		}
+	}
+}
+
+// folderCountSeeds holds INBOX with three messages, two unseen, an empty
+// folder, and a folder and a label that share the leaf name Work.
+func folderCountSeeds() *testkit.StatefulOptions {
+	message := func(uid uint32, flags ...string) testkit.MessageSeed {
+		return testkit.MessageSeed{UID: uid, Flags: flags, Body: fmt.Sprintf("Subject: Synthetic %d\r\n\r\nsynthetic\r\n", uid)}
+	}
+
+	return &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
+		{Name: "INBOX", UIDValidity: 7001, Messages: []testkit.MessageSeed{message(1, `\Seen`), message(2), message(3)}},
+		{Name: "Folders", Attributes: []string{`\Noselect`}},
+		{Name: "Folders/Empty", UIDValidity: 7002},
+		{Name: "Folders/Work", UIDValidity: 7003, Messages: []testkit.MessageSeed{message(1, `\Seen`), message(2)}},
+		{Name: "Labels", Attributes: []string{`\Noselect`}},
+		{Name: "Labels/Work", UIDValidity: 7004, Messages: []testkit.MessageSeed{message(1), message(2), message(3), message(4)}},
+	}}
+}
+
+// mailboxCommands lists the mailbox commands sent from index from on, each
+// as its verb and first argument without quotes.
+func mailboxCommands(server *testkit.Server, from int) []string {
+	var out []string
+	for _, recorded := range server.Commands()[from:] {
+		command := testkit.ParseTranscriptCommand(recorded)
+		switch command.Verb {
+		case "LIST":
+			out = append(out, "LIST")
+		case "STATUS", "EXAMINE", "SELECT":
+			out = append(out, command.Verb+" "+strings.Trim(strings.Fields(command.Raw)[2], `"`))
+		case "SEARCH", "FETCH", "UID SEARCH", "UID FETCH":
+			out = append(out, command.Verb)
+		}
+	}
+	return out
+}
+
+func TestFolderCounts(t *testing.T) {
+	t.Parallel()
+
+	server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: folderCountSeeds()})
+	session := connectTestClient(t, Options{Mail: adapter})
+
+	// countsFor returns the one selected entry, its counters always present.
+	for _, tc := range []struct {
+		countsFor, name, kind string
+		total, unseen         int
+	}{
+		{"inbox", "INBOX", "system", 3, 2},
+		{"Folders/Empty", "Folders/Empty", "folder", 0, 0},
+		{"Folders/Work", "Folders/Work", "folder", 2, 1},
+		{"Labels/Work", "Labels/Work", "label", 4, 4},
+	} {
+		before := len(server.Commands())
+		result := callTool(t, session, "list_folders", map[string]any{"countsFor": tc.countsFor})
+		want := fmt.Sprintf(`{"folders":[{"name":%q,"delimiter":"/","kind":%q,"totalMessages":%d,"unseenCount":%d}]}`, tc.name, tc.kind, tc.total, tc.unseen)
+		if text := resultText(t, result); result.IsError || text != want {
+			t.Fatalf("countsFor %q = %s, want %s", tc.countsFor, text, want)
+		}
+		if commands := mailboxCommands(server, before); !slices.Equal(commands, []string{"LIST", "STATUS " + tc.name}) {
+			t.Fatalf("countsFor %q sent %q, want one LIST then one STATUS", tc.countsFor, commands)
+		}
+		var connections []int
+		for _, recorded := range server.Commands()[before:] {
+			if verb := testkit.ParseTranscriptCommand(recorded).Verb; (verb == "LIST" || verb == "STATUS") && !slices.Contains(connections, recorded.ConnectionID) {
+				connections = append(connections, recorded.ConnectionID)
+			}
+		}
+		if len(connections) != 1 {
+			t.Fatalf("countsFor %q spread LIST and STATUS over connections %v", tc.countsFor, connections)
+		}
+	}
+
+	// Without countsFor the listing is unchanged and sends no STATUS.
+	before := len(server.Commands())
+	var listed wireFolders
+	decodeResult(t, callTool(t, session, "list_folders", map[string]any{}), &listed)
+	want := []map[string]string{
+		wireFolder("INBOX", "/", "system"),
+		wireFolder("Folders", "/", "folder"),
+		wireFolder("Folders/Empty", "/", "folder"),
+		wireFolder("Folders/Work", "/", "folder"),
+		wireFolder("Labels", "/", "label"),
+		wireFolder("Labels/Work", "/", "label"),
+	}
+	if !slices.EqualFunc(listed.Folders, want, maps.Equal) || listed.Truncated {
+		t.Fatalf("list_folders = %+v", listed)
+	}
+	if commands := mailboxCommands(server, before); !slices.Equal(commands, []string{"LIST"}) {
+		t.Fatalf("list_folders sent %q, want one LIST", commands)
+	}
+
+	// A name the complete listing lacks, including a case variant of
+	// anything but INBOX, and a listed mailbox STATUS cannot read are errors,
+	// never an empty success.
+	for _, tc := range []struct {
+		countsFor, code string
+		commands        []string
+	}{
+		{"Folders/Missing", errNotFound, []string{"LIST"}},
+		{"folders/work", errNotFound, []string{"LIST"}},
+		{"Folders", errUnavailable, []string{"LIST", "STATUS Folders"}},
+	} {
+		before := len(server.Commands())
+		requireToolError(t, callTool(t, session, "list_folders", map[string]any{"countsFor": tc.countsFor}), tc.code)
+		if commands := mailboxCommands(server, before); !slices.Equal(commands, tc.commands) {
+			t.Fatalf("countsFor %q sent %q, want %q", tc.countsFor, commands, tc.commands)
+		}
+	}
+
+	// A refused STATUS is a mapped error, not a zero count.
+	if _, err := server.InjectFault(testkit.MutationFault{Command: "STATUS", Refuse: true}); err != nil {
+		t.Fatal(err)
+	}
+	before = len(server.Commands())
+	requireToolError(t, callTool(t, session, "list_folders", map[string]any{"countsFor": "INBOX"}), errUnavailable)
+	if commands := mailboxCommands(server, before); !slices.Equal(commands, []string{"LIST", "STATUS INBOX"}) {
+		t.Fatalf("refused STATUS sent %q", commands)
+	}
+
+	// A session dropped during STATUS restarts the whole read once, LIST
+	// included.
+	if _, err := server.InjectFault(testkit.MutationFault{Command: "STATUS"}); err != nil {
+		t.Fatal(err)
+	}
+	before = len(server.Commands())
+	if text := resultText(t, callTool(t, session, "list_folders", map[string]any{"countsFor": "Labels/Work"})); text != `{"folders":[{"name":"Labels/Work","delimiter":"/","kind":"label","totalMessages":4,"unseenCount":4}]}` {
+		t.Fatalf("replayed countsFor = %s", text)
+	}
+	if commands := mailboxCommands(server, before); !slices.Equal(commands, []string{"LIST", "STATUS Labels/Work", "LIST", "STATUS Labels/Work"}) {
+		t.Fatalf("replayed countsFor sent %q", commands)
+	}
+
+	// A whole STATUS response whose tagged OK is cut before its line feed is
+	// no answer: the whole read restarts, and a second cut fails the call.
+	if _, err := server.InjectFault(testkit.MutationFault{Command: "STATUS", Truncate: true}); err != nil {
+		t.Fatal(err)
+	}
+	before = len(server.Commands())
+	if text := resultText(t, callTool(t, session, "list_folders", map[string]any{"countsFor": "Folders/Work"})); text != `{"folders":[{"name":"Folders/Work","delimiter":"/","kind":"folder","totalMessages":2,"unseenCount":1}]}` {
+		t.Fatalf("countsFor after a cut STATUS = %s", text)
+	}
+	if commands := mailboxCommands(server, before); !slices.Equal(commands, []string{"LIST", "STATUS Folders/Work", "LIST", "STATUS Folders/Work"}) {
+		t.Fatalf("countsFor after a cut STATUS sent %q", commands)
+	}
+	for range 2 {
+		if _, err := server.InjectFault(testkit.MutationFault{Command: "STATUS", Truncate: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireToolError(t, callTool(t, session, "list_folders", map[string]any{"countsFor": "INBOX"}), errUnavailable)
+
+	// A LIST over the folder bound is bounds_exceeded, never absence.
+	bounded, boundedAdapter := startIntegrationAdapter(t, testkit.Options{Stateful: folderCountSeeds()}, bridge.BoundsPatch{MaxFolderResults: bridge.Int(2)})
+	requireToolError(t, callTool(t, connectTestClient(t, Options{Mail: boundedAdapter}), "list_folders", map[string]any{"countsFor": "INBOX"}), errBoundsExceeded)
+	if commands := mailboxCommands(bounded, 0); !slices.Equal(commands, []string{"LIST"}) {
+		t.Fatalf("bounded countsFor sent %q", commands)
+	}
+
+	// Empty, null, overlong or non-string input is refused before Bridge.
+	before = len(server.Commands())
+	for _, countsFor := range []any{"", nil, strings.Repeat("m", maxMailboxArgumentBytes+1), 1} {
+		requireToolError(t, callTool(t, session, "list_folders", map[string]any{"countsFor": countsFor}), errInvalidArgument)
+	}
+	if sent := server.Commands()[before:]; len(sent) != 0 {
+		t.Fatalf("invalid countsFor reached Bridge: %d commands", len(sent))
+	}
+
+	// Output shrinking never turns the selected entry into an empty list.
+	total, unseen := 3, 2
+	selected := listFoldersResult{Folders: []folderResult{{Name: "INBOX", Kind: "system", TotalMessages: &total, UnseenCount: &unseen}}}
+	if selected.shrinkForOutput() || len(selected.Folders) != 1 || selected.Truncated {
+		t.Fatalf("selected result shrank to %+v", selected)
 	}
 }
 
