@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -46,21 +47,17 @@ func TestRemoteCleanupGrants(t *testing.T) {
 			t.Fatal("missing plan handle")
 		}
 		for _, tc := range []struct {
-			name  string
-			token string
-			off   bool
+			name     string
+			token    string
+			endpoint *httptest.Server
 		}{
-			{"read only", "reader.test", false},
-			{"organize only", "organize.test", false},
-			{"clientless", "clientless.test", false},
-			{"writes off", "all.test", true},
+			{"read only", "reader.test", on},
+			{"organize only", "organize.test", on},
+			{"clientless", "clientless.test", on},
+			{"writes off", "all.test", off},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				endpoint := on
-				if tc.off {
-					endpoint = off
-				}
-				session := seenClient(t, endpoint, tc.token, "2026-07-28")
+				session := seenClient(t, tc.endpoint, tc.token, "2026-07-28")
 				list, err := session.ListTools(t.Context(), nil)
 				if err != nil {
 					t.Fatal(err)
