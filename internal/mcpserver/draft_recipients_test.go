@@ -20,8 +20,9 @@ func draftRecipientClient(t *testing.T) (*forwardFixture, string, *mcp.ClientSes
 }
 
 // requireDraftTo requires literal to hold, within 998 octets a line, one To
-// field naming exactly to in order, or none when to is nil, and no Cc or Bcc.
-func requireDraftTo(t *testing.T, literal string, to []string) {
+// field naming exactly to in order, or none when to is nil, one Cc field
+// naming exactly cc in order, or none when cc is empty, and no Bcc.
+func requireDraftTo(t *testing.T, literal string, to []string, cc ...string) {
 	t.Helper()
 	for line := range strings.SplitSeq(literal, "\r\n") {
 		if len(line) > 998 {
@@ -30,22 +31,27 @@ func requireDraftTo(t *testing.T, literal string, to []string) {
 	}
 	msg, err := mail.ReadMessage(strings.NewReader(literal))
 	requireForwardSetup(t, err)
-	if len(msg.Header["Cc"]) != 0 || len(msg.Header["Bcc"]) != 0 {
-		t.Fatal("draft carried Cc or Bcc")
+	if len(msg.Header["Bcc"]) != 0 {
+		t.Fatal("draft carried Bcc")
 	}
-	if to == nil {
-		if _, ok := msg.Header["To"]; ok {
-			t.Fatal("unaddressed draft carried To")
+	for _, field := range []struct {
+		name string
+		want []string
+	}{{"To", to}, {"Cc", cc}} {
+		if len(field.want) == 0 {
+			if _, ok := msg.Header[field.name]; ok {
+				t.Fatalf("draft carried an unrequested %s", field.name)
+			}
+			continue
 		}
-		return
-	}
-	list, err := msg.Header.AddressList("To")
-	got := make([]string, 0, len(list))
-	for _, address := range list {
-		got = append(got, address.Address)
-	}
-	if err != nil || len(msg.Header["To"]) != 1 || !slices.Equal(got, to) {
-		t.Fatalf("draft To = %q, want %q", got, to)
+		list, err := msg.Header.AddressList(field.name)
+		got := make([]string, 0, len(list))
+		for _, address := range list {
+			got = append(got, address.Address)
+		}
+		if err != nil || len(msg.Header[field.name]) != 1 || !slices.Equal(got, field.want) {
+			t.Fatalf("draft %s = %q, want %q", field.name, got, field.want)
+		}
 	}
 }
 

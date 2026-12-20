@@ -330,7 +330,9 @@ type DraftChoice struct {
 // and each added part of its Source, and no part may be chosen twice under
 // any spelling. Unless addressed, the replacement has no To, so an original
 // naming more than one To mailbox is refused: its recipients must be given
-// again explicitly. compose returns the replacement's complete MIME for the
+// again explicitly. Unless copied, the replacement has no Cc, so an original
+// with any Cc field is refused the same way. An original with any Bcc field
+// is always refused. compose returns the replacement's complete MIME for the
 // decoded files in order. It runs inside this operation, so it must not call
 // the adapter.
 //
@@ -345,8 +347,9 @@ type DraftChoice struct {
 // nonempty Drafts and the UID, and the original must be read whole under the
 // rules of InspectDraftAttachments, within MaxDraftMIMEBytes and its own
 // section budget, with at most maxFiles files and one well-formed Message-ID, after
-// BODYSTRUCTURE shows it is not multipart when files is nil, at most one To
-// mailbox unless addressed, and no From mailbox but login, since the
+// BODYSTRUCTURE shows it is not multipart when files is nil, no Bcc field,
+// at most one To mailbox unless addressed, no Cc field unless copied, and
+// no From mailbox but login, since the
 // replacement is always from login.
 // checkTrashCopy must then find no copy of it in Trash. Reads of the kept and
 // added files share one section budget of maxBytes, capped at MaxDraftMIMEBytes,
@@ -360,7 +363,7 @@ type DraftChoice struct {
 // COPYUID does not name the original as moved, is OutcomeUnknown, not a
 // refusal. Neither command is ever repeated, and a
 // lost APPEND completion leaves the original untouched.
-func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login string, closed <-chan struct{}, addressed bool, files []DraftChoice, maxFiles, maxBytes int, compose func([][]byte) string) (DraftEdit, error) {
+func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login string, closed <-chan struct{}, addressed, copied bool, files []DraftChoice, maxFiles, maxBytes int, compose func([][]byte) string) (DraftEdit, error) {
 	if closed == nil || !ValidForwardMailbox(login) || compose == nil || len(files) > maxFiles {
 		return DraftEdit{}, errorCode(CodeInvalidRequest)
 	}
@@ -426,8 +429,13 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login string,
 				return nil, errorCode(CodeInvalidRequest)
 			}
 			whole, err = adapter.readWholeDraft(ctx, session, id, structure, &sectionBudget{remaining: MaxDraftMIMEBytes}, maxFiles, keptSections, selectionBudget)
-			// Several To mailboxes need an explicit replacement.
-			if err == nil && !addressed && !singleDraftTo(whole.raw) {
+			// The replacement never carries or silently drops a Bcc.
+			if err == nil && len(rawHeaderFields(whole.raw, "Bcc")) != 0 {
+				return nil, errorCode(CodeUnsupported)
+			}
+			// Several To mailboxes, or any Cc field, need an explicit
+			// replacement.
+			if err == nil && ((!addressed && !singleDraftTo(whole.raw)) || (!copied && len(rawHeaderFields(whole.raw, "Cc")) != 0)) {
 				return nil, errorCode(CodeInvalidRequest)
 			}
 			// The replacement never silently drops another sender.

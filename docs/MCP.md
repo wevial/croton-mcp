@@ -1414,6 +1414,7 @@ unknown tool error and HTTP returns `access_denied`.
 | `subject` (required) | 0 to 512 bytes of UTF-8 with no CR or LF |
 | `text` (required) | 0 to 16 384 bytes of UTF-8, counted as received; CR, CRLF and LF each end one line |
 | `to` (optional) | one bare mailbox address, as for `send_mail`, or an ordered array of 1 to 10 distinct bare mailbox addresses, compared as `send_mail` compares recipients; omit it to leave the draft unaddressed |
+| `cc` (optional) | an ordered array of 0 to 9 distinct bare mailbox addresses saved in Cc; a nonempty `cc` needs `to`, and `to` and `cc` together hold at most ten addresses, none repeated across them under `send_mail`'s comparison; omit it or give `[]` for no Cc |
 | `messageId` (optional) | the one message whose attachments the draft copies, at most 1366 bytes; only with `partIds` |
 | `partIds` (optional) | one to ten distinct `partId` values that [`list_attachments`](#list_attachments) listed for that message, each at most 1366 bytes; only with `messageId` |
 | `uploadId` (optional, HTTP only) | the 22-character upload ID the owner's private upload page showed or the owner's paired Mac staged; never with `messageId` or `partIds` |
@@ -1425,15 +1426,17 @@ Malformed arguments return `invalid_argument` and an oversize `subject` or
 includes a missing `subject` or `text`, an empty or null `to`, an empty
 array, a comma-separated string, a malformed or repeated member, a `from`
 that is not one bare mailbox address, such as an empty string, a display
-name or a list, and any
-other field such as `cc`, `mailbox` or `To`. More than ten `to` addresses
-return `bounds_exceeded`. Field names are case-sensitive. There is no CC, BCC, HTML, inline media or folder input, no
+name or a list, a scalar or null `cc`, a malformed `cc` member, a nonempty
+`cc` without `to`, an address repeated within `cc` or across `to` and `cc`,
+and any other field such as `bcc`, `mailbox` or `To`. More than ten `to`
+addresses, ten `cc` addresses, or more than ten addresses in all return
+`bounds_exceeded`. Field names are case-sensitive. There is no BCC, HTML, inline media or folder input, no
 attachment from a host path, URL or the caller's bytes, and no way
 to delete a draft; [`edit_draft`](#edit_draft) replaces one and
 [`discard_draft`](#discard_draft) moves one to Trash. Only the caller supplies the
-recipients. Croton never takes one from mail, and never moves one to Cc or
-Bcc. [`send_draft`](#send_draft) sends a draft only to exactly its To
-addresses, in order.
+recipients. Croton never takes one from mail, and never moves one between
+To and Cc or to Bcc. [`send_draft`](#send_draft) sends a draft only to exactly its To
+addresses, in order, and refuses one with Cc.
 
 `messageId` and `partIds` select files only together. Either one alone, an
 empty or null value, the same part named twice under any spelling, such as
@@ -1522,7 +1525,9 @@ budget returns `bounds_exceeded`. Any of these refusals appends nothing.
 
 Within the call, Croton fixes
 the MIME of `send_mail`: From, one To field only when `to` is given, naming
-every address in order with one per line, Date, a fresh
+every address in order with one per line, one Cc field only when `cc` is
+nonempty, naming its addresses the same way, so every line stays within 998
+octets, Date, a fresh
 `Message-ID`, the encoded subject and the quoted-printable text. With a
 selection, that text is the first part of a `multipart/mixed` body, followed
 by each file in order as base64 `application/octet-stream` with
@@ -1635,11 +1640,13 @@ before Bridge: stdio returns an unknown tool error and HTTP returns
 | `subject` (required) | the replacement's subject, under the `create_draft` rules |
 | `text` (required) | the replacement's text, under the `create_draft` rules |
 | `to` (optional) | the replacement's recipients, one address or an ordered array, under the `create_draft` rules; omit it for an unaddressed draft, which an original naming more than one To address refuses |
+| `cc` (optional) | the replacement's Cc addresses, under the `create_draft` rules; `[]` saves no Cc; required when the original has any Cc field |
 | `attachments` (optional) | the replacement's files in order: zero to ten entries, each exactly `{"keep": partId}` or `{"add": {"messageId": messageId, "partId": partId}}`; required when the original is multipart |
 
-Malformed arguments, including any other field such as `cc`, `mailbox` or
-`MessageId`, return `invalid_argument`, and an oversize `subject` or `text`
-returns `bounds_exceeded`, both before any Bridge connection. The
+Malformed arguments, including a `to` or `cc` that `create_draft` refuses
+and any other field such as `bcc`, `mailbox` or `MessageId`, return
+`invalid_argument`, and an oversize `subject` or `text` or too many
+recipients returns `bounds_exceeded`, both before any Bridge connection. The
 replacement is exactly these fields. Croton keeps nothing else from the
 original: no recipient, Cc, subject, text, header, flag, file name or other
 MIME part.
@@ -1682,7 +1689,7 @@ whole with bounded `BODY.PEEK` fetches under the
 one to ten named files, within the inclusive 24,000,000-byte whole-message
 limit. The size probe, every header, the text and every file, even one it does
 not keep, share a separate 24,000,000-octet verification budget.
-It may hold any recipients. Any other structure, an attached message or a
+It may hold any To and Cc recipients, but no Bcc, as below. Any other structure, an attached message or a
 body or file that does not decode under its declarations returns
 `unsupported` or `bounds_exceeded`. A section shorter than its declared
 size returns `unavailable`, and a section longer than declared returns
@@ -1690,7 +1697,12 @@ size returns `unavailable`, and a section longer than declared returns
 original's files returns `unsupported`. Without `to`, an original whose To
 fields name more than one mailbox, or cannot be read as at most one, returns
 `invalid_argument`: the replacement keeps no recipient, so give every
-address it should have in `to`. The replacement is always from the login,
+address it should have in `to`. Without `cc`, an original with any Cc
+field, even a repeated, folded or empty one, returns `invalid_argument`:
+give its addresses again in `cc` to keep them, or `[]` to drop them. An
+original with any Bcc field returns `unsupported`, with or without `cc`,
+since the replacement never carries or silently drops a Bcc. The
+replacement is always from the login,
 so an original with a From field that does not parse, uses group syntax,
 names no mailbox or names any other mailbox, such as an address approved in `writes.draftSenders`, returns
 `unsupported` rather than being replaced from the login.
