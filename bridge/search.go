@@ -370,27 +370,24 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 					metadata, ended = metadata[:index], true
 					break
 				}
-				code := CodeOf(err)
-				uncertain := code == CodeBoundsExceeded || code == CodeIMAPProtocol || code == CodeIMAPCommand
-				if uncertain {
+				if code := CodeOf(err); code == CodeBoundsExceeded || code == CodeIMAPProtocol || code == CodeIMAPCommand {
 					// The failed FETCH leaves the session unusable.
 					adapter.invalidate(session)
-				}
-				if uncertain && len(batch) > 1 {
-					// None of the batch is used: its UIDs are read again one
-					// at a time on a fresh session. The page has not
-					// advanced, so this is not yet a step it may end after.
-					batchSize, reconnect = 1, true
-					continue
-				}
-				decide()
-				if uncertain {
+					if len(batch) > 1 {
+						// None of the batch is used: its UIDs are read again
+						// one at a time on a fresh session. The page has not
+						// advanced, so this is not yet a step it may end after.
+						batchSize, reconnect = 1, true
+						continue
+					}
+					decide()
 					// GetMessageAttachmentStructure fails on this structure
 					// too, so this result stays unknown and the page resumes
 					// just below it.
 					metadata, start, ended = metadata[:index+1], metadata[index].uid, true
 					break
 				}
+				decide()
 				if err != nil {
 					return err
 				}
