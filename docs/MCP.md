@@ -670,16 +670,18 @@ existing grant loses it: a bearer left with no scope is refused with HTTP
 
 | Argument | Rule |
 | --- | --- |
-| `to` (required) | one bare mailbox address, as for `prepare_forward` |
+| `to` (required) | one bare mailbox address, as for `prepare_forward`, or an ordered array of 1 to 10 distinct bare mailbox addresses, all in the one To field |
 | `cc` (optional) | a list of bare mailbox addresses, shown to every recipient |
 | `bcc` (optional) | a list of bare mailbox addresses, never shown in the message |
 | `subject` (required) | 1 to 512 bytes of UTF-8 with no CR or LF |
 | `text` (required) | 1 to 16 384 bytes of UTF-8; CRLF is read as a newline, and a bare CR is refused |
 
-A malformed or display-name address, a list in `to`, a `cc` or `bcc` that is
-not a list of single addresses, a line break in any address or `subject`, or
-a bare CR in `text` returns `invalid_argument`. So does any address named
-twice across `to`, `cc` and `bcc`: domains compare without case, IPv6
+A malformed or display-name address, a comma-separated list in a `to`
+string, a missing, `null` or empty `to`, a `to` array holding anything but
+single addresses, a `cc` or `bcc` that is not a list of single addresses, a
+line break in any address or `subject`, or a bare CR in `text` returns
+`invalid_argument`. So does any address named
+twice, within `to` or across `to`, `cc` and `bcc`: domains compare without case, IPv6
 literals by value, and local parts exactly, so `Name@example.test` and
 `name@example.test` are different recipients. More than ten recipients in
 total, or an oversize `subject` or `text`, returns `bounds_exceeded`. Tabs,
@@ -692,13 +694,15 @@ from mail.
 From and the SMTP envelope sender are the login authenticated on the
 current Bridge session. A session that Bridge already closed is reopened
 first. Within the call, Croton fixes the envelope, `to` then `cc` then `bcc`
-in the order given, and the MIME: From, To, Cc when `cc` is not empty, Date,
+in the order given, and the MIME: From, one To field naming every `to`
+address in order, Cc when `cc` is not empty, Date,
 a fresh `Message-ID`, the subject as UTF-8 encoded words and the text as
 quoted-printable `text/plain; charset=UTF-8`. The MIME never has a Bcc
 field. It then submits them once, in one SMTP transaction with one `RCPT`
 per recipient, on the same Bridge session. If Bridge refuses any recipient,
 Croton ends the connection before `DATA` and returns `not_submitted`: no
-recipient gets the message, and Croton never retries with fewer. Send
+recipient gets the message, and Croton never retries with fewer, nor
+sends to each `to` address separately. Send
 again with a corrected list, as a new call the user approves. If the
 credential helper reports another login, or the session closes before the
 message's final dot, the call returns `unavailable` and Bridge receives no
@@ -801,7 +805,7 @@ name under the same rules as `send_mail`.
 | Argument | Rule |
 | --- | --- |
 | `messageId` (required) | the opaque ID of the message being replied to |
-| `to` (required) | one bare mailbox address, as for `send_mail` |
+| `to` (required) | one bare mailbox address, as for `prepare_forward`; a list returns `invalid_argument` |
 | `cc` (optional) | a list of bare mailbox addresses, as for `send_mail` |
 | `bcc` (optional) | a list of bare mailbox addresses, as for `send_mail` |
 | `text` (required) | the reply, under the `send_mail` `text` rules |
@@ -980,7 +984,7 @@ omitted and refused by name under the same rules as `send_mail`.
 | Argument | Rule |
 | --- | --- |
 | `messageId` (required) | the opaque ID of the message being replied to |
-| `to` (required) | one bare mailbox address, as for `send_mail` |
+| `to` (required) | one bare mailbox address, as for `prepare_forward`; a list returns `invalid_argument` |
 | `cc` (required) | a list of bare mailbox addresses, as for `send_mail`; it may be empty |
 | `text` (required) | the reply, under the `send_mail` `text` rules |
 
