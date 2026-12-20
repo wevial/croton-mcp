@@ -1,8 +1,12 @@
 package mcpserver
 
 import (
+	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -67,6 +71,45 @@ func TestCleanupPlan(t *testing.T) {
 		requireState(t, server, wantSeen(before, true, changes...))
 	})
 
+	// ExactSelection applies mark_read; each other action reaches its own
+	// flag and target state.
+	t.Run("Actions", func(t *testing.T) {
+		for _, tc := range []struct {
+			action  string
+			flag    string
+			set     bool
+			store   string
+			changes []uint32
+		}{
+			{markUnreadTool, `\Seen`, false, `-FLAGS.SILENT (\Seen)`, []uint32{102}},
+			{starMailTool, `\Flagged`, true, `+FLAGS.SILENT (\Flagged)`, changes},
+			{unstarMailTool, `\Flagged`, false, `-FLAGS.SILENT (\Flagged)`, []uint32{102}},
+		} {
+			t.Run(tc.action, func(t *testing.T) {
+				server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: starSeeds()})
+				session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+				before := server.Snapshot()
+				handle := previewPlan(t, session, ids, tc.action)
+				outcomes := slices.Repeat([]string{"applied"}, len(tc.changes))
+				requireOutcomes(t, callTool(t, session, applyCleanupTool, applyArgs(handle, tc.changes, tc.action)), tc.changes, outcomes...)
+				var stores, want []string
+				for _, recorded := range server.Commands() {
+					if command := testkit.ParseTranscriptCommand(recorded); command.Verb == "UID STORE" {
+						_, sent, _ := strings.Cut(command.Raw, " ")
+						stores = append(stores, sent)
+					}
+				}
+				for _, uid := range tc.changes {
+					want = append(want, fmt.Sprintf("UID STORE %d %s", uid, tc.store))
+				}
+				if !slices.Equal(stores, want) {
+					t.Fatalf("STOREs = %v, want %v", stores, want)
+				}
+				requireState(t, server, wantFlag(before, tc.flag, tc.set, tc.changes...))
+			})
+		}
+	})
+
 	t.Run("Superseded", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: starSeeds()})
 		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
@@ -119,6 +162,82 @@ func TestCleanupPlan(t *testing.T) {
 		restarted := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
 		requireToolError(t, callTool(t, restarted, applyCleanupTool, applyArgs(handle, changes, markReadTool)), errStaleID)
 		requireState(t, server, before)
+	})
+
+	// A preview whose read overlapped an apply issues no plan, so after that
+	// apply ends unknown only a fresh preview can authorize another STORE.
+	t.Run("OverlappingApply", func(t *testing.T) {
+		var hold atomic.Bool
+		held, release := make(chan struct{}), make(chan struct{})
+		seeds := starSeeds()
+		seeds.BeforeUIDFetch = func() {
+			if hold.CompareAndSwap(true, false) {
+				close(held)
+				<-release
+			}
+		}
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		before := server.Snapshot()
+		handle := previewPlan(t, session, ids, markReadTool)
+		if _, err := server.InjectFault(testkit.MutationFault{Command: "UID STORE", UIDs: "101", Refuse: true}); err != nil {
+			t.Fatal(err)
+		}
+
+		// The second preview's FETCH holds the gate, so the apply uses up
+		// the plan, then waits until that preview has finished.
+		hold.Store(true)
+		overlapped := make(chan string, 1)
+		go func() {
+			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: previewCleanupTool, Arguments: previewArgs(ids, markReadTool)})
+			preview := struct{ PlanHandle string }{"failed"}
+			if err == nil && !result.IsError && len(result.Content) == 1 {
+				if text, ok := result.Content[0].(*mcp.TextContent); ok {
+					preview.PlanHandle = ""
+					if json.Unmarshal([]byte(text.Text), &preview) != nil {
+						preview.PlanHandle = "failed"
+					}
+				}
+			}
+			overlapped <- preview.PlanHandle
+		}()
+		<-held
+		applied := make(chan *mcp.CallToolResult, 1)
+		go func() {
+			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: applyCleanupTool, Arguments: applyArgs(handle, changes, markReadTool)})
+			if err != nil {
+				result = nil
+			}
+			applied <- result
+		}()
+		// A wrong action is refused without use until the plan is gone.
+		for {
+			result := callTool(t, session, applyCleanupTool, applyArgs(handle, changes, starMailTool))
+			if resultText(t, result) != `{"error":{"code":"`+errInvalidArgument+`"}}` {
+				requireToolError(t, result, errStaleID)
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		close(release)
+
+		if got := <-overlapped; got != "" {
+			t.Fatalf("overlapping preview returned handle %q", got)
+		}
+		result := <-applied
+		if result == nil {
+			t.Fatal("apply call failed")
+		}
+		requireOutcomes(t, result, changes, "unknown:unavailable", "not_attempted")
+		requireState(t, server, before)
+
+		fresh := previewPlan(t, session, ids, markReadTool)
+		if fresh == "" {
+			t.Fatal("fresh preview issued no plan")
+		}
+		requireOutcomes(t, callTool(t, session, applyCleanupTool, applyArgs(fresh, changes, markReadTool)), changes, "applied", "applied")
+		requireSets(t, dispatches(t, server, "UID STORE"), 101, 101, 103)
+		requireState(t, server, wantSeen(before, true, changes...))
 	})
 
 	t.Run("Simultaneous", func(t *testing.T) {

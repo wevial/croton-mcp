@@ -36,15 +36,31 @@ type cleanupPlans struct {
 	now     func() time.Time
 	mu      sync.Mutex
 	current *cleanupPlan
+	// epoch advances when an apply starts and when it ends, and applying is
+	// set in between, so no preview whose read overlapped an apply, whose
+	// outcome may be uncertain, issues a plan.
+	epoch    uint64
+	applying bool
 }
 
-// issue replaces the current plan with plan and returns its new handle.
-func (plans *cleanupPlans) issue(plan cleanupPlan) string {
+// observe returns the epoch a preview starts its read under.
+func (plans *cleanupPlans) observe() uint64 {
+	plans.mu.Lock()
+	defer plans.mu.Unlock()
+	return plans.epoch
+}
+
+// issue replaces the current plan with plan and returns its new handle, or
+// returns no handle when an apply has started since epoch or is running.
+func (plans *cleanupPlans) issue(epoch uint64, plan cleanupPlan) string {
 	plan.handle = rand.Text()
 	plan.expires = plans.now().Add(cleanupPlanLifetime)
 
 	plans.mu.Lock()
 	defer plans.mu.Unlock()
+	if plans.applying || epoch != plans.epoch {
+		return ""
+	}
 	plans.current = &plan
 	return plan.handle
 }
@@ -70,7 +86,17 @@ func (plans *cleanupPlans) consume(input applyCleanupInput) (cleanupPlan, string
 	}
 
 	plans.current = nil
+	plans.epoch++
+	plans.applying = true
 	return *plan, ""
+}
+
+// finish ends the apply consume started.
+func (plans *cleanupPlans) finish() {
+	plans.mu.Lock()
+	defer plans.mu.Unlock()
+	plans.epoch++
+	plans.applying = false
 }
 
 type applyCleanupInput struct {
@@ -115,6 +141,7 @@ func runApplyCleanup(ctx context.Context, deps Options, arguments json.RawMessag
 	if code != "" {
 		return nil, code
 	}
+	defer deps.cleanupPlans.finish()
 
 	var outcomes []bridge.TriageResult
 	var err error

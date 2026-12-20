@@ -69,6 +69,10 @@ func runPreviewCleanup(ctx context.Context, deps Options, arguments json.RawMess
 		return nil, errUnavailable
 	}
 
+	var epoch uint64
+	if deps.cleanupPlans != nil {
+		epoch = deps.cleanupPlans.observe()
+	}
 	states, generation, err := mail.ObserveFlags(ctx, input.Mailbox, input.UIDValidity, input.UIDs)
 	if err != nil {
 		return nil, mapAdapterError(err)
@@ -88,7 +92,7 @@ func runPreviewCleanup(ctx context.Context, deps Options, arguments json.RawMess
 		result.Results = append(result.Results, row)
 	}
 	if deps.cleanupPlans != nil && len(changed) > 0 {
-		result.PlanHandle = deps.cleanupPlans.issue(cleanupPlan{generation: generation, mailbox: input.Mailbox, uidValidity: input.UIDValidity, action: input.Action, uids: changed})
+		result.PlanHandle = deps.cleanupPlans.issue(epoch, cleanupPlan{generation: generation, mailbox: input.Mailbox, uidValidity: input.UIDValidity, action: input.Action, uids: changed})
 	}
 
 	return &result, ""

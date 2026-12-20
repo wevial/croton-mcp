@@ -2133,7 +2133,9 @@ The result carries no flag, header or body, and the audit line logs only
 `ok` or the error code. Where [`apply_cleanup`](#apply_cleanup) is listed and
 at least one row is `would_apply`, the result also carries `planHandle`, an
 opaque handle for that exact selection; no other preview, and no HTTP
-preview, carries one. A preview is not approval and reserves nothing:
+preview, carries one. Nor does a preview that ran while an `apply_cleanup`
+was running, since it may have read flags before that apply's outcome; preview
+again once the apply returns. A preview is not approval and reserves nothing:
 another client may change the flags before a write. The flag writers do not
 read them again; they check only the UIDVALIDITY and that each UID exists
 before its `STORE`. Ask the user to approve the exact write separately, with
@@ -2150,8 +2152,8 @@ It takes exactly `planHandle`, `mailbox`, `uidvalidity`, `uids` and `action`.
 `mailbox`, `uidvalidity` and `action` must equal the preview's, and `uids`
 must list the preview's `would_apply` UIDs and no others, in the preview's
 order. The server keeps only the latest plan, for at most five minutes. A
-later preview with a `would_apply` row replaces it; a preview with none does
-not. A missing or malformed argument, or a different mailbox, UIDVALIDITY,
+later preview with a `would_apply` row replaces it; a preview with none, or
+one that overlapped an apply, does not. A missing or malformed argument, or a different mailbox, UIDVALIDITY,
 action, order or set of UIDs, fails with `invalid_argument` and leaves the
 plan usable. A handle that is not the current plan, because a later preview
 replaced it, it expired, the server restarted or it was used, fails with
