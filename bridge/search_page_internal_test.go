@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -58,15 +59,19 @@ func TestSearchMailPageReportsCompleteMailboxScan(t *testing.T) {
 
 // sparseSearchSession finds nothing, taking delay per SEARCH as Bridge does
 // when a text filter scans each window's bodies, unless matches answers the
-// window. The stall-th SEARCH since windows was reset, and the metadata FETCH
-// of stallUID, wait for their context as a stalled Bridge would.
+// window. The stall-th SEARCH since windows was reset, the metadata FETCH of
+// stallUID and the structure FETCH of stallStructure wait for their context
+// as a stalled Bridge would, and with refuseBatches a structure FETCH of more
+// than one UID is refused as malformed.
 type sparseSearchSession struct {
 	boundedSearchSession
-	delay    time.Duration
-	windows  []uidWindow
-	matches  map[uint32][]uint32
-	stall    int
-	stallUID uint32
+	delay          time.Duration
+	windows        []uidWindow
+	matches        map[uint32][]uint32
+	stall          int
+	stallUID       uint32
+	stallStructure uint32
+	refuseBatches  bool
 }
 
 func (session *sparseSearchSession) UIDSearchWindow(ctx context.Context, _ SearchQuery, window uidWindow, _ int) ([]uint32, error) {
@@ -95,8 +100,19 @@ func (session *sparseSearchSession) UIDFetchMetadata(ctx context.Context, _ stri
 	return metadata, nil
 }
 
-func (session *sparseSearchSession) fetchUIDStructure(context.Context, uint32) (bodyStructure, error) {
-	return &singlePartStructure{Type: "text", Subtype: "plain"}, nil
+func (session *sparseSearchSession) fetchUIDStructures(ctx context.Context, uids []uint32) (map[uint32]bodyStructure, error) {
+	if session.refuseBatches && len(uids) > 1 {
+		return nil, errorCode(CodeIMAPProtocol)
+	}
+	structures := make(map[uint32]bodyStructure, len(uids))
+	for _, uid := range uids {
+		if uid == session.stallStructure {
+			<-ctx.Done()
+			return nil, mapIMAPError(ctx, ctx.Err())
+		}
+		structures[uid] = &singlePartStructure{Type: "text", Subtype: "plain"}
+	}
+	return structures, nil
 }
 
 // sparseResumeCursor follows two fast empty pages from UIDNEXT 3001 with a
@@ -206,6 +222,72 @@ func TestSparseResumeNeeded(t *testing.T) {
 			}
 			if found := uids(page); !slices.Equal(found, []uint32{1250}) || *opened != 2 {
 				t.Fatalf("resumed page found UIDs %v on %d sessions, want only 1250 on 2", found, *opened)
+			}
+		})
+	})
+
+	t.Run("StructureStall", func(t *testing.T) {
+		// The page reads its first match alone, then the next 16 and the
+		// last 3 in batches. A stall on the first batch keeps the first
+		// match, and one on the second keeps the first batch too. Matches
+		// from 1300 follow an empty window from 1400, which does not count
+		// as the first structure.
+		for _, top := range []uint32{1400, 1300} {
+			dense := []uint32{}
+			for uid := top; uid > top-20; uid-- {
+				dense = append(dense, uid)
+			}
+			for _, kept := range []int{1, 17} {
+				t.Run(fmt.Sprint(top, kept), func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						stalled := dense[kept]
+						session := &sparseSearchSession{matches: map[uint32][]uint32{top: dense, stalled: dense[kept:]}}
+						adapter, query, opened := sparseResumeCursor(t, session)
+						adapter.config.Bounds.MaxSearchResults = len(dense)
+
+						session.stallStructure = stalled
+						began := time.Now()
+						page, err := adapter.SearchMailPage(context.Background(), query)
+						if elapsed := time.Since(began); err != nil || elapsed >= 5*time.Second || !page.Truncated || len(page.Messages) != kept || page.Messages[kept-1].UID != stalled+1 {
+							t.Fatalf("stalled page = %d messages, truncated %v, %v after %v; want %d to %d and a cursor before 5s", len(page.Messages), page.Truncated, err, elapsed, top, stalled+1)
+						}
+
+						session.stallStructure, session.windows = 0, nil
+						query.Cursor = page.NextCursor
+						page, err = adapter.SearchMailPage(context.Background(), query)
+						found := []uint32{}
+						for _, item := range page.Messages {
+							found = append(found, item.UID)
+						}
+						if err != nil || !slices.Equal(found, dense[kept:]) || session.windows[0].End != stalled || *opened != 2 {
+							t.Fatalf("resumed page found UIDs %v from window %+v on %d sessions, %v; want %d to %d from End %d on 2", found, session.windows[0], *opened, err, stalled, top-19, stalled)
+						}
+					})
+				})
+			}
+		}
+	})
+
+	t.Run("SlowReconnect", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			session := &sparseSearchSession{matches: map[uint32][]uint32{1400: {1400, 1399, 1398}}}
+			adapter, query, opened := sparseResumeCursor(t, session)
+
+			// UID 1400 is read alone, the batch after it fails and the fresh
+			// LOGIN ends past the reserve, so the page keeps 1400.
+			session.refuseBatches = true
+			adapter.factory = func(ctx context.Context, _ *bridgeWorker) (bridgeSession, error) {
+				*opened++
+				select {
+				case <-time.After(4900 * time.Millisecond):
+					return session, nil
+				case <-ctx.Done():
+					return nil, mapIMAPError(ctx, ctx.Err())
+				}
+			}
+			page, err := adapter.SearchMailPage(context.Background(), query)
+			if err != nil || len(page.Messages) != 1 || page.Messages[0].UID != 1400 || page.Messages[0].HasAttachments == nil || !page.Truncated {
+				t.Fatalf("SearchMailPage = %d messages, truncated %v, %v; want UID 1400 decided and a cursor", len(page.Messages), page.Truncated, err)
 			}
 		})
 	})

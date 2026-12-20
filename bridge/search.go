@@ -276,6 +276,34 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 			adapter.invalidate(session)
 			return true
 		}
+		// reopen replaces the session a failed structure batch left unusable
+		// and confirms the login and mailbox generation the page began
+		// under.
+		account := worker.account
+		reopen := func() error {
+			fresh, err := adapter.connect(work, worker)
+			if err != nil {
+				return mapIMAPError(work, err)
+			}
+			session = fresh
+			if worker.account != account {
+				return errorCode(CodeStaleMessageID)
+			}
+			again, err := session.Examine(work, query.Mailbox)
+			if err != nil {
+				return err
+			}
+			if again.UIDValidity != snapshot.UIDValidity {
+				return errorCode(CodeStaleMessageID)
+			}
+			return nil
+		}
+		// After the first, structures are read maxStructureBatch UIDs per
+		// FETCH until a batch fails, and then one UID per FETCH for the rest
+		// of the page. read reports that the page has decided a structure,
+		// which an empty window does not.
+		batchSize := maxStructureBatch
+		read := false
 		for windows := 0; !ended && remaining > 1 && windows < maxSearchWindows && len(attemptResults) < budget; windows++ {
 			if decided && !timeLeft(slowestWindow) {
 				break
@@ -316,12 +344,30 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 			sort.Slice(metadata, func(i, j int) bool { return metadata[i].uid > metadata[j].uid })
 			slowestWindow = max(slowestWindow, time.Since(began))
 
-			for index := 0; structure && index < len(metadata); index++ {
-				var parsed bodyStructure
+			reconnect := false
+			for index := 0; structure && index < len(metadata); {
+				// The page's first structure is read alone, so a stall
+				// after it keeps it as the page's checkpoint.
+				size := batchSize
+				if !read {
+					size = 1
+				}
+				batch := make([]uint32, 0, size)
+				for _, item := range metadata[index:min(len(metadata), index+size)] {
+					batch = append(batch, item.uid)
+				}
+				var parsed map[uint32]bodyStructure
 				cut := decided && !timeLeft(slowestStructure)
+				if !cut && reconnect {
+					err = reopen()
+					if cut = cutOff(err); !cut && err != nil {
+						return err
+					}
+					reconnect = false
+				}
 				if !cut {
 					began := time.Now()
-					parsed, err = session.fetchUIDStructure(work, metadata[index].uid)
+					parsed, err = session.fetchUIDStructures(work, batch)
 					slowestStructure = max(slowestStructure, time.Since(began))
 					cut = cutOff(err)
 				}
@@ -333,20 +379,31 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 					metadata, ended = metadata[:index], true
 					break
 				}
-				decide()
 				if code := CodeOf(err); code == CodeBoundsExceeded || code == CodeIMAPProtocol || code == CodeIMAPCommand {
-					// GetMessageAttachmentStructure fails on this structure
-					// too. The failed FETCH leaves the session unusable, so
-					// this result stays unknown and the page resumes just
-					// below it.
+					// The failed FETCH leaves the session unusable.
 					adapter.invalidate(session)
+					if len(batch) > 1 {
+						// None of the batch is used: its UIDs are read again
+						// one at a time on a fresh session.
+						batchSize, reconnect = 1, true
+						continue
+					}
+					decide()
+					// GetMessageAttachmentStructure fails on this structure
+					// too, so this result stays unknown and the page resumes
+					// just below it.
 					metadata, start, ended = metadata[:index+1], metadata[index].uid, true
 					break
 				}
+				decide()
 				if err != nil {
 					return err
 				}
-				metadata[index].HasAttachments = hasAttachments(parsed, adapter.config.Bounds)
+				read = true
+				for _, uid := range batch {
+					metadata[index].HasAttachments = hasAttachments(parsed[uid], adapter.config.Bounds)
+					index++
+				}
 			}
 
 			for _, item := range metadata {

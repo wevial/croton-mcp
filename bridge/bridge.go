@@ -229,8 +229,7 @@ func (adapter *Adapter) execute(ctx context.Context, name string, operation func
 	defer cancel()
 
 	for attempt := 0; ; attempt++ {
-		session, err := adapter.connect(operationContext, worker)
-		if err != nil {
+		if _, err = adapter.connect(operationContext, worker); err != nil {
 			err = mapIMAPError(operationContext, err)
 		} else {
 			err = operation(operationContext, worker)
@@ -243,8 +242,13 @@ func (adapter *Adapter) execute(ctx context.Context, name string, operation func
 		}
 
 		retry := attempt == 0 && adapter.canReplay(operationContext, err)
-		if session != nil && adapter.invalidatesSession(err) {
-			adapter.invalidate(session)
+		if adapter.invalidatesSession(err) {
+			// The operation may have replaced the session it began on.
+			adapter.mu.Lock()
+			if worker.session != nil {
+				adapter.drop(worker)
+			}
+			adapter.mu.Unlock()
 		}
 		if !retry {
 			return err

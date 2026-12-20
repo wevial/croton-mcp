@@ -60,6 +60,9 @@ type Scenario struct {
 	RejectAuthentication bool
 	// ResponseDelay waits before every server response.
 	ResponseDelay time.Duration
+	// CommandDelay waits once before answering each command, as a round
+	// trip to Bridge would.
+	CommandDelay time.Duration
 	// DisconnectAfterCommand closes the first matching connection after this
 	// connection-local command number, allowing reconnect-once tests to recover.
 	DisconnectAfterCommand int
@@ -146,6 +149,12 @@ type Options struct {
 	// BODYSTRUCTURE tree and makes custom UID FETCH request-driven. Seen
 	// may accompany it. Nil keeps legacy custom FETCH.
 	BodyStructures []*BodyPart
+
+	// StructureResponses, when set, rewrites the untagged responses to each
+	// UID FETCH of BODYSTRUCTURE that custom Messages without BodyStructures
+	// answer: it receives them in UID order and returns the lines to send
+	// before the tagged OK. A line may carry literals.
+	StructureResponses func(responses []string) []string
 }
 
 // Command is one client command observed by a Server.
@@ -192,7 +201,7 @@ func Start(options Options) (*Server, error) {
 		return nil, fmt.Errorf("testkit: unsupported TLS mode %d", options.Mode)
 	}
 
-	if options.Scenario.ResponseDelay < 0 {
+	if options.Scenario.ResponseDelay < 0 || options.Scenario.CommandDelay < 0 {
 		return nil, errors.New("testkit: response delay must not be negative")
 	}
 
@@ -462,6 +471,14 @@ func (server *Server) handle(rawConnection net.Conn, connectionID int) {
 
 		if server.shouldDisconnect(connectionCommands) {
 			return
+		}
+
+		if delay := server.options.Scenario.CommandDelay; delay > 0 {
+			select {
+			case <-time.After(delay):
+			case <-server.done:
+				return
+			}
 		}
 
 		if server.options.Scenario.OversizedResponseBytes > 0 && (server.options.Scenario.OversizedResponseCommand == "" || strings.EqualFold(server.options.Scenario.OversizedResponseCommand, name)) {

@@ -34,6 +34,7 @@ const (
 	maxControlResponseBytes           = 64 << 10
 	fetchResponseOverheadBytes        = 4 << 10
 	maxStructureResponseBytes         = 128 << 10
+	maxStructureBatch                 = 16
 )
 
 var errIMAPInputLimit = errors.New("IMAP response exceeds input budget")
@@ -76,6 +77,7 @@ type bridgeSession interface {
 	fetchBeyond(context.Context, uint32, int, *sectionBudget) (bool, error)
 	fetchExactBody(context.Context, uint32, []int, int, *sectionBudget) ([]byte, error)
 	fetchUIDStructure(context.Context, uint32) (bodyStructure, error)
+	fetchUIDStructures(context.Context, []uint32) (map[uint32]bodyStructure, error)
 	StoreSeen(context.Context, uint32, bool) error
 	StoreFlagged(context.Context, uint32, bool) error
 	SupportsMove() bool
@@ -860,7 +862,7 @@ func (session *imapSession) UIDFetchMetadata(ctx context.Context, _ string, uids
 	section := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, Peek: true}
 	options := &imap.FetchOptions{UID: true, Flags: true, RFC822Size: true, BodySection: []*imap.FetchItemBodySection{section}}
 	var results []MessageMetadata
-	err := session.fetch(ctx, set, options, fetchInputBudget(headerLimit, len(uids)), nil, func(command *imapclient.FetchCommand) error {
+	err := session.fetch(ctx, set, options, fetchInputBudget(headerLimit, len(uids)), 0, nil, func(command *imapclient.FetchCommand) error {
 		results = nil
 
 		for message := command.Next(); message != nil; message = command.Next() {
@@ -1187,7 +1189,7 @@ func (session *imapSession) UIDFetchFlags(ctx context.Context, uids []uint32) (m
 
 	options := &imap.FetchOptions{UID: true, Flags: true}
 	var observed map[uint32]FlagState
-	err := session.fetch(ctx, set, options, fetchInputBudget(0, len(uids)), nil, func(command *imapclient.FetchCommand) error {
+	err := session.fetch(ctx, set, options, fetchInputBudget(0, len(uids)), 0, nil, func(command *imapclient.FetchCommand) error {
 		observed = make(map[uint32]FlagState, len(uids))
 		for message := command.Next(); message != nil; message = command.Next() {
 			var uid uint32
@@ -1392,7 +1394,7 @@ func (session *imapSession) fetchSection(ctx context.Context, uid uint32, sectio
 	}
 	options := &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{section}}
 	var body []byte
-	err := session.fetch(ctx, imap.UIDSetNum(imap.UID(uid)), options, fetchInputBudget(limit, 1), admit, func(command *imapclient.FetchCommand) error {
+	err := session.fetch(ctx, imap.UIDSetNum(imap.UID(uid)), options, fetchInputBudget(limit, 1), 0, admit, func(command *imapclient.FetchCommand) error {
 		message := command.Next()
 		if message == nil {
 			return closeFetchWithError(command, errorCode(CodeIMAPProtocol))
@@ -1446,7 +1448,7 @@ func (session *imapSession) UIDFetchHeaders(ctx context.Context, uid uint32, hea
 	options := &imap.FetchOptions{UID: true, Flags: true, RFC822Size: true, BodySection: []*imap.FetchItemBodySection{section}}
 	var item MessageMetadata
 	var header []byte
-	err := session.fetch(ctx, imap.UIDSetNum(imap.UID(uid)), options, fetchInputBudget(headerLimit, 1), nil, func(command *imapclient.FetchCommand) error {
+	err := session.fetch(ctx, imap.UIDSetNum(imap.UID(uid)), options, fetchInputBudget(headerLimit, 1), 0, nil, func(command *imapclient.FetchCommand) error {
 		item = MessageMetadata{}
 
 		message := command.Next()
@@ -1586,9 +1588,10 @@ func closeFetchWithError(command *imapclient.FetchCommand, responseErr error) er
 
 // A flags-only reply has already been drained. Retry it once with a fresh
 // budget. A set admit must allow each attempt before it is sent; its error is
-// returned as is. For other errors close the transport before draining unread
-// literals.
-func (session *imapSession) fetch(ctx context.Context, uids imap.UIDSet, options *imap.FetchOptions, limit int, admit func() error, read func(*imapclient.FetchCommand) error) error {
+// returned as is. A positive response caps each response of the command as
+// well as limit caps them all. For other errors close the transport before
+// draining unread literals.
+func (session *imapSession) fetch(ctx context.Context, uids imap.UIDSet, options *imap.FetchOptions, limit, response int, admit func() error, read func(*imapclient.FetchCommand) error) error {
 	var err error
 	for range 2 {
 		if admit != nil {
@@ -1596,7 +1599,7 @@ func (session *imapSession) fetch(ctx context.Context, uids imap.UIDSet, options
 				return err
 			}
 		}
-		err = session.withBoundedInput(ctx, limit, func() error {
+		err = session.withBoundedResponses(ctx, limit, response, func() error {
 			command := session.client.Fetch(uids, options)
 			err := read(command)
 			if err != nil && err != errFlagsOnly {
@@ -1632,7 +1635,7 @@ type multiPartStructure = imap.BodyStructureMultiPart
 func (session *imapSession) fetchUIDStructure(ctx context.Context, uid uint32) (bodyStructure, error) {
 	options := &imap.FetchOptions{UID: true, BodyStructure: &imap.FetchItemBodyStructure{Extended: true}}
 	var structure imap.BodyStructure
-	err := session.fetch(ctx, imap.UIDSetNum(imap.UID(uid)), options, maxStructureResponseBytes, nil, func(command *imapclient.FetchCommand) error {
+	err := session.fetch(ctx, imap.UIDSetNum(imap.UID(uid)), options, maxStructureResponseBytes, 0, nil, func(command *imapclient.FetchCommand) error {
 		message := command.Next()
 		if message == nil {
 			return closeFetchWithError(command, errorCode(CodeIMAPProtocol))
@@ -1677,6 +1680,86 @@ func (session *imapSession) fetchUIDStructure(ctx context.Context, uid uint32) (
 	return structure, nil
 }
 
+// fetchUIDStructures sends one UID FETCH of up to maxStructureBatch uids
+// for UID and extended BODYSTRUCTURE. Each response, literals included, is
+// held to maxStructureResponseBytes, as fetchUIDStructure holds its whole
+// command, and the command to that per UID. go-imap gives the command only
+// the first response for each requested UID, in any order. Each must carry
+// one UID and one extended structure and may carry FLAGS, every UID must be
+// answered, and no other structure may arrive, or no structure is returned.
+// A flags-only answer is retried once.
+func (session *imapSession) fetchUIDStructures(ctx context.Context, uids []uint32) (map[uint32]bodyStructure, error) {
+	if len(uids) == 0 || len(uids) > maxStructureBatch {
+		return nil, errorCode(CodeBoundsExceeded)
+	}
+	set := imap.UIDSet{}
+	for _, uid := range uids {
+		if uid == 0 {
+			return nil, errorCode(CodeIMAPProtocol)
+		}
+		set.AddNum(imap.UID(uid))
+	}
+
+	options := &imap.FetchOptions{UID: true, BodyStructure: &imap.FetchItemBodyStructure{Extended: true}}
+	var structures map[uint32]bodyStructure
+	err := session.fetch(ctx, set, options, len(uids)*maxStructureResponseBytes, maxStructureResponseBytes, nil, func(command *imapclient.FetchCommand) error {
+		structures = make(map[uint32]bodyStructure, len(uids))
+		flagsOnly := false
+		for message := command.Next(); message != nil; message = command.Next() {
+			var uid uint32
+			var structure bodyStructure
+			uidItems, flagsItems := 0, 0
+			for data := message.Next(); data != nil; data = message.Next() {
+				switch value := data.(type) {
+				case imapclient.FetchItemDataUID:
+					if uidItems != 0 {
+						return errorCode(CodeIMAPProtocol)
+					}
+					uidItems++
+					uid = uint32(value.UID)
+				case imapclient.FetchItemDataFlags:
+					if flagsItems != 0 {
+						return errorCode(CodeIMAPProtocol)
+					}
+					flagsItems++
+				case imapclient.FetchItemDataBodyStructure:
+					if structure != nil || !value.IsExtended || value.BodyStructure == nil {
+						return errorCode(CodeIMAPProtocol)
+					}
+					structure = value.BodyStructure
+				default:
+					return errorCode(CodeIMAPProtocol)
+				}
+			}
+			if _, answered := structures[uid]; uidItems != 1 || answered || !slices.Contains(uids, uid) {
+				return errorCode(CodeIMAPProtocol)
+			}
+			if structure == nil {
+				flagsOnly = true
+				continue
+			}
+			structures[uid] = structure
+		}
+		if err := command.Close(); err != nil {
+			return err
+		}
+		if flagsOnly {
+			return errFlagsOnly
+		}
+		// One structure on the wire per UID, all claimed, rules out one
+		// go-imap passed over, such as a second response for a UID.
+		if len(structures) != len(uids) || session.budget.structures() != len(uids) {
+			return errorCode(CodeIMAPProtocol)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return structures, nil
+}
+
 func (session *imapSession) Logout(ctx context.Context) error {
 	if session == nil || session.client == nil {
 		return nil
@@ -1719,8 +1802,14 @@ func (session *imapSession) withContext(ctx context.Context, operation func() er
 }
 
 func (session *imapSession) withBoundedInput(ctx context.Context, limit int, operation func() error) error {
+	return session.withBoundedResponses(ctx, limit, 0, operation)
+}
+
+// withBoundedResponses also caps each response at response octets when it
+// is positive.
+func (session *imapSession) withBoundedResponses(ctx context.Context, limit, response int, operation func() error) error {
 	return session.withContext(ctx, func() error {
-		session.budget.begin(limit)
+		session.budget.begin(limit, response)
 		err := operation()
 		if session.budget.end() {
 			return errorCode(CodeBoundsExceeded)
@@ -1847,14 +1936,16 @@ func (connection *syntheticGreetingConn) Read(buffer []byte) (int, error) {
 }
 
 // readBudgetConn bounds the octets go-imap reads: limit per command, the idle
-// limit between commands, and while a budgeted section is fetched, also
-// that section's budget: no read can return section content past it, and
-// each read's section content is charged before go-imap sees it.
+// limit between commands, when set also response per response, and while a
+// budgeted section is fetched, also that section's budget: no read can
+// return section content past it, and each read's section content is
+// charged before go-imap sees it.
 type readBudgetConn struct {
 	net.Conn
 	mu        sync.Mutex
 	idleLimit int
 	remaining int
+	response  int
 	exceeded  bool
 	attached  *sectionBudget
 	scanner   sectionScanner
@@ -1873,12 +1964,22 @@ func newReadBudgetConn(connection net.Conn, idleLimit int) *readBudgetConn {
 	}
 }
 
-func (connection *readBudgetConn) begin(limit int) {
+func (connection *readBudgetConn) begin(limit, response int) {
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
 
 	connection.remaining = limit
+	connection.response = response
 	connection.exceeded = false
+	connection.scanner.structures = 0
+}
+
+// structures is how many structure items of FETCH responses were read since
+// begin.
+func (connection *readBudgetConn) structures() int {
+	connection.mu.Lock()
+	defer connection.mu.Unlock()
+	return connection.scanner.structures
 }
 
 func (connection *readBudgetConn) end() bool {
@@ -1887,6 +1988,7 @@ func (connection *readBudgetConn) end() bool {
 
 	exceeded := connection.exceeded
 	connection.remaining = connection.idleLimit
+	connection.response = 0
 	connection.exceeded = false
 	return exceeded
 }
@@ -1954,10 +2056,15 @@ func (connection *readBudgetConn) section() *sectionBudget {
 // an octet past the budget. A quoted section that fills the budget is
 // refused there, since its closing quote cannot be told from an octet past
 // the budget without reading it. Once the scanner breaks, every read spends
-// and refuses the attached budget.
+// and refuses the attached budget. Under a response cap no read goes past
+// the current response's room, and a literal announced past that room is
+// refused before go-imap reads its header.
 func (connection *readBudgetConn) Read(buffer []byte) (int, error) {
 	connection.mu.Lock()
 	limit := connection.remaining
+	if connection.response > 0 {
+		limit = min(limit, connection.response-connection.scanner.responseOctets())
+	}
 	if section := connection.attached; section != nil {
 		room := 0
 		if !section.spent() && !connection.scanner.broken {
@@ -1984,6 +2091,11 @@ func (connection *readBudgetConn) Read(buffer []byte) (int, error) {
 	defer connection.mu.Unlock()
 	connection.remaining -= count
 	content := connection.scanner.content(buffer[:count])
+	if connection.response > 0 && connection.scanner.announcedPast(connection.response) {
+		connection.exceeded = true
+		connection.signal(errIMAPInputLimit)
+		return 0, errIMAPInputLimit
+	}
 	if section := connection.attached; section != nil {
 		if connection.scanner.broken {
 			content = section.left() + 1
@@ -2008,10 +2120,19 @@ func (connection *readBudgetConn) Read(buffer []byte) (int, error) {
 // literal header as "{" digits "}" with an optional SP and CR before its LF.
 // A literal header go-imap would refuse breaks the scanner, so a section
 // read on its transport is refused rather than charged a guess. It also
-// keeps the tag of the last tagged line read to its line feed.
+// keeps the tag of the last tagged line read to its line feed, counts the
+// octets of the current response, from its first octet through the line feed
+// that ends it, literals included, and counts the BODYSTRUCTURE and BODY
+// structure items of FETCH responses.
 type sectionScanner struct {
-	state    scanState
-	length   int64
+	state      scanState
+	length     int64
+	response   int64
+	structures int
+	// fetch reports that the current line is a FETCH response, and nesting
+	// is its parenthesis depth outside strings.
+	fetch    bool
+	nesting  int
 	word     []byte
 	numbered bool
 	phase    sectionPhase
@@ -2078,6 +2199,27 @@ func (scanner *sectionScanner) room(left int) int {
 	return left + 1
 }
 
+// responseOctets is how many octets of the current response were read, or
+// zero before a response's first octet.
+func (scanner *sectionScanner) responseOctets() int {
+	if scanner.state == scanLineStart {
+		return 0
+	}
+	return int(scanner.response)
+}
+
+// announcedPast reports whether responseOctets, plus the octets still to come
+// of a literal whose length was read, including one whose header is not yet
+// complete, exceed limit.
+func (scanner *sectionScanner) announcedPast(limit int) bool {
+	room := int64(limit - scanner.responseOctets())
+	switch scanner.state {
+	case scanLength, scanLengthEnd, scanLengthSP, scanLengthCR, scanLiteral:
+		return scanner.length > room
+	}
+	return room < 0
+}
+
 // statusTypes are the response types whose remainder is resp-text.
 var statusTypes = []string{"OK", "NO", "BAD", "BYE", "PREAUTH"}
 
@@ -2110,6 +2252,10 @@ func (scanner *sectionScanner) content(octets []byte) int {
 	count := 0
 	for index := 0; index < len(octets); index++ {
 		octet := octets[index]
+		if scanner.state == scanLineStart {
+			scanner.response = 0
+		}
+		scanner.response++
 		// A tagged line holds no string, and only its response code spans
 		// line ends.
 		if octet == '\n' && scanner.tagged && scanner.state != scanCode {
@@ -2118,6 +2264,7 @@ func (scanner *sectionScanner) content(octets []byte) int {
 		switch scanner.state {
 		case scanLineStart:
 			scanner.word, scanner.numbered, scanner.phase, scanner.depth = scanner.word[:0], false, phaseNone, 0
+			scanner.fetch, scanner.nesting = false, 0
 			scanner.tag, scanner.tagged = append(scanner.tag[:0], octet), false
 			switch octet {
 			case '+':
@@ -2171,6 +2318,7 @@ func (scanner *sectionScanner) content(octets []byte) int {
 				}
 				continue
 			}
+			scanner.fetch = scanner.state == scanType && scanner.numbered && word == "FETCH"
 			scanner.word = scanner.word[:0]
 		case scanStatusSP:
 			switch octet {
@@ -2199,6 +2347,7 @@ func (scanner *sectionScanner) content(octets []byte) int {
 			if scanner.value {
 				count += int(take)
 			}
+			scanner.response += take - 1
 			index += int(take) - 1
 			if scanner.length -= take; scanner.length == 0 {
 				scanner.endString()
@@ -2224,10 +2373,13 @@ func (scanner *sectionScanner) content(octets []byte) int {
 			continue
 		case scanLengthStart, scanLength:
 			if octet >= '0' && octet <= '9' {
+				// A length past int64 breaks the scanner and keeps the
+				// largest prefix read.
 				if scanner.length > (math.MaxInt64-int64(octet-'0'))/10 {
 					scanner.broken = true
+				} else {
+					scanner.length = scanner.length*10 + int64(octet-'0')
 				}
-				scanner.length = scanner.length*10 + int64(octet-'0')
 				scanner.state = scanLength
 				continue
 			}
@@ -2284,8 +2436,15 @@ func (scanner *sectionScanner) frame(octet byte) {
 			scanner.addWord(octet)
 			return
 		}
-		if word := scanner.upperWord(); octet == '[' && (word == "BODY" || word == "BINARY") {
+		// Only a msg-att name of a FETCH response opens a section or
+		// names a structure; a flag keyword such as "BODY[x" is nested
+		// deeper.
+		attribute := scanner.fetch && scanner.nesting == 1
+		switch word := scanner.upperWord(); {
+		case attribute && octet == '[' && (word == "BODY" || word == "BINARY"):
 			scanner.phase, scanner.depth = phaseSpec, 0
+		case attribute && octet == ' ' && (word == "BODYSTRUCTURE" || word == "BODY"):
+			scanner.structures++
 		}
 		scanner.word = scanner.word[:0]
 	case phaseSpec:
@@ -2317,6 +2476,13 @@ func (scanner *sectionScanner) frame(octet byte) {
 		if octet != '~' {
 			scanner.phase = phaseNone
 		}
+	}
+
+	switch octet {
+	case '(':
+		scanner.nesting++
+	case ')':
+		scanner.nesting--
 	}
 }
 

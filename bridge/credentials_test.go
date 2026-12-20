@@ -141,7 +141,7 @@ func waitForFile(t *testing.T, path string, timeout time.Duration) {
 	}
 }
 
-func credentialHelper(t *testing.T, mode string, arguments ...string) []string {
+func credentialHelper(t testing.TB, mode string, arguments ...string) []string {
 	t.Helper()
 
 	executable, err := os.Executable()
