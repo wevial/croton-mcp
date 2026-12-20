@@ -486,10 +486,17 @@ A folder and a label can share a leaf name; `kind` tells them apart.
 `uidvalidity`, `uid`, `subject`, `size`, `from`, `date`, `dateSource`,
 `readState`, `hasAttachments` and, when `from` or `subject` was cut,
 `metadataTruncated`. One metadata FETCH per window of `BODY.PEEK[HEADER]`,
-`FLAGS` and `RFC822.SIZE` supplies all but `hasAttachments`; then each
-result's `UID BODYSTRUCTURE` is read as `list_attachments` reads it, one FETCH
-within a 128 KiB response budget. No body is read. Every FETCH of one call
-shares its command timeout, so once one structure was read or one window
+`FLAGS` and `RFC822.SIZE` supplies all but `hasAttachments`; then the
+results' `UID BODYSTRUCTURE` is read as `list_attachments` reads it, up to 16
+UIDs per FETCH, each response within a 128 KiB budget counted on the wire with
+its literals, and a literal announced past it refused before it is read. A
+batch is used only when every UID it asked for is answered once, with one
+extended structure, and no other structure arrives. Otherwise none of it is
+used: the IMAP session ends, a fresh one must still be logged in to the
+same account and see the same UIDVALIDITY (or the call fails with
+`stale_id`), and the rest of the page reads one structure per FETCH within
+a 128 KiB response budget. No body is read. Every FETCH of one call shares
+its command timeout, so once one structure was read or one window
 searched, even with no match, the page ends, `truncated` with a `nextCursor`,
 while twice the slowest structure FETCH (or, before a new window, the slowest
 window) is still left. From then on its Bridge commands must finish 250 ms
@@ -506,10 +513,10 @@ fails the whole call.
 - `readState` is `read`, `unread`, or `unknown` when no `FLAGS` was seen.
 - `hasAttachments` is `true` when `list_attachments` would list at least one
   attachment for the message and `false` when it would list none. It is
-  omitted when the structure cannot be projected, or when its FETCH fails as
-  over budget, malformed or refused. Such a failure ends the IMAP session, so
-  the page ends at that message, which is kept only without the filter, and
-  `nextCursor` resumes just below it.
+  omitted when the structure cannot be projected, or when its own FETCH fails
+  as over budget, malformed or refused. Such a failure ends the IMAP session,
+  so the page ends at that message, which is kept only without the filter,
+  and `nextCursor` resumes just below it.
 
 `hasAttachments: true` keeps only results with `hasAttachments: true`, and
 `false` only those with `hasAttachments: false`; a result whose structure

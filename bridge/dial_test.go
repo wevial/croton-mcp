@@ -249,7 +249,7 @@ func TestDialSTARTTLSRejectsMalformedOKGreetings(t *testing.T) {
 	}
 }
 
-func fakeServerConfig(t *testing.T, address, mode string, tlsConfig bridge.TLSConfig) bridge.Config {
+func fakeServerConfig(t testing.TB, address, mode string, tlsConfig bridge.TLSConfig) bridge.Config {
 	t.Helper()
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {

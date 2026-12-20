@@ -358,8 +358,9 @@ func sortedBodyParams(params map[string]string) []BodyParam {
 }
 
 // writeMessageStructures answers a structure-only UID FETCH of custom
-// messages without typed descriptors.
+// messages without typed descriptors, through StructureResponses when set.
 func (server *Server) writeMessageStructures(writer *bufio.Writer, tag, set string) bool {
+	var responses []string
 	for index, body := range server.options.Messages {
 		uid := uint32(101 + index)
 		if matched, err := uidSetContains(set, uid); err != nil {
@@ -367,12 +368,13 @@ func (server *Server) writeMessageStructures(writer *bufio.Writer, tag, set stri
 		} else if !matched {
 			continue
 		}
-		if err := server.writeLine(writer, fmt.Sprintf("* %d FETCH (UID %d BODYSTRUCTURE %s)", index+1, uid, messageBodyStructure(body))); err != nil {
-			return false
-		}
+		responses = append(responses, fmt.Sprintf("* %d FETCH (UID %d BODYSTRUCTURE %s)", index+1, uid, messageBodyStructure(body)))
+	}
+	if rewrite := server.options.StructureResponses; rewrite != nil {
+		responses = rewrite(responses)
 	}
 
-	return server.writeLines(writer, tagged(tag, "OK FETCH completed"))
+	return server.writeLines(writer, append(responses, tagged(tag, "OK FETCH completed"))...)
 }
 
 // renderBodyPart writes the extended BODYSTRUCTURE form of a validated part.
