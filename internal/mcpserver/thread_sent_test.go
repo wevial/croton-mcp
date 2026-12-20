@@ -204,7 +204,7 @@ func TestThreadSent(t *testing.T) {
 		access := func(string) (owneroauth.BearerAccess, bool) {
 			return owneroauth.BearerAccess{Client: "thread-client.test", Scopes: []string{owneroauth.ScopeRead}}, true
 		}
-		_, endpoint := serveReads(t, server, bridge.BoundsPatch{}, nil, 0, access)
+		_, endpoint := serveReads(t, server, true, bridge.BoundsPatch{}, nil, 0, access)
 		session := seenClient(t, endpoint, "reader.test", "2026-07-28")
 		call := func(name string, arguments map[string]any, target any) {
 			if raw := callJSON(t, session, name, arguments, target); strings.Contains(string(raw), "thread-sent-body-sentinel") {

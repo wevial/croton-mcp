@@ -8,6 +8,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/wevial/croton-mcp/bridge"
 )
 
 // Input ceilings mirror the bridge layer's authoritative limits. The server
@@ -128,7 +129,11 @@ func registerTools(server *mcp.Server, options Options) {
 	server.AddReceivingMiddleware(allowlistMiddleware())
 
 	falseHint := false
-	for _, definition := range toolDefinitions() {
+	reads := toolDefinitions()
+	if _, ok := options.Mail.(*bridge.Adapter); ok {
+		reads = append(reads, previewCleanupToolDefinition())
+	}
+	for _, definition := range reads {
 		server.AddTool(&mcp.Tool{
 			Name:        definition.name,
 			Description: definition.description,
