@@ -190,6 +190,10 @@ func listed(server *testkit.Server, before int) bool {
 	return slices.ContainsFunc(server.Commands()[before:], func(command testkit.Command) bool { return command.Name == "LIST" })
 }
 
+func threadReadAccess(string) (owneroauth.BearerAccess, bool) {
+	return owneroauth.BearerAccess{Client: "thread-client.test", Scopes: []string{owneroauth.ScopeRead}}, true
+}
+
 func TestThreadSent(t *testing.T) {
 	t.Parallel()
 
@@ -201,10 +205,7 @@ func TestThreadSent(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = server.Close() })
-		access := func(string) (owneroauth.BearerAccess, bool) {
-			return owneroauth.BearerAccess{Client: "thread-client.test", Scopes: []string{owneroauth.ScopeRead}}, true
-		}
-		_, endpoint := serveReads(t, server, true, bridge.BoundsPatch{}, nil, 0, access)
+		_, endpoint := serveReads(t, server, true, bridge.BoundsPatch{}, nil, 0, threadReadAccess)
 		session := seenClient(t, endpoint, "reader.test", "2026-07-28")
 		call := func(name string, arguments map[string]any, target any) {
 			if raw := callJSON(t, session, name, arguments, target); strings.Contains(string(raw), "thread-sent-body-sentinel") {

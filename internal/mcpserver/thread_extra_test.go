@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/wevial/croton-mcp/bridge"
-	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"github.com/wevial/croton-mcp/internal/testkit"
 )
 
@@ -25,10 +24,11 @@ import (
 // inside another ID.
 func threadExtraMailboxes() []testkit.MailboxSeed {
 	filed := func(name string, attributes []string, link testkit.MessageSeed) testkit.MailboxSeed {
+		slug := strings.ToLower(strings.ReplaceAll(name, "/", "-"))
 		return testkit.MailboxSeed{Name: name, Attributes: attributes, UIDValidity: threadSentUIDValidity, Messages: []testkit.MessageSeed{
 			link,
-			threadSentMessage(8, "Re: Project plan", "<stranger-"+strings.ToLower(strings.ReplaceAll(name, "/", "-"))+"@croton.test>", "", ""),
-			threadSentMessage(9, "Unrelated", "<inner-"+strings.ToLower(strings.ReplaceAll(name, "/", "-"))+"@croton.test>", "<re-<plan@croton.test>", ""),
+			threadSentMessage(8, "Re: Project plan", "<stranger-"+slug+"@croton.test>", "", ""),
+			threadSentMessage(9, "Unrelated", "<inner-"+slug+"@croton.test>", "<re-<plan@croton.test>", ""),
 		}}
 	}
 	return []testkit.MailboxSeed{
@@ -67,10 +67,7 @@ func TestThreadExtraFolders(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = server.Close() })
-		access := func(string) (owneroauth.BearerAccess, bool) {
-			return owneroauth.BearerAccess{Client: "thread-client.test", Scopes: []string{owneroauth.ScopeRead}}, true
-		}
-		_, endpoint := serveReads(t, server, true, bridge.BoundsPatch{}, nil, 0, access)
+		_, endpoint := serveReads(t, server, true, bridge.BoundsPatch{}, nil, 0, threadReadAccess)
 		session := seenClient(t, endpoint, "reader.test", "2026-07-28")
 		call := func(name string, arguments map[string]any, target any) {
 			if raw := callJSON(t, session, name, arguments, target); strings.Contains(string(raw), "thread-sent-body-sentinel") {
@@ -187,11 +184,8 @@ func TestThreadExtraFolders(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = budgetServer.Close() })
 		t.Cleanup(func() { close(held) })
-		access := func(string) (owneroauth.BearerAccess, bool) {
-			return owneroauth.BearerAccess{Client: "thread-client.test", Scopes: []string{owneroauth.ScopeRead}}, true
-		}
 		budget := 1500
-		_, endpoint := serveReads(t, budgetServer, true, bridge.BoundsPatch{ReadTimeoutMs: &budget}, nil, 0, access)
+		_, endpoint := serveReads(t, budgetServer, true, bridge.BoundsPatch{ReadTimeoutMs: &budget}, nil, 0, threadReadAccess)
 		remote := seenClient(t, endpoint, "reader.test", "2026-07-28")
 		remoteCall := func(name string, arguments map[string]any, target any) { callJSON(t, remote, name, arguments, target) }
 		remoteAnchor := threadSentIDs(t, remoteCall, "INBOX")["INBOX"][7]
