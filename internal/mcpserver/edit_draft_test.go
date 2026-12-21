@@ -200,19 +200,19 @@ func TestEditDraft(t *testing.T) {
 		var audit auditLog
 		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeGroupToken), "organize.test", "2026-07-28")
 
-		// Nothing of the original is kept: not its recipients, Cc,
-		// Message-ID, subject or text.
+		// With cc [], nothing of the original is kept: not its recipients,
+		// Cc, Message-ID, subject or text.
 		const original = "From: owner@bridge.test\r\nTo: Old <old@recipient.test>\r\nCc: copy@copy.test\r\nSubject: Old subject\r\n" +
 			"Message-ID: <saved@client.test>\r\n" + plainMIME + "\r\n"
 		const subject, text = "New ✓ subject", "New line\n\tTabbed\r\nLast"
-		addressed := editDraftArgs(id, subject, text)
-		addressed["to"] = forwardTo
+		addressed, unaddressed := editDraftArgs(id, subject, text), editDraftArgs(id, subject, text)
+		addressed["to"], addressed["cc"], unaddressed["cc"] = forwardTo, []string{}, []string{}
 		for _, tc := range []struct {
 			args map[string]any
 			to   string
 		}{
 			{addressed, forwardTo},
-			{editDraftArgs(id, subject, text), ""},
+			{unaddressed, ""},
 		} {
 			f.setRaw(original, plainStructure("Old text"), "Old text")
 			f.takeLog()

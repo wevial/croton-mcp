@@ -97,7 +97,7 @@ func (adapter *Adapter) GetMessage(ctx context.Context, identifier string) (Norm
 	}
 
 	message := NormalizedMessage{Headers: headers.Headers, TextSource: TextSourceNone, Truncation: truncation}
-	message.Truncation.Headers = headers.Truncation.Headers
+	message.Truncation.Headers = headers.Truncation.Headers || headers.ccTruncated
 	message.Truncation.HeaderCount = headers.Truncation.HeaderCount
 	message.Truncation.References = headers.Truncation.References
 	for _, attachment := range attachments {
