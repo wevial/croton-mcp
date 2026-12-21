@@ -719,8 +719,8 @@ outcomes, see [Send one approved forward through local Bridge](INSTALL.md#send-o
 
 ### `send_mail`
 
-`send_mail` sends one new message, plain text with an optional simple HTML
-alternative, in a single call over stdio or HTTP. It needs writes on,
+`send_mail` sends one new message, plain text with, by default, an HTML
+alternative of the same text, in a single call over stdio or HTTP. It needs writes on,
 `mail.send` granted by the stdio `writes.groups` list or the HTTP grant, and Bridge SMTP settings: `forward.smtpPort`,
 `forward.stateDir` and the optional SMTP TLS fields, as for remote
 `send_forward`. `forward.stateDir` must be an absolute path, initialized
@@ -744,11 +744,17 @@ existing grant loses it: a bearer left with no scope is refused with HTTP
 | `bcc` (optional) | a list of bare mailbox addresses, never shown in the message |
 | `subject` (required) | 1 to 512 bytes of UTF-8 with no CR or LF |
 | `text` (required) | 1 to 16 384 bytes of UTF-8; CRLF is read as a newline, and a bare CR is refused |
-| `format` (optional) | `plain`, the default, or `simple` |
+| `format` (optional) | `normal`, the default, `plain` or `simple` |
 
-With `format` omitted or `plain`, Croton sends the text alone. With
-`simple`, it sends the same text and an HTML alternative that Croton renders
-from it with fixed markup, line by line:
+With `format` omitted or `normal`, Croton sends the text and an HTML
+alternative of the same text, so a client that would show plain text in a
+monospace font can use the reader's normal font. Every line stays literal
+text, including `- ` and `**` markers and anything that looks like HTML,
+and lines are separated by line breaks, so a blank line shows as an empty
+line. The HTML has nothing else: no lists, bold, links, images, styles,
+fonts, preformatted blocks or scripts. To opt out, set `plain`, and Croton
+sends the text alone. With `simple`, it sends the same text and an HTML
+alternative that Croton renders from it with fixed markup, line by line:
 
 - consecutive lines that start with `- ` followed by some text become one
   bulleted list, one item per line without the `- `;
@@ -778,7 +784,7 @@ total, or an oversize `subject` or `text`, returns `bounds_exceeded`. Tabs,
 form feeds and other characters are kept exactly. Each refusal happens
 before any Bridge connection. An empty or omitted `cc` or `bcc` sends
 exactly what a call without it sends. There is no HTML, attachment, reply
-or draft input; `format` only chooses whether Croton renders the HTML
+or draft input; `format` only chooses whether and how Croton renders the HTML
 alternative. Only the caller supplies recipients. Croton never takes one
 from mail.
 
@@ -788,7 +794,7 @@ first. Within the call, Croton fixes the envelope, `to` then `cc` then `bcc`
 in the order given, and the MIME: From, one To field naming every `to`
 address in order, Cc when `cc` is not empty, Date,
 a fresh `Message-ID`, the subject as UTF-8 encoded words and the text as
-quoted-printable `text/plain; charset=UTF-8`. With `simple`, the body is
+quoted-printable `text/plain; charset=UTF-8`. With `normal` or `simple`, the body is
 instead `multipart/alternative`: that text part first, then the rendered
 HTML as quoted-printable `text/html; charset=UTF-8`. The MIME never has a
 Bcc field. It then submits them once, in one SMTP transaction with one `RCPT`
