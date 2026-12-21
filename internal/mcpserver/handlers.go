@@ -231,19 +231,16 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 	if len(input.Sender) > maxSearchTermBytes || len(input.Subject) > maxSearchTermBytes || len(input.Cursor) > maxMessageIDArgumentBytes {
 		return nil, errInvalidArgument
 	}
-	text, textOK := searchTerm(input.Text)
-	to, toOK := searchTerm(input.To)
-	cc, ccOK := searchTerm(input.Cc)
-	if !textOK || !toOK || !ccOK {
+	text, textOK := searchTerm(input.Text, maxSearchTermBytes)
+	to, toOK := searchTerm(input.To, maxSearchTermBytes)
+	cc, ccOK := searchTerm(input.Cc, maxSearchTermBytes)
+	attachmentName, nameOK := searchTerm(input.AttachmentName, maxAttachmentNameBytes)
+	if !textOK || !toOK || !ccOK || !nameOK {
 		return nil, errInvalidArgument
 	}
 	// A name match needs an attachment, so hasAttachments false excludes it.
-	attachmentName := ""
-	if input.AttachmentName != nil {
-		attachmentName = *input.AttachmentName
-		if attachmentName == "" || len(attachmentName) > maxAttachmentNameBytes || input.HasAttachments != nil && !*input.HasAttachments {
-			return nil, errInvalidArgument
-		}
+	if attachmentName != "" && input.HasAttachments != nil && !*input.HasAttachments {
+		return nil, errInvalidArgument
 	}
 	since, ok := parseTimestamp(input.Since)
 	if !ok {
@@ -300,12 +297,12 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 	return result, ""
 }
 
-// searchTerm accepts an absent term or one of 1 to maxSearchTermBytes bytes.
-func searchTerm(term *string) (string, bool) {
+// searchTerm accepts an absent term or one of 1 to maxBytes bytes.
+func searchTerm(term *string, maxBytes int) (string, bool) {
 	if term == nil {
 		return "", true
 	}
-	return *term, *term != "" && len(*term) <= maxSearchTermBytes
+	return *term, *term != "" && len(*term) <= maxBytes
 }
 
 // searchSize accepts an absent size bound, returned as zero, or one of 1 to
