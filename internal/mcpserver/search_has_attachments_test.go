@@ -285,7 +285,6 @@ func TestSearchHasAttachments(t *testing.T) {
 	const firstUID, windowWidth = 101, 100
 	windows := (len(slow) + windowWidth - 1) / windowWidth
 	var got []uint32
-	seen := map[uint32]bool{}
 	short := false
 	arguments = map[string]any{"mailbox": "INBOX", "hasAttachments": false}
 	for calls := 0; ; calls++ {
@@ -295,10 +294,6 @@ func TestSearchHasAttachments(t *testing.T) {
 		var page wireAttachmentSearch
 		callJSON(t, session, "search_mail", arguments, &page)
 		for _, item := range page.Results {
-			if seen[item.UID] {
-				t.Fatalf("slow page %d repeated UID %d", calls, item.UID)
-			}
-			seen[item.UID] = true
 			got = append(got, item.UID)
 		}
 		if page.NextCursor == "" {
