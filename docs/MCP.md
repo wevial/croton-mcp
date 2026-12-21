@@ -1013,8 +1013,9 @@ none, and after `unknown` Croton never resends; check Sent yourself.
 
 ### `reply_all_mail`
 
-`reply_all_mail` sends one plain-text reply to everyone on one selected
-message in a single call over stdio or HTTP. It needs writes on,
+`reply_all_mail` sends one reply to everyone on one selected message, with
+the caller's plain text and, optionally, one to ten attachments already in
+this mailbox, in a single call over stdio or HTTP. It needs writes on,
 `mail.send` granted by the stdio `writes.groups` list or the HTTP grant, and
 the Bridge SMTP settings that [`send_mail`](#send_mail) needs. It is listed,
 omitted and refused by name under the same rules as `send_mail`.
@@ -1025,12 +1026,24 @@ omitted and refused by name under the same rules as `send_mail`.
 | `to` (required) | one bare mailbox address, as for `prepare_forward`; a list returns `invalid_argument` |
 | `cc` (required) | a list of bare mailbox addresses, as for `send_mail`; it may be empty |
 | `text` (required) | the reply, under the `send_mail` `text` rules |
+| `partIds` (optional) | one to ten distinct `partId` values from [`list_attachments`](#list_attachments), under the [`reply_mail_with_attachments`](#reply_mail_with_attachments) rules |
 
 Malformed arguments, including a missing `cc` and any other field such as
-`bcc` or `subject`, return `invalid_argument` or `bounds_exceeded` before
-any Bridge connection. `to` and `cc` follow the `send_mail` rules,
-including at most ten in total and no address named twice. There is no Bcc,
-quoting, HTML or attachment input.
+`bcc`, `subject`, `path`, `url` or `filename`, return `invalid_argument` or
+`bounds_exceeded` before any Bridge connection. `to` and `cc` follow the
+`send_mail` rules, including at most ten in total and no address named
+twice. There is no Bcc, quoting, HTML, upload, path or URL input.
+
+Only an omitted `partIds` sends the plain-text reply. A `partIds` that is
+present must select one to ten parts: `null`, an empty list or a wrongly
+cased field name returns `invalid_argument`, and eleven parts return
+`bounds_exceeded`. As for `reply_mail_with_attachments`, field names are
+case-sensitive, a part named twice under any spelling, such as under `INBOX`
+and `inbox`, returns `invalid_argument`, and an ID that is not a part ID
+this Croton process issued, such as a message ID, returns `stale_id`, each
+before any Bridge command. Croton infers nothing from the selected message:
+no part is attached unless its `partId` is listed, so a part may come from
+any message in this mailbox.
 
 Croton reads the selected message as `reply_mail` does: `EXAMINE`, then one
 bounded `BODY.PEEK[HEADER]` of the root header, with no body read and no
@@ -1076,11 +1089,29 @@ address. Croton never adds, drops, reorders or substitutes a recipient.
 Each refusal happens before SMTP. The `get_message` result shows only From
 and To, so take Reply-To and Cc from the message itself.
 
+With `partIds`, Croton reads the selected parts only after the envelope
+matches, so a refused envelope fetches no part. It then reads them as
+`reply_mail_with_attachments` does: in the order given, on one session,
+under the shared 24,000,000-octet section read budget, with the same
+`stale_id` and `unsupported` refusals of a moved or missing part, the same
+restart at the first part after the session closes, and `unavailable` when
+the session that read the selected message changed. Unselected parts of the
+selected message are neither fetched nor attached. Each of these refusals
+happens before SMTP and spends no slot.
+
 The envelope and plain-text MIME are those of `send_mail` with the caller's `to` and
 `cc`. Subject, `In-Reply-To`, `References`, the login, the session and their
-failures are those of [`reply_mail`](#reply_mail). Annotations, approval,
-the HTTP bearer checks, the shared quota, outcomes and the no-resend rule
-are those of [`send_mail`](#send_mail). Each call spends one slot.
+failures are those of [`reply_mail`](#reply_mail). With `partIds`, the
+header is the same, but the body is instead the
+`send_mail_with_attachments` `multipart/mixed` MIME, with each attachment
+under a generated file name, `attachment-1.bin` to `attachment-10.bin`,
+under its inclusive 24,000,000-byte encoded limit and `bounds_exceeded`
+refusal with exact `encodedBytes`, before the quota or SMTP. Annotations,
+approval, the HTTP bearer checks, the shared quota, outcomes and the
+no-resend rule are those of [`send_mail`](#send_mail). Each call spends one
+slot. The client's approval of `reply_all_mail`, including an existing
+**Always allow**, also covers calls with `partIds`, which then send the
+selected files without the owner seeing them.
 
 ### `send_draft`
 
@@ -2772,7 +2803,8 @@ directory and `cleanup_failed` when a failed save leaves its temporary file.
 `create_draft` and `send_draft` also return `sender_not_approved` when
 sender authorization refuses a valid explicit `from`.
 `create_draft`, `edit_draft`, `send_draft`, `send_mail_with_attachments`,
-`reply_mail_with_attachments` and `forward_with_attachments` add only
+`reply_mail_with_attachments`, `forward_with_attachments` and
+`reply_all_mail` with `partIds` add only
 `encodedBytes`, beside `bounds_exceeded`, for a message fixed over
 24,000,000 octets.
 Unknown
