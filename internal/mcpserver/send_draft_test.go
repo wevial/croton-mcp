@@ -253,7 +253,6 @@ func TestSendDraft(t *testing.T) {
 			{withField("subject", nil), errInvalidArgument},
 			{withField("text", nil), errInvalidArgument},
 			{aliased, errInvalidArgument},
-			{withField("cc", []string{"copy@copy.test"}), errInvalidArgument},
 			{withField("bcc", []string{"hidden@blind.test"}), errInvalidArgument},
 			{withField("to", "Reviewer <"+forwardTo+">"), errInvalidArgument},
 			{withField("to", forwardTo+", copy@copy.test"), errInvalidArgument},
@@ -307,6 +306,7 @@ func TestSendDraft(t *testing.T) {
 			sendDraftArgs(id, forwardTo, draftSubject, draftText+"\n"),
 			sendDraftArgs(id, forwardTo, draftSubject, strings.Replace(draftText, "\t", " ", 1)),
 			sendDraftArgs(id, forwardTo, draftSubject, ""),
+			withField("cc", []string{"copy@copy.test"}),
 		}
 		for _, changed := range mismatches {
 			requireToolError(t, callTool(t, session, sendDraftTool, changed), errInvalidArgument)
@@ -314,8 +314,8 @@ func TestSendDraft(t *testing.T) {
 		f.requireDraftReads(t, len(mismatches))
 
 		// A draft that is not one complete plain-text entity with exactly
-		// one To field and no Cc or Bcc is refused, whatever the caller
-		// names.
+		// one To field, at most one nonempty Cc field and no Bcc is
+		// refused, whatever the caller names.
 		const from, rest = "From: owner@bridge.test\r\n", "Subject: Status\r\nMessage-ID: <saved@client.test>\r\n" + plainMIME + "\r\n"
 		const to = "To: " + forwardTo + "\r\n"
 		plain := plainStructure("Hello")
@@ -328,7 +328,6 @@ func TestSendDraft(t *testing.T) {
 			{from + "To: undisclosed-recipients:;\r\n" + rest, plain},
 			{from + to + "To: " + forwardTo + "\r\n" + rest, plain},
 			{from + "To: not an address\r\n" + rest, plain},
-			{from + to + "Cc: copy@copy.test\r\n" + rest, plain},
 			{from + to + "cc : \r\n" + rest, plain},
 			{from + to + "Bcc: hidden@blind.test\r\n" + rest, plain},
 			{from + to + "Cc copy@copy.test\r\n" + rest, plain},
@@ -344,6 +343,12 @@ func TestSendDraft(t *testing.T) {
 			requireToolError(t, callTool(t, session, sendDraftTool, sendDraftArgs(id, forwardTo, "Status", "Hello")), errUnsupported)
 			f.requireNoWrite(t)
 		}
+		// A Cc the caller did not approve is a mismatch, not a refusal of
+		// the draft.
+		f.setRaw(from+to+"Cc: copy@copy.test\r\n"+rest, plain, "Hello")
+		f.takeLog()
+		requireToolError(t, callTool(t, session, sendDraftTool, sendDraftArgs(id, forwardTo, "Status", "Hello")), errInvalidArgument)
+		f.requireNoWrite(t)
 		if p.connections.Load() != 0 {
 			t.Fatal("a refused draft reached SMTP")
 		}
