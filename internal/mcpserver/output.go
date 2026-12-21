@@ -92,6 +92,25 @@ func (result *searchMailResult) shrinkForOutput() bool {
 	return true
 }
 
+// Arrival shrinking, like search shrinking, keeps at least one message,
+// halving its subject last, so the cursor always resumes just above the last
+// retained message and no arrival is skipped.
+func (result *inboxArrivalsResult) shrinkForOutput() bool {
+	switch {
+	case len(result.Messages) > 1:
+		result.Messages = result.Messages[:len(result.Messages)/2]
+		result.Truncated = true
+		result.NextCursor = result.resume[len(result.Messages)-1]
+	case len(result.Messages) == 1 && result.Messages[0].Subject != "":
+		result.Messages[0].Subject = halveRunes(result.Messages[0].Subject)
+		result.Messages[0].MetadataTruncated = true
+	default:
+		return false
+	}
+
+	return true
+}
+
 func (result *getMessageResult) shrinkForOutput() bool {
 	switch {
 	case result.Text != "":

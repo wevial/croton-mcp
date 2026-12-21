@@ -389,7 +389,7 @@ secrets, mail, account identifiers, token-bearing URLs and raw requests.
 Listing tools validates the configuration but does not run the helper or dial
 Bridge. Both transports list `list_folders`, `search_mail`, `get_message`,
 `get_thread`, `list_attachments`, `select_digest_candidates`,
-`preview_cleanup` and `server_status`. Local stdio
+`preview_cleanup`, `check_inbox_arrivals` and `server_status`. Local stdio
 also lists `prepare_forward` and, unless writes are off, the triage tools
 that `writes.groups` grants in [step 7](#7-mail-writes). Resources and prompts are absent. The first
 `tools/call` that reads mail, even `list_folders`, is the first helper run,
@@ -417,7 +417,7 @@ configured, `send_mail`, `send_mail_with_attachments`, `reply_mail`,
 [Save attachments on the Croton host](#save-attachments-on-the-croton-host)).
 
 HTTP clients pair for mail groups rather than tools. One paired with
-`mail.read` lists the eight reads. One paired with `mail.organize` lists
+`mail.read` lists the nine reads. One paired with `mail.organize` lists
 `mark_read`, `mark_unread`, `star_mail`, `unstar_mail`, `move_mail`,
 `restore_from_trash`, `mark_spam`, `unmark_spam`, `apply_label`,
 `remove_label`, `create_mailbox`, `rename_mailbox`, `delete_mailbox`,
