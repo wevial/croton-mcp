@@ -35,6 +35,10 @@ func (mail *fakeMail) ListFolders(context.Context) ([]bridge.Folder, error) {
 	return mail.folders, mail.err
 }
 
+func (mail *fakeMail) FolderCounts(context.Context, string) (bridge.Folder, bridge.MailboxStatus, error) {
+	return bridge.Folder{}, bridge.MailboxStatus{}, mail.err
+}
+
 func (mail *fakeMail) Status(context.Context, string) (bridge.MailboxStatus, error) {
 	return bridge.MailboxStatus{}, mail.err
 }
