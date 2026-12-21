@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -48,7 +49,7 @@ func deliver(t *testing.T, server *testkit.Server, subject string) uint32 {
 func checkArrivals(t *testing.T, session *mcp.ClientSession, args map[string]any) arrivalsPage {
 	t.Helper()
 	result := callTool(t, session, checkInboxArrivalsTool, args)
-	if text := resultText(t, result); len(text) > maxToolResultBytes || !strings.Contains(text, `"messages":[`) {
+	if text := resultText(t, result); len(text) > maxToolResultBytes || !strings.Contains(text, `"messages":[`) || !strings.Contains(text, `"truncated":`) {
 		t.Fatalf("arrivals result of %d bytes: %.200s", len(text), text)
 	}
 	var page arrivalsPage
@@ -118,6 +119,25 @@ func TestInboxArrivals(t *testing.T) {
 		}
 	})
 
+	// A subject the adapter halved to its own output bound is marked
+	// metadataTruncated even when the message has no sender.
+	t.Run("Bound", func(t *testing.T) {
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()}, bridge.BoundsPatch{MaxOutputBytes: bridge.Int(1024)})
+		session := connectTestClient(t, Options{Mail: adapter})
+		cursor := checkArrivals(t, session, map[string]any{}).NextCursor
+		subject := strings.Repeat("s", 5000)
+		if _, err := server.InsertMessage("INBOX", testkit.MessageSeed{Body: "Subject: " + subject + "\r\n\r\nSynthetic arrival\r\n"}); err != nil {
+			t.Fatal(err)
+		}
+		page := checkArrivals(t, session, map[string]any{"cursor": cursor})
+		if len(page.Messages) != 1 || page.Truncated {
+			t.Fatalf("bounded page = %+v", page)
+		}
+		if kept := page.Messages[0]; !kept.MetadataTruncated || kept.Subject == "" || len(kept.Subject) >= len(subject) || !strings.HasPrefix(subject, kept.Subject) {
+			t.Fatalf("bounded subject of %d bytes, metadataTruncated %v", len(kept.Subject), kept.MetadataTruncated)
+		}
+	})
+
 	// Over HTTP with writes on or off, a mail.read bearer lists and runs the
 	// read; an organize-only bearer and invalid arguments are refused before
 	// any IMAP command.
@@ -151,6 +171,14 @@ func TestInboxArrivals(t *testing.T) {
 				{"cursor": baseline.NextCursor, "Limit": 5},
 			} {
 				requireToolError(t, callTool(t, reader, checkInboxArrivalsTool, args), errInvalidArgument)
+			}
+			// A request that omits its arguments object reaches the handler
+			// as nil and is valid; a null object is not.
+			if _, code := runCheckInboxArrivals(t.Context(), Options{Mail: &fakeMail{}}, nil); code != errUnavailable {
+				t.Fatalf("omitted arguments = %q, want the adapter check's %q", code, errUnavailable)
+			}
+			if _, code := runCheckInboxArrivals(t.Context(), Options{Mail: adapter}, json.RawMessage("null")); code != errInvalidArgument {
+				t.Fatalf("null arguments = %q, want %q", code, errInvalidArgument)
 			}
 			if got := server.Commands()[commands:]; len(got) != 0 {
 				t.Fatalf("refused arrivals reached Bridge with writes %v: %v", writes, got)

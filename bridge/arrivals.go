@@ -118,20 +118,31 @@ func (adapter *Adapter) InboxArrivals(ctx context.Context, cursor string, limit 
 				}
 				item.setIdentity(identifier, payload)
 
-				encodedItem, err := json.Marshal(item)
+				size, err := encodedSize(item, len(messages) > 0)
 				if err != nil {
-					return errorCode(CodeIMAPProtocol)
-				}
-				size := len(encodedItem)
-				if len(messages) > 0 {
-					size++ // Comma between items.
+					return err
 				}
 				if size > bytesLeft && len(messages) > 0 {
 					// The page ends just above the last message that fits.
-					// The first message is always kept, for the caller to
-					// shrink, so a sender cannot hold the cursor in place.
 					next, full = messages[len(messages)-1].uid+1, true
 					break
+				}
+				// The first message is kept with its subject, then its
+				// sender, halved until it fits, so a sender cannot hold the
+				// cursor in place.
+				for size > bytesLeft {
+					switch {
+					case item.Subject != "":
+						item.Subject, _ = truncateUTF8(item.Subject, len(item.Subject)/2)
+					case item.From != "":
+						item.From, _ = truncateUTF8(item.From, len(item.From)/2)
+					default:
+						return errorCode(CodeBoundsExceeded)
+					}
+					item.MetadataTruncated = true
+					if size, err = encodedSize(item, false); err != nil {
+						return err
+					}
 				}
 				bytesLeft -= size
 				messages = append(messages, item)
@@ -142,7 +153,7 @@ func (adapter *Adapter) InboxArrivals(ctx context.Context, cursor string, limit 
 				}
 				resume = append(resume, after)
 			}
-			if full || bytesLeft < 0 {
+			if full {
 				break
 			}
 		}
@@ -156,4 +167,17 @@ func (adapter *Adapter) InboxArrivals(ctx context.Context, cursor string, limit 
 	}
 
 	return page, nil
+}
+
+// encodedSize is item's JSON size, with the comma before it unless it is
+// the first.
+func encodedSize(item MessageMetadata, comma bool) (int, error) {
+	encoded, err := json.Marshal(item)
+	if err != nil {
+		return 0, errorCode(CodeIMAPProtocol)
+	}
+	if comma {
+		return len(encoded) + 1, nil
+	}
+	return len(encoded), nil
 }

@@ -16,7 +16,7 @@ const (
 
 type inboxArrivalsResult struct {
 	Messages   []messageResult `json:"messages"`
-	Truncated  bool            `json:"truncated,omitempty"`
+	Truncated  bool            `json:"truncated"`
 	NextCursor string          `json:"nextCursor"`
 
 	resume []string
@@ -41,7 +41,8 @@ func runCheckInboxArrivals(ctx context.Context, deps Options, arguments json.Raw
 		Cursor *string `json:"cursor"`
 		Limit  *int    `json:"limit"`
 	}
-	if !decodeArguments(arguments, &input) || !exactFields(arguments, "cursor", "limit") {
+	// A call may omit its arguments object, which the SDK passes as nil.
+	if !decodeArguments(arguments, &input) || len(arguments) > 0 && !exactFields(arguments, "cursor", "limit") {
 		return nil, errInvalidArgument
 	}
 	cursor := ""
@@ -67,6 +68,11 @@ func runCheckInboxArrivals(ctx context.Context, deps Options, arguments json.Raw
 	messages, _, errCode := flatMessageResults(page.Messages, limit)
 	if errCode != "" {
 		return nil, errCode
+	}
+	for index, item := range page.Messages {
+		// A subject the adapter halved to its output bound is marked even
+		// without a sender.
+		messages[index].MetadataTruncated = messages[index].MetadataTruncated || item.MetadataTruncated
 	}
 
 	return &inboxArrivalsResult{Messages: messages, Truncated: page.Truncated, NextCursor: page.NextCursor, resume: page.Resume}, ""

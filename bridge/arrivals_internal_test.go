@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/wevial/croton-mcp/internal/testkit"
@@ -106,10 +107,17 @@ func TestInboxArrivals(t *testing.T) {
 		if err := server.RemoveMessage("INBOX", vanished); err != nil {
 			t.Fatal(err)
 		}
+		checkpoint := func(page InboxArrivalsPage, want uint32) {
+			t.Helper()
+			if next, ok := adapter.openPayload([]byte(inboxArrivalsDomain), page.NextCursor); !ok || next.UID != want {
+				t.Fatalf("checkpoint = %+v, want UID %d", next, want)
+			}
+		}
 		page, err := adapter.InboxArrivals(ctx, cursor, 1)
 		if err != nil || len(page.Messages) != 0 || page.Truncated {
 			t.Fatalf("vanished arrival page = %+v, %v", page, err)
 		}
+		checkpoint(page, 7)
 		cursor = page.NextCursor
 		for _, uid := range []uint32{1, 2, 3, 4, 5} {
 			if err := server.RemoveMessage("INBOX", uid); err != nil {
@@ -124,6 +132,7 @@ func TestInboxArrivals(t *testing.T) {
 		if page, err = adapter.InboxArrivals(ctx, cursor, 1); err != nil || len(page.Messages) != 0 || page.Truncated {
 			t.Fatalf("empty INBOX page = %+v, %v", page, err)
 		}
+		checkpoint(page, 8)
 		if searches := verbsSince(server, emptied)["UID SEARCH"]; searches != 0 {
 			t.Fatalf("empty INBOX sent %d UID SEARCH commands, want 0", searches)
 		}
@@ -190,7 +199,7 @@ func TestInboxArrivals(t *testing.T) {
 		}
 
 		// A page whose metadata outgrows the output budget ends after the
-		// last message that fits, and always keeps its first.
+		// last message that fits.
 		encoded, err := json.Marshal(capped.Messages[0])
 		if err != nil {
 			t.Fatal(err)
@@ -203,10 +212,36 @@ func TestInboxArrivals(t *testing.T) {
 		if err != nil || !slices.Equal(arrivalUIDs(cut), []uint32{5}) || !cut.Truncated {
 			t.Fatalf("output-bound page = %v truncated %v, %v; want 5, truncated", arrivalUIDs(cut), cut.Truncated, err)
 		}
+
+		// A first message over the bound keeps its identity with its
+		// subject halved to fit, and the cursor moves past it. One whose
+		// identity alone exceeds the bound is refused.
+		adapter.config.Bounds.MaxOutputBytes = 1024
+		small, err := adapter.InboxArrivals(ctx, cut.NextCursor, 50)
+		if err != nil || !slices.Equal(arrivalUIDs(small), []uint32{6}) || small.Truncated || small.Messages[0].MetadataTruncated {
+			t.Fatalf("small page = %+v, %v; want 6 unclipped", small, err)
+		}
+		subject := strings.Repeat("s", 5000)
+		if _, err := server.InsertMessage("INBOX", testkit.MessageSeed{Body: "From: Sender <sender@croton.test>\r\nSubject: " + subject + "\r\n\r\nsynthetic\r\n"}); err != nil {
+			t.Fatal(err)
+		}
+		clipped, err := adapter.InboxArrivals(ctx, small.NextCursor, 50)
+		if err != nil || !slices.Equal(arrivalUIDs(clipped), []uint32{7}) || clipped.Truncated {
+			t.Fatalf("clipped page = %v truncated %v, %v; want 7", arrivalUIDs(clipped), clipped.Truncated, err)
+		}
+		if kept := clipped.Messages[0]; !kept.MetadataTruncated || kept.Subject == "" || len(kept.Subject) >= len(subject) || !strings.HasPrefix(subject, kept.Subject) {
+			t.Fatalf("clipped subject of %d bytes, metadataTruncated %v", len(kept.Subject), kept.MetadataTruncated)
+		}
+		if encoded, err := json.Marshal(clipped.Messages); err != nil || len(encoded) > 1024 {
+			t.Fatalf("clipped page of %d bytes, %v; want at most 1024", len(encoded), err)
+		}
+		if next, ok := adapter.openPayload([]byte(inboxArrivalsDomain), clipped.NextCursor); !ok || next.UID != 8 {
+			t.Fatalf("clipped page resumes at %+v, want UID 8", next)
+		}
 		adapter.config.Bounds.MaxOutputBytes = 64
-		unfit, err := adapter.InboxArrivals(ctx, cut.NextCursor, 50)
-		if err != nil || !slices.Equal(arrivalUIDs(unfit), []uint32{6}) || unfit.Truncated {
-			t.Fatalf("unfit page = %v truncated %v, %v; want 6", arrivalUIDs(unfit), unfit.Truncated, err)
+		insertArrival(t, server, 0)
+		if _, err := adapter.InboxArrivals(ctx, clipped.NextCursor, 50); CodeOf(err) != CodeBoundsExceeded {
+			t.Fatalf("identity over the bound = %v, want %q", err, CodeBoundsExceeded)
 		}
 		mark := len(server.Commands())
 		for _, limit := range []int{0, hardMaxSearchResults + 1} {

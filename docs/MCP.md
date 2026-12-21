@@ -2262,7 +2262,8 @@ polls or stores state between calls, and the cursor is the only checkpoint.
 It is a read, listed wherever the reads are: on stdio always, even with
 writes off, and over HTTP to a grant with `mail.read`.
 
-It takes `cursor`, a `nextCursor` from an earlier call, and `limit`. An
+It takes `cursor`, a `nextCursor` from an earlier call, and `limit`, both
+optional; the arguments object may be omitted. An
 empty, null or unknown value, a zero `limit` or an argument spelled in
 another case fails with `invalid_argument` before any IMAP command.
 
@@ -2279,11 +2280,14 @@ stores a flag, or reads a body or structure.
 
 The result is `{"messages": [...], "truncated", "nextCursor"}`. Each message
 has the fields of a `search_mail` result without `hasAttachments`.
-`nextCursor` is always present, even when nothing is new; pass it back as
-`cursor` for the next call. `truncated` is set when UIDs below UIDNEXT were
-left unchecked, because `limit`, `bounds.maxSearchResults`, the output budget
-or the 8 windows ended the page; a page can be empty and still be truncated.
-The first message is always kept, however large.
+`truncated` and `nextCursor` are always present, even when nothing is new;
+pass `nextCursor` back as `cursor` for the next call. `truncated` is true
+when UIDs below UIDNEXT were left unchecked, because `limit`,
+`bounds.maxSearchResults`, the output budget or the 8 windows ended the page;
+a page can be empty and still be truncated. The first message is always
+kept: when it alone exceeds `bounds.maxOutputBytes`, its `subject`, then its
+`from`, is halved until it fits and it is marked `metadataTruncated`; only a
+bound too small for its identity fails, with `bounds_exceeded`.
 When output shrinking drops messages, `nextCursor` resumes just above the
 last message kept, and a single message keeps at least a halved `subject`
 marked `metadataTruncated`.
