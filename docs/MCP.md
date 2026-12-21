@@ -419,7 +419,7 @@ set `\Seen`; [`server_status`](#server_status) reads no mail.
 
 | Tool | Arguments |
 | --- | --- |
-| `list_folders` | none |
+| `list_folders` | `countsFor` |
 | `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `hasAttachments`, `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false) |
@@ -479,6 +479,19 @@ from that name and the server's `delimiter`:
   any other top-level mailbox.
 
 A folder and a label can share a leaf name; `kind` tells them apart.
+
+`countsFor` takes one exact `name` from that list; only INBOX matches in any
+case. The result is then that one entry alone, with `totalMessages` and
+`unseenCount` (`0` when there are none) from one `STATUS`, sent on the same
+Bridge session after the bounded `LIST` and without `EXAMINE`, `SEARCH` or
+`FETCH`. A folder and a label of the same leaf name each report their own
+counts; nothing is summed. A name the listing lacks returns `not_found`, a
+listing over the bound `bounds_exceeded` and a failed `STATUS` a mapped
+error, never an empty list or a zero count; a listed mailbox that cannot be
+opened, such as the `Folders` and `Labels` roots, returns `unavailable`. A session dropped mid-read,
+even after a whole `STATUS` response but before its tagged reply ends,
+restarts the whole read once on a new session, `LIST` included.
+Without `countsFor` the result has no counters and no `STATUS` is sent.
 
 ### `search_mail`
 
@@ -662,9 +675,9 @@ outcomes, see [Send one approved forward through local Bridge](INSTALL.md#send-o
 
 ### `send_mail`
 
-`send_mail` sends one new plain-text message in a single call over stdio or
-HTTP. It needs writes on, `mail.send` granted by the stdio `writes.groups`
-list or the HTTP grant, and Bridge SMTP settings: `forward.smtpPort`,
+`send_mail` sends one new message, plain text with an optional simple HTML
+alternative, in a single call over stdio or HTTP. It needs writes on,
+`mail.send` granted by the stdio `writes.groups` list or the HTTP grant, and Bridge SMTP settings: `forward.smtpPort`,
 `forward.stateDir` and the optional SMTP TLS fields, as for remote
 `send_forward`. `forward.stateDir` must be an absolute path, initialized
 with `init-forward-state`. `forward.enabled` does not grant `send_mail`.
@@ -687,12 +700,33 @@ existing grant loses it: a bearer left with no scope is refused with HTTP
 | `bcc` (optional) | a list of bare mailbox addresses, never shown in the message |
 | `subject` (required) | 1 to 512 bytes of UTF-8 with no CR or LF |
 | `text` (required) | 1 to 16 384 bytes of UTF-8; CRLF is read as a newline, and a bare CR is refused |
+| `format` (optional) | `plain`, the default, or `simple` |
+
+With `format` omitted or `plain`, Croton sends the text alone. With
+`simple`, it sends the same text and an HTML alternative that Croton renders
+from it with fixed markup, line by line:
+
+- consecutive lines that start with `- ` followed by some text become one
+  bulleted list, one item per line without the `- `;
+- outside a list, a whole line of the form `**Note**`, with some text inside
+  and no other `**`, becomes one bold line without the `**`;
+- every other line, including a blank line, a line with unmatched `**` and
+  a `- ` with nothing after it, stays literal text.
+
+Lines outside a list are separated by line breaks, so a blank line shows as
+an empty line. Croton escapes `<`, `>`, `&` and quotes, so text that looks
+like HTML, such as a tag, shows as written. The HTML has no attributes,
+links, images, styles or scripts: only lists, list items, bold and line
+breaks. There is no other Markdown and
+no raw HTML input. How a recipient's client shows either part after Bridge
+is not guaranteed.
 
 A malformed or display-name address, a comma-separated list in a `to`
 string, a missing, `null` or empty `to`, a `to` array holding anything but
 single addresses, a `cc` or `bcc` that is not a list of single addresses, a
-line break in any address or `subject`, or a bare CR in `text` returns
-`invalid_argument`. So does any address named
+line break in any address or `subject`, a bare CR in `text`, or a `null`,
+empty, non-string or other `format` returns `invalid_argument`. So does any
+address named
 twice, within `to` or across `to`, `cc` and `bcc`: domains compare without case, IPv6
 literals by value, and local parts exactly, so `Name@example.test` and
 `name@example.test` are different recipients. More than ten recipients in
@@ -700,7 +734,8 @@ total, or an oversize `subject` or `text`, returns `bounds_exceeded`. Tabs,
 form feeds and other characters are kept exactly. Each refusal happens
 before any Bridge connection. An empty or omitted `cc` or `bcc` sends
 exactly what a call without it sends. There is no HTML, attachment, reply
-or draft input. Only the caller supplies recipients. Croton never takes one
+or draft input; `format` only chooses whether Croton renders the HTML
+alternative. Only the caller supplies recipients. Croton never takes one
 from mail.
 
 From and the SMTP envelope sender are the login authenticated on the
@@ -709,8 +744,10 @@ first. Within the call, Croton fixes the envelope, `to` then `cc` then `bcc`
 in the order given, and the MIME: From, one To field naming every `to`
 address in order, Cc when `cc` is not empty, Date,
 a fresh `Message-ID`, the subject as UTF-8 encoded words and the text as
-quoted-printable `text/plain; charset=UTF-8`. The MIME never has a Bcc
-field. It then submits them once, in one SMTP transaction with one `RCPT`
+quoted-printable `text/plain; charset=UTF-8`. With `simple`, the body is
+instead `multipart/alternative`: that text part first, then the rendered
+HTML as quoted-printable `text/html; charset=UTF-8`. The MIME never has a
+Bcc field. It then submits them once, in one SMTP transaction with one `RCPT`
 per recipient, on the same Bridge session. If Bridge refuses any recipient,
 Croton ends the connection before `DATA` and returns `not_submitted`: no
 recipient gets the message, and Croton never retries with fewer, nor
@@ -752,7 +789,8 @@ existing grant loses it: a bearer left with no scope is refused with HTTP
 `mail.read`, gets `access_denied` when it calls the writer.
 
 It takes the `send_mail` arguments, `to`, `cc`, `bcc`, `subject` and `text`,
-under the same rules, plus `partIds` (required): a list of one to ten
+under the same rules, but not `format`, which returns `invalid_argument`,
+plus `partIds` (required): a list of one to ten
 distinct `partId` values from [`list_attachments`](#list_attachments), each
 at most 1366 bytes. Field names are case-sensitive, and any other field, such
 as a path, URL, file name or attachment bytes, returns `invalid_argument`. So
@@ -853,7 +891,7 @@ boundary to at most 512 bytes. `In-Reply-To` and `References` each carry
 only the selected `Message-ID`. Croton writes no other thread headers.
 Other clients may use these headers to group the reply, but they do not
 prove that a thread exists. From, the envelope, the fresh `Message-ID`, the
-MIME and the handling of a refused recipient are those of `send_mail`. The login and session
+plain-text MIME and the handling of a refused recipient are those of `send_mail`. The login and session
 are the ones that read the selected message. If the login changes, or the
 session closes before the final dot, the call returns `unavailable` and
 Bridge receives no complete message.
@@ -1050,7 +1088,7 @@ address. Croton never adds, drops, reorders or substitutes a recipient.
 Each refusal happens before SMTP. The `get_message` result shows only From
 and To, so take Reply-To and Cc from the message itself.
 
-The envelope and MIME are those of `send_mail` with the caller's `to` and
+The envelope and plain-text MIME are those of `send_mail` with the caller's `to` and
 `cc`. Subject, `In-Reply-To`, `References`, the login, the session and their
 failures are those of [`reply_mail`](#reply_mail). Annotations, approval,
 the HTTP bearer checks, the shared quota, outcomes and the no-resend rule
@@ -1133,7 +1171,7 @@ approves a sender. Croton never substitutes a sender, recipient, subject or
 text from the draft. Each refusal happens before SMTP and before a quota
 slot is spent.
 
-The envelope and MIME are those of `send_mail` with the caller's `to`,
+The envelope and plain-text MIME are those of `send_mail` with the caller's `to`,
 `subject` and `text`, except that From and `MAIL FROM` are the sender, with
 a fresh `Message-ID`. Croton still signs in to SMTP with the login's Bridge
 credentials, and the slot spent is the login's. Every address goes, in the order given, into the
