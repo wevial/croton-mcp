@@ -61,8 +61,8 @@ func toolDefinitions() []toolDefinition {
 	return []toolDefinition{
 		{
 			name:        "list_folders",
-			description: "List the mailboxes available through the local Proton Mail Bridge. Each entry carries the exact name other tools take, its delimiter and its kind: folder for Folders and every mailbox under it, where moving mail removes it from its old place; label for Labels and every mailbox under it, where labelling keeps mail where it is and labels stack; system for INBOX, Drafts, Sent, Starred, Archive, All Mail, Spam, Trash and any other top-level mailbox.",
-			schema:      objectSchema(nil, nil),
+			description: "List the mailboxes available through the local Proton Mail Bridge. Each entry carries the exact name other tools take, its delimiter and its kind: folder for Folders and every mailbox under it, where moving mail removes it from its old place; label for Labels and every mailbox under it, where labelling keeps mail where it is and labels stack; system for INBOX, Drafts, Sent, Starred, Archive, All Mail, Spam, Trash and any other top-level mailbox. With countsFor, an exact name from that list (only INBOX matches in any case), it returns that one mailbox alone with its totalMessages and unseenCount, read by one STATUS without opening the mailbox; a folder and a label of the same leaf name each keep their own counts.",
+			schema:      objectSchema(map[string]json.RawMessage{"countsFor": stringSchema(maxMailboxArgumentBytes)}, nil),
 			run:         runListFolders,
 		},
 		{

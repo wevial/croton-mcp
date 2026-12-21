@@ -50,8 +50,12 @@ type forwardPreview struct {
 	// send_mail, send_mail_with_attachments, create_draft, edit_draft and
 	// send_draft set it.
 	AlsoTo []string `json:"-"`
-	// Cc and Bcc follow To in the envelope. Only send_mail and reply_mail
-	// set them, and the MIME never carries Bcc.
+	// HTML is the text/html alternative of Body, rendered from it, that only
+	// send_mail sets, for format simple and never beside Attachments.
+	HTML string `json:"-"`
+	// Cc and Bcc follow To in the envelope. send_mail and reply_mail set
+	// them; create_draft and edit_draft set only Cc. The MIME never carries
+	// Bcc.
 	Cc, Bcc []string `json:"-"`
 	// Attachments are decoded bytes that only send_mail_with_attachments,
 	// reply_mail_with_attachments, forward_with_attachments, create_draft and
@@ -551,15 +555,27 @@ func serializeForward(preview forwardPreview, now time.Time) string {
 	// Quoted-printable never writes "=_" and base64 never writes "-", so no
 	// part can contain the delimiter.
 	var boundary string
-	if len(preview.Attachments) > 0 {
+	switch {
+	case len(preview.Attachments) > 0:
 		boundary = "=_" + rand.Text()
 		fmt.Fprintf(&head, "Content-Type: multipart/mixed; boundary=\"%s\"\r\n\r\n--%s\r\n", boundary, boundary)
+	case preview.HTML != "":
+		boundary = "=_" + rand.Text()
+		fmt.Fprintf(&head, "Content-Type: multipart/alternative; boundary=\"%s\"\r\n\r\n--%s\r\n", boundary, boundary)
 	}
 	head.WriteString("Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
 
 	qp := quotedprintable.NewWriter(&head)
 	_, _ = qp.Write([]byte(preview.Body))
 	_ = qp.Close()
+	if preview.HTML != "" {
+		fmt.Fprintf(&head, "\r\n--%s\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n", boundary)
+		qp = quotedprintable.NewWriter(&head)
+		_, _ = qp.Write([]byte(preview.HTML))
+		_ = qp.Close()
+		fmt.Fprintf(&head, "\r\n--%s--\r\n", boundary)
+		return head.String()
+	}
 	if len(preview.Attachments) == 0 {
 		// End SMTP DATA on a line boundary without adding a decoded body newline.
 		if !strings.HasSuffix(head.String(), "\r\n") {

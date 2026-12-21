@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"io"
 	"mime"
+	"mime/multipart"
 	"mime/quotedprintable"
 	"net/http"
 	"net/http/httptest"
@@ -498,6 +499,152 @@ func TestMailRecipientRoles(t *testing.T) {
 			`{"event":"tool_call","tool":"reply_mail","outcome":"unknown","client_id":"r","client_name":""}` + "\n"
 		if audit.String() != event {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
+		}
+	})
+}
+
+// TestSendSimple sends format simple as one multipart/alternative message of
+// the normalized text and fixed HTML rendered from it, and keeps plain
+// single-part.
+func TestSendSimple(t *testing.T) {
+	f := plainForwardFixture(t)
+	f.setParts([]byte("not selected"), exportPayload(600))
+	partID := f.partIDs(t)[1]
+	p := newSMTPPeer(t, "", "")
+	// Four sends below and one after the oversize refusal fill the quota.
+	requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 5))
+	session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+	simpleArgs := func(text string) map[string]any {
+		args := sendArgs(forwardTo, "List", text)
+		args["format"] = "simple"
+		return args
+	}
+	// alternative requires one delivery to be multipart/alternative of a
+	// quoted-printable UTF-8 text/plain part then a text/html part, and
+	// returns both decoded.
+	alternative := func(t *testing.T, message string) (string, string) {
+		t.Helper()
+		for line := range strings.SplitSeq(strings.TrimSuffix(message, "\r\n"), "\r\n") {
+			if len(line) > 76 {
+				t.Fatalf("MIME line of %d characters exceeds 76", len(line))
+			}
+		}
+		msg, err := mail.ReadMessage(strings.NewReader(message))
+		requireForwardSetup(t, err)
+		kind, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
+		if err != nil || kind != "multipart/alternative" || len(params) != 1 || params["boundary"] == "" {
+			t.Fatalf("Content-Type = %q, want multipart/alternative with only a boundary", msg.Header.Get("Content-Type"))
+		}
+		reader := multipart.NewReader(msg.Body, params["boundary"])
+		var decoded []string
+		for _, want := range []string{"text/plain; charset=UTF-8", "text/html; charset=UTF-8"} {
+			part, err := reader.NextRawPart()
+			requireForwardSetup(t, err)
+			if len(part.Header) != 2 || part.Header.Get("Content-Type") != want || part.Header.Get("Content-Transfer-Encoding") != "quoted-printable" {
+				t.Fatalf("part header = %v, want quoted-printable %s", part.Header, want)
+			}
+			body, err := io.ReadAll(quotedprintable.NewReader(part))
+			requireForwardSetup(t, err)
+			decoded = append(decoded, string(body))
+		}
+		if _, err := reader.NextRawPart(); err != io.EOF {
+			t.Fatal("message has more than two parts")
+		}
+		return decoded[0], decoded[1]
+	}
+
+	t.Run("List", func(t *testing.T) {
+		text := "- Milk\n- Eggs ✓\n\n**Note**\nCafé déjà vu ✓"
+		requireRemoteOutcome(t, callTool(t, session, sendMailTool, simpleArgs(text)), "accepted")
+		f.takeLog()
+		plain, html := alternative(t, (<-p.deliveries).message)
+		if plain != strings.ReplaceAll(text, "\n", "\r\n") {
+			t.Fatalf("text/plain = %q, want the normalized text with its markers", plain)
+		}
+		const want = "<ul>\r\n<li>Milk</li>\r\n<li>Eggs ✓</li>\r\n</ul>\r\n<br>\r\n<strong>Note</strong><br>\r\nCafé déjà vu ✓"
+		if html != want {
+			t.Fatalf("text/html = %q, want %q", html, want)
+		}
+	})
+
+	t.Run("Literal", func(t *testing.T) {
+		text := "<img src=x onerror=alert(1)>\r\nTom & Jerry && co\nhttps://example.test/a?b=1&c=\"2\"\n**Note\nNote**\n- \n** **\n**a** and **b**\n<script>x</script>\n\n- <b>item</b> & more"
+		args := simpleArgs(text)
+		to := []string{"zed@recipient.test", forwardTo}
+		args["to"], args["bcc"] = to, []string{"hidden@blind.test"}
+		requireRemoteOutcome(t, callTool(t, session, sendMailTool, args), "accepted")
+		f.takeLog()
+		got := <-p.deliveries
+		if got.to != rcptLines(to[0], to[1], "hidden@blind.test") {
+			t.Fatalf("SMTP envelope = %q, want To in order then Bcc", got.to)
+		}
+		msg, err := mail.ReadMessage(strings.NewReader(got.message))
+		requireForwardSetup(t, err)
+		if msg.Header.Get("To") != strings.Join(to, ", ") || len(msg.Header["Bcc"]) != 0 || strings.Contains(got.message, "blind.test") {
+			t.Fatal("MIME To differs from the ordered To or reveals the Bcc")
+		}
+		plain, html := alternative(t, got.message)
+		if plain != strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\n", "\r\n") {
+			t.Fatalf("text/plain = %q, want the normalized source", plain)
+		}
+		const want = "&lt;img src=x onerror=alert(1)&gt;<br>\r\nTom &amp; Jerry &amp;&amp; co<br>\r\n" +
+			"https://example.test/a?b=1&amp;c=&#34;2&#34;<br>\r\n**Note<br>\r\nNote**<br>\r\n- <br>\r\n** **<br>\r\n" +
+			"**a** and **b**<br>\r\n&lt;script&gt;x&lt;/script&gt;<br>\r\n<br>\r\n<ul>\r\n<li>&lt;b&gt;item&lt;/b&gt; &amp; more</li>\r\n</ul>\r\n"
+		if html != want {
+			t.Fatalf("text/html = %q, want %q", html, want)
+		}
+	})
+
+	t.Run("Plain", func(t *testing.T) {
+		args := sendArgs(forwardTo, "Plain", "- Milk\n**Note**")
+		args["format"] = "plain"
+		requireRemoteOutcome(t, callTool(t, session, sendMailTool, args), "accepted")
+		f.takeLog()
+		msg, err := mail.ReadMessage(strings.NewReader((<-p.deliveries).message))
+		requireForwardSetup(t, err)
+		body, err := io.ReadAll(quotedprintable.NewReader(msg.Body))
+		requireForwardSetup(t, err)
+		if msg.Header.Get("Content-Type") != "text/plain; charset=UTF-8" || string(body) != "- Milk\r\n**Note**" {
+			t.Fatalf("format plain sent %q as %q, want single-part plain text", body, msg.Header.Get("Content-Type"))
+		}
+
+		for _, format := range []any{nil, "", "html", "Simple", 1} {
+			args := sendArgs(forwardTo, "Plain", "Text")
+			args["format"] = format
+			requireToolError(t, callTool(t, session, sendMailTool, args), errInvalidArgument)
+		}
+		args = attachArgs(partID)
+		args["format"] = "simple"
+		requireToolError(t, callTool(t, session, sendAttachmentsTool, args), errInvalidArgument)
+		f.requireNoBridgeCommands(t, "a refused format")
+		if p.connections.Load() != 3 {
+			t.Fatal("a refused format reached SMTP")
+		}
+	})
+
+	t.Run("Bounds", func(t *testing.T) {
+		text := strings.Repeat("word ", maxSendTextBytes/5)
+		text += strings.Repeat("t", maxSendTextBytes-len(text))
+		requireRemoteOutcome(t, callTool(t, session, sendMailTool, simpleArgs(text)), "accepted")
+		f.takeLog()
+		plain, html := alternative(t, (<-p.deliveries).message)
+		if plain != text || html != text {
+			t.Fatal("a full-size simple text was clipped or changed")
+		}
+
+		requireToolError(t, callTool(t, session, sendMailTool, simpleArgs(text+"t")), errBoundsExceeded)
+		f.requireNoBridgeCommands(t, "an oversize simple text")
+		if p.connections.Load() != 4 {
+			t.Fatal("an oversize simple text reached SMTP")
+		}
+		// The refusal spent no slot, so the fifth send is accepted and only
+		// a sixth finds the quota full.
+		requireRemoteOutcome(t, callTool(t, session, sendMailTool, simpleArgs("- last")), "accepted")
+		f.takeLog()
+		<-p.deliveries
+		requireToolError(t, callTool(t, session, sendMailTool, simpleArgs("- over")), "quota_reached")
+		if p.connections.Load() != 5 {
+			t.Fatal("expected five SMTP transactions")
 		}
 	})
 }

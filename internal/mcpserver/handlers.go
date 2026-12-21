@@ -14,11 +14,14 @@ import (
 	"github.com/wevial/croton-mcp/internal/strictjson"
 )
 
-// folderResult is one entry of the list_folders result.
+// folderResult is one entry of the list_folders result. Only the entry
+// countsFor selects carries counters, zero included.
 type folderResult struct {
-	Name      string `json:"name"`
-	Delimiter string `json:"delimiter,omitempty"`
-	Kind      string `json:"kind"`
+	Name          string `json:"name"`
+	Delimiter     string `json:"delimiter,omitempty"`
+	Kind          string `json:"kind"`
+	TotalMessages *int   `json:"totalMessages,omitempty"`
+	UnseenCount   *int   `json:"unseenCount,omitempty"`
 }
 
 // mailboxKind classifies the exact Bridge mailbox name by its Folders or
@@ -54,9 +57,27 @@ func decodeArguments(arguments json.RawMessage, target any) bool {
 }
 
 func runListFolders(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
-	var input struct{}
+	var input struct {
+		CountsFor *string `json:"countsFor"`
+	}
 	if !decodeArguments(arguments, &input) {
 		return nil, errInvalidArgument
+	}
+	if input.CountsFor != nil {
+		if !validMailboxArgument(*input.CountsFor) {
+			return nil, errInvalidArgument
+		}
+		folder, status, err := deps.Mail.FolderCounts(ctx, *input.CountsFor)
+		if err != nil {
+			return nil, mapAdapterError(err)
+		}
+		return &listFoldersResult{Folders: []folderResult{{
+			Name:          folder.Name,
+			Delimiter:     folder.Delimiter,
+			Kind:          mailboxKind(folder.Name, folder.Delimiter),
+			TotalMessages: &status.Messages,
+			UnseenCount:   &status.Unseen,
+		}}}, ""
 	}
 
 	folders, err := deps.Mail.ListFolders(ctx)

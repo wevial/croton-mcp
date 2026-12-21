@@ -267,7 +267,9 @@ func TestSearchHasAttachments(t *testing.T) {
 	requireWire(t, server, 0, false)
 
 	// On a slow Bridge the structure FETCHes end the page before the command
-	// timeout, with a cursor, and paging still returns every match once.
+	// timeout, with a cursor, and paging still returns every match once. A
+	// page that ends early keeps at least the structure it read alone, so
+	// on a slower runner paging may take one page per match.
 	slow := make([]string, 30)
 	for index := range slow {
 		slow[index] = fmt.Sprintf("From: Fixture <fixture@croton.test>\r\nSubject: Synthetic slow %d\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSynthetic slow body.\r\n", index)
@@ -299,7 +301,7 @@ func TestSearchHasAttachments(t *testing.T) {
 			break
 		}
 		if len(page.Results) == 0 {
-			t.Fatalf("slow page %d returned a cursor and no new UID", calls)
+			t.Fatalf("slow page %d ended early with a cursor and no new UID", calls)
 		}
 		short = short || len(page.Results) < len(slow)
 		arguments = map[string]any{"mailbox": "INBOX", "hasAttachments": false, "cursor": page.NextCursor}
