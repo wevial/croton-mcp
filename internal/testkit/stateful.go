@@ -1082,9 +1082,9 @@ func uidInRanges(uid uint32, ranges []uidRange) bool {
 // statefulSearch supports ALL, SEEN, UNSEEN, FLAGGED, UNFLAGGED, LARGER,
 // SMALLER, SINCE, BEFORE, FROM, SUBJECT, TO, CC, HEADER, BODY, OR and UID
 // sets combined by AND. LARGER and SMALLER compare RFC822.SIZE. SINCE and
-// BEFORE compare the date of INTERNALDATE. FROM, SUBJECT, TO, CC and HEADER match a case-insensitive
-// substring of any raw value of that field, and BODY of the text after the
-// header. OR matches either of the two keys that follow it, and a
+// BEFORE compare the date of INTERNALDATE. FROM, SUBJECT, TO, CC and HEADER
+// match a case-insensitive substring of any raw value of that field, and BODY
+// of the text after the header. OR matches either of the two keys that follow it, and a
 // parenthesized list matches when every key inside it does; both may nest.
 func statefulSearch(mailbox *statefulMailbox, tag string, arguments []imapToken) []string {
 	if len(arguments) == 0 {

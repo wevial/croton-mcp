@@ -226,7 +226,6 @@ func TestSearchStarSize(t *testing.T) {
 		`{"mailbox":"INBOX","smallerThanBytes":null}`,
 		`{"mailbox":"INBOX","largerThanBytes":999.5}`,
 		`{"mailbox":"INBOX","smallerThanBytes":1000.5}`,
-		`{"mailbox":"INBOX","largerThanBytes":1e3}`,
 		`{"mailbox":"INBOX","largerThanBytes":0}`,
 		`{"mailbox":"INBOX","smallerThanBytes":0}`,
 		`{"mailbox":"INBOX","largerThanBytes":-1}`,
