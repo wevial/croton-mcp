@@ -267,28 +267,29 @@ func TestSearchHasAttachments(t *testing.T) {
 	requireWire(t, server, 0, false)
 
 	// On a slow Bridge the structure FETCHes end the page before the command
-	// timeout, with a cursor, and paging still returns every match once. A
-	// page that ends early keeps at least the structure it read alone, so
-	// paging ends within one call per message however slow the runner is.
+	// timeout, with a cursor, and paging still returns every match once.
 	slow := make([]string, 30)
 	for index := range slow {
 		slow[index] = fmt.Sprintf("From: Fixture <fixture@croton.test>\r\nSubject: Synthetic slow %d\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSynthetic slow body.\r\n", index)
 	}
 	_, adapter = startIntegrationAdapter(t, testkit.Options{Messages: slow, Scenario: testkit.Scenario{ResponseDelay: 60 * time.Millisecond}})
 	session = connectTestClient(t, Options{Mail: adapter})
-	// A page reads its first structure alone before the reserve can end it,
-	// and an early end within the search window resumes just below the last
-	// structure it read. Every slow message matches, so every page with a
-	// cursor returns at least one new match. The window is 100 UIDs wide and
-	// the fixture starts at UID 101, so a page that finishes the window can
-	// still end with a cursor above UIDs that hold no mail, and the last page
-	// may find none: paging takes at most one page per message and one more.
+	// testkit numbers the fixture from UID 101, and search windows are 100
+	// UIDs wide counting down from the newest UID. A page reads its first
+	// structure alone before the reserve can end it, and an early end inside
+	// a window resumes just below the last structure it read, so every
+	// matching message costs at most one page. A page that finishes a window
+	// can end with a cursor at its lower edge, so the page after the
+	// fixture's lowest window can find no mail. One more page for each
+	// window the fixture spans covers that empty page.
+	const firstUID, windowWidth = 101, 100
+	windows := (len(slow) + windowWidth - 1) / windowWidth
 	var got []uint32
 	seen := map[uint32]bool{}
 	short := false
 	arguments = map[string]any{"mailbox": "INBOX", "hasAttachments": false}
 	for calls := 0; ; calls++ {
-		if calls > len(slow) {
+		if calls == len(slow)+windows {
 			t.Fatal("slow paging did not finish")
 		}
 		var page wireAttachmentSearch
@@ -303,14 +304,11 @@ func TestSearchHasAttachments(t *testing.T) {
 		if page.NextCursor == "" {
 			break
 		}
-		if len(page.Results) == 0 {
-			t.Fatalf("slow page %d returned a cursor and no new UID", calls)
-		}
 		short = short || len(page.Results) < len(slow)
 		arguments = map[string]any{"mailbox": "INBOX", "hasAttachments": false, "cursor": page.NextCursor}
 	}
 	want := make([]uint32, 0, len(slow))
-	for uid := uint32(100 + len(slow)); uid > 100; uid-- {
+	for uid := uint32(firstUID + len(slow) - 1); uid >= firstUID; uid-- {
 		want = append(want, uid)
 	}
 	if !slices.Equal(got, want) || !short {
