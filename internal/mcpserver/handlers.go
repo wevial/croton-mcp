@@ -567,10 +567,8 @@ func runGetThread(ctx context.Context, deps Options, arguments json.RawMessage) 
 		IncludeSent  bool     `json:"includeSent"`
 		ExtraFolders []string `json:"extraFolders"`
 	}
-	if !decodeArguments(arguments, &input) || !validMessageIdentifier(input.MessageID) {
-		return nil, errInvalidArgument
-	}
-	if input.ExtraFolders != nil && !validExtraFolders(arguments, input.ExtraFolders) {
+	if !decodeArguments(arguments, &input) || !validMessageIdentifier(input.MessageID) ||
+		input.ExtraFolders != nil && !validExtraFolders(arguments, input.ExtraFolders) {
 		return nil, errInvalidArgument
 	}
 	limit, ok := clampLimit(input.MaxMessages, defaultThreadMessages, maxThreadMessages)
