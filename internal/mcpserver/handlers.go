@@ -562,15 +562,15 @@ func threadHeaderLocalFailure(err error) bool {
 
 func runGetThread(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input struct {
-		MessageID    string    `json:"messageId"`
-		MaxMessages  *int      `json:"maxMessages"`
-		IncludeSent  bool      `json:"includeSent"`
-		ExtraFolders *[]string `json:"extraFolders"`
+		MessageID    string   `json:"messageId"`
+		MaxMessages  *int     `json:"maxMessages"`
+		IncludeSent  bool     `json:"includeSent"`
+		ExtraFolders []string `json:"extraFolders"`
 	}
 	if !decodeArguments(arguments, &input) || !validMessageIdentifier(input.MessageID) {
 		return nil, errInvalidArgument
 	}
-	if input.ExtraFolders != nil && !validExtraFolders(arguments, *input.ExtraFolders) {
+	if input.ExtraFolders != nil && !validExtraFolders(arguments, input.ExtraFolders) {
 		return nil, errInvalidArgument
 	}
 	limit, ok := clampLimit(input.MaxMessages, defaultThreadMessages, maxThreadMessages)
@@ -594,11 +594,7 @@ func runGetThread(ctx context.Context, deps Options, arguments json.RawMessage) 
 	var sentStatus, errCode string
 	var extraStatuses []threadFolderStatus
 	if input.IncludeSent || input.ExtraFolders != nil {
-		var extras []string
-		if input.ExtraFolders != nil {
-			extras = *input.ExtraFolders
-		}
-		sentStatus, extraStatuses, errCode = members.appendLinked(ctx, deps, target, input.IncludeSent, extras)
+		sentStatus, extraStatuses, errCode = members.appendLinked(ctx, deps, target, input.IncludeSent, input.ExtraFolders)
 	} else {
 		errCode = members.appendSiblings(ctx, deps, target.Metadata)
 	}
