@@ -45,7 +45,6 @@ func threadExtraMailboxes() []testkit.MailboxSeed {
 	}
 }
 
-// lastExamined is the mailbox of the last EXAMINE the server recorded.
 func lastExamined(server *testkit.Server) string {
 	commands := server.Commands()
 	for index := len(commands) - 1; index >= 0; index-- {

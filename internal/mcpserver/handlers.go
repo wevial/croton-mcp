@@ -526,7 +526,6 @@ const (
 // inside the call's one read budget.
 const defaultThreadFolderTimeout = 4 * time.Second
 
-// maxThreadExtraFolders caps the extraFolders one get_thread searches.
 const maxThreadExtraFolders = 3
 
 // threadFolderStatus reports one requested extra folder by its requested
@@ -771,7 +770,6 @@ func (members *threadMembers) appendLinked(ctx context.Context, deps Options, ta
 		}
 	}
 
-	// searched holds each mailbox already searched with its status.
 	var searched []threadFolderStatus
 	ownStatus := threadFolderSkipped
 	if spent || members.left == 0 {

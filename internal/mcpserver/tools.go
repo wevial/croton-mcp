@@ -346,8 +346,6 @@ func searchTermSchema() json.RawMessage {
 	return json.RawMessage([]byte(`{"type":"string","minLength":1,"maxLength":` + maximum + `,"x-maxBytes":` + maximum + `}`))
 }
 
-// mailboxListSchema bounds one list of 1 to maxItems mailbox names, each 1
-// to maxMailboxArgumentBytes bytes.
 func mailboxListSchema(maxItems int) json.RawMessage {
 	maximum := itoa(maxMailboxArgumentBytes)
 	return json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(maxItems) +
