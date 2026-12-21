@@ -64,13 +64,9 @@ func runCheckInboxArrivals(ctx context.Context, deps Options, arguments json.Raw
 	if err != nil {
 		return nil, mapAdapterError(err)
 	}
-	messages, limited, errCode := flatMessageResults(page.Messages, limit)
+	messages, _, errCode := flatMessageResults(page.Messages, limit)
 	if errCode != "" {
 		return nil, errCode
-	}
-	if limited {
-		// The adapter caps the page at limit, so a longer one would skip UIDs.
-		return nil, errUnavailable
 	}
 
 	return &inboxArrivalsResult{Messages: messages, Truncated: page.Truncated, NextCursor: page.NextCursor, resume: page.Resume}, ""
