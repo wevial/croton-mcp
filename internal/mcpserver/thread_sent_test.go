@@ -226,7 +226,7 @@ func TestThreadSent(t *testing.T) {
 		if parents := threadParents(t, thread); fmt.Sprint(parents) != fmt.Sprint(want) {
 			t.Fatalf("thread = %+v, want parents %v", thread, want)
 		}
-		if thread.ID != anchor || thread.SentStatus != threadSentSearched || thread.Truncated || thread.UnavailableMembers != nil {
+		if thread.ID != anchor || thread.SentStatus != threadFolderSearched || thread.Truncated || thread.UnavailableMembers != nil {
 			t.Fatalf("thread = %+v", thread)
 		}
 		if searched := linkSearches(server, before); fmt.Sprint(searched) != "[INBOX Gesendet]" {
@@ -272,7 +272,7 @@ func TestThreadSent(t *testing.T) {
 				callJSON(t, session, tool, arguments, target)
 			}, "INBOX")["INBOX"][7], "includeSent": true}, &thread)
 			want := map[string]string{"INBOX/6": "", "INBOX/7": "INBOX/6", name + "/7": "INBOX/7"}
-			if parents := threadParents(t, thread); fmt.Sprint(parents) != fmt.Sprint(want) || thread.SentStatus != threadSentSearched {
+			if parents := threadParents(t, thread); fmt.Sprint(parents) != fmt.Sprint(want) || thread.SentStatus != threadFolderSearched {
 				t.Fatalf("thread with \\Sent named %q = %+v, want parents %v", name, thread, want)
 			}
 		}
@@ -288,16 +288,16 @@ func TestThreadSent(t *testing.T) {
 			vanish     bool
 			maxFolders int
 		}{
-			{"absent", nil, threadSentUnavailable, false, 0},
-			{"ambiguous", [][]string{{`\Sent`}, {`\Sent`}}, threadSentUnavailable, false, 0},
-			{"timed_out", [][]string{{`\Sent`}}, threadSentTimedOut, false, 0},
-			{"vanished", [][]string{{`\Sent`}}, threadSentUnavailable, true, 0},
+			{"absent", nil, threadFolderUnavailable, false, 0},
+			{"ambiguous", [][]string{{`\Sent`}, {`\Sent`}}, threadFolderUnavailable, false, 0},
+			{"timed_out", [][]string{{`\Sent`}}, threadFolderTimedOut, false, 0},
+			{"vanished", [][]string{{`\Sent`}}, threadFolderUnavailable, true, 0},
 			// The first LIST names INBOX, Sent and Gesendet; once Gesendet
 			// vanishes, the second names INBOX and Sent twice each, past
 			// three.
-			{"vanished_overlisted", [][]string{{`\Sent`}}, threadSentUnavailable, true, 3},
+			{"vanished_overlisted", [][]string{{`\Sent`}}, threadFolderUnavailable, true, 3},
 			// The Sent LIST names INBOX, Sent and Gesendet, past two.
-			{"overlisted", [][]string{{`\Sent`}}, threadSentUnavailable, false, 2},
+			{"overlisted", [][]string{{`\Sent`}}, threadFolderUnavailable, false, 2},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -305,7 +305,7 @@ func TestThreadSent(t *testing.T) {
 				release := make(chan struct{})
 				var once sync.Once
 				options := &testkit.StatefulOptions{Mailboxes: threadSentMailboxes(tc.attributes...)}
-				if tc.status == threadSentTimedOut {
+				if tc.status == threadFolderTimedOut {
 					options.BeforeList = func() { <-release }
 				}
 				// Gesendet is removed after the Sent LIST names it and
@@ -340,7 +340,7 @@ func TestThreadSent(t *testing.T) {
 				call("get_thread", map[string]any{"messageId": anchor, "includeSent": true}, &thread)
 				elapsed := time.Since(started)
 				once.Do(func() { close(release) })
-				if tc.status == threadSentTimedOut && elapsed > 4*time.Second {
+				if tc.status == threadFolderTimedOut && elapsed > 4*time.Second {
 					t.Fatalf("get_thread took %v; the 1s Sent cap did not end the held LIST", elapsed)
 				}
 
@@ -381,7 +381,7 @@ func TestThreadSent(t *testing.T) {
 		var single getThreadResult
 		call("get_thread", map[string]any{"messageId": ids["INBOX"][7], "includeSent": true, "maxMessages": 1}, &single)
 		commands := requireWire(t, f.server, before, false)
-		if len(single.Nodes) != 1 || single.Nodes[0].Key != ids["INBOX"][7] || !single.Truncated || single.SentStatus != threadSentSkipped {
+		if len(single.Nodes) != 1 || single.Nodes[0].Key != ids["INBOX"][7] || !single.Truncated || single.SentStatus != threadFolderSkipped {
 			t.Fatalf("maxMessages=1 thread = %+v", single)
 		}
 		fetches := 0
@@ -405,7 +405,7 @@ func TestThreadSent(t *testing.T) {
 		if slices.Contains(examined(f.server, before), "INBOX") {
 			t.Fatal("an anchor in Sent searched INBOX")
 		}
-		if len(fromSent.Nodes) != 1 || fromSent.Nodes[0].Key != ids["Gesendet"][7] || fromSent.SentStatus != threadSentSearched || fromSent.Truncated {
+		if len(fromSent.Nodes) != 1 || fromSent.Nodes[0].Key != ids["Gesendet"][7] || fromSent.SentStatus != threadFolderSearched || fromSent.Truncated {
 			t.Fatalf("thread from Sent = %+v", fromSent)
 		}
 	})

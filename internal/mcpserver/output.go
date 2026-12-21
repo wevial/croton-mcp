@@ -109,7 +109,9 @@ func (result *getMessageResult) shrinkForOutput() bool {
 
 // Thread shrinking drops whole unavailable-member records before whole
 // nodes, so every retained node keeps its own identity and truncation flags
-// and no record or node is ever manufactured.
+// and no record or node is ever manufactured. It keeps sentStatus and every
+// extraFolderStatuses entry, so a shrunk thread still says which folders
+// were searched.
 func (result *getThreadResult) shrinkForOutput() bool {
 	switch {
 	case len(result.UnavailableMembers) > 0:
