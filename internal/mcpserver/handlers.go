@@ -195,9 +195,10 @@ func flatMessageResults(messages []bridge.MessageMetadata, limit int) ([]message
 }
 
 type searchMailResult struct {
-	Results    []messageResult `json:"results"`
-	Truncated  bool            `json:"truncated,omitempty"`
-	NextCursor string          `json:"nextCursor,omitempty"`
+	Results                   []messageResult `json:"results"`
+	Truncated                 bool            `json:"truncated,omitempty"`
+	NextCursor                string          `json:"nextCursor,omitempty"`
+	AttachmentNamesIncomplete bool            `json:"attachmentNamesIncomplete,omitempty"`
 
 	resume []string
 }
@@ -217,6 +218,7 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 		LargerThanBytes  *int64  `json:"largerThanBytes"`
 		SmallerThanBytes *int64  `json:"smallerThanBytes"`
 		HasAttachments   *bool   `json:"hasAttachments"`
+		AttachmentName   *string `json:"attachmentName"`
 		Limit            *int    `json:"limit"`
 		Cursor           string  `json:"cursor"`
 	}
@@ -229,10 +231,15 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 	if len(input.Sender) > maxSearchTermBytes || len(input.Subject) > maxSearchTermBytes || len(input.Cursor) > maxMessageIDArgumentBytes {
 		return nil, errInvalidArgument
 	}
-	text, textOK := searchTerm(input.Text)
-	to, toOK := searchTerm(input.To)
-	cc, ccOK := searchTerm(input.Cc)
-	if !textOK || !toOK || !ccOK {
+	text, textOK := searchTerm(input.Text, maxSearchTermBytes)
+	to, toOK := searchTerm(input.To, maxSearchTermBytes)
+	cc, ccOK := searchTerm(input.Cc, maxSearchTermBytes)
+	attachmentName, nameOK := searchTerm(input.AttachmentName, maxAttachmentNameBytes)
+	if !textOK || !toOK || !ccOK || !nameOK {
+		return nil, errInvalidArgument
+	}
+	// A name match needs an attachment, so hasAttachments false excludes it.
+	if attachmentName != "" && input.HasAttachments != nil && !*input.HasAttachments {
 		return nil, errInvalidArgument
 	}
 	since, ok := parseTimestamp(input.Since)
@@ -268,6 +275,7 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 		LargerThan:       larger,
 		SmallerThan:      smaller,
 		HasAttachments:   input.HasAttachments,
+		AttachmentName:   attachmentName,
 		Attachments:      true,
 		Cursor:           input.Cursor,
 		SkipEmptyMailbox: true,
@@ -281,7 +289,7 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 		return nil, errCode
 	}
 
-	result := &searchMailResult{Results: results, Truncated: page.Truncated || limited, NextCursor: page.NextCursor, resume: page.Resume}
+	result := &searchMailResult{Results: results, Truncated: page.Truncated || limited, NextCursor: page.NextCursor, AttachmentNamesIncomplete: page.AttachmentNamesIncomplete, resume: page.Resume}
 	if limited && len(results) <= len(page.Resume) {
 		result.NextCursor = page.Resume[len(results)-1]
 	}
@@ -289,12 +297,12 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 	return result, ""
 }
 
-// searchTerm accepts an absent term or one of 1 to maxSearchTermBytes bytes.
-func searchTerm(term *string) (string, bool) {
+// searchTerm accepts an absent term or one of 1 to maxBytes bytes.
+func searchTerm(term *string, maxBytes int) (string, bool) {
 	if term == nil {
 		return "", true
 	}
-	return *term, *term != "" && len(*term) <= maxSearchTermBytes
+	return *term, *term != "" && len(*term) <= maxBytes
 }
 
 // searchSize accepts an absent size bound, returned as zero, or one of 1 to

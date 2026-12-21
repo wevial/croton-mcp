@@ -420,7 +420,7 @@ set `\Seen`; [`server_status`](#server_status) reads no mail.
 | Tool | Arguments |
 | --- | --- |
 | `list_folders` | `countsFor` |
-| `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `limit` (1–250, default 50), `cursor` |
+| `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each) |
 | `list_attachments` | `messageId` (required), `draftFingerprints` (default false) |
@@ -496,7 +496,7 @@ Without `countsFor` the result has no counters and no `STATUS` is sent.
 
 ### `search_mail`
 
-`{"results": [...], "truncated", "nextCursor"}`. Each result carries `id`, `mailbox`,
+`{"results": [...], "truncated", "nextCursor", "attachmentNamesIncomplete"}`. Each result carries `id`, `mailbox`,
 `uidvalidity`, `uid`, `subject`, `size`, `from`, `date`, `dateSource`,
 `readState`, `hasAttachments` and, when `from` or `subject` was cut,
 `metadataTruncated`. One metadata FETCH per window of `BODY.PEEK[HEADER]`,
@@ -531,14 +531,34 @@ fails the whole call.
   attachment for the message and `false` when it would list none. It is
   omitted when the structure cannot be projected, or when its own FETCH fails
   as over budget, malformed or refused. Such a failure ends the IMAP session,
-  so the page ends at that message, which is kept only without the filter,
-  and `nextCursor` resumes just below it.
+  so the page ends at that message, which is kept only without the
+  `hasAttachments` and `attachmentName` filters, and `nextCursor` resumes
+  just below it.
 
 `hasAttachments: true` keeps only results with `hasAttachments: true`, and
 `false` only those with `hasAttachments: false`; a result whose structure
 cannot be read matches neither. IMAP SEARCH has no attachment key, so the
 filter runs after the structure FETCHes of each window: a page can hold fewer
 than `limit` results, or none, and still be `truncated` with a `nextCursor`.
+
+`attachmentName` keeps only messages for which `list_attachments` would list
+at least one entry with a nonempty `filename` that contains it, compared as a
+literal substring after Go `strings.ToLower` on both. The filenames come from
+the same structure FETCHes and projection as `hasAttachments`, already cut to
+`bounds.maxAttachmentCount` entries of at most 255 bytes, so no part is
+read; message text never matches, a message with several matching files is
+one result, and no filename is returned. There is no wildcard, pattern or
+path meaning. An empty or longer value, `null`, or `hasAttachments: false`
+with it fails with `invalid_argument` before any Bridge command;
+`hasAttachments: true` or omitted permits matches.
+`attachmentNamesIncomplete: true` means this page examined a message,
+matching or not, whose structure could not be read, or whose
+`list_attachments` listing has a truncation reason, so a file name may be
+unseen. A message with a visible match is still returned, even when a
+sibling was cut. The flag covers only the work of this
+call, is independent of `truncated`, can be set on the last page, and stays
+set when the page is cut to `limit` or shrunk for output; a client that
+needs the whole answer ORs it across pages.
 
 Every filter given narrows the search; they combine by AND. `sender`,
 `subject`, `to` and `cc` match the `From`, `Subject`, `To` and `Cc` headers,
@@ -566,8 +586,8 @@ examined.
 
 `nextCursor` is present exactly when `truncated` is. Pass it back as `cursor`
 with the same `mailbox`, `since`, `before`, `sender`, `subject`, `text`,
-`to`, `cc`, `unreadOnly`, `starred`, `largerThanBytes`, `smallerThanBytes`
-and `hasAttachments`, each given or omitted as before, to get the next older
+`to`, `cc`, `unreadOnly`, `starred`, `largerThanBytes`, `smallerThanBytes`,
+`hasAttachments` and `attachmentName`, each given or omitted as before, to get the next older
 page; `limit` may change between pages. Each match appears on exactly one page. The
 cursor is opaque and HMAC-bound to the mailbox, UIDVALIDITY, the filters,
 the page's exclusive upper UID and the Bridge login generation that issued it.
