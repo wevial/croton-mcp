@@ -1525,7 +1525,8 @@ func (session *imapSession) UIDFetchHeaders(ctx context.Context, uid uint32, hea
 // block and is never treated as one. The count limit applies before parsing,
 // so omitted fields cannot make the retained fields unavailable. The four
 // threading fields are recovered from fixed slots of the same block instead,
-// so a late Subject or reply link survives generic count omission.
+// so a late Subject or reply link survives generic count omission. Cc is
+// display text from the count-bounded block only.
 func selectedHeaderRecord(item MessageMetadata, header []byte, headerLimit int) (MessageHeaders, error) {
 	if headerTerminatorEnd(header) != len(header) {
 		return MessageHeaders{}, errorCode(CodeIMAPProtocol)
@@ -1563,7 +1564,10 @@ func selectedHeaderRecord(item MessageMetadata, header []byte, headerLimit int) 
 	truncation.References = truncation.References || threadTruncation.References
 	truncation.HeaderCount = countTruncated
 
-	return MessageHeaders{Metadata: item, Headers: headers, Truncation: truncation}, nil
+	var ccTruncated bool
+	headers.Cc, ccTruncated = selectedCc(parsed.Header, limits.MaxHeaderBytes)
+
+	return MessageHeaders{Metadata: item, Headers: headers, Truncation: truncation, ccTruncated: ccTruncated}, nil
 }
 
 // headerTerminatorEnd returns the offset just past the first blank line, the
