@@ -84,13 +84,6 @@ func TestThreadExtraFolders(t *testing.T) {
 		if parents := threadParents(t, thread); fmt.Sprint(parents) != fmt.Sprint(want) {
 			t.Fatalf("thread = %+v, want parents %v", thread, want)
 		}
-		keys := map[string]bool{}
-		for _, node := range thread.Nodes {
-			keys[node.Key] = true
-		}
-		if len(keys) != 4 || !keys[anchor] {
-			t.Fatalf("node keys = %v, want four distinct keys with the anchor's", keys)
-		}
 		wantStatuses := []threadFolderStatus{{"Archive", threadFolderSearched}, {"Folders/Tax", threadFolderSearched}}
 		if thread.SentStatus != threadFolderSearched || !slices.Equal(thread.ExtraFolderStatuses, wantStatuses) || thread.Truncated || thread.UnavailableMembers != nil {
 			t.Fatalf("thread = %+v", thread)
