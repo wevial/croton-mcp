@@ -47,8 +47,8 @@ func projectAttachmentStructure(structure bodyStructure, bounds Bounds) ([]Attac
 
 // searchAttachments reports whether projectAttachmentStructure would list any
 // attachment for structure, or nil when structure is missing or cannot be
-// projected. named reports whether a nonempty listed filename, after
-// strings.ToLower, contains name, which the caller has already lowered.
+// projected. named reports whether a listed filename, after strings.ToLower,
+// contains name, which the caller has already lowered.
 // complete is false when a filename could be missing from that list because
 // structure cannot be projected or its projection was truncated.
 func searchAttachments(structure bodyStructure, bounds Bounds, name string) (found *bool, named, complete bool) {
@@ -58,7 +58,7 @@ func searchAttachments(structure bodyStructure, bounds Bounds, name string) (fou
 	}
 	listed := len(attachments) > 0
 	for _, attachment := range attachments {
-		if name != "" && attachment.Filename != "" && strings.Contains(strings.ToLower(attachment.Filename), name) {
+		if strings.Contains(strings.ToLower(attachment.Filename), name) {
 			named = true
 			break
 		}
