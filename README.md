@@ -25,7 +25,7 @@ tool, and the [tool list](#tool-list) at the end names them by group.
 
 | Group | What the assistant can do | What it cannot do |
 | --- | --- | --- |
-| `mail.read` | list folders, search, read messages and threads, list attachment metadata, preview a local forward, preview what a read or star change would do, check the send setup | change or send anything |
+| `mail.read` | list folders, search, read messages and threads, list attachment metadata, preview a local forward, preview what a read or star change would do, check INBOX for new entries, check the send setup | change or send anything |
 | `mail.organize` | mark read or starred, apply a previewed read or star change once, move, archive, trash and restore, mark spam, label, manage folders and labels, save, edit and discard drafts, save an attachment on the Croton host | send, even a draft it saved |
 | `mail.send` | send new mail, reply, forward, send a saved draft, leave a mailing list | — |
 
@@ -224,6 +224,7 @@ Croton is licensed under the [Apache License 2.0](LICENSE).
 - `prepare_forward` (local stdio only; previews, sends nothing)
 - `preview_cleanup` (shows which messages a read or star change would alter;
   changes nothing)
+- `check_inbox_arrivals` (INBOX entries since the last call, on demand)
 - `server_status` (version, draft and send availability, quota setup)
 
 ### `mail.organize`
