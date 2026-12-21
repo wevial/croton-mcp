@@ -204,18 +204,21 @@ type searchMailResult struct {
 
 func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input struct {
-		Mailbox        string  `json:"mailbox"`
-		Since          string  `json:"since"`
-		Before         string  `json:"before"`
-		Sender         string  `json:"sender"`
-		Subject        string  `json:"subject"`
-		Text           *string `json:"text"`
-		To             *string `json:"to"`
-		Cc             *string `json:"cc"`
-		UnreadOnly     bool    `json:"unreadOnly"`
-		HasAttachments *bool   `json:"hasAttachments"`
-		Limit          *int    `json:"limit"`
-		Cursor         string  `json:"cursor"`
+		Mailbox          string  `json:"mailbox"`
+		Since            string  `json:"since"`
+		Before           string  `json:"before"`
+		Sender           string  `json:"sender"`
+		Subject          string  `json:"subject"`
+		Text             *string `json:"text"`
+		To               *string `json:"to"`
+		Cc               *string `json:"cc"`
+		UnreadOnly       bool    `json:"unreadOnly"`
+		Starred          *bool   `json:"starred"`
+		LargerThanBytes  *int64  `json:"largerThanBytes"`
+		SmallerThanBytes *int64  `json:"smallerThanBytes"`
+		HasAttachments   *bool   `json:"hasAttachments"`
+		Limit            *int    `json:"limit"`
+		Cursor           string  `json:"cursor"`
 	}
 	if !decodeArguments(arguments, &input) {
 		return nil, errInvalidArgument
@@ -240,6 +243,12 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 	if !ok {
 		return nil, errInvalidArgument
 	}
+	larger, largerOK := searchSize(input.LargerThanBytes)
+	smaller, smallerOK := searchSize(input.SmallerThanBytes)
+	// The bounds are exclusive, so a size must lie strictly between them.
+	if !largerOK || !smallerOK || larger > 0 && smaller > 0 && smaller-larger < 2 {
+		return nil, errInvalidArgument
+	}
 	limit, ok := clampLimit(input.Limit, defaultSearchLimit, maxSearchLimit)
 	if !ok {
 		return nil, errInvalidArgument
@@ -255,6 +264,9 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 		To:               to,
 		Cc:               cc,
 		Unread:           input.UnreadOnly,
+		Starred:          input.Starred,
+		LargerThan:       larger,
+		SmallerThan:      smaller,
 		HasAttachments:   input.HasAttachments,
 		Attachments:      true,
 		Cursor:           input.Cursor,
@@ -283,6 +295,15 @@ func searchTerm(term *string) (string, bool) {
 		return "", true
 	}
 	return *term, *term != "" && len(*term) <= maxSearchTermBytes
+}
+
+// searchSize accepts an absent size bound, returned as zero, or one of 1 to
+// maxSearchSizeBytes bytes.
+func searchSize(size *int64) (int64, bool) {
+	if size == nil {
+		return 0, true
+	}
+	return *size, *size >= 1 && *size <= maxSearchSizeBytes
 }
 
 func validMailboxArgument(mailbox string) bool {

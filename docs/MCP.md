@@ -420,7 +420,7 @@ set `\Seen`; [`server_status`](#server_status) reads no mail.
 | Tool | Arguments |
 | --- | --- |
 | `list_folders` | `countsFor` |
-| `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `hasAttachments`, `limit` (1–250, default 50), `cursor` |
+| `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each) |
 | `list_attachments` | `messageId` (required), `draftFingerprints` (default false) |
@@ -546,6 +546,16 @@ and `text` matches the message body, each through the IMAP `SEARCH` key of
 the same meaning (`FROM`, `SUBJECT`, `TO`, `CC`, `BODY`). Bridge decides how a
 term matches. An empty `text`, `to` or `cc` fails with `invalid_argument`.
 
+`starred: true` keeps only messages with `\Flagged` set, through `FLAGGED`,
+and `starred: false` only those without it, through `UNFLAGGED`; omitted, a
+message matches either way. `largerThanBytes` and `smallerThanBytes` keep
+only messages strictly larger or smaller, through `LARGER` and `SMALLER`, in
+whole-message bytes as Bridge measures them (the result's `size`), not
+decoded attachment or file sizes. Each is an integer from 1 to 2147483647;
+`null`, a fraction, zero, a value above the maximum, or both bounds with no
+whole size strictly between them fails with `invalid_argument` before any
+Bridge command.
+
 Results are in strictly descending UID order, not date order. A search walks
 at most 8 windows of 100 UIDs, newest first. A mailbox that `EXAMINE` reports
 as holding no messages is not searched: the result is empty, with no
@@ -556,8 +566,9 @@ examined.
 
 `nextCursor` is present exactly when `truncated` is. Pass it back as `cursor`
 with the same `mailbox`, `since`, `before`, `sender`, `subject`, `text`,
-`to`, `cc`, `unreadOnly` and `hasAttachments` to get the next older page;
-`limit` may change between pages. Each match appears on exactly one page. The
+`to`, `cc`, `unreadOnly`, `starred`, `largerThanBytes`, `smallerThanBytes`
+and `hasAttachments`, each given or omitted as before, to get the next older
+page; `limit` may change between pages. Each match appears on exactly one page. The
 cursor is opaque and HMAC-bound to the mailbox, UIDVALIDITY, the filters,
 the page's exclusive upper UID and the Bridge login generation that issued it.
 A cursor reused with another mailbox or other filters, or a forged one, fails

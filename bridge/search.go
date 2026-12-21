@@ -77,7 +77,10 @@ type messageIDPayload struct {
 
 // SearchQuery accepts structured, bounded search criteria. It deliberately
 // does not expose raw IMAP query syntax. Text matches the message body; To and
-// Cc match those headers. Cursor is an opaque NextCursor from
+// Cc match those headers. A non-nil Starred keeps only messages with \Flagged
+// set when true and only those without it when false. LargerThan and
+// SmallerThan, when positive, keep only messages whose RFC822.SIZE is
+// strictly above or below them. Cursor is an opaque NextCursor from
 // an earlier page with the same Mailbox and filters; it carries the exclusive
 // upper UID of the next page.
 //
@@ -100,6 +103,9 @@ type SearchQuery struct {
 	To             string
 	Cc             string
 	Unread         bool
+	Starred        *bool
+	LargerThan     int64
+	SmallerThan    int64
 	HasAttachments *bool
 	Attachments    bool
 	Cursor         string
@@ -483,7 +489,7 @@ func selectHighestUIDs(uids []uint32, window uidWindow, budget int) ([]uint32, e
 // searchFilterHash binds a cursor to every filter except Mailbox, which the
 // sealed payload carries.
 func searchFilterHash(query SearchQuery) ([]byte, error) {
-	encoded, err := json.Marshal([]any{query.Since, query.Before, query.Sender, query.Subject, query.Text, query.To, query.Cc, query.Unread, query.HasAttachments})
+	encoded, err := json.Marshal([]any{query.Since, query.Before, query.Sender, query.Subject, query.Text, query.To, query.Cc, query.Unread, query.Starred, query.LargerThan, query.SmallerThan, query.HasAttachments})
 	if err != nil {
 		return nil, errorCode(CodeInvalidRequest)
 	}

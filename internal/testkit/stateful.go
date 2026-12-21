@@ -1079,12 +1079,12 @@ func uidInRanges(uid uint32, ranges []uidRange) bool {
 	return false
 }
 
-// statefulSearch supports ALL, SEEN, UNSEEN, LARGER, SMALLER, SINCE, BEFORE,
-// FROM, SUBJECT, TO, CC, HEADER, BODY, OR and UID sets combined by AND. LARGER
-// and SMALLER compare RFC822.SIZE. SINCE and BEFORE compare the date of
-// INTERNALDATE. FROM, SUBJECT, TO, CC and HEADER match a case-insensitive
-// substring of any raw value of that field, and BODY of the text after the
-// header. OR matches either of the two keys that follow it, and a
+// statefulSearch supports ALL, SEEN, UNSEEN, FLAGGED, UNFLAGGED, LARGER,
+// SMALLER, SINCE, BEFORE, FROM, SUBJECT, TO, CC, HEADER, BODY, OR and UID
+// sets combined by AND. LARGER and SMALLER compare RFC822.SIZE. SINCE and
+// BEFORE compare the date of INTERNALDATE. FROM, SUBJECT, TO, CC and HEADER
+// match a case-insensitive substring of any raw value of that field, and BODY
+// of the text after the header. OR matches either of the two keys that follow it, and a
 // parenthesized list matches when every key inside it does; both may nest.
 func statefulSearch(mailbox *statefulMailbox, tag string, arguments []imapToken) []string {
 	if len(arguments) == 0 {
@@ -1214,6 +1214,10 @@ func parseSearchKey(mailbox *statefulMailbox, arguments []imapToken, index int) 
 		return func(message *statefulMessage) bool { return message.seen() }, index + 1, ""
 	case "UNSEEN":
 		return func(message *statefulMessage) bool { return !message.seen() }, index + 1, ""
+	case "FLAGGED":
+		return func(message *statefulMessage) bool { return message.hasFlag(`\Flagged`) }, index + 1, ""
+	case "UNFLAGGED":
+		return func(message *statefulMessage) bool { return !message.hasFlag(`\Flagged`) }, index + 1, ""
 	case "UID":
 		if index+1 >= len(arguments) {
 			return nil, 0, "UID search key requires a set"
