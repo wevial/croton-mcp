@@ -68,6 +68,7 @@ type CanonicalHeaders struct {
 	Date       string   `json:"date,omitempty"`
 	From       string   `json:"from,omitempty"`
 	To         string   `json:"to,omitempty"`
+	Cc         string   `json:"cc,omitempty"`
 	Subject    string   `json:"subject,omitempty"`
 	MessageID  string   `json:"messageId,omitempty"`
 	InReplyTo  string   `json:"inReplyTo,omitempty"`
@@ -77,11 +78,13 @@ type CanonicalHeaders struct {
 // MessageHeaders is one selected message's metadata and bounded canonical
 // headers, both taken from the same header-only FETCH. It never carries body
 // or attachment data. Truncation reports only header, header-count and
-// reference limits.
+// reference limits. ccTruncated records a repeated, undecodable or cut Cc
+// apart from Truncation, so only get_message, which shows Cc, reports it.
 type MessageHeaders struct {
-	Metadata   MessageMetadata
-	Headers    CanonicalHeaders
-	Truncation Truncation
+	Metadata    MessageMetadata
+	Headers     CanonicalHeaders
+	Truncation  Truncation
+	ccTruncated bool
 }
 
 // AttachmentMetadata describes an attachment without retaining any attachment bytes.
