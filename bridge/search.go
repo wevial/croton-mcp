@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -89,7 +90,10 @@ type messageIDPayload struct {
 // HasAttachments. A non-nil HasAttachments implies it and keeps only results
 // whose HasAttachments is known and equal to it; IMAP SEARCH has no such key,
 // so the filter runs after those FETCHes. A structure FETCH that fails
-// leaves HasAttachments nil and ends the page just below that result. Those
+// leaves HasAttachments nil and ends the page just below that result.
+// A nonempty AttachmentName also implies Attachments and keeps only results
+// with a nonempty projected filename that contains it after strings.ToLower
+// on both; it is never matched against message text. Those
 // FETCHes share the command timeout with the walk, so once one has run, or
 // one window was searched, the page also ends, with a cursor, before the
 // timeout would cut it.
@@ -107,6 +111,7 @@ type SearchQuery struct {
 	LargerThan     int64
 	SmallerThan    int64
 	HasAttachments *bool
+	AttachmentName string
 	Attachments    bool
 	Cursor         string
 	// SameLoginAs, when set, is a message ID from this adapter. The search
@@ -165,6 +170,10 @@ type MessageMetadata struct {
 	HasAttachments    *bool `json:",omitempty"`
 
 	uid uint32
+	// attachmentNamed and attachmentNamesComplete are the structure's
+	// AttachmentName match and filename coverage.
+	attachmentNamed         bool
+	attachmentNamesComplete bool
 	// labelSyncKeepsFlags is set when the response's FLAGS are ones Bridge's
 	// flag reset on a label sync leaves unchanged.
 	labelSyncKeepsFlags bool
@@ -182,11 +191,17 @@ func (metadata *MessageMetadata) setIdentity(identifier string, payload messageI
 // NextCursor is set exactly when Truncated is and resumes below the omitted
 // matches or the unexamined range. Resume[i] resumes just below Messages[i],
 // for callers that keep only a prefix of Messages.
+//
+// AttachmentNamesIncomplete reports that an AttachmentName search left out a
+// message examined on this page whose structure could not be read or whose
+// projected filenames were truncated, so a matching name may be unseen. It
+// is independent of Truncated and can be set on the last page.
 type SearchPage struct {
-	Messages   []MessageMetadata
-	Truncated  bool
-	NextCursor string
-	Resume     []string
+	Messages                  []MessageMetadata
+	Truncated                 bool
+	NextCursor                string
+	Resume                    []string
+	AttachmentNamesIncomplete bool
 }
 
 // SearchMailPage searches a finite sequence of descending UID windows and
@@ -198,12 +213,13 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 	if query.Mailbox == "" {
 		return SearchPage{}, errorCode(CodeMailboxNotFound)
 	}
-	if len(query.Mailbox) > maxMailboxNameBytes || max(len(query.Sender), len(query.Subject), len(query.Text), len(query.To), len(query.Cc)) > maxSearchTermBytes || adapter.config.Bounds.MaxOutputBytes < 2 {
+	if len(query.Mailbox) > maxMailboxNameBytes || max(len(query.Sender), len(query.Subject), len(query.Text), len(query.To), len(query.Cc)) > maxSearchTermBytes || len(query.AttachmentName) > maxAttachmentNameBytes || adapter.config.Bounds.MaxOutputBytes < 2 {
 		return SearchPage{}, errorCode(CodeBoundsExceeded)
 	}
 
 	budget := adapter.config.Bounds.MaxSearchResults
-	structure := query.Attachments || query.HasAttachments != nil
+	structure := query.Attachments || query.HasAttachments != nil || query.AttachmentName != ""
+	name := strings.ToLower(query.AttachmentName)
 
 	filters, err := searchFilterHash(query)
 	if err != nil {
@@ -231,6 +247,7 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 		session := worker.session
 		attemptResults := make([]MessageMetadata, 0)
 		resume := make([]string, 0)
+		namesIncomplete := false
 		bytesLeft := adapter.config.Bounds.MaxOutputBytes - 2 // JSON array brackets.
 
 		// A cursor resumes, and a bound search runs, only under the login
@@ -408,12 +425,17 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 				}
 				read = true
 				for _, uid := range batch {
-					metadata[index].HasAttachments = hasAttachments(parsed[uid], adapter.config.Bounds)
+					item := &metadata[index]
+					item.HasAttachments, item.attachmentNamed, item.attachmentNamesComplete = searchAttachments(parsed[uid], adapter.config.Bounds, name)
 					index++
 				}
 			}
 
 			for _, item := range metadata {
+				if query.AttachmentName != "" && !item.attachmentNamed {
+					namesIncomplete = namesIncomplete || !item.attachmentNamesComplete
+					continue
+				}
 				if query.HasAttachments != nil && (item.HasAttachments == nil || *item.HasAttachments != *query.HasAttachments) {
 					continue
 				}
@@ -447,7 +469,7 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 			decide()
 		}
 
-		page = SearchPage{Messages: attemptResults, Truncated: remaining > 1, Resume: resume}
+		page = SearchPage{Messages: attemptResults, Truncated: remaining > 1, Resume: resume, AttachmentNamesIncomplete: namesIncomplete}
 		if page.Truncated {
 			next := messageIDPayload{Mailbox: query.Mailbox, UIDValidity: snapshot.UIDValidity, UID: remaining, Account: worker.account}
 			page.NextCursor, err = adapter.sealPayload(filters, next)
@@ -489,7 +511,7 @@ func selectHighestUIDs(uids []uint32, window uidWindow, budget int) ([]uint32, e
 // searchFilterHash binds a cursor to every filter except Mailbox, which the
 // sealed payload carries.
 func searchFilterHash(query SearchQuery) ([]byte, error) {
-	encoded, err := json.Marshal([]any{query.Since, query.Before, query.Sender, query.Subject, query.Text, query.To, query.Cc, query.Unread, query.Starred, query.LargerThan, query.SmallerThan, query.HasAttachments})
+	encoded, err := json.Marshal([]any{query.Since, query.Before, query.Sender, query.Subject, query.Text, query.To, query.Cc, query.Unread, query.Starred, query.LargerThan, query.SmallerThan, query.HasAttachments, query.AttachmentName})
 	if err != nil {
 		return nil, errorCode(CodeInvalidRequest)
 	}

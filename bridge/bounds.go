@@ -23,6 +23,7 @@ const (
 	maxReadBudgetMs          = 10000
 	maxMailboxNameBytes      = 512
 	maxSearchTermBytes       = 1024
+	maxAttachmentNameBytes   = 255
 )
 
 // Bounds contains the effective finite limits used by bridge operations.

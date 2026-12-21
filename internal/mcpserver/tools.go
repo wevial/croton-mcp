@@ -18,6 +18,7 @@ const (
 	maxMailboxArgumentBytes   = 512
 	maxSearchTermBytes        = 1024
 	maxSearchSizeBytes        = math.MaxInt32
+	maxAttachmentNameBytes    = 255
 	maxMessageIDArgumentBytes = 1366
 	maxTimestampArgumentBytes = 64
 
@@ -69,21 +70,22 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			name:        "search_mail",
-			description: "Search one mailbox with bounded structured criteria and return message metadata, including a bounded sender, the sender-supplied header Date with its source, and read state; unknown values are marked unknown. Filters combine by AND: since, before, sender, subject, text (in the message body), to, cc (recipient headers), unreadOnly, starred, largerThanBytes, smallerThanBytes and hasAttachments. starred true keeps only starred messages and false only unstarred ones. largerThanBytes and smallerThanBytes are exclusive bounds on the whole message size Bridge reports, not on attachment sizes. Each result's hasAttachments says whether list_attachments would list any attachment for it, and is omitted when the message structure cannot be read; a structure read that fails also ends the page just below that message, and on a slow Bridge a page ends early to stay within the command timeout. hasAttachments true keeps only messages with an attachment and false only those without, and a message whose structure cannot be read matches neither, so a page can hold fewer than limit results and still carry nextCursor. Results are in descending UID order, not chronological order. When matches remain, pass nextCursor back as cursor with the same mailbox and filters for the next older page.",
+			description: "Search one mailbox with bounded structured criteria and return message metadata, including a bounded sender, the sender-supplied header Date with its source, and read state; unknown values are marked unknown. Filters combine by AND: since, before, sender, subject, text (in the message body), to, cc (recipient headers), unreadOnly, starred, largerThanBytes, smallerThanBytes, hasAttachments and attachmentName. starred true keeps only starred messages and false only unstarred ones. largerThanBytes and smallerThanBytes are exclusive bounds on the whole message size Bridge reports, not on attachment sizes. Each result's hasAttachments says whether list_attachments would list any attachment for it, and is omitted when the message structure cannot be read; a structure read that fails also ends the page just below that message, and on a slow Bridge a page ends early to stay within the command timeout. hasAttachments true keeps only messages with an attachment and false only those without, and a message whose structure cannot be read matches neither, so a page can hold fewer than limit results and still carry nextCursor. attachmentName keeps only messages with an attachment filename list_attachments would list that contains it, ignoring case; it is a literal substring, not a wildcard or path, it never matches message text, and it cannot be combined with hasAttachments false. attachmentNamesIncomplete true means the page left out a message whose structure could not be read or whose attachment names were cut off, so a matching file may be missing; it is separate from truncated, can appear on the last page, and applies only to that page. Results are in descending UID order, not chronological order. When matches remain, pass nextCursor back as cursor with the same mailbox and filters for the next older page.",
 			schema: objectSchema(map[string]json.RawMessage{
 				"mailbox":          stringSchema(maxMailboxArgumentBytes),
 				"since":            stringSchema(maxTimestampArgumentBytes),
 				"before":           stringSchema(maxTimestampArgumentBytes),
 				"sender":           stringSchema(maxSearchTermBytes),
 				"subject":          stringSchema(maxSearchTermBytes),
-				"text":             searchTermSchema(),
-				"to":               searchTermSchema(),
-				"cc":               searchTermSchema(),
+				"text":             searchTermSchema(maxSearchTermBytes),
+				"to":               searchTermSchema(maxSearchTermBytes),
+				"cc":               searchTermSchema(maxSearchTermBytes),
 				"unreadOnly":       booleanSchema(),
 				"starred":          booleanSchema(),
 				"largerThanBytes":  integerSchema(1, maxSearchSizeBytes),
 				"smallerThanBytes": integerSchema(1, maxSearchSizeBytes),
 				"hasAttachments":   booleanSchema(),
+				"attachmentName":   searchTermSchema(maxAttachmentNameBytes),
 				"limit":            integerSchema(1, maxSearchLimit),
 				"cursor":           stringSchema(maxMessageIDArgumentBytes),
 			}, []string{"mailbox"}),
@@ -344,10 +346,10 @@ func stringSchema(maxLength int) json.RawMessage {
 	return json.RawMessage([]byte(`{"type":"string","maxLength":` + maximum + `,"x-maxBytes":` + maximum + `}`))
 }
 
-// searchTermSchema is a search filter that, when given, is 1 to
-// maxSearchTermBytes bytes.
-func searchTermSchema() json.RawMessage {
-	maximum := itoa(maxSearchTermBytes)
+// searchTermSchema is a search filter that, when given, is 1 to maxBytes
+// bytes.
+func searchTermSchema(maxBytes int) json.RawMessage {
+	maximum := itoa(maxBytes)
 	return json.RawMessage([]byte(`{"type":"string","minLength":1,"maxLength":` + maximum + `,"x-maxBytes":` + maximum + `}`))
 }
 

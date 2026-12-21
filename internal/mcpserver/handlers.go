@@ -195,9 +195,10 @@ func flatMessageResults(messages []bridge.MessageMetadata, limit int) ([]message
 }
 
 type searchMailResult struct {
-	Results    []messageResult `json:"results"`
-	Truncated  bool            `json:"truncated,omitempty"`
-	NextCursor string          `json:"nextCursor,omitempty"`
+	Results                   []messageResult `json:"results"`
+	Truncated                 bool            `json:"truncated,omitempty"`
+	NextCursor                string          `json:"nextCursor,omitempty"`
+	AttachmentNamesIncomplete bool            `json:"attachmentNamesIncomplete,omitempty"`
 
 	resume []string
 }
@@ -217,6 +218,7 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 		LargerThanBytes  *int64  `json:"largerThanBytes"`
 		SmallerThanBytes *int64  `json:"smallerThanBytes"`
 		HasAttachments   *bool   `json:"hasAttachments"`
+		AttachmentName   *string `json:"attachmentName"`
 		Limit            *int    `json:"limit"`
 		Cursor           string  `json:"cursor"`
 	}
@@ -234,6 +236,14 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 	cc, ccOK := searchTerm(input.Cc)
 	if !textOK || !toOK || !ccOK {
 		return nil, errInvalidArgument
+	}
+	// A name match needs an attachment, so hasAttachments false excludes it.
+	attachmentName := ""
+	if input.AttachmentName != nil {
+		attachmentName = *input.AttachmentName
+		if attachmentName == "" || len(attachmentName) > maxAttachmentNameBytes || input.HasAttachments != nil && !*input.HasAttachments {
+			return nil, errInvalidArgument
+		}
 	}
 	since, ok := parseTimestamp(input.Since)
 	if !ok {
@@ -268,6 +278,7 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 		LargerThan:       larger,
 		SmallerThan:      smaller,
 		HasAttachments:   input.HasAttachments,
+		AttachmentName:   attachmentName,
 		Attachments:      true,
 		Cursor:           input.Cursor,
 		SkipEmptyMailbox: true,
@@ -281,7 +292,7 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 		return nil, errCode
 	}
 
-	result := &searchMailResult{Results: results, Truncated: page.Truncated || limited, NextCursor: page.NextCursor, resume: page.Resume}
+	result := &searchMailResult{Results: results, Truncated: page.Truncated || limited, NextCursor: page.NextCursor, AttachmentNamesIncomplete: page.AttachmentNamesIncomplete, resume: page.Resume}
 	if limited && len(results) <= len(page.Resume) {
 		result.NextCursor = page.Resume[len(results)-1]
 	}
