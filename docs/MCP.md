@@ -101,14 +101,14 @@ The protected resource metadata and the `401` challenge list every scope the
 configuration enables, the same `scopes_supported` list as the authorization
 server metadata, so a client that requests the advertised scopes asks for
 every enabled group. Scopes name mail groups, not tools: `mail.read` covers
-the eight read tools, `mail.organize` the writers that change mailbox state, and
+the nine read tools, `mail.organize` the writers that change mailbox state, and
 `mail.send` the writers that send mail. With writes off, the lists name only
 `mail.read`. Remote writes follow the owner’s `writes.enabled` setting, which
 is on unless the private config sets it to false (see
 [INSTALL.md](INSTALL.md#7-mail-writes)). With writes on, they add
 `mail.organize`, and they add `mail.send` only when the configuration also
 names `forward.smtpPort`. An omitted authorization scope or a grant from
-before scope support allows the eight read tools. No list names `draft.upload`,
+before scope support allows the nine read tools. No list names `draft.upload`,
 and a public registration or authorization that names it is refused: only a
 Mac paired with `croton-mcp upload-pair` holds it, alone and never with a mail
 scope (see [INSTALL.md](INSTALL.md)).
@@ -413,20 +413,21 @@ IPC and OAuth database cleanup and up to one second for Bridge logout.
 
 ## Read tools
 
-Eight tools are always registered, with `readOnlyHint: true` and
+Nine tools are always registered, with `readOnlyHint: true` and
 `openWorldHint: false`. Reads use `EXAMINE` and `BODY.PEEK`, so they never
 set `\Seen`; [`server_status`](#server_status) reads no mail.
 
 | Tool | Arguments |
 | --- | --- |
-| `list_folders` | none |
+| `list_folders` | `countsFor` |
 | `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `hasAttachments`, `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required) |
-| `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false) |
+| `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each) |
 | `list_attachments` | `messageId` (required), `draftFingerprints` (default false) |
 | `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail) |
 | `server_status` | none |
 | `preview_cleanup` | `mailbox`, `uidvalidity`, `uids` and `action` (all required) |
+| `check_inbox_arrivals` | `cursor`, `limit` (1–50, default 20) |
 
 Mailbox arguments are 1 to 512 bytes. `limit` is further clamped by the
 configured `bounds.maxSearchResults`.
@@ -479,6 +480,19 @@ from that name and the server's `delimiter`:
   any other top-level mailbox.
 
 A folder and a label can share a leaf name; `kind` tells them apart.
+
+`countsFor` takes one exact `name` from that list; only INBOX matches in any
+case. The result is then that one entry alone, with `totalMessages` and
+`unseenCount` (`0` when there are none) from one `STATUS`, sent on the same
+Bridge session after the bounded `LIST` and without `EXAMINE`, `SEARCH` or
+`FETCH`. A folder and a label of the same leaf name each report their own
+counts; nothing is summed. A name the listing lacks returns `not_found`, a
+listing over the bound `bounds_exceeded` and a failed `STATUS` a mapped
+error, never an empty list or a zero count; a listed mailbox that cannot be
+opened, such as the `Folders` and `Labels` roots, returns `unavailable`. A session dropped mid-read,
+even after a whole `STATUS` response but before its tagged reply ends,
+restarts the whole read once on a new session, `LIST` included.
+Without `countsFor` the result has no counters and no `STATUS` is sent.
 
 ### `search_mail`
 
@@ -568,6 +582,18 @@ once decoded, is cut and sets `text`. Header and structure reads keep 100
 header fields, `bounds.maxMimeParts` parts at depth 10,
 `bounds.maxAttachmentCount` attachment entries and 50 references.
 
+`headers` holds `date`, `from`, `to`, `cc`, `subject`, `messageId`,
+`inReplyTo` and `references` when present. `cc` is the one Cc field among the
+100 kept header fields, unfolded and decoded with the charsets and byte limit
+of `to`, with recipients in header order. A word that starts with `=?`, past
+any opening quote or parenthesis, must be one whole RFC 2047 encoded word;
+`=?` inside another word, such as an address, is kept as text. `cc` is
+untrusted display text and authorizes no send. Without a kept, nonempty Cc
+field `cc` is omitted, and a Cc beyond the 100 fields sets `headerCount`. A
+repeated Cc, or one with an encoded word that is malformed or names an
+unknown charset, omits `cc` and sets `headers`; the message is still
+returned. Bcc is never shown, and `get_thread` returns no Cc.
+
 `truncation` is always present and holds only `true` keys among `headers`,
 `headerCount`, `text`, `mimeParts`, `mimeDepth`, `attachments`, `references`
 and `output`. `truncated` is true whenever any key is.
@@ -652,9 +678,9 @@ outcomes, see [Send one approved forward through local Bridge](INSTALL.md#send-o
 
 ### `send_mail`
 
-`send_mail` sends one new plain-text message in a single call over stdio or
-HTTP. It needs writes on, `mail.send` granted by the stdio `writes.groups`
-list or the HTTP grant, and Bridge SMTP settings: `forward.smtpPort`,
+`send_mail` sends one new message, plain text with an optional simple HTML
+alternative, in a single call over stdio or HTTP. It needs writes on,
+`mail.send` granted by the stdio `writes.groups` list or the HTTP grant, and Bridge SMTP settings: `forward.smtpPort`,
 `forward.stateDir` and the optional SMTP TLS fields, as for remote
 `send_forward`. `forward.stateDir` must be an absolute path, initialized
 with `init-forward-state`. `forward.enabled` does not grant `send_mail`.
@@ -672,35 +698,63 @@ existing grant loses it: a bearer left with no scope is refused with HTTP
 
 | Argument | Rule |
 | --- | --- |
-| `to` (required) | one bare mailbox address, as for `prepare_forward` |
+| `to` (required) | one bare mailbox address, as for `prepare_forward`, or an ordered array of 1 to 10 distinct bare mailbox addresses, all in the one To field |
 | `cc` (optional) | a list of bare mailbox addresses, shown to every recipient |
 | `bcc` (optional) | a list of bare mailbox addresses, never shown in the message |
 | `subject` (required) | 1 to 512 bytes of UTF-8 with no CR or LF |
 | `text` (required) | 1 to 16 384 bytes of UTF-8; CRLF is read as a newline, and a bare CR is refused |
+| `format` (optional) | `plain`, the default, or `simple` |
 
-A malformed or display-name address, a list in `to`, a `cc` or `bcc` that is
-not a list of single addresses, a line break in any address or `subject`, or
-a bare CR in `text` returns `invalid_argument`. So does any address named
-twice across `to`, `cc` and `bcc`: domains compare without case, IPv6
+With `format` omitted or `plain`, Croton sends the text alone. With
+`simple`, it sends the same text and an HTML alternative that Croton renders
+from it with fixed markup, line by line:
+
+- consecutive lines that start with `- ` followed by some text become one
+  bulleted list, one item per line without the `- `;
+- outside a list, a whole line of the form `**Note**`, with some text inside
+  and no other `**`, becomes one bold line without the `**`;
+- every other line, including a blank line, a line with unmatched `**` and
+  a `- ` with nothing after it, stays literal text.
+
+Lines outside a list are separated by line breaks, so a blank line shows as
+an empty line. Croton escapes `<`, `>`, `&` and quotes, so text that looks
+like HTML, such as a tag, shows as written. The HTML has no attributes,
+links, images, styles or scripts: only lists, list items, bold and line
+breaks. There is no other Markdown and
+no raw HTML input. How a recipient's client shows either part after Bridge
+is not guaranteed.
+
+A malformed or display-name address, a comma-separated list in a `to`
+string, a missing, `null` or empty `to`, a `to` array holding anything but
+single addresses, a `cc` or `bcc` that is not a list of single addresses, a
+line break in any address or `subject`, a bare CR in `text`, or a `null`,
+empty, non-string or other `format` returns `invalid_argument`. So does any
+address named
+twice, within `to` or across `to`, `cc` and `bcc`: domains compare without case, IPv6
 literals by value, and local parts exactly, so `Name@example.test` and
 `name@example.test` are different recipients. More than ten recipients in
 total, or an oversize `subject` or `text`, returns `bounds_exceeded`. Tabs,
 form feeds and other characters are kept exactly. Each refusal happens
 before any Bridge connection. An empty or omitted `cc` or `bcc` sends
 exactly what a call without it sends. There is no HTML, attachment, reply
-or draft input. Only the caller supplies recipients. Croton never takes one
+or draft input; `format` only chooses whether Croton renders the HTML
+alternative. Only the caller supplies recipients. Croton never takes one
 from mail.
 
 From and the SMTP envelope sender are the login authenticated on the
 current Bridge session. A session that Bridge already closed is reopened
 first. Within the call, Croton fixes the envelope, `to` then `cc` then `bcc`
-in the order given, and the MIME: From, To, Cc when `cc` is not empty, Date,
+in the order given, and the MIME: From, one To field naming every `to`
+address in order, Cc when `cc` is not empty, Date,
 a fresh `Message-ID`, the subject as UTF-8 encoded words and the text as
-quoted-printable `text/plain; charset=UTF-8`. The MIME never has a Bcc
-field. It then submits them once, in one SMTP transaction with one `RCPT`
+quoted-printable `text/plain; charset=UTF-8`. With `simple`, the body is
+instead `multipart/alternative`: that text part first, then the rendered
+HTML as quoted-printable `text/html; charset=UTF-8`. The MIME never has a
+Bcc field. It then submits them once, in one SMTP transaction with one `RCPT`
 per recipient, on the same Bridge session. If Bridge refuses any recipient,
 Croton ends the connection before `DATA` and returns `not_submitted`: no
-recipient gets the message, and Croton never retries with fewer. Send
+recipient gets the message, and Croton never retries with fewer, nor
+sends to each `to` address separately. Send
 again with a corrected list, as a new call the user approves. If the
 credential helper reports another login, or the session closes before the
 message's final dot, the call returns `unavailable` and Bridge receives no
@@ -738,7 +792,8 @@ existing grant loses it: a bearer left with no scope is refused with HTTP
 `mail.read`, gets `access_denied` when it calls the writer.
 
 It takes the `send_mail` arguments, `to`, `cc`, `bcc`, `subject` and `text`,
-under the same rules, plus `partIds` (required): a list of one to ten
+under the same rules, but not `format`, which returns `invalid_argument`,
+plus `partIds` (required): a list of one to ten
 distinct `partId` values from [`list_attachments`](#list_attachments), each
 at most 1366 bytes. Field names are case-sensitive, and any other field, such
 as a path, URL, file name or attachment bytes, returns `invalid_argument`. So
@@ -803,7 +858,7 @@ name under the same rules as `send_mail`.
 | Argument | Rule |
 | --- | --- |
 | `messageId` (required) | the opaque ID of the message being replied to |
-| `to` (required) | one bare mailbox address, as for `send_mail` |
+| `to` (required) | one bare mailbox address, as for `prepare_forward`; a list returns `invalid_argument` |
 | `cc` (optional) | a list of bare mailbox addresses, as for `send_mail` |
 | `bcc` (optional) | a list of bare mailbox addresses, as for `send_mail` |
 | `text` (required) | the reply, under the `send_mail` `text` rules |
@@ -839,7 +894,7 @@ boundary to at most 512 bytes. `In-Reply-To` and `References` each carry
 only the selected `Message-ID`. Croton writes no other thread headers.
 Other clients may use these headers to group the reply, but they do not
 prove that a thread exists. From, the envelope, the fresh `Message-ID`, the
-MIME and the handling of a refused recipient are those of `send_mail`. The login and session
+plain-text MIME and the handling of a refused recipient are those of `send_mail`. The login and session
 are the ones that read the selected message. If the login changes, or the
 session closes before the final dot, the call returns `unavailable` and
 Bridge receives no complete message.
@@ -973,8 +1028,9 @@ none, and after `unknown` Croton never resends; check Sent yourself.
 
 ### `reply_all_mail`
 
-`reply_all_mail` sends one plain-text reply to everyone on one selected
-message in a single call over stdio or HTTP. It needs writes on,
+`reply_all_mail` sends one reply to everyone on one selected message, with
+the caller's plain text and, optionally, one to ten attachments already in
+this mailbox, in a single call over stdio or HTTP. It needs writes on,
 `mail.send` granted by the stdio `writes.groups` list or the HTTP grant, and
 the Bridge SMTP settings that [`send_mail`](#send_mail) needs. It is listed,
 omitted and refused by name under the same rules as `send_mail`.
@@ -982,15 +1038,27 @@ omitted and refused by name under the same rules as `send_mail`.
 | Argument | Rule |
 | --- | --- |
 | `messageId` (required) | the opaque ID of the message being replied to |
-| `to` (required) | one bare mailbox address, as for `send_mail` |
+| `to` (required) | one bare mailbox address, as for `prepare_forward`; a list returns `invalid_argument` |
 | `cc` (required) | a list of bare mailbox addresses, as for `send_mail`; it may be empty |
 | `text` (required) | the reply, under the `send_mail` `text` rules |
+| `partIds` (optional) | one to ten distinct `partId` values from [`list_attachments`](#list_attachments), under the [`reply_mail_with_attachments`](#reply_mail_with_attachments) rules |
 
 Malformed arguments, including a missing `cc` and any other field such as
-`bcc` or `subject`, return `invalid_argument` or `bounds_exceeded` before
-any Bridge connection. `to` and `cc` follow the `send_mail` rules,
-including at most ten in total and no address named twice. There is no Bcc,
-quoting, HTML or attachment input.
+`bcc`, `subject`, `path`, `url` or `filename`, return `invalid_argument` or
+`bounds_exceeded` before any Bridge connection. `to` and `cc` follow the
+`send_mail` rules, including at most ten in total and no address named
+twice. There is no Bcc, quoting, HTML, upload, path or URL input.
+
+Only an omitted `partIds` sends the plain-text reply. A `partIds` that is
+present must select one to ten parts: `null`, an empty list or a wrongly
+cased field name returns `invalid_argument`, and eleven parts return
+`bounds_exceeded`. As for `reply_mail_with_attachments`, field names are
+case-sensitive, a part named twice under any spelling, such as under `INBOX`
+and `inbox`, returns `invalid_argument`, and an ID that is not a part ID
+this Croton process issued, such as a message ID, returns `stale_id`, each
+before any Bridge command. Croton infers nothing from the selected message:
+no part is attached unless its `partId` is listed, so a part may come from
+any message in this mailbox.
 
 Croton reads the selected message as `reply_mail` does: `EXAMINE`, then one
 bounded `BODY.PEEK[HEADER]` of the root header, with no body read and no
@@ -1036,11 +1104,29 @@ address. Croton never adds, drops, reorders or substitutes a recipient.
 Each refusal happens before SMTP. The `get_message` result shows only From
 and To, so take Reply-To and Cc from the message itself.
 
-The envelope and MIME are those of `send_mail` with the caller's `to` and
+With `partIds`, Croton reads the selected parts only after the envelope
+matches, so a refused envelope fetches no part. It then reads them as
+`reply_mail_with_attachments` does: in the order given, on one session,
+under the shared 24,000,000-octet section read budget, with the same
+`stale_id` and `unsupported` refusals of a moved or missing part, the same
+restart at the first part after the session closes, and `unavailable` when
+the session that read the selected message changed. Unselected parts of the
+selected message are neither fetched nor attached. Each of these refusals
+happens before SMTP and spends no slot.
+
+The envelope and plain-text MIME are those of `send_mail` with the caller's `to` and
 `cc`. Subject, `In-Reply-To`, `References`, the login, the session and their
-failures are those of [`reply_mail`](#reply_mail). Annotations, approval,
-the HTTP bearer checks, the shared quota, outcomes and the no-resend rule
-are those of [`send_mail`](#send_mail). Each call spends one slot.
+failures are those of [`reply_mail`](#reply_mail). With `partIds`, the
+header is the same, but the body is instead the
+`send_mail_with_attachments` `multipart/mixed` MIME, with each attachment
+under a generated file name, `attachment-1.bin` to `attachment-10.bin`,
+under its inclusive 24,000,000-byte encoded limit and `bounds_exceeded`
+refusal with exact `encodedBytes`, before the quota or SMTP. Annotations,
+approval, the HTTP bearer checks, the shared quota, outcomes and the
+no-resend rule are those of [`send_mail`](#send_mail). Each call spends one
+slot. The client's approval of `reply_all_mail`, including an existing
+**Always allow**, also covers calls with `partIds`, which then send the
+selected files without the owner seeing them.
 
 ### `send_draft`
 
@@ -1055,21 +1141,24 @@ does not grant it.
 | --- | --- |
 | `messageId` (required) | the opaque ID of the draft, from `search_mail` on the Drafts mailbox |
 | `to` (required) | the draft's To addresses in order: one bare mailbox address, as for `send_mail`, or an ordered array of 1 to 10 distinct bare mailbox addresses, under the `create_draft` `to` rules |
+| `cc` | the draft's Cc addresses in order: an ordered array of 0 to 9 distinct bare mailbox addresses, under the `create_draft` `cc` rules; `to` and `cc` together hold at most ten addresses, none repeated across them; omit it or give `[]` for a draft with no Cc |
 | `subject` (required) | the draft's subject, under the `create_draft` `subject` rules |
 | `text` (required) | the draft's text, under the `create_draft` `text` rules |
 | `attachments` | one to ten objects, exactly the draft's [`list_attachments`](#list_attachments) `draftFingerprints: true` entries in their order, each with `partId`, `filename`, `contentType`, `decodedSize` and `sha256` |
 | `from` | the draft's From when it is not the login: one bare mailbox address the owner approved for the login, under the `create_draft` `from` rules; omit it, or name the login, for a draft from the login |
 
 Malformed arguments, including a missing, empty or null `to`, an empty
-array, a comma-separated string, a malformed or repeated address, any other
-field such as `cc`, `bcc` or `Subject`, an empty `attachments` list, an
+array, a comma-separated string, a malformed or repeated address, a scalar
+or null `cc`, an address repeated within `cc` or across `to` and `cc`, any
+other field such as `bcc` or `Subject`, an empty `attachments` list, an
 entry missing a key or spelling one differently, an entry whose `decodedSize` is negative or
 over 24,000,000 or whose `sha256` is not 64 characters, or a `from` that is not
 one bare mailbox address, return
-`invalid_argument`, and more than ten `to` addresses, an oversize `subject`
-or `text`, or more than ten entries, returns `bounds_exceeded`, all before
-any Bridge connection. Field names are case-sensitive. There is
-no Cc, Bcc, HTML or batch input.
+`invalid_argument`, and more than ten `to` addresses, ten `cc` addresses,
+more than ten addresses in all, an oversize `subject` or `text`, or more
+than ten entries, returns `bounds_exceeded`, all before any Bridge
+connection. Field names are case-sensitive. There is no Bcc, HTML or batch
+input.
 
 Without `attachments`, only a plain draft is sent, as described next. With
 `attachments`, the rules for drafts with files at the end of this section
@@ -1092,16 +1181,20 @@ and a subject that decodes to more than `bounds.maxHeaderBytes` returns
 `bounds_exceeded` rather than being cut. Every header line must
 start or continue a field. The header must hold exactly one `From` field
 naming exactly one mailbox outside any group, exactly one `To` field
-naming one to ten mailboxes, no `Cc` or `Bcc` field, even an empty one, and
-at most one `Subject`. Otherwise the call returns `unsupported` or
-`bounds_exceeded`.
+naming at least one mailbox, at most one `Cc` field, which must name at
+least one mailbox, so an empty Cc or an empty group is refused, no address
+in both or twice in Cc, at most ten addresses in To and Cc together, no
+`Bcc` field, even an empty one, and at most one `Subject`. Otherwise the
+call returns `unsupported` or `bounds_exceeded`.
 
-The call sends only if `to` names exactly the draft's To mailboxes in the
-same order, none added, dropped or moved, comparing addresses as
-`send_mail` does, `subject` is the draft's decoded subject as
-`get_message` shows it, with a fold read as one space and surrounding
-whitespace ignored, and `text` is the draft's decoded text, with CR, CRLF
-and LF each ending one line on both sides. Unlike a `prepare_forward` source, the
+The call sends only if `to` names exactly the draft's To mailboxes and
+`cc` exactly its Cc mailboxes, each in the same order, none added, dropped,
+reordered or moved between To and Cc, comparing addresses as `send_mail`
+does, `subject` is the draft's decoded subject as `get_message` shows it,
+with a fold read as one space and surrounding whitespace ignored, and `text` is the draft's decoded text, with CR, CRLF
+and LF each ending one line on both sides. An omitted or empty `cc` matches
+only a draft with no Cc, and a nonempty `cc` never matches one without.
+Unlike a `prepare_forward` source, the
 subject and text may hold form feeds and other characters that
 `create_draft` keeps. Otherwise it returns `invalid_argument`.
 
@@ -1119,17 +1212,19 @@ approves a sender. Croton never substitutes a sender, recipient, subject or
 text from the draft. Each refusal happens before SMTP and before a quota
 slot is spent.
 
-The envelope and MIME are those of `send_mail` with the caller's `to`,
-`subject` and `text`, except that From and `MAIL FROM` are the sender, with
+The envelope and plain-text MIME are those of `send_mail` with the caller's `to`,
+`cc`, `subject` and `text`, except that From and `MAIL FROM` are the sender, with
 a fresh `Message-ID`. Croton still signs in to SMTP with the login's Bridge
-credentials, and the slot spent is the login's. Every address goes, in the order given, into the
-one To field and the envelope; none is moved to Cc or Bcc. The whole
+credentials, and the slot spent is the login's. Every `to` address goes, in the order given, into the
+one To field, and every `cc` address into one Cc field, and the envelope
+names each once, `to` then `cc`, with the same bare addresses; none is
+moved between To and Cc or to Bcc, and there is no Bcc. The whole
 message Croton fixes, its headers, boundaries, text, base64 and line ends
 included, may be at most 24,000,000 octets, whatever the stored draft
 measured. A longer one returns `bounds_exceeded` with `encodedBytes`, its
 exact length, as in `{"error":{"code":"bounds_exceeded","encodedBytes":24000001}}`,
 before the quota and SMTP; the audit line carries only the code. If Bridge refuses
-any recipient, Croton ends the connection before `DATA` and returns
+any recipient, in To or Cc, Croton ends the connection before `DATA` and returns
 `not_submitted`, and never retries with fewer, from the login or from any
 other sender. Nothing else in the draft is
 sent. If the login changes, or the session closes before the final dot, the
@@ -1149,12 +1244,13 @@ one complete `text/plain` body, alone or first in a `multipart/mixed`
 followed only by one to ten files of any size, and a whole stored message of
 at most 24,000,000 octets. Its root header
 must then pass the plain-draft checks above: exactly one `From` field naming
-one mailbox, exactly one `To` field naming
-one to ten mailboxes, no `Cc` or `Bcc` field and at most one `Subject`.
+one mailbox, exactly one `To` field, at most one nonempty `Cc` field with
+no address in both or twice in Cc, at most ten addresses in To and Cc
+together, no `Bcc` field and at most one `Subject`.
 Every fetch is a `BODY.PEEK`, so nothing about the draft changes.
 
 Croton recomputes each file's decoded size and SHA-256 from the bytes it
-just read. The call sends only if `from`, `to`, `subject` and `text` match the
+just read. The call sends only if `from`, `to`, `cc`, `subject` and `text` match the
 draft as above and `attachments` is exactly the draft's current
 fingerprints: the same number of files, in the same order, each with the
 same `partId`, `filename`, `contentType`, `decodedSize` and lowercase
@@ -1166,7 +1262,7 @@ stale `messageId` returns `stale_id`. Each refusal happens before SMTP and
 before a quota slot is spent. Holding a fingerprint is not approval: the
 client still asks the owner before each call.
 
-The sent message carries the caller's `to`, `subject` and `text` as a
+The sent message carries the caller's `to`, `cc`, `subject` and `text` as a
 plain draft does, followed by the matched bytes exactly as read, in order,
 each as a `base64` attachment. Croton writes each file's MIME fields
 itself from its approved `filename` and `contentType` and never copies a
@@ -1412,6 +1508,7 @@ unknown tool error and HTTP returns `access_denied`.
 | `subject` (required) | 0 to 512 bytes of UTF-8 with no CR or LF |
 | `text` (required) | 0 to 16 384 bytes of UTF-8, counted as received; CR, CRLF and LF each end one line |
 | `to` (optional) | one bare mailbox address, as for `send_mail`, or an ordered array of 1 to 10 distinct bare mailbox addresses, compared as `send_mail` compares recipients; omit it to leave the draft unaddressed |
+| `cc` (optional) | an ordered array of 0 to 9 distinct bare mailbox addresses saved in Cc; a nonempty `cc` needs `to`, and `to` and `cc` together hold at most ten addresses, none repeated across them under `send_mail`'s comparison; omit it or give `[]` for no Cc |
 | `messageId` (optional) | the one message whose attachments the draft copies, at most 1366 bytes; only with `partIds` |
 | `partIds` (optional) | one to ten distinct `partId` values that [`list_attachments`](#list_attachments) listed for that message, each at most 1366 bytes; only with `messageId` |
 | `uploadId` (optional, HTTP only) | the 22-character upload ID the owner's private upload page showed or the owner's paired Mac staged; never with `messageId` or `partIds` |
@@ -1423,15 +1520,17 @@ Malformed arguments return `invalid_argument` and an oversize `subject` or
 includes a missing `subject` or `text`, an empty or null `to`, an empty
 array, a comma-separated string, a malformed or repeated member, a `from`
 that is not one bare mailbox address, such as an empty string, a display
-name or a list, and any
-other field such as `cc`, `mailbox` or `To`. More than ten `to` addresses
-return `bounds_exceeded`. Field names are case-sensitive. There is no CC, BCC, HTML, inline media or folder input, no
+name or a list, a scalar or null `cc`, a malformed `cc` member, a nonempty
+`cc` without `to`, an address repeated within `cc` or across `to` and `cc`,
+and any other field such as `bcc`, `mailbox` or `To`. More than ten `to`
+addresses, ten `cc` addresses, or more than ten addresses in all return
+`bounds_exceeded`. Field names are case-sensitive. There is no BCC, HTML, inline media or folder input, no
 attachment from a host path, URL or the caller's bytes, and no way
 to delete a draft; [`edit_draft`](#edit_draft) replaces one and
 [`discard_draft`](#discard_draft) moves one to Trash. Only the caller supplies the
-recipients. Croton never takes one from mail, and never moves one to Cc or
-Bcc. [`send_draft`](#send_draft) sends a draft only to exactly its To
-addresses, in order.
+recipients. Croton never takes one from mail, and never moves one between
+To and Cc or to Bcc. [`send_draft`](#send_draft) sends a draft only to exactly its To
+and Cc addresses, each in order and in its own role.
 
 `messageId` and `partIds` select files only together. Either one alone, an
 empty or null value, the same part named twice under any spelling, such as
@@ -1520,7 +1619,9 @@ budget returns `bounds_exceeded`. Any of these refusals appends nothing.
 
 Within the call, Croton fixes
 the MIME of `send_mail`: From, one To field only when `to` is given, naming
-every address in order with one per line, Date, a fresh
+every address in order with one per line, one Cc field only when `cc` is
+nonempty, naming its addresses the same way, so every line stays within 998
+octets, Date, a fresh
 `Message-ID`, the encoded subject and the quoted-printable text. With a
 selection, that text is the first part of a `multipart/mixed` body, followed
 by each file in order as base64 `application/octet-stream` with
@@ -1633,11 +1734,13 @@ before Bridge: stdio returns an unknown tool error and HTTP returns
 | `subject` (required) | the replacement's subject, under the `create_draft` rules |
 | `text` (required) | the replacement's text, under the `create_draft` rules |
 | `to` (optional) | the replacement's recipients, one address or an ordered array, under the `create_draft` rules; omit it for an unaddressed draft, which an original naming more than one To address refuses |
+| `cc` (optional) | the replacement's Cc addresses, under the `create_draft` rules; `[]` saves no Cc; required when the original has any Cc field |
 | `attachments` (optional) | the replacement's files in order: zero to ten entries, each exactly `{"keep": partId}` or `{"add": {"messageId": messageId, "partId": partId}}`; required when the original is multipart |
 
-Malformed arguments, including any other field such as `cc`, `mailbox` or
-`MessageId`, return `invalid_argument`, and an oversize `subject` or `text`
-returns `bounds_exceeded`, both before any Bridge connection. The
+Malformed arguments, including a `to` or `cc` that `create_draft` refuses
+and any other field such as `bcc`, `mailbox` or `MessageId`, return
+`invalid_argument`, and an oversize `subject` or `text` or too many
+recipients returns `bounds_exceeded`, both before any Bridge connection. The
 replacement is exactly these fields. Croton keeps nothing else from the
 original: no recipient, Cc, subject, text, header, flag, file name or other
 MIME part.
@@ -1680,7 +1783,7 @@ whole with bounded `BODY.PEEK` fetches under the
 one to ten named files, within the inclusive 24,000,000-byte whole-message
 limit. The size probe, every header, the text and every file, even one it does
 not keep, share a separate 24,000,000-octet verification budget.
-It may hold any recipients. Any other structure, an attached message or a
+It may hold any To and Cc recipients, but no Bcc, as below. Any other structure, an attached message or a
 body or file that does not decode under its declarations returns
 `unsupported` or `bounds_exceeded`. A section shorter than its declared
 size returns `unavailable`, and a section longer than declared returns
@@ -1688,7 +1791,12 @@ size returns `unavailable`, and a section longer than declared returns
 original's files returns `unsupported`. Without `to`, an original whose To
 fields name more than one mailbox, or cannot be read as at most one, returns
 `invalid_argument`: the replacement keeps no recipient, so give every
-address it should have in `to`. The replacement is always from the login,
+address it should have in `to`. Without `cc`, an original with any Cc
+field, even a repeated, folded or empty one, returns `invalid_argument`:
+give its addresses again in `cc` to keep them, or `[]` to drop them. An
+original with any Bcc field returns `unsupported`, with or without `cc`,
+since the replacement never carries or silently drops a Bcc. The
+replacement is always from the login,
 so an original with a From field that does not parse, uses group syntax,
 names no mailbox or names any other mailbox, such as an address approved in `writes.draftSenders`, returns
 `unsupported` rather than being replaced from the login.
@@ -2013,7 +2121,8 @@ The result is `{"file": "attachment-…", "size": <decoded bytes>}`.
 ### `get_thread`
 
 Returns `id`, `mailbox`, `nodes`, `truncated` and optional
-`unavailableMembers`, plus `sentStatus` with `includeSent`. By default the
+`unavailableMembers`, plus `sentStatus` with `includeSent` and
+`extraFolderStatuses` with `extraFolders`. By default the
 target and its same-subject candidates (base subject with repeated `Re:`,
 `Fw:` and `Fwd:` stripped) in the target mailbox are read with header-only
 `BODY.PEEK[HEADER]`; bodies are never fetched. Reply links come from
@@ -2035,25 +2144,47 @@ neither identity nor authorization, and each node keeps the opaque `key`,
 `mailbox`, `uidvalidity` and `uid` of its own folder. A target already in
 Sent searches that mailbox once.
 
+`extraFolders` names 1 to 3 more mailboxes to search the same way, such as a
+folder where replies were filed: exact names from `list_folders`, 1 to 512
+bytes each, of which only `INBOX` matches in any case. Croton never
+discovers folders itself. A list that is empty, longer than 3, or holds a
+blank name, a control character, malformed UTF-8 or two names for one
+mailbox, such as `INBOX` and `inbox`, returns `invalid_argument` before any
+Bridge read. With `extraFolders`, subjects play no part either, with or
+without `includeSent`; without `includeSent` there is no Sent `LIST` and no
+`sentStatus`. Croton searches the target mailbox, then Sent with
+`includeSent`, then each extra folder in order, all within the same
+`maxMessages` and read budget. A folder already searched as the target's or
+Sent is not searched again and takes that folder's status.
+`extraFolderStatuses` lists `{"mailbox", "status"}` for each requested name,
+in request order: `searched`; `skipped` when `maxMessages` is 1, the target
+has no usable ID, no read is left or the read budget ran out before it;
+`unavailable` when its `EXAMINE` is refused and a fresh `LIST` does not show
+it as selectable, as for a missing mailbox or a `\Noselect` parent such as
+`Folders`, or exceeds `maxFolderResults`; or `timed_out`.
+
 `sentStatus` is `searched`, `skipped` when `maxMessages` is 1, the target
 has no usable ID or no read is left for Sent, `unavailable` when no single
 selectable mailbox holds `\Sent` (Croton never guesses a name such as
 `Sent`), the `LIST` exceeds `maxFolderResults` or its size cap, or it
 vanishes before its search, so that its `EXAMINE` is refused
 and a second `LIST` no longer shows it or exceeds those bounds, or
-`timed_out`. Each folder's
-lookup is capped at 4 seconds inside the call's one read budget; a cap or the
-budget running out keeps what was read. Every case but `searched` sets
-`truncated`. The caller's cancellation fails the call. A message stored in
-both folders, such as mail sent to oneself, appears once per folder, each
-with its own key.
+`timed_out`. It is also `skipped` when the read budget ran out during the
+target mailbox's search. Each folder's
+lookup is capped at 4 seconds inside the call's one read budget; a cap or
+one IMAP command timing out keeps what was read and moves on to the next
+folder, and the call's read budget or deadline running out also keeps what
+was read and skips every later folder. Every case but
+`searched` sets `truncated`. The caller's cancellation and a lost grant fail
+the call. A message stored in several searched folders, such as mail sent to
+oneself, appears once per folder, each with its own key.
 
 Each node carries `key`, `mailbox`, `uidvalidity`, `uid`, `messageId` (the RFC
 `Message-ID`; pass `key` to read tools), `parentKey`, `depth`, `subject`,
 `from`, `date` and a `truncation` object (`headers`, `headerCount`,
 `references`). `maxMessages` bounds the nodes and the reads: one target read
 plus at most `maxMessages - 1` sibling or candidate attempts; with
-`includeSent` and 1, no search runs.
+`includeSent` or `extraFolders` and 1, no search runs.
 
 A sibling that is stale, lacks a positive tuple or has a malformed RFC 2047
 header is omitted and reported only as `{"reason": "stale_id" |
@@ -2061,8 +2192,9 @@ header is omitted and reported only as `{"reason": "stale_id" |
 is set when a node hit a header limit, a sibling was omitted, eligible
 siblings were not attempted, a seed was left out, or a search left matches or
 older UIDs unexamined. A target that is stale fails with `stale_id`, as does
-the whole call when a sibling search, link search or Sent `LIST` would run
-under another Bridge login than the one that issued the target's ID; a target
+the whole call when a sibling search, link search in any folder or Sent
+`LIST` would run under another Bridge login than the one that issued the
+target's ID; a target
 with a malformed encoded word or no positive tuple fails with `unavailable`.
 
 ### `select_digest_candidates`
@@ -2158,6 +2290,53 @@ does read each UID's flags again before deciding whether to send a `STORE`,
 and reports `no_op`, sending nothing, for a UID whose flag already has the
 target state. Ask the user to approve the exact write separately, with only
 the `would_apply` UIDs in its `uids`.
+
+### `check_inbox_arrivals`
+
+`check_inbox_arrivals` catches up on INBOX on demand: nothing watches,
+polls or stores state between calls, and the cursor is the only checkpoint.
+It is a read, listed wherever the reads are: on stdio always, even with
+writes off, and over HTTP to a grant with `mail.read`.
+
+It takes `cursor`, a `nextCursor` from an earlier call, and `limit`, both
+optional; the arguments object may be omitted. An
+empty, null or unknown value, a zero `limit` or an argument spelled in
+another case fails with `invalid_argument` before any IMAP command.
+
+Without `cursor` it opens INBOX with `EXAMINE` and records its UIDNEXT,
+returning no messages. With one, it reports the INBOX messages whose UID is
+at or above the cursor and below the fresh UIDNEXT, oldest UID first. A move
+or restore into INBOX, or any other new UID, counts as an entry, so a result
+is no proof of delivery, and a message that left INBOX before the call is
+skipped. When UIDNEXT has not moved, or INBOX holds no messages, no `SEARCH`
+is sent and the cursor moves to UIDNEXT. Otherwise it walks at most 8
+ascending windows of 100 UIDs with `UID SEARCH`, each followed by the same
+metadata FETCH `search_mail` sends, and never selects INBOX read-write,
+stores a flag, or reads a body or structure.
+
+The result is `{"messages": [...], "truncated", "nextCursor"}`. Each message
+has the fields of a `search_mail` result without `hasAttachments`.
+`truncated` and `nextCursor` are always present, even when nothing is new;
+pass `nextCursor` back as `cursor` for the next call. `truncated` is true
+when UIDs below UIDNEXT were left unchecked, because `limit`,
+`bounds.maxSearchResults`, the output budget or the 8 windows ended the page;
+a page can be empty and still be truncated. The first message is always
+kept: when it alone exceeds `bounds.maxOutputBytes`, its `subject`, then its
+`from`, is halved until it fits and it is marked `metadataTruncated`; only a
+bound too small for its identity fails, with `bounds_exceeded`.
+When output shrinking drops messages, `nextCursor` resumes just above the
+last message kept, and a single message keeps at least a halved `subject`
+marked `metadataTruncated`.
+
+The cursor is opaque and HMAC-bound to INBOX, its UIDVALIDITY, the next
+unchecked UID and the Bridge login generation. One from another Croton run,
+a modified one, a `search_mail` cursor or a message ID fails with `stale_id`
+before any IMAP command; one issued before the Bridge session reopened as
+another login, or under another UIDVALIDITY, fails with `stale_id`. A UIDNEXT
+below the cursor fails with `unavailable`. None of these starts a new
+baseline; call again without `cursor` for one. The cursor proves integrity,
+not freshness: passing the same cursor again can report the same messages
+again.
 
 ### `apply_cleanup`
 
@@ -2732,7 +2911,8 @@ directory and `cleanup_failed` when a failed save leaves its temporary file.
 `create_draft` and `send_draft` also return `sender_not_approved` when
 sender authorization refuses a valid explicit `from`.
 `create_draft`, `edit_draft`, `send_draft`, `send_mail_with_attachments`,
-`reply_mail_with_attachments` and `forward_with_attachments` add only
+`reply_mail_with_attachments`, `forward_with_attachments` and
+`reply_all_mail` with `partIds` add only
 `encodedBytes`, beside `bounds_exceeded`, for a message fixed over
 24,000,000 octets.
 Unknown

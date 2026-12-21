@@ -140,7 +140,8 @@ const searchResponseReserve = 250 * time.Millisecond
 // is empty when the header is missing or invalid; it asserts no account or
 // address ownership. Date is RFC3339 UTC parsed only from the header Date and
 // is empty unless DateSource is DateSourceHeader. MetadataTruncated reports
-// that From was cut to its byte bound. HasAttachments is set only by a search
+// that From was cut to its byte bound, or that InboxArrivals halved Subject or
+// From to fit its output bound. HasAttachments is set only by a search
 // with Attachments, under the rule GetMessageAttachmentStructure lists by; it
 // stays nil when the structure cannot be read.
 type MessageMetadata struct {

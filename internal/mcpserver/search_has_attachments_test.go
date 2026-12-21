@@ -274,11 +274,21 @@ func TestSearchHasAttachments(t *testing.T) {
 	}
 	_, adapter = startIntegrationAdapter(t, testkit.Options{Messages: slow, Scenario: testkit.Scenario{ResponseDelay: 60 * time.Millisecond}})
 	session = connectTestClient(t, Options{Mail: adapter})
+	// testkit numbers the fixture from UID 101, and search windows are 100
+	// UIDs wide counting down from the newest UID. A page reads its first
+	// structure alone before the reserve can end it, and an early end inside
+	// a window resumes just below the last structure it read, so every
+	// matching message costs at most one page. A page that finishes a window
+	// can end with a cursor at its lower edge, so the page after the
+	// fixture's lowest window can find no mail. One more page for each
+	// window the fixture spans covers that empty page.
+	const firstUID, windowWidth = 101, 100
+	windows := (len(slow) + windowWidth - 1) / windowWidth
 	var got []uint32
 	short := false
 	arguments = map[string]any{"mailbox": "INBOX", "hasAttachments": false}
 	for calls := 0; ; calls++ {
-		if calls == 10 {
+		if calls == len(slow)+windows {
 			t.Fatal("slow paging did not finish")
 		}
 		var page wireAttachmentSearch
@@ -293,7 +303,7 @@ func TestSearchHasAttachments(t *testing.T) {
 		arguments = map[string]any{"mailbox": "INBOX", "hasAttachments": false, "cursor": page.NextCursor}
 	}
 	want := make([]uint32, 0, len(slow))
-	for uid := uint32(100 + len(slow)); uid > 100; uid-- {
+	for uid := uint32(firstUID + len(slow) - 1); uid >= firstUID; uid-- {
 		want = append(want, uid)
 	}
 	if !slices.Equal(got, want) || !short {

@@ -254,9 +254,14 @@ func (session *imapSession) ListMailboxes(ctx context.Context, limit int) ([]lis
 	return mailboxes, nil
 }
 
+// Status sends one STATUS. go-imap returns its counters before it reads the
+// tagged line's end, so, as for ListMailboxes, the STATUS is armed in the
+// guard and the counters count only once that line was read to its line
+// feed.
 func (session *imapSession) Status(ctx context.Context, mailbox string) (MailboxStatus, error) {
 	wireMailbox := canonicalMailbox(mailbox)
 	var result MailboxStatus
+	session.guard.arm("STATUS", true)
 	err := session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
 		data, err := session.client.Status(wireMailbox, &imap.StatusOptions{NumMessages: true, UIDNext: true, UIDValidity: true, NumUnseen: true}).Wait()
 		if err != nil {
@@ -269,13 +274,22 @@ func (session *imapSession) Status(ctx context.Context, mailbox string) (Mailbox
 		if uint64(*data.NumMessages) > maxInt || uint64(*data.NumUnseen) > maxInt {
 			return errorCode(CodeIMAPProtocol)
 		}
+		if err := session.budget.awaitReplied(ctx, session.guard.sentTag()); err != nil {
+			return err
+		}
 		result.Messages = int(*data.NumMessages)
 		result.Unseen = int(*data.NumUnseen)
 		result.UIDNext = uint32(data.UIDNext)
 		result.UIDValidity = data.UIDValidity
 		return nil
 	})
-	return result, err
+	if session.guard.disarm() {
+		return MailboxStatus{}, errorCode(CodeIMAPProtocol)
+	}
+	if err != nil {
+		return MailboxStatus{}, err
+	}
+	return result, nil
 }
 
 func canonicalMailbox(mailbox string) string {
@@ -1511,7 +1525,8 @@ func (session *imapSession) UIDFetchHeaders(ctx context.Context, uid uint32, hea
 // block and is never treated as one. The count limit applies before parsing,
 // so omitted fields cannot make the retained fields unavailable. The four
 // threading fields are recovered from fixed slots of the same block instead,
-// so a late Subject or reply link survives generic count omission.
+// so a late Subject or reply link survives generic count omission. Cc is
+// display text from the count-bounded block only.
 func selectedHeaderRecord(item MessageMetadata, header []byte, headerLimit int) (MessageHeaders, error) {
 	if headerTerminatorEnd(header) != len(header) {
 		return MessageHeaders{}, errorCode(CodeIMAPProtocol)
@@ -1549,7 +1564,10 @@ func selectedHeaderRecord(item MessageMetadata, header []byte, headerLimit int) 
 	truncation.References = truncation.References || threadTruncation.References
 	truncation.HeaderCount = countTruncated
 
-	return MessageHeaders{Metadata: item, Headers: headers, Truncation: truncation}, nil
+	var ccTruncated bool
+	headers.Cc, ccTruncated = selectedCc(parsed.Header, limits.MaxHeaderBytes)
+
+	return MessageHeaders{Metadata: item, Headers: headers, Truncation: truncation, ccTruncated: ccTruncated}, nil
 }
 
 // headerTerminatorEnd returns the offset just past the first blank line, the
@@ -2497,8 +2515,9 @@ var errDispatchRefused = errors.New("IMAP write outside the armed command")
 // forwards exactly one write, which must be one complete line: the tag and
 // the armed command, followed by a mailbox for UID MOVE or UID COPY and by
 // mailbox names for CREATE, RENAME and DELETE, or nothing more for the exact
-// UID STORE and UID EXPUNGE lines RemoveLabel sends, the NOOP Settle sends
-// and the LIST ListMailboxes sends. Any other
+// UID STORE and UID EXPUNGE lines RemoveLabel sends, the NOOP Settle sends,
+// the LIST ListMailboxes sends and, followed by its mailbox and items, the
+// STATUS Status sends. Any other
 // write, including a COPY/STORE/EXPUNGE fallback of a MOVE, a plain EXPUNGE,
 // a capability refresh, a second command or a split or literal-bearing line,
 // is refused without forwarding a byte and closes the connection. Disarmed,

@@ -101,11 +101,11 @@ func (adapter *Adapter) appendDraft(ctx context.Context, session bridgeSession, 
 
 // Draft is one complete plain-text draft read for sending, with any files in
 // wire order, and the login and lifetime of the authenticated connection
-// that read it. From is the one canonical From mailbox and To holds the
-// canonical To mailboxes in field order.
+// that read it. From is the one canonical From mailbox, and To and Cc hold
+// the canonical To and Cc mailboxes in field order.
 type Draft struct {
 	Login, From, Subject, Text string
-	To                         []string
+	To, Cc                     []string
 	Files                      []DraftFile
 	ConnectionClosed           <-chan struct{}
 }
@@ -117,10 +117,10 @@ type Draft struct {
 // UID. The draft must be one complete text/plain entity with no file or
 // attached message, a complete root header whose every line is a field or
 // continuation, exactly one From field naming one mailbox, exactly one To
-// field naming one to MaxForwardRecipients mailboxes, no Cc or Bcc field and
-// at most one Subject field. Every fetch is
-// a PEEK, so Seen is unchanged. It never writes: the draft stays in place
-// whatever happens to the send.
+// field and at most one Cc field under the rules of draftEnvelope, no Bcc
+// field and at most one Subject field. Every fetch is a PEEK, so Seen is
+// unchanged. It never writes: the draft stays in place whatever happens to
+// the send.
 func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
@@ -151,7 +151,7 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 			return err
 		}
 
-		from, to, subject, err := draftEnvelope(plain.raw, plain.message, plain.limit)
+		envelope, err := draftEnvelope(plain.raw, plain.message, plain.limit)
 		if err != nil {
 			return err
 		}
@@ -166,58 +166,75 @@ func (adapter *Adapter) ReadDraft(ctx context.Context, identifier string) (Draft
 		// CRLF and LF each end one line.
 		text = strings.ReplaceAll(text, "\r", "\n")
 
-		draft = Draft{Login: worker.login, ConnectionClosed: worker.connectionClosed,
-			From: from, To: to, Subject: subject, Text: text}
+		envelope.Login, envelope.ConnectionClosed, envelope.Text = worker.login, worker.connectionClosed, text
+		draft = envelope
 		return nil
 	})
 
 	return draft, err
 }
 
-// draftEnvelope returns the canonical From mailbox, the canonical To
-// mailboxes, in field order, and the decoded subject of a draft's complete
-// root header raw, parsed as message and read under limit. The header must
-// hold exactly one From field naming one mailbox outside any group, exactly
-// one To field naming one to MaxForwardRecipients mailboxes, no Cc or Bcc
-// field and at most one Subject field.
-func draftEnvelope(raw []byte, message *mail.Message, limit int) (string, []string, string, error) {
+// draftEnvelope returns the canonical From mailbox, the canonical To and Cc
+// mailboxes, each in field order, and the decoded subject of a draft's
+// complete root header raw, parsed as message and read under limit. The
+// header must hold exactly one From field naming one mailbox outside any
+// group, exactly one To field and at most one Cc field naming together one
+// to MaxForwardRecipients mailboxes, a Cc naming at least one, none
+// repeated within it or in To, no Bcc field and at most one Subject field.
+func draftEnvelope(raw []byte, message *mail.Message, limit int) (Draft, error) {
 	from := rawHeaderFields(raw, "From")
 	to := rawHeaderFields(raw, "To")
-	if len(from) != 1 || len(to) != 1 || len(rawHeaderFields(raw, "Cc")) != 0 || len(rawHeaderFields(raw, "Bcc")) != 0 {
-		return "", nil, "", errorCode(CodeUnsupported)
+	cc := rawHeaderFields(raw, "Cc")
+	if len(from) != 1 || len(to) != 1 || len(cc) > 1 || len(rawHeaderFields(raw, "Bcc")) != 0 {
+		return Draft{}, errorCode(CodeUnsupported)
 	}
 	senders, ok := fromMailboxes(from[0])
 	if !ok || len(senders) != 1 {
-		return "", nil, "", errorCode(CodeUnsupported)
+		return Draft{}, errorCode(CodeUnsupported)
 	}
 	mailboxes, ok := replyAllMailboxes(to[0])
 	if !ok || len(mailboxes) == 0 || len(mailboxes) > MaxForwardRecipients {
-		return "", nil, "", errorCode(CodeUnsupported)
+		return Draft{}, errorCode(CodeUnsupported)
+	}
+	draft := Draft{From: senders[0], To: mailboxes}
+	if len(cc) == 1 {
+		copies, ok := replyAllMailboxes(cc[0])
+		if !ok || len(copies) == 0 || len(mailboxes)+len(copies) > MaxForwardRecipients {
+			return Draft{}, errorCode(CodeUnsupported)
+		}
+		// A copy is sent once, in the one role it was approved in.
+		for index, mailbox := range copies {
+			if slices.Contains(mailboxes, mailbox) || slices.Contains(copies[:index], mailbox) {
+				return Draft{}, errorCode(CodeUnsupported)
+			}
+		}
+		draft.Cc = copies
 	}
 	subjects := rawHeaderFields(raw, "Subject")
 	if len(subjects) > 1 {
-		return "", nil, "", errorCode(CodeUnsupported)
+		return Draft{}, errorCode(CodeUnsupported)
 	}
 	if len(subjects) == 0 {
-		return senders[0], mailboxes, "", nil
+		return draft, nil
 	}
 	// Unfold as get_message does, so the subject it shows matches.
 	parsed := message.Header["Subject"]
 	if len(parsed) != 1 {
-		return "", nil, "", errorCode(CodeUnsupported)
+		return Draft{}, errorCode(CodeUnsupported)
 	}
 	subject, truncated, err := canonicalHeaderValue(message.Header, "Subject", limit)
 	// create_draft keeps every subject character but CR and LF, and the
 	// decoded subject is only compared, never sent.
 	if err != nil || !validDecodedHeader(parsed[0], subject) {
-		return "", nil, "", errorCode(CodeUnsupported)
+		return Draft{}, errorCode(CodeUnsupported)
 	}
 	// A decoded prefix is not the stored subject, so it can never be
 	// approved in its place.
 	if truncated {
-		return "", nil, "", errPreflightBounds
+		return Draft{}, errPreflightBounds
 	}
-	return senders[0], mailboxes, subject, nil
+	draft.Subject = subject
+	return draft, nil
 }
 
 // plainDraft is the checked structure and complete root header of one
@@ -330,7 +347,9 @@ type DraftChoice struct {
 // and each added part of its Source, and no part may be chosen twice under
 // any spelling. Unless addressed, the replacement has no To, so an original
 // naming more than one To mailbox is refused: its recipients must be given
-// again explicitly. compose returns the replacement's complete MIME for the
+// again explicitly. Unless copied, the replacement has no Cc, so an original
+// with any Cc field is refused the same way. An original with any Bcc field
+// is always refused. compose returns the replacement's complete MIME for the
 // decoded files in order. It runs inside this operation, so it must not call
 // the adapter.
 //
@@ -345,9 +364,9 @@ type DraftChoice struct {
 // nonempty Drafts and the UID, and the original must be read whole under the
 // rules of InspectDraftAttachments, within MaxDraftMIMEBytes and its own
 // section budget, with at most maxFiles files and one well-formed Message-ID, after
-// BODYSTRUCTURE shows it is not multipart when files is nil, at most one To
-// mailbox unless addressed, and no From mailbox but login, since the
-// replacement is always from login.
+// BODYSTRUCTURE shows it is not multipart when files is nil, no Bcc field,
+// at most one To mailbox unless addressed, no Cc field unless copied, and
+// no From mailbox but login, since the replacement is always from login.
 // checkTrashCopy must then find no copy of it in Trash. Reads of the kept and
 // added files share one section budget of maxBytes, capped at MaxDraftMIMEBytes,
 // and the composed message must fit MaxDraftMIMEBytes. Any failure so far
@@ -360,7 +379,7 @@ type DraftChoice struct {
 // COPYUID does not name the original as moved, is OutcomeUnknown, not a
 // refusal. Neither command is ever repeated, and a
 // lost APPEND completion leaves the original untouched.
-func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login string, closed <-chan struct{}, addressed bool, files []DraftChoice, maxFiles, maxBytes int, compose func([][]byte) string) (DraftEdit, error) {
+func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login string, closed <-chan struct{}, addressed, copied bool, files []DraftChoice, maxFiles, maxBytes int, compose func([][]byte) string) (DraftEdit, error) {
 	if closed == nil || !ValidForwardMailbox(login) || compose == nil || len(files) > maxFiles {
 		return DraftEdit{}, errorCode(CodeInvalidRequest)
 	}
@@ -426,8 +445,13 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login string,
 				return nil, errorCode(CodeInvalidRequest)
 			}
 			whole, err = adapter.readWholeDraft(ctx, session, id, structure, &sectionBudget{remaining: MaxDraftMIMEBytes}, maxFiles, keptSections, selectionBudget)
-			// Several To mailboxes need an explicit replacement.
-			if err == nil && !addressed && !singleDraftTo(whole.raw) {
+			// The replacement never carries or silently drops a Bcc.
+			if err == nil && len(rawHeaderFields(whole.raw, "Bcc")) != 0 {
+				return nil, errorCode(CodeUnsupported)
+			}
+			// Several To mailboxes, or any Cc field, need an explicit
+			// replacement.
+			if err == nil && ((!addressed && !singleDraftTo(whole.raw)) || (!copied && len(rawHeaderFields(whole.raw, "Cc")) != 0)) {
 				return nil, errorCode(CodeInvalidRequest)
 			}
 			// The replacement never silently drops another sender.

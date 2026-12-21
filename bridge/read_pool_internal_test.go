@@ -749,7 +749,7 @@ func TestReadPool(t *testing.T) {
 				appended <- err
 			}()
 			go func() {
-				edit, err := adapter.EditDraft(editQueue, page.Messages[0].ID, sender, previewClosed, false, nil, 0, 0, func([][]byte) string { return message })
+				edit, err := adapter.EditDraft(editQueue, page.Messages[0].ID, sender, previewClosed, false, false, nil, 0, 0, func([][]byte) string { return message })
 				if edit != (DraftEdit{}) {
 					t.Errorf("EditDraft = %+v", edit)
 				}

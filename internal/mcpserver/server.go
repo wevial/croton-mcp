@@ -20,6 +20,7 @@ var errServerUnavailable = errors.New("server unavailable")
 // *bridge.Adapter satisfies it; tests substitute deterministic fakes.
 type Mail interface {
 	ListFolders(ctx context.Context) ([]bridge.Folder, error)
+	FolderCounts(ctx context.Context, mailbox string) (bridge.Folder, bridge.MailboxStatus, error)
 	Status(ctx context.Context, mailbox string) (bridge.MailboxStatus, error)
 	SearchMailPage(ctx context.Context, query bridge.SearchQuery) (bridge.SearchPage, error)
 	GetMessageMetadata(ctx context.Context, identifier string) (bridge.MessageMetadata, error)

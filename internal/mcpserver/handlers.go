@@ -8,17 +8,21 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/strictjson"
 )
 
-// folderResult is one entry of the list_folders result.
+// folderResult is one entry of the list_folders result. Only the entry
+// countsFor selects carries counters, zero included.
 type folderResult struct {
-	Name      string `json:"name"`
-	Delimiter string `json:"delimiter,omitempty"`
-	Kind      string `json:"kind"`
+	Name          string `json:"name"`
+	Delimiter     string `json:"delimiter,omitempty"`
+	Kind          string `json:"kind"`
+	TotalMessages *int   `json:"totalMessages,omitempty"`
+	UnseenCount   *int   `json:"unseenCount,omitempty"`
 }
 
 // mailboxKind classifies the exact Bridge mailbox name by its Folders or
@@ -54,9 +58,27 @@ func decodeArguments(arguments json.RawMessage, target any) bool {
 }
 
 func runListFolders(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
-	var input struct{}
+	var input struct {
+		CountsFor *string `json:"countsFor"`
+	}
 	if !decodeArguments(arguments, &input) {
 		return nil, errInvalidArgument
+	}
+	if input.CountsFor != nil {
+		if !validMailboxArgument(*input.CountsFor) {
+			return nil, errInvalidArgument
+		}
+		folder, status, err := deps.Mail.FolderCounts(ctx, *input.CountsFor)
+		if err != nil {
+			return nil, mapAdapterError(err)
+		}
+		return &listFoldersResult{Folders: []folderResult{{
+			Name:          folder.Name,
+			Delimiter:     folder.Delimiter,
+			Kind:          mailboxKind(folder.Name, folder.Delimiter),
+			TotalMessages: &status.Messages,
+			UnseenCount:   &status.Unseen,
+		}}}, ""
 	}
 
 	folders, err := deps.Mail.ListFolders(ctx)
@@ -488,28 +510,39 @@ type threadUnavailableMember struct {
 	Reason string `json:"reason"`
 }
 
-// Closed get_thread sentStatus values with includeSent: the \Sent mailbox was
-// searched, or was not because maxMessages or the target's own IDs left no
-// search to run, because no single selectable mailbox holds the role, or
-// because its time cap or the call's read budget ran out first.
+// Closed get_thread sentStatus and extraFolderStatuses values: a mailbox was
+// searched, or was not because maxMessages, the target's own IDs or a read
+// budget already spent left no search to run, because it is missing or not
+// selectable, or no single selectable mailbox holds \Sent, or because its
+// time cap or the call's read budget ran out first.
 const (
-	threadSentSearched    = "searched"
-	threadSentSkipped     = "skipped"
-	threadSentUnavailable = "unavailable"
-	threadSentTimedOut    = "timed_out"
+	threadFolderSearched    = "searched"
+	threadFolderSkipped     = "skipped"
+	threadFolderUnavailable = "unavailable"
+	threadFolderTimedOut    = "timed_out"
 )
 
-// defaultThreadFolderTimeout caps each folder an includeSent thread searches,
+// defaultThreadFolderTimeout caps each folder a linked thread searches,
 // inside the call's one read budget.
 const defaultThreadFolderTimeout = 4 * time.Second
 
+const maxThreadExtraFolders = 3
+
+// threadFolderStatus reports one requested extra folder by its requested
+// name, in request order.
+type threadFolderStatus struct {
+	Mailbox string `json:"mailbox"`
+	Status  string `json:"status"`
+}
+
 type getThreadResult struct {
-	ID                 string                    `json:"id"`
-	Mailbox            string                    `json:"mailbox"`
-	Nodes              []threadNodeResult        `json:"nodes"`
-	Truncated          bool                      `json:"truncated,omitempty"`
-	UnavailableMembers []threadUnavailableMember `json:"unavailableMembers,omitempty"`
-	SentStatus         string                    `json:"sentStatus,omitempty"`
+	ID                  string                    `json:"id"`
+	Mailbox             string                    `json:"mailbox"`
+	Nodes               []threadNodeResult        `json:"nodes"`
+	Truncated           bool                      `json:"truncated,omitempty"`
+	UnavailableMembers  []threadUnavailableMember `json:"unavailableMembers,omitempty"`
+	SentStatus          string                    `json:"sentStatus,omitempty"`
+	ExtraFolderStatuses []threadFolderStatus      `json:"extraFolderStatuses,omitempty"`
 }
 
 // threadHeaderLocalFailure reports whether a selected header read failed only
@@ -528,11 +561,13 @@ func threadHeaderLocalFailure(err error) bool {
 
 func runGetThread(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input struct {
-		MessageID   string `json:"messageId"`
-		MaxMessages *int   `json:"maxMessages"`
-		IncludeSent bool   `json:"includeSent"`
+		MessageID    string   `json:"messageId"`
+		MaxMessages  *int     `json:"maxMessages"`
+		IncludeSent  bool     `json:"includeSent"`
+		ExtraFolders []string `json:"extraFolders"`
 	}
-	if !decodeArguments(arguments, &input) || !validMessageIdentifier(input.MessageID) {
+	if !decodeArguments(arguments, &input) || !validMessageIdentifier(input.MessageID) ||
+		input.ExtraFolders != nil && !validExtraFolders(arguments, input.ExtraFolders) {
 		return nil, errInvalidArgument
 	}
 	limit, ok := clampLimit(input.MaxMessages, defaultThreadMessages, maxThreadMessages)
@@ -554,8 +589,9 @@ func runGetThread(ctx context.Context, deps Options, arguments json.RawMessage) 
 
 	members := newThreadMembers(input.MessageID, target, limit)
 	var sentStatus, errCode string
-	if input.IncludeSent {
-		sentStatus, errCode = members.appendLinked(ctx, deps, target)
+	var extraStatuses []threadFolderStatus
+	if input.IncludeSent || input.ExtraFolders != nil {
+		sentStatus, extraStatuses, errCode = members.appendLinked(ctx, deps, target, input.IncludeSent, input.ExtraFolders)
 	} else {
 		errCode = members.appendSiblings(ctx, deps, target.Metadata)
 	}
@@ -566,12 +602,13 @@ func runGetThread(ctx context.Context, deps Options, arguments json.RawMessage) 
 	thread := bridge.BuildThread(members.messages, bridge.ThreadOptions{Limits: bridge.NormalizeLimits{MaxThreadMessages: limit}})
 
 	result := getThreadResult{
-		ID:                 input.MessageID,
-		Mailbox:            target.Metadata.Mailbox,
-		Nodes:              make([]threadNodeResult, 0, len(thread.Nodes)),
-		Truncated:          members.truncated || thread.Truncation.Any(),
-		UnavailableMembers: members.unavailable,
-		SentStatus:         sentStatus,
+		ID:                  input.MessageID,
+		Mailbox:             target.Metadata.Mailbox,
+		Nodes:               make([]threadNodeResult, 0, len(thread.Nodes)),
+		Truncated:           members.truncated || thread.Truncation.Any(),
+		UnavailableMembers:  members.unavailable,
+		SentStatus:          sentStatus,
+		ExtraFolderStatuses: extraStatuses,
 	}
 	for _, node := range thread.Nodes {
 		identity, ok := members.identities[node.Key]
@@ -695,65 +732,149 @@ func (members *threadMembers) appendSiblings(ctx context.Context, deps Options, 
 }
 
 // appendLinked gathers only messages linked to the target by its own seed
-// IDs: its mailbox is searched once, then the \Sent mailbox once unless it
-// is the same one, each under its own time cap inside the call's read
-// budget. A cap or the budget running out keeps what was read and marks the
-// thread truncated; the caller's cancellation and any other failure fail the
-// call. It returns the sentStatus or a whole-call error code.
-func (members *threadMembers) appendLinked(ctx context.Context, deps Options, target bridge.MessageHeaders) (string, string) {
+// IDs. It searches the target's mailbox, then with includeSent the \Sent
+// mailbox, then each of extras in order, each mailbox once: one that names a
+// mailbox already searched takes that mailbox's status. Each search has its
+// own time cap inside the call's read budget. A cap or one command's
+// timeout keeps what was read and moves on; the call's read deadline or
+// budget running out also skips every later mailbox. Each
+// status but searched marks the thread truncated. The caller's cancellation,
+// a lost login or grant and any other failure fail the call. It returns the
+// sentStatus, the status of each of extras, or a whole-call error code.
+func (members *threadMembers) appendLinked(ctx context.Context, deps Options, target bridge.MessageHeaders, includeSent bool, extras []string) (string, []threadFolderStatus, string) {
 	seeds, cut := bridge.ThreadSeeds(target.Headers)
 	members.truncated = members.truncated || cut
-	if len(seeds) == 0 || members.left == 0 {
-		members.truncated = true
-		return threadSentSkipped, ""
-	}
+	root, own := target.Metadata.ID, target.Metadata.Mailbox
 	timeout := cmp.Or(deps.threadFolderTimeout, defaultThreadFolderTimeout)
-	timedOut := func(err error) bool {
-		return ctx.Err() == nil && bridge.CodeOf(err) == bridge.CodeCommandTimedOut
+	// spent is set once no later search may run.
+	spent := len(seeds) == 0
+	skip := func() string {
+		members.truncated = true
+		return threadFolderSkipped
+	}
+	// settle keeps what a folder read when it is missing, where allowed,
+	// or out of time, and returns any other failure for the whole call.
+	settle := func(err error, missingAllowed bool) (string, error) {
+		switch {
+		case err == nil:
+			return threadFolderSearched, nil
+		case errors.Is(ctx.Err(), context.Canceled):
+			return "", &bridge.Error{Code: bridge.CodeOperationCanceled}
+		case missingAllowed && bridge.CodeOf(err) == bridge.CodeMailboxNotFound:
+			members.truncated = true
+			return threadFolderUnavailable, nil
+		case bridge.CodeOf(err) == bridge.CodeCommandTimedOut:
+			members.truncated = true
+			// Unlike the folder's own cap or one command's timeout, the
+			// call's read deadline or budget leaves no time for a later
+			// folder.
+			spent = spent || ctx.Err() != nil || bridge.ReadBudgetSpent(ctx)
+			return threadFolderTimedOut, nil
+		default:
+			return "", err
+		}
 	}
 
-	folderContext, cancel := context.WithTimeout(ctx, timeout)
-	// The target matches its own Message-ID, so it takes no read.
-	err := members.appendLinks(folderContext, deps, target.Metadata.Mailbox, target.Metadata.ID, seeds, members.left+1)
-	cancel()
-	ownTimedOut := timedOut(err)
-	if err != nil && !ownTimedOut {
-		return "", mapAdapterError(err)
+	var searched []threadFolderStatus
+	ownStatus := threadFolderSkipped
+	if spent || members.left == 0 {
+		skip()
+	} else {
+		folder, cancel := context.WithTimeout(ctx, timeout)
+		// The target matches its own Message-ID, so it takes no read.
+		err := members.appendLinks(folder, deps, own, root, seeds, members.left+1)
+		ownStatus, err = settle(err, false)
+		cancel()
+		if err != nil {
+			return "", nil, mapAdapterError(err)
+		}
+		searched = append(searched, threadFolderStatus{Mailbox: own, Status: ownStatus})
 	}
-	members.truncated = members.truncated || ownTimedOut
 
-	sentContext, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	sent, err := deps.Mail.SentMailbox(sentContext, target.Metadata.ID)
+	var sentStatus string
 	switch {
-	case bridge.CodeOf(err) == bridge.CodeBoundsExceeded:
-		// A LIST cut at its bounds cannot show one \Sent holder.
-		members.truncated = true
-		return threadSentUnavailable, ""
-	case err == nil && sent == target.Metadata.Mailbox && ownTimedOut:
-		return threadSentTimedOut, ""
-	case err == nil && sent == target.Metadata.Mailbox:
-		return threadSentSearched, ""
-	case err == nil && members.left == 0:
-		members.truncated = true
-		return threadSentSkipped, ""
-	case err == nil:
-		err = members.appendLinks(sentContext, deps, sent, target.Metadata.ID, seeds, members.left)
-	}
-	switch {
-	case err == nil:
-		return threadSentSearched, ""
-	case bridge.CodeOf(err) == bridge.CodeMailboxNotFound:
-		// No single mailbox holds \Sent, or it was renamed or removed after
-		// the LIST, or a second LIST cut at its bounds no longer shows it.
-		members.truncated = true
-		return threadSentUnavailable, ""
-	case timedOut(err):
-		members.truncated = true
-		return threadSentTimedOut, ""
+	case !includeSent:
+	case spent || ownStatus == threadFolderSkipped:
+		sentStatus = skip()
 	default:
-		return "", mapAdapterError(err)
+		folder, cancel := context.WithTimeout(ctx, timeout)
+		sent, err := deps.Mail.SentMailbox(folder, root)
+		switch {
+		case bridge.CodeOf(err) == bridge.CodeBoundsExceeded:
+			// A LIST cut at its bounds cannot show one \Sent holder.
+			members.truncated = true
+			sentStatus, err = threadFolderUnavailable, nil
+		case err == nil && sameMailbox(sent, own):
+			sentStatus = ownStatus
+		case err == nil && members.left == 0:
+			sentStatus = skip()
+		default:
+			if err == nil {
+				err = members.appendLinks(folder, deps, sent, root, seeds, members.left)
+			}
+			// No single mailbox holds \Sent, or it was renamed or removed
+			// after the LIST, or a second LIST cut at its bounds no longer
+			// shows it.
+			sentStatus, err = settle(err, true)
+			if sent != "" {
+				searched = append(searched, threadFolderStatus{Mailbox: sent, Status: sentStatus})
+			}
+		}
+		cancel()
+		if err != nil {
+			return "", nil, mapAdapterError(err)
+		}
 	}
+
+	statuses := make([]threadFolderStatus, 0, len(extras))
+	for _, mailbox := range extras {
+		index := slices.IndexFunc(searched, func(earlier threadFolderStatus) bool { return sameMailbox(earlier.Mailbox, mailbox) })
+		status := threadFolderSkipped
+		switch {
+		case index >= 0:
+			status = searched[index].Status
+		case spent || members.left == 0:
+			skip()
+		default:
+			folder, cancel := context.WithTimeout(ctx, timeout)
+			err := members.appendLinks(folder, deps, mailbox, root, seeds, members.left)
+			status, err = settle(err, true)
+			cancel()
+			if err != nil {
+				return "", nil, mapAdapterError(err)
+			}
+			searched = append(searched, threadFolderStatus{Mailbox: mailbox, Status: status})
+		}
+		statuses = append(statuses, threadFolderStatus{Mailbox: mailbox, Status: status})
+	}
+
+	return sentStatus, statuses, ""
+}
+
+// validExtraFolders checks get_thread's extraFolders before any IMAP: 1 to
+// maxThreadExtraFolders exact mailbox names of 1 to maxMailboxArgumentBytes
+// bytes, none blank, holding a control character or repaired UTF-8, and no
+// two naming one mailbox.
+func validExtraFolders(arguments json.RawMessage, folders []string) bool {
+	if len(folders) == 0 || len(folders) > maxThreadExtraFolders || repaired(arguments, folders...) {
+		return false
+	}
+	for index, folder := range folders {
+		if !validMailboxArgument(folder) || strings.TrimSpace(folder) == "" || strings.ContainsFunc(folder, unicode.IsControl) ||
+			slices.ContainsFunc(folders[:index], func(earlier string) bool { return sameMailbox(earlier, folder) }) {
+			return false
+		}
+	}
+	return true
+}
+
+// sameMailbox reports whether two names select one mailbox: INBOX in any
+// case, any other name exactly.
+func sameMailbox(left, right string) bool {
+	if strings.EqualFold(left, "INBOX") {
+		return strings.EqualFold(right, "INBOX")
+	}
+	return left == right
 }
 
 // appendLinks searches mailbox once for at most limit candidates and reads

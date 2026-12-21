@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -24,17 +23,20 @@ func TestDecodeMessageIDEnforcesEncodedCeilingBeforeDecoding(t *testing.T) {
 		"%%%",
 		strings.Repeat("A", 1<<20),
 	} {
-		runtime.GC()
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
-
 		if _, err := adapter.decodeMessageID(value); CodeOf(err) != CodeStaleMessageID {
 			t.Fatalf("decode %d-byte identifier error = %v, want %q", len(value), err, CodeStaleMessageID)
 		}
 
-		runtime.ReadMemStats(&after)
-		if allocated := after.TotalAlloc - before.TotalAlloc; allocated > uint64(maxMessageIDBytes*4) {
-			t.Fatalf("decode %d-byte identifier allocated %d bytes after the encoded ceiling", len(value), allocated)
+		// MemStats are process-wide; averaging over many decodes leaves
+		// other goroutines' allocations a negligible share per call.
+		result := testing.Benchmark(func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				_, _ = adapter.decodeMessageID(value)
+			}
+		})
+		if allocated := result.AllocedBytesPerOp(); allocated > int64(maxMessageIDBytes*4) {
+			t.Fatalf("decode %d-byte identifier allocated %d bytes per call after the encoded ceiling", len(value), allocated)
 		}
 	}
 }

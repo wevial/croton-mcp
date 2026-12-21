@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"slices"
+	"time"
 )
 
 const (
@@ -44,6 +45,15 @@ func searchableSeed(seed string) bool {
 	return len(seed) <= maxThreadSeedBytes && replyMessageID.MatchString(seed)
 }
 
+// ReadBudgetSpent reports whether the read budget ctx carries has no Bridge
+// work time left, so that a later link search would fail unattempted. It
+// reports false without a budget or before the budget's first lease, and
+// for any single command's own timeout.
+func ReadBudgetSpent(ctx context.Context) bool {
+	budget, ok := ctx.Value(readBudgetKey{}).(*readBudget)
+	return ok && !budget.execution.IsZero() && !time.Now().Before(budget.execution)
+}
+
 // ThreadLinkQuery searches one mailbox for messages linked to Seeds.
 // SameLoginAs is a message ID from this adapter: the search is refused as
 // stale before EXAMINE unless it runs under the login that issued it, and
@@ -68,8 +78,9 @@ type ThreadLinks struct {
 // descending UID window and no FETCH. IMAP matches substrings without
 // regard to case, so a candidate is only a claim to check against its exact
 // header tokens. An empty mailbox is not searched. A mailbox whose EXAMINE
-// is refused and that a fresh LIST does not show, because it no longer lists
-// it or stops at its bounds, fails as CodeMailboxNotFound.
+// is refused and that a fresh LIST does not show as selectable, because it
+// no longer lists it, lists it \Noselect or \NonExistent, or stops at its
+// bounds, fails as CodeMailboxNotFound.
 func (adapter *Adapter) SearchThreadLinks(ctx context.Context, query ThreadLinkQuery) (ThreadLinks, error) {
 	if query.Mailbox == "" {
 		return ThreadLinks{}, errorCode(CodeMailboxNotFound)
@@ -97,7 +108,8 @@ func (adapter *Adapter) SearchThreadLinks(ctx context.Context, query ThreadLinkQ
 		if CodeOf(mapIMAPError(operationContext, err)) == CodeIMAPCommand {
 			// A refused EXAMINE of a mailbox a fresh, bounded LIST no
 			// longer shows, as when it was renamed or removed after the
-			// caller found it, names a missing mailbox.
+			// caller found it, or shows only as a nonselectable entry such
+			// as a hierarchy root, names a missing mailbox.
 			// A LIST cut at its bounds does not show it either, and leaves
 			// the session unusable.
 			listing, listErr := session.ListMailboxes(operationContext, adapter.config.Bounds.MaxFolderResults)
@@ -108,7 +120,9 @@ func (adapter *Adapter) SearchThreadLinks(ctx context.Context, query ThreadLinkQ
 			if listErr != nil {
 				return listErr
 			}
-			if !slices.ContainsFunc(listing, func(entry listedMailbox) bool { return mailboxIdentityMatches(query.Mailbox, entry.Name) }) {
+			if !slices.ContainsFunc(listing, func(entry listedMailbox) bool {
+				return mailboxIdentityMatches(query.Mailbox, entry.Name) && !hasAttribute(entry.Attributes, []string{`\Noselect`, `\NonExistent`})
+			}) {
 				return errorCode(CodeMailboxNotFound)
 			}
 		}

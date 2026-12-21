@@ -338,7 +338,7 @@ func TestSendDraftParts(t *testing.T) {
 		f.requireNoWrite(t)
 
 		// A hidden recipient or unsupported structure is refused, whatever
-		// the approval names.
+		// the approval names, and an unapproved Cc is a mismatch.
 		nested := draftPart{
 			structure: `("message" "rfc822" NIL NIL NIL "7bit" 40 (NIL "Nested" NIL NIL NIL NIL NIL NIL NIL NIL) ("text" "plain" NIL NIL NIL "7bit" 5 1 NIL NIL NIL NIL) 3 NIL ("attachment" ("filename" "fwd.eml")) NIL NIL)`,
 			mime:      "Content-Type: message/rfc822\r\nContent-Disposition: attachment; filename=\"fwd.eml\"\r\n",
@@ -349,14 +349,15 @@ func TestSendDraftParts(t *testing.T) {
 		for _, tc := range []struct {
 			header string
 			parts  []draftPart
+			want   string
 		}{
-			{bcc, two()},
-			{cc, two()},
-			{partsHeader, []draftPart{filePart("report.pdf", "application/pdf", report), nested}},
+			{bcc, two(), errUnsupported},
+			{cc, two(), errInvalidArgument},
+			{partsHeader, []draftPart{filePart("report.pdf", "application/pdf", report), nested}, errUnsupported},
 		} {
 			f.setSendParts(tc.header, partsText, tc.parts...)
 			f.takeLog()
-			requireToolError(t, callTool(t, session, sendDraftTool, sendPartsArgs(id, files)), errUnsupported)
+			requireToolError(t, callTool(t, session, sendDraftTool, sendPartsArgs(id, files)), tc.want)
 			f.requireNoWrite(t)
 		}
 
