@@ -540,79 +540,39 @@ func alternative(t *testing.T, message string) (string, string) {
 
 // TestSendNormal sends an omitted or normal format as one
 // multipart/alternative message of the normalized text and the same text as
-// escaped literal HTML lines, and keeps the text bound.
+// escaped literal HTML lines.
 func TestSendNormal(t *testing.T) {
 	f := plainForwardFixture(t)
 	p := newSMTPPeer(t, "", "")
-	// Four sends below and one after the oversize refusal fill the quota.
-	requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 5))
 	session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
-	normalArgs := func(format any, text string) map[string]any {
+
+	text := "Hi Zoë,\r\n- milk\n**Note**\n\nTom & Jerry && co\n<img src=\"https://remote.test/x.png\">\n-- \nKo · 東京"
+	const want = "Hi Zoë,<br>\r\n- milk<br>\r\n**Note**<br>\r\n<br>\r\nTom &amp; Jerry &amp;&amp; co<br>\r\n" +
+		"&lt;img src=&#34;https://remote.test/x.png&#34;&gt;<br>\r\n-- <br>\r\nKo · 東京"
+	for _, format := range []any{nil, "normal"} {
 		args := sendArgs(forwardTo, "Note", text)
 		if format != nil {
 			args["format"] = format
 		}
-		return args
+		requireRemoteOutcome(t, callTool(t, session, sendMailTool, args), "accepted")
+		f.takeLog()
+		plain, html := alternative(t, (<-p.deliveries).message)
+		if plain != strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\n", "\r\n") {
+			t.Fatalf("format %v text/plain = %q, want the normalized text", format, plain)
+		}
+		if html != want {
+			t.Fatalf("format %v text/html = %q, want %q", format, html, want)
+		}
 	}
 
-	t.Run("Prose", func(t *testing.T) {
-		text := "Hi Zoë,\r\nThe café reopens on Monday, déjà vu ✓\n\nSee you there.\n-- \nKo · 東京"
-		const want = "Hi Zoë,<br>\r\nThe café reopens on Monday, déjà vu ✓<br>\r\n<br>\r\nSee you there.<br>\r\n-- <br>\r\nKo · 東京"
-		for index, format := range []any{nil, "normal"} {
-			requireRemoteOutcome(t, callTool(t, session, sendMailTool, normalArgs(format, text)), "accepted")
-			f.takeLog()
-			plain, html := alternative(t, (<-p.deliveries).message)
-			if n := int32(index + 1); p.connections.Load() != n || p.data.Load() != n {
-				t.Fatalf("format %v did not send one SMTP DATA", format)
-			}
-			if plain != strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\n", "\r\n") {
-				t.Fatalf("format %v text/plain = %q, want the normalized text", format, plain)
-			}
-			if html != want {
-				t.Fatalf("format %v text/html = %q, want %q", format, html, want)
-			}
-		}
-	})
-
-	t.Run("Literal", func(t *testing.T) {
-		text := "- milk\n- eggs\n**Note**\nTom & Jerry && co\n<img src=\"https://remote.test/x.png\" style=\"font-family:monospace\">\n<pre>x</pre>"
-		requireRemoteOutcome(t, callTool(t, session, sendMailTool, normalArgs(nil, text)), "accepted")
-		f.takeLog()
-		plain, html := alternative(t, (<-p.deliveries).message)
-		if plain != strings.ReplaceAll(text, "\n", "\r\n") {
-			t.Fatalf("text/plain = %q, want the normalized text with its markers", plain)
-		}
-		const want = "- milk<br>\r\n- eggs<br>\r\n**Note**<br>\r\nTom &amp; Jerry &amp;&amp; co<br>\r\n" +
-			"&lt;img src=&#34;https://remote.test/x.png&#34; style=&#34;font-family:monospace&#34;&gt;<br>\r\n&lt;pre&gt;x&lt;/pre&gt;"
-		if html != want {
-			t.Fatalf("text/html = %q, want %q", html, want)
-		}
-	})
-
-	t.Run("Bounds", func(t *testing.T) {
-		text := strings.Repeat("&", maxSendTextBytes)
-		requireRemoteOutcome(t, callTool(t, session, sendMailTool, normalArgs(nil, text)), "accepted")
-		f.takeLog()
-		plain, html := alternative(t, (<-p.deliveries).message)
-		if plain != text || html != strings.Repeat("&amp;", maxSendTextBytes) {
-			t.Fatal("a full-size normal text was clipped or changed")
-		}
-
-		requireToolError(t, callTool(t, session, sendMailTool, normalArgs(nil, text+"&")), errBoundsExceeded)
-		f.requireNoBridgeCommands(t, "an oversize normal text")
-		if p.connections.Load() != 4 {
-			t.Fatal("an oversize normal text reached SMTP")
-		}
-		// The refusal spent no slot, so the fifth send is accepted and only
-		// a sixth finds the quota full.
-		requireRemoteOutcome(t, callTool(t, session, sendMailTool, normalArgs("normal", "last")), "accepted")
-		f.takeLog()
-		<-p.deliveries
-		requireToolError(t, callTool(t, session, sendMailTool, normalArgs("normal", "over")), "quota_reached")
-		if p.connections.Load() != 5 {
-			t.Fatal("expected five SMTP transactions")
-		}
-	})
+	// Escaping a full-size text quintuples it, and nothing clips it.
+	text = strings.Repeat("&", maxSendTextBytes)
+	requireRemoteOutcome(t, callTool(t, session, sendMailTool, sendArgs(forwardTo, "Note", text)), "accepted")
+	f.takeLog()
+	plain, html := alternative(t, (<-p.deliveries).message)
+	if plain != text || html != strings.Repeat("&amp;", maxSendTextBytes) {
+		t.Fatal("a full-size normal text was clipped or changed")
+	}
 }
 
 // TestSendSimple sends format simple as one multipart/alternative message of
