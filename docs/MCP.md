@@ -2158,9 +2158,10 @@ vanishes before its search, so that its `EXAMINE` is refused
 and a second `LIST` no longer shows it or exceeds those bounds, or
 `timed_out`. It is also `skipped` when the read budget ran out during the
 target mailbox's search. Each folder's
-lookup is capped at 4 seconds inside the call's one read budget; a cap keeps
-what was read and moves on to the next folder, and the budget running out
-also keeps what was read and skips every later folder. Every case but
+lookup is capped at 4 seconds inside the call's one read budget; a cap or
+one IMAP command timing out keeps what was read and moves on to the next
+folder, and the call's read budget or deadline running out also keeps what
+was read and skips every later folder. Every case but
 `searched` sets `truncated`. The caller's cancellation and a lost grant fail
 the call. A message stored in several searched folders, such as mail sent to
 oneself, appears once per folder, each with its own key.

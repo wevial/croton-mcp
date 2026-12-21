@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -73,7 +74,10 @@ type threadSentFixture struct {
 	credentials string
 }
 
-func newThreadSentFixture(t *testing.T, options *testkit.StatefulOptions, bounds bridge.BoundsPatch) *threadSentFixture {
+// newThreadSentFixture's adapter has a 30s command timeout, far above any
+// folder cap so only that cap can end a held command, unless commandTimeoutMs
+// sets another.
+func newThreadSentFixture(t *testing.T, options *testkit.StatefulOptions, bounds bridge.BoundsPatch, commandTimeoutMs int) *threadSentFixture {
 	t.Helper()
 
 	server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: options})
@@ -103,8 +107,7 @@ func newThreadSentFixture(t *testing.T, options *testkit.StatefulOptions, bounds
 		CredentialCommand: []string{cat, f.credentials},
 		TLS:               bridge.TLSConfig{SPKISHA256: server.SPKISHA256()},
 		ConnectTimeoutMs:  2000,
-		// Far above any folder cap, so only that cap can end a held command.
-		CommandTimeoutMs: 30000,
+		CommandTimeoutMs:  cmp.Or(commandTimeoutMs, 30000),
 	}, Bounds: bounds})
 	if err != nil {
 		t.Fatal(err)
@@ -266,7 +269,7 @@ func TestThreadSent(t *testing.T) {
 		for _, name := range []string{"Starred", "All Mail"} {
 			mailboxes := threadSentMailboxes([]string{`\Sent`})
 			mailboxes[2].Name = name
-			f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: mailboxes}, bridge.BoundsPatch{})
+			f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: mailboxes}, bridge.BoundsPatch{}, 0)
 			session := connectTestClient(t, Options{Mail: f.adapter})
 			var thread getThreadResult
 			callJSON(t, session, "get_thread", map[string]any{"messageId": threadSentIDs(t, func(tool string, arguments map[string]any, target any) {
@@ -328,7 +331,7 @@ func TestThreadSent(t *testing.T) {
 				if tc.maxFolders > 0 {
 					bounds.MaxFolderResults = &tc.maxFolders
 				}
-				f = newThreadSentFixture(t, options, bounds)
+				f = newThreadSentFixture(t, options, bounds, 0)
 				t.Cleanup(func() { once.Do(func() { close(release) }) })
 				session := connectTestClient(t, Options{Mail: f.adapter, threadFolderTimeout: time.Second})
 				call := func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }
@@ -372,7 +375,7 @@ func TestThreadSent(t *testing.T) {
 	t.Run("Bounds", func(t *testing.T) {
 		t.Parallel()
 
-		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: threadSentMailboxes([]string{`\Sent`})}, bridge.BoundsPatch{})
+		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: threadSentMailboxes([]string{`\Sent`})}, bridge.BoundsPatch{}, 0)
 		session := connectTestClient(t, Options{Mail: f.adapter})
 		call := func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }
 		ids := threadSentIDs(t, call, "INBOX", "Gesendet")
@@ -431,7 +434,7 @@ func TestThreadSent(t *testing.T) {
 				}
 			}
 		}
-		f = newThreadSentFixture(t, options, bridge.BoundsPatch{})
+		f = newThreadSentFixture(t, options, bridge.BoundsPatch{}, 0)
 		session := connectTestClient(t, Options{Mail: f.adapter})
 		call := func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }
 		anchor := threadSentIDs(t, call, "INBOX")["INBOX"][7]
@@ -472,7 +475,7 @@ func TestThreadSent(t *testing.T) {
 				}
 			}
 		}
-		sent = newThreadSentFixture(t, sentOptions, bridge.BoundsPatch{})
+		sent = newThreadSentFixture(t, sentOptions, bridge.BoundsPatch{}, 0)
 		sentSession := connectTestClient(t, Options{Mail: sent.adapter})
 		sentAnchor := threadSentIDs(t, func(name string, arguments map[string]any, target any) {
 			callJSON(t, sentSession, name, arguments, target)

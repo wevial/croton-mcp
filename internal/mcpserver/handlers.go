@@ -735,8 +735,9 @@ func (members *threadMembers) appendSiblings(ctx context.Context, deps Options, 
 // IDs. It searches the target's mailbox, then with includeSent the \Sent
 // mailbox, then each of extras in order, each mailbox once: one that names a
 // mailbox already searched takes that mailbox's status. Each search has its
-// own time cap inside the call's read budget. A cap keeps what was read and
-// moves on; the budget running out also skips every later mailbox. Each
+// own time cap inside the call's read budget. A cap or one command's
+// timeout keeps what was read and moves on; the call's read deadline or
+// budget running out also skips every later mailbox. Each
 // status but searched marks the thread truncated. The caller's cancellation,
 // a lost login or grant and any other failure fail the call. It returns the
 // sentStatus, the status of each of extras, or a whole-call error code.
@@ -753,17 +754,21 @@ func (members *threadMembers) appendLinked(ctx context.Context, deps Options, ta
 	}
 	// settle keeps what a folder read when it is missing, where allowed,
 	// or out of time, and returns any other failure for the whole call.
-	settle := func(folder context.Context, err error, missingAllowed bool) (string, error) {
+	settle := func(err error, missingAllowed bool) (string, error) {
 		switch {
 		case err == nil:
 			return threadFolderSearched, nil
+		case errors.Is(ctx.Err(), context.Canceled):
+			return "", &bridge.Error{Code: bridge.CodeOperationCanceled}
 		case missingAllowed && bridge.CodeOf(err) == bridge.CodeMailboxNotFound:
 			members.truncated = true
 			return threadFolderUnavailable, nil
-		case ctx.Err() == nil && bridge.CodeOf(err) == bridge.CodeCommandTimedOut:
+		case bridge.CodeOf(err) == bridge.CodeCommandTimedOut:
 			members.truncated = true
-			// Before the folder's own cap, the call's read budget ran out.
-			spent = spent || folder.Err() == nil
+			// Unlike the folder's own cap or one command's timeout, the
+			// call's read deadline or budget leaves no time for a later
+			// folder.
+			spent = spent || ctx.Err() != nil || bridge.ReadBudgetSpent(ctx)
 			return threadFolderTimedOut, nil
 		default:
 			return "", err
@@ -778,7 +783,7 @@ func (members *threadMembers) appendLinked(ctx context.Context, deps Options, ta
 		folder, cancel := context.WithTimeout(ctx, timeout)
 		// The target matches its own Message-ID, so it takes no read.
 		err := members.appendLinks(folder, deps, own, root, seeds, members.left+1)
-		ownStatus, err = settle(folder, err, false)
+		ownStatus, err = settle(err, false)
 		cancel()
 		if err != nil {
 			return "", nil, mapAdapterError(err)
@@ -789,7 +794,7 @@ func (members *threadMembers) appendLinked(ctx context.Context, deps Options, ta
 	var sentStatus string
 	switch {
 	case !includeSent:
-	case spent || members.left == 0:
+	case spent || ownStatus == threadFolderSkipped:
 		sentStatus = skip()
 	default:
 		folder, cancel := context.WithTimeout(ctx, timeout)
@@ -810,7 +815,7 @@ func (members *threadMembers) appendLinked(ctx context.Context, deps Options, ta
 			// No single mailbox holds \Sent, or it was renamed or removed
 			// after the LIST, or a second LIST cut at its bounds no longer
 			// shows it.
-			sentStatus, err = settle(folder, err, true)
+			sentStatus, err = settle(err, true)
 			if sent != "" {
 				searched = append(searched, threadFolderStatus{Mailbox: sent, Status: sentStatus})
 			}
@@ -833,7 +838,7 @@ func (members *threadMembers) appendLinked(ctx context.Context, deps Options, ta
 		default:
 			folder, cancel := context.WithTimeout(ctx, timeout)
 			err := members.appendLinks(folder, deps, mailbox, root, seeds, members.left)
-			status, err = settle(folder, err, true)
+			status, err = settle(err, true)
 			cancel()
 			if err != nil {
 				return "", nil, mapAdapterError(err)

@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"slices"
+	"time"
 )
 
 const (
@@ -42,6 +43,15 @@ func ThreadSeeds(headers CanonicalHeaders) ([]string, bool) {
 
 func searchableSeed(seed string) bool {
 	return len(seed) <= maxThreadSeedBytes && replyMessageID.MatchString(seed)
+}
+
+// ReadBudgetSpent reports whether the read budget ctx carries has no Bridge
+// work time left, so that a later link search would fail unattempted. It
+// reports false without a budget or before the budget's first lease, and
+// for any single command's own timeout.
+func ReadBudgetSpent(ctx context.Context) bool {
+	budget, ok := ctx.Value(readBudgetKey{}).(*readBudget)
+	return ok && !budget.execution.IsZero() && !time.Now().Before(budget.execution)
 }
 
 // ThreadLinkQuery searches one mailbox for messages linked to Seeds.

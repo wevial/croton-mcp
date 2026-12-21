@@ -120,7 +120,7 @@ func TestThreadExtraFolders(t *testing.T) {
 				<-release
 			}
 		}
-		f = newThreadSentFixture(t, options, bridge.BoundsPatch{})
+		f = newThreadSentFixture(t, options, bridge.BoundsPatch{}, 0)
 		t.Cleanup(func() { once.Do(func() { close(release) }) })
 		deps := Options{Mail: f.adapter, threadFolderTimeout: time.Second}
 		session := connectTestClient(t, deps)
@@ -192,6 +192,50 @@ func TestThreadExtraFolders(t *testing.T) {
 			t.Fatalf("link searches ran in %v after the read budget ran out", searched)
 		}
 
+		// A held folder's own command timing out, while its cap and the
+		// call's deadline still run, moves on to the next folder. A private
+		// listener's request deadline running out instead keeps the anchor
+		// and skips every later folder.
+		stalled := func(commandTimeoutMs int) *threadSentFixture {
+			hold := make(chan struct{})
+			var s *threadSentFixture
+			options := &testkit.StatefulOptions{Mailboxes: threadExtraMailboxes()}
+			options.BeforeUIDSearch = func() {
+				if lastExamined(s.server) == "Stalled" {
+					<-hold
+				}
+			}
+			s = newThreadSentFixture(t, options, bridge.BoundsPatch{}, commandTimeoutMs)
+			t.Cleanup(func() { close(hold) })
+			return s
+		}
+		for _, tc := range []struct {
+			name             string
+			commandTimeoutMs int
+			deadline         time.Duration
+			archive          string
+			want             map[string]string
+			searches         string
+		}{
+			{"command_timeout", 1000, 10 * time.Second, threadFolderSearched, map[string]string{"INBOX/7": "", "Archive/7": "INBOX/7"}, "[INBOX Stalled Archive]"},
+			{"private_deadline", 0, 2500 * time.Millisecond, threadFolderSkipped, map[string]string{"INBOX/7": ""}, "[INBOX Stalled]"},
+		} {
+			s := stalled(tc.commandTimeoutMs)
+			private := seenClient(t, timedEndpoint(t, s.adapter, false, nil, nil, threadReadAccess, tc.deadline), "reader.test", "2026-07-28")
+			privateCall := func(name string, arguments map[string]any, target any) { callJSON(t, private, name, arguments, target) }
+			privateAnchor := threadSentIDs(t, privateCall, "INBOX")["INBOX"][7]
+			before = len(s.server.Commands())
+			var thread getThreadResult
+			privateCall("get_thread", map[string]any{"messageId": privateAnchor, "extraFolders": []string{"Stalled", "Archive"}}, &thread)
+			wantStatuses := []threadFolderStatus{{"Stalled", threadFolderTimedOut}, {"Archive", tc.archive}}
+			if parents := threadParents(t, thread); fmt.Sprint(parents) != fmt.Sprint(tc.want) || !thread.Truncated || !slices.Equal(thread.ExtraFolderStatuses, wantStatuses) {
+				t.Fatalf("%s: thread = %+v, want parents %v and statuses %v", tc.name, thread, tc.want, wantStatuses)
+			}
+			if searched := linkSearches(s.server, before); fmt.Sprint(searched) != tc.searches {
+				t.Fatalf("%s: link searches ran in %v, want %s", tc.name, searched, tc.searches)
+			}
+		}
+
 		// The caller's cancellation while a folder is held fails the call,
 		// and no later folder is searched.
 		ctx, cancel := context.WithCancel(t.Context())
@@ -213,7 +257,7 @@ func TestThreadExtraFolders(t *testing.T) {
 	t.Run("Bounds", func(t *testing.T) {
 		t.Parallel()
 
-		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: threadExtraMailboxes()}, bridge.BoundsPatch{})
+		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: threadExtraMailboxes()}, bridge.BoundsPatch{}, 0)
 		session := connectTestClient(t, Options{Mail: f.adapter})
 		call := func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }
 		ids := threadSentIDs(t, call, "INBOX")
@@ -307,7 +351,7 @@ func TestThreadExtraFolders(t *testing.T) {
 				}
 			}
 		}
-		f = newThreadSentFixture(t, options, bridge.BoundsPatch{})
+		f = newThreadSentFixture(t, options, bridge.BoundsPatch{}, 0)
 		session := connectTestClient(t, Options{Mail: f.adapter})
 		anchor := threadSentIDs(t, func(name string, arguments map[string]any, target any) {
 			callJSON(t, session, name, arguments, target)
@@ -339,12 +383,13 @@ func TestThreadExtraFolders(t *testing.T) {
 	t.Run("Compatibility", func(t *testing.T) {
 		t.Parallel()
 
-		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: threadExtraMailboxes()}, bridge.BoundsPatch{})
-		session := connectTestClient(t, Options{Mail: f.adapter})
+		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: threadExtraMailboxes()}, bridge.BoundsPatch{}, 0)
+		session := framedClient(t, Options{Mail: f.adapter})
 		call := func(name string, arguments map[string]any, target any) []byte {
 			return callJSON(t, session, name, arguments, target)
 		}
-		anchor := threadSentIDs(t, func(name string, arguments map[string]any, target any) { call(name, arguments, target) }, "INBOX")["INBOX"][7]
+		ids := threadSentIDs(t, func(name string, arguments map[string]any, target any) { call(name, arguments, target) }, "INBOX", "Gesendet")
+		anchor := ids["INBOX"][7]
 
 		// extraFolders alone links by ID, without subject siblings, the
 		// Sent LIST or a sentStatus.
@@ -375,6 +420,18 @@ func TestThreadExtraFolders(t *testing.T) {
 		want = map[string]string{"INBOX/7": "", "Gesendet/7": "INBOX/7"}
 		if parents := threadParents(t, sent); fmt.Sprint(parents) != fmt.Sprint(want) || sent.SentStatus != threadFolderSearched || strings.Contains(string(raw), "extraFolderStatuses") {
 			t.Fatalf("includeSent thread = %s, want parents %v", raw, want)
+		}
+
+		// An anchor in Sent whose own search takes the last read still
+		// resolves Sent by role and takes that search's status.
+		before = len(f.server.Commands())
+		var fromSent getThreadResult
+		raw = call("get_thread", map[string]any{"messageId": ids["Gesendet"][7], "includeSent": true, "maxMessages": 2}, &fromSent)
+		if len(fromSent.Nodes) != 1 || fromSent.SentStatus != threadFolderSearched || fromSent.Truncated || strings.Contains(string(raw), "extraFolderStatuses") {
+			t.Fatalf("includeSent thread from Sent = %s", raw)
+		}
+		if !listed(f.server, before) || fmt.Sprint(linkSearches(f.server, before)) != "[Gesendet]" {
+			t.Fatalf("LIST %v, link searches %v; want the Sent LIST and Gesendet once", listed(f.server, before), linkSearches(f.server, before))
 		}
 	})
 }
