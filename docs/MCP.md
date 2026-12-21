@@ -420,7 +420,7 @@ set `\Seen`; [`server_status`](#server_status) reads no mail.
 | Tool | Arguments |
 | --- | --- |
 | `list_folders` | `countsFor` |
-| `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
+| `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny` (2–4 terms of 1–255 bytes), `excludeSubject` (1–255 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each) |
 | `list_attachments` | `messageId` (required), `draftFingerprints` (default false) |
@@ -566,6 +566,16 @@ and `text` matches the message body, each through the IMAP `SEARCH` key of
 the same meaning (`FROM`, `SUBJECT`, `TO`, `CC`, `BODY`). Bridge decides how a
 term matches. An empty `text`, `to` or `cc` fails with `invalid_argument`.
 
+`senderAny` keeps messages whose `From` header contains any of its 2 to 4
+terms, each matched like `sender`, as one nested `OR` of `FROM` keys;
+`excludeSubject` drops messages whose `Subject` header contains it, through
+`NOT SUBJECT`. Both combine by AND with each other, the UID window and every
+other filter, so each window is still one `UID SEARCH`, and a message
+matching several terms is one result. Terms are data, not IMAP syntax or
+address equality. `senderAny` with `sender`, fewer than 2 or more than 4
+terms, an empty or longer term, `null`, a nested array, or an empty or longer
+`excludeSubject` fails with `invalid_argument` before any Bridge command.
+
 `starred: true` keeps only messages with `\Flagged` set, through `FLAGGED`,
 and `starred: false` only those without it, through `UNFLAGGED`; omitted, a
 message matches either way. `largerThanBytes` and `smallerThanBytes` keep
@@ -585,8 +595,8 @@ response or a zero, out-of-window or repeated UID fails the whole call.
 examined.
 
 `nextCursor` is present exactly when `truncated` is. Pass it back as `cursor`
-with the same `mailbox`, `since`, `before`, `sender`, `subject`, `text`,
-`to`, `cc`, `unreadOnly`, `starred`, `largerThanBytes`, `smallerThanBytes`,
+with the same `mailbox`, `since`, `before`, `sender`, `senderAny` (in the
+same order), `subject`, `excludeSubject`, `text`, `to`, `cc`, `unreadOnly`, `starred`, `largerThanBytes`, `smallerThanBytes`,
 `hasAttachments` and `attachmentName`, each given or omitted as before, to get the next older
 page; `limit` may change between pages. Each match appears on exactly one page. The
 cursor is opaque and HMAC-bound to the mailbox, UIDVALIDITY, the filters,

@@ -1080,12 +1080,13 @@ func uidInRanges(uid uint32, ranges []uidRange) bool {
 }
 
 // statefulSearch supports ALL, SEEN, UNSEEN, FLAGGED, UNFLAGGED, LARGER,
-// SMALLER, SINCE, BEFORE, FROM, SUBJECT, TO, CC, HEADER, BODY, OR and UID
-// sets combined by AND. LARGER and SMALLER compare RFC822.SIZE. SINCE and
+// SMALLER, SINCE, BEFORE, FROM, SUBJECT, TO, CC, HEADER, BODY, NOT, OR and
+// UID sets combined by AND. LARGER and SMALLER compare RFC822.SIZE. SINCE and
 // BEFORE compare the date of INTERNALDATE. FROM, SUBJECT, TO, CC and HEADER
 // match a case-insensitive substring of any raw value of that field, and BODY
-// of the text after the header. OR matches either of the two keys that follow it, and a
-// parenthesized list matches when every key inside it does; both may nest.
+// of the text after the header. NOT matches when the key that follows it does
+// not, OR matches either of the two keys that follow it, and a parenthesized
+// list matches when every key inside it does; all may nest.
 func statefulSearch(mailbox *statefulMailbox, tag string, arguments []imapToken) []string {
 	if len(arguments) == 0 {
 		return []string{tagged(tag, "BAD missing search criteria")}
@@ -1192,6 +1193,15 @@ func parseSearchKey(mailbox *statefulMailbox, arguments []imapToken, index int) 
 			return nil, 0, "HEADER search key requires a field and a string"
 		}
 		return headerCriterion(arguments[index+1].value, arguments[index+2].value), index + 3, ""
+	case "NOT":
+		if index+1 >= len(arguments) {
+			return nil, 0, "NOT search key requires a key"
+		}
+		inner, next, failure := parseSearchKey(mailbox, arguments, index+1)
+		if failure != "" {
+			return nil, 0, failure
+		}
+		return func(message *statefulMessage) bool { return !inner(message) }, next, ""
 	case "OR":
 		if index+1 >= len(arguments) {
 			return nil, 0, "OR search key requires two keys"

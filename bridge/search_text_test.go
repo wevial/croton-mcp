@@ -70,6 +70,18 @@ func TestSearchTextAndRecipients(t *testing.T) {
 		},
 		{"subject and text", bridge.SearchQuery{Subject: "Synthetic 10", Text: "holiday", Cc: "carol"}, []string{`SUBJECT "Synthetic 10"`, `BODY "holiday"`, `CC "carol"`}, []uint32{104, 103}},
 		{"no match", bridge.SearchQuery{Text: "budget", To: "frank"}, []string{`BODY "budget"`, `TO "frank"`}, nil},
+		{
+			"sender alternatives without a subject",
+			bridge.SearchQuery{SenderAny: []string{"erin", "alice@"}, ExcludeSubject: "synthetic 104"},
+			[]string{`OR (FROM "erin") (FROM "alice@")`, `NOT (SUBJECT "synthetic 104")`},
+			[]uint32{106, 105, 103, 102, 101},
+		},
+		{
+			"overlapping sender alternatives",
+			bridge.SearchQuery{SenderAny: []string{"alice", "croton.test", "erin"}, Unread: true},
+			[]string{`OR (FROM "alice") (OR (FROM "croton.test") (FROM "erin"))`, "UNSEEN"},
+			[]uint32{106, 105, 104, 103, 101},
+		},
 	} {
 		before := len(server.Commands())
 		tc.query.Mailbox = "INBOX"

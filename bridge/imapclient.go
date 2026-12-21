@@ -821,6 +821,16 @@ func (session *imapSession) UIDSearchWindow(ctx context.Context, query SearchQue
 	if query.Text != "" {
 		criteria.Body = append(criteria.Body, query.Text)
 	}
+	if len(query.SenderAny) > 0 {
+		var leaves []imap.SearchCriteria
+		for _, sender := range query.SenderAny {
+			leaves = append(leaves, imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{{Key: "FROM", Value: sender}}})
+		}
+		criteria.And(anyOf(leaves))
+	}
+	if query.ExcludeSubject != "" {
+		criteria.Not = append(criteria.Not, imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{{Key: "SUBJECT", Value: query.ExcludeSubject}}})
+	}
 	if len(query.linkSeeds) > 0 {
 		criteria.And(anyThreadLink(query.linkSeeds))
 	}
@@ -857,7 +867,11 @@ func anyThreadLink(seeds []string) *imap.SearchCriteria {
 			leaves = append(leaves, imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{{Key: field, Value: seed}}})
 		}
 	}
+	return anyOf(leaves)
+}
 
+// anyOf matches a message that matches any of leaves, as one nested OR.
+func anyOf(leaves []imap.SearchCriteria) *imap.SearchCriteria {
 	criteria := leaves[len(leaves)-1]
 	for _, leaf := range slices.Backward(leaves[:len(leaves)-1]) {
 		criteria = imap.SearchCriteria{Or: [][2]imap.SearchCriteria{{leaf, criteria}}}

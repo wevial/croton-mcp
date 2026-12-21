@@ -205,22 +205,24 @@ type searchMailResult struct {
 
 func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input struct {
-		Mailbox          string  `json:"mailbox"`
-		Since            string  `json:"since"`
-		Before           string  `json:"before"`
-		Sender           string  `json:"sender"`
-		Subject          string  `json:"subject"`
-		Text             *string `json:"text"`
-		To               *string `json:"to"`
-		Cc               *string `json:"cc"`
-		UnreadOnly       bool    `json:"unreadOnly"`
-		Starred          *bool   `json:"starred"`
-		LargerThanBytes  *int64  `json:"largerThanBytes"`
-		SmallerThanBytes *int64  `json:"smallerThanBytes"`
-		HasAttachments   *bool   `json:"hasAttachments"`
-		AttachmentName   *string `json:"attachmentName"`
-		Limit            *int    `json:"limit"`
-		Cursor           string  `json:"cursor"`
+		Mailbox          string   `json:"mailbox"`
+		Since            string   `json:"since"`
+		Before           string   `json:"before"`
+		Sender           string   `json:"sender"`
+		SenderAny        []string `json:"senderAny"`
+		Subject          string   `json:"subject"`
+		ExcludeSubject   *string  `json:"excludeSubject"`
+		Text             *string  `json:"text"`
+		To               *string  `json:"to"`
+		Cc               *string  `json:"cc"`
+		UnreadOnly       bool     `json:"unreadOnly"`
+		Starred          *bool    `json:"starred"`
+		LargerThanBytes  *int64   `json:"largerThanBytes"`
+		SmallerThanBytes *int64   `json:"smallerThanBytes"`
+		HasAttachments   *bool    `json:"hasAttachments"`
+		AttachmentName   *string  `json:"attachmentName"`
+		Limit            *int     `json:"limit"`
+		Cursor           string   `json:"cursor"`
 	}
 	if !decodeArguments(arguments, &input) {
 		return nil, errInvalidArgument
@@ -235,8 +237,18 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 	to, toOK := searchTerm(input.To, maxSearchTermBytes)
 	cc, ccOK := searchTerm(input.Cc, maxSearchTermBytes)
 	attachmentName, nameOK := searchTerm(input.AttachmentName, maxAttachmentNameBytes)
-	if !textOK || !toOK || !ccOK || !nameOK {
+	excludeSubject, excludeOK := searchTerm(input.ExcludeSubject, maxSearchAlternativeBytes)
+	if !textOK || !toOK || !ccOK || !nameOK || !excludeOK {
 		return nil, errInvalidArgument
+	}
+	// senderAny replaces sender rather than narrowing it.
+	if input.SenderAny != nil && (input.Sender != "" || len(input.SenderAny) < minSenderAlternatives || len(input.SenderAny) > maxSenderAlternatives) {
+		return nil, errInvalidArgument
+	}
+	for _, sender := range input.SenderAny {
+		if _, ok := searchTerm(&sender, maxSearchAlternativeBytes); !ok {
+			return nil, errInvalidArgument
+		}
 	}
 	// A name match needs an attachment, so hasAttachments false excludes it.
 	if attachmentName != "" && input.HasAttachments != nil && !*input.HasAttachments {
@@ -266,7 +278,9 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 		Since:            since,
 		Before:           before,
 		Sender:           input.Sender,
+		SenderAny:        input.SenderAny,
 		Subject:          input.Subject,
+		ExcludeSubject:   excludeSubject,
 		Text:             text,
 		To:               to,
 		Cc:               cc,
