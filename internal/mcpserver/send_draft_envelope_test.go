@@ -67,17 +67,18 @@ func TestDraftEnvelope(t *testing.T) {
 		}
 		f.requireDraftReads(t, 3)
 
-		// A stored header that splits or widens the recipients is refused
-		// whatever the caller names.
-		for _, header := range []string{
-			envelopeHeader("To: c@example.test, d@example.test\r\n", "a@example.test", "b@example.test"),
-			envelopeHeader("Cc: e@example.test\r\n", envelopeTo...),
-			envelopeHeader("Bcc: e@example.test\r\n", envelopeTo...),
+		// A stored header that splits the recipients or hides one is
+		// refused whatever the caller names, and a Cc the caller does not
+		// approve is never folded into To.
+		for _, tc := range []struct{ header, want string }{
+			{envelopeHeader("To: c@example.test, d@example.test\r\n", "a@example.test", "b@example.test"), errUnsupported},
+			{envelopeHeader("Cc: e@example.test\r\n", envelopeTo...), errInvalidArgument},
+			{envelopeHeader("Bcc: e@example.test\r\n", envelopeTo...), errUnsupported},
 		} {
-			f.setRaw(header, plainStructure("Updated"), "Updated")
+			f.setRaw(tc.header, plainStructure("Updated"), "Updated")
 			f.takeLog()
 			for _, to := range [][]string{envelopeTo, append(slices.Clone(envelopeTo), "e@example.test")} {
-				requireToolError(t, callTool(t, session, sendDraftTool, envelopeArgs(id, to)), errUnsupported)
+				requireToolError(t, callTool(t, session, sendDraftTool, envelopeArgs(id, to)), tc.want)
 			}
 			f.requireNoWrite(t)
 		}
