@@ -1139,21 +1139,24 @@ does not grant it.
 | --- | --- |
 | `messageId` (required) | the opaque ID of the draft, from `search_mail` on the Drafts mailbox |
 | `to` (required) | the draft's To addresses in order: one bare mailbox address, as for `send_mail`, or an ordered array of 1 to 10 distinct bare mailbox addresses, under the `create_draft` `to` rules |
+| `cc` | the draft's Cc addresses in order: an ordered array of 0 to 9 distinct bare mailbox addresses, under the `create_draft` `cc` rules; `to` and `cc` together hold at most ten addresses, none repeated across them; omit it or give `[]` for a draft with no Cc |
 | `subject` (required) | the draft's subject, under the `create_draft` `subject` rules |
 | `text` (required) | the draft's text, under the `create_draft` `text` rules |
 | `attachments` | one to ten objects, exactly the draft's [`list_attachments`](#list_attachments) `draftFingerprints: true` entries in their order, each with `partId`, `filename`, `contentType`, `decodedSize` and `sha256` |
 | `from` | the draft's From when it is not the login: one bare mailbox address the owner approved for the login, under the `create_draft` `from` rules; omit it, or name the login, for a draft from the login |
 
 Malformed arguments, including a missing, empty or null `to`, an empty
-array, a comma-separated string, a malformed or repeated address, any other
-field such as `cc`, `bcc` or `Subject`, an empty `attachments` list, an
+array, a comma-separated string, a malformed or repeated address, a scalar
+or null `cc`, an address repeated within `cc` or across `to` and `cc`, any
+other field such as `bcc` or `Subject`, an empty `attachments` list, an
 entry missing a key or spelling one differently, an entry whose `decodedSize` is negative or
 over 24,000,000 or whose `sha256` is not 64 characters, or a `from` that is not
 one bare mailbox address, return
-`invalid_argument`, and more than ten `to` addresses, an oversize `subject`
-or `text`, or more than ten entries, returns `bounds_exceeded`, all before
-any Bridge connection. Field names are case-sensitive. There is
-no Cc, Bcc, HTML or batch input.
+`invalid_argument`, and more than ten `to` addresses, ten `cc` addresses,
+more than ten addresses in all, an oversize `subject` or `text`, or more
+than ten entries, returns `bounds_exceeded`, all before any Bridge
+connection. Field names are case-sensitive. There is no Bcc, HTML or batch
+input.
 
 Without `attachments`, only a plain draft is sent, as described next. With
 `attachments`, the rules for drafts with files at the end of this section
@@ -1176,16 +1179,20 @@ and a subject that decodes to more than `bounds.maxHeaderBytes` returns
 `bounds_exceeded` rather than being cut. Every header line must
 start or continue a field. The header must hold exactly one `From` field
 naming exactly one mailbox outside any group, exactly one `To` field
-naming one to ten mailboxes, no `Cc` or `Bcc` field, even an empty one, and
-at most one `Subject`. Otherwise the call returns `unsupported` or
-`bounds_exceeded`.
+naming at least one mailbox, at most one `Cc` field, which must name at
+least one mailbox, so an empty Cc or an empty group is refused, no address
+in both or twice in Cc, at most ten addresses in To and Cc together, no
+`Bcc` field, even an empty one, and at most one `Subject`. Otherwise the
+call returns `unsupported` or `bounds_exceeded`.
 
-The call sends only if `to` names exactly the draft's To mailboxes in the
-same order, none added, dropped or moved, comparing addresses as
-`send_mail` does, `subject` is the draft's decoded subject as
-`get_message` shows it, with a fold read as one space and surrounding
-whitespace ignored, and `text` is the draft's decoded text, with CR, CRLF
-and LF each ending one line on both sides. Unlike a `prepare_forward` source, the
+The call sends only if `to` names exactly the draft's To mailboxes and
+`cc` exactly its Cc mailboxes, each in the same order, none added, dropped,
+reordered or moved between To and Cc, comparing addresses as `send_mail`
+does, `subject` is the draft's decoded subject as `get_message` shows it,
+with a fold read as one space and surrounding whitespace ignored, and `text` is the draft's decoded text, with CR, CRLF
+and LF each ending one line on both sides. An omitted or empty `cc` matches
+only a draft with no Cc, and a nonempty `cc` never matches one without.
+Unlike a `prepare_forward` source, the
 subject and text may hold form feeds and other characters that
 `create_draft` keeps. Otherwise it returns `invalid_argument`.
 
@@ -1204,16 +1211,18 @@ text from the draft. Each refusal happens before SMTP and before a quota
 slot is spent.
 
 The envelope and plain-text MIME are those of `send_mail` with the caller's `to`,
-`subject` and `text`, except that From and `MAIL FROM` are the sender, with
+`cc`, `subject` and `text`, except that From and `MAIL FROM` are the sender, with
 a fresh `Message-ID`. Croton still signs in to SMTP with the login's Bridge
-credentials, and the slot spent is the login's. Every address goes, in the order given, into the
-one To field and the envelope; none is moved to Cc or Bcc. The whole
+credentials, and the slot spent is the login's. Every `to` address goes, in the order given, into the
+one To field, and every `cc` address into one Cc field, and the envelope
+names each once, `to` then `cc`, with the same bare addresses; none is
+moved between To and Cc or to Bcc, and there is no Bcc. The whole
 message Croton fixes, its headers, boundaries, text, base64 and line ends
 included, may be at most 24,000,000 octets, whatever the stored draft
 measured. A longer one returns `bounds_exceeded` with `encodedBytes`, its
 exact length, as in `{"error":{"code":"bounds_exceeded","encodedBytes":24000001}}`,
 before the quota and SMTP; the audit line carries only the code. If Bridge refuses
-any recipient, Croton ends the connection before `DATA` and returns
+any recipient, in To or Cc, Croton ends the connection before `DATA` and returns
 `not_submitted`, and never retries with fewer, from the login or from any
 other sender. Nothing else in the draft is
 sent. If the login changes, or the session closes before the final dot, the
@@ -1233,12 +1242,13 @@ one complete `text/plain` body, alone or first in a `multipart/mixed`
 followed only by one to ten files of any size, and a whole stored message of
 at most 24,000,000 octets. Its root header
 must then pass the plain-draft checks above: exactly one `From` field naming
-one mailbox, exactly one `To` field naming
-one to ten mailboxes, no `Cc` or `Bcc` field and at most one `Subject`.
+one mailbox, exactly one `To` field, at most one nonempty `Cc` field with
+no address in both or twice in Cc, at most ten addresses in To and Cc
+together, no `Bcc` field and at most one `Subject`.
 Every fetch is a `BODY.PEEK`, so nothing about the draft changes.
 
 Croton recomputes each file's decoded size and SHA-256 from the bytes it
-just read. The call sends only if `from`, `to`, `subject` and `text` match the
+just read. The call sends only if `from`, `to`, `cc`, `subject` and `text` match the
 draft as above and `attachments` is exactly the draft's current
 fingerprints: the same number of files, in the same order, each with the
 same `partId`, `filename`, `contentType`, `decodedSize` and lowercase
@@ -1250,7 +1260,7 @@ stale `messageId` returns `stale_id`. Each refusal happens before SMTP and
 before a quota slot is spent. Holding a fingerprint is not approval: the
 client still asks the owner before each call.
 
-The sent message carries the caller's `to`, `subject` and `text` as a
+The sent message carries the caller's `to`, `cc`, `subject` and `text` as a
 plain draft does, followed by the matched bytes exactly as read, in order,
 each as a `base64` attachment. Croton writes each file's MIME fields
 itself from its approved `filename` and `contentType` and never copies a
@@ -1518,7 +1528,7 @@ to delete a draft; [`edit_draft`](#edit_draft) replaces one and
 [`discard_draft`](#discard_draft) moves one to Trash. Only the caller supplies the
 recipients. Croton never takes one from mail, and never moves one between
 To and Cc or to Bcc. [`send_draft`](#send_draft) sends a draft only to exactly its To
-addresses, in order, and refuses one with Cc.
+and Cc addresses, each in order and in its own role.
 
 `messageId` and `partIds` select files only together. Either one alone, an
 empty or null value, the same part named twice under any spelling, such as
