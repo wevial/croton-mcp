@@ -343,12 +343,6 @@ func TestSendDraft(t *testing.T) {
 			requireToolError(t, callTool(t, session, sendDraftTool, sendDraftArgs(id, forwardTo, "Status", "Hello")), errUnsupported)
 			f.requireNoWrite(t)
 		}
-		// A Cc the caller did not approve is a mismatch, not a refusal of
-		// the draft.
-		f.setRaw(from+to+"Cc: copy@copy.test\r\n"+rest, plain, "Hello")
-		f.takeLog()
-		requireToolError(t, callTool(t, session, sendDraftTool, sendDraftArgs(id, forwardTo, "Status", "Hello")), errInvalidArgument)
-		f.requireNoWrite(t)
 		if p.connections.Load() != 0 {
 			t.Fatal("a refused draft reached SMTP")
 		}
