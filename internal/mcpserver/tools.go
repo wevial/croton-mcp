@@ -131,7 +131,7 @@ func registerTools(server *mcp.Server, options Options) {
 	falseHint := false
 	reads := toolDefinitions()
 	if _, ok := options.Mail.(*bridge.Adapter); ok {
-		reads = append(reads, previewCleanupToolDefinition())
+		reads = append(reads, previewCleanupToolDefinition(), inboxArrivalsToolDefinition())
 	}
 	for _, definition := range reads {
 		server.AddTool(&mcp.Tool{

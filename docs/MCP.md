@@ -101,14 +101,14 @@ The protected resource metadata and the `401` challenge list every scope the
 configuration enables, the same `scopes_supported` list as the authorization
 server metadata, so a client that requests the advertised scopes asks for
 every enabled group. Scopes name mail groups, not tools: `mail.read` covers
-the eight read tools, `mail.organize` the writers that change mailbox state, and
+the nine read tools, `mail.organize` the writers that change mailbox state, and
 `mail.send` the writers that send mail. With writes off, the lists name only
 `mail.read`. Remote writes follow the owner’s `writes.enabled` setting, which
 is on unless the private config sets it to false (see
 [INSTALL.md](INSTALL.md#7-mail-writes)). With writes on, they add
 `mail.organize`, and they add `mail.send` only when the configuration also
 names `forward.smtpPort`. An omitted authorization scope or a grant from
-before scope support allows the eight read tools. No list names `draft.upload`,
+before scope support allows the nine read tools. No list names `draft.upload`,
 and a public registration or authorization that names it is refused: only a
 Mac paired with `croton-mcp upload-pair` holds it, alone and never with a mail
 scope (see [INSTALL.md](INSTALL.md)).
@@ -413,7 +413,7 @@ IPC and OAuth database cleanup and up to one second for Bridge logout.
 
 ## Read tools
 
-Eight tools are always registered, with `readOnlyHint: true` and
+Nine tools are always registered, with `readOnlyHint: true` and
 `openWorldHint: false`. Reads use `EXAMINE` and `BODY.PEEK`, so they never
 set `\Seen`; [`server_status`](#server_status) reads no mail.
 
@@ -427,6 +427,7 @@ set `\Seen`; [`server_status`](#server_status) reads no mail.
 | `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail) |
 | `server_status` | none |
 | `preview_cleanup` | `mailbox`, `uidvalidity`, `uids` and `action` (all required) |
+| `check_inbox_arrivals` | `cursor`, `limit` (1–50, default 20) |
 
 Mailbox arguments are 1 to 512 bytes. `limit` is further clamped by the
 configured `bounds.maxSearchResults`.
@@ -2263,6 +2264,53 @@ does read each UID's flags again before deciding whether to send a `STORE`,
 and reports `no_op`, sending nothing, for a UID whose flag already has the
 target state. Ask the user to approve the exact write separately, with only
 the `would_apply` UIDs in its `uids`.
+
+### `check_inbox_arrivals`
+
+`check_inbox_arrivals` catches up on INBOX on demand: nothing watches,
+polls or stores state between calls, and the cursor is the only checkpoint.
+It is a read, listed wherever the reads are: on stdio always, even with
+writes off, and over HTTP to a grant with `mail.read`.
+
+It takes `cursor`, a `nextCursor` from an earlier call, and `limit`, both
+optional; the arguments object may be omitted. An
+empty, null or unknown value, a zero `limit` or an argument spelled in
+another case fails with `invalid_argument` before any IMAP command.
+
+Without `cursor` it opens INBOX with `EXAMINE` and records its UIDNEXT,
+returning no messages. With one, it reports the INBOX messages whose UID is
+at or above the cursor and below the fresh UIDNEXT, oldest UID first. A move
+or restore into INBOX, or any other new UID, counts as an entry, so a result
+is no proof of delivery, and a message that left INBOX before the call is
+skipped. When UIDNEXT has not moved, or INBOX holds no messages, no `SEARCH`
+is sent and the cursor moves to UIDNEXT. Otherwise it walks at most 8
+ascending windows of 100 UIDs with `UID SEARCH`, each followed by the same
+metadata FETCH `search_mail` sends, and never selects INBOX read-write,
+stores a flag, or reads a body or structure.
+
+The result is `{"messages": [...], "truncated", "nextCursor"}`. Each message
+has the fields of a `search_mail` result without `hasAttachments`.
+`truncated` and `nextCursor` are always present, even when nothing is new;
+pass `nextCursor` back as `cursor` for the next call. `truncated` is true
+when UIDs below UIDNEXT were left unchecked, because `limit`,
+`bounds.maxSearchResults`, the output budget or the 8 windows ended the page;
+a page can be empty and still be truncated. The first message is always
+kept: when it alone exceeds `bounds.maxOutputBytes`, its `subject`, then its
+`from`, is halved until it fits and it is marked `metadataTruncated`; only a
+bound too small for its identity fails, with `bounds_exceeded`.
+When output shrinking drops messages, `nextCursor` resumes just above the
+last message kept, and a single message keeps at least a halved `subject`
+marked `metadataTruncated`.
+
+The cursor is opaque and HMAC-bound to INBOX, its UIDVALIDITY, the next
+unchecked UID and the Bridge login generation. One from another Croton run,
+a modified one, a `search_mail` cursor or a message ID fails with `stale_id`
+before any IMAP command; one issued before the Bridge session reopened as
+another login, or under another UIDVALIDITY, fails with `stale_id`. A UIDNEXT
+below the cursor fails with `unavailable`. None of these starts a new
+baseline; call again without `cursor` for one. The cursor proves integrity,
+not freshness: passing the same cursor again can report the same messages
+again.
 
 ### `apply_cleanup`
 
