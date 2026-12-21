@@ -439,6 +439,36 @@ func (server *Server) RemoveMessage(name string, uid uint32) error {
 	})
 }
 
+// InsertMessage delivers one message to an existing mailbox, as another
+// client's delivery, move or restore would, without notifying any
+// connection. A zero seed UID takes the mailbox's UIDNEXT; a larger one
+// leaves the UIDs below it unused. UIDNEXT then follows the new message.
+func (server *Server) InsertMessage(name string, seed MessageSeed) (uint32, error) {
+	var uid uint32
+	err := server.withMailbox(name, func(mailbox *statefulMailbox) error {
+		uid = seed.UID
+		if uid == 0 {
+			uid = mailbox.uidNext
+		}
+		if uid < mailbox.uidNext || uid == math.MaxUint32 {
+			return fmt.Errorf("testkit: mailbox %q cannot take UID %d at UIDNEXT %d", name, uid, mailbox.uidNext)
+		}
+		flags, err := validateAtoms(seed.Flags, false)
+		if err != nil {
+			return fmt.Errorf("testkit: mailbox %q UID %d flags: %w", name, uid, err)
+		}
+		internalDate := seed.InternalDate
+		if internalDate.IsZero() {
+			internalDate = defaultInternalDate
+		}
+
+		mailbox.messages = append(mailbox.messages, &statefulMessage{uid: uid, flags: flags, body: seed.Body, internalDate: internalDate})
+		mailbox.uidNext = uid + 1
+		return nil
+	})
+	return uid, err
+}
+
 // SetMessageBody replaces the stored body of one message of an existing
 // mailbox, as a store that changed it would, without notifying any
 // connection. Appended still returns the literal as it was received.

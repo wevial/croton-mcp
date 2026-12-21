@@ -54,8 +54,8 @@ type forwardPreview struct {
 	// send_mail sets, for format simple and never beside Attachments.
 	HTML string `json:"-"`
 	// Cc and Bcc follow To in the envelope. send_mail and reply_mail set
-	// them; create_draft and edit_draft set only Cc. The MIME never carries
-	// Bcc.
+	// them; create_draft, edit_draft and send_draft set only Cc. The MIME
+	// never carries Bcc.
 	Cc, Bcc []string `json:"-"`
 	// Attachments are decoded bytes that only send_mail_with_attachments,
 	// reply_mail_with_attachments, forward_with_attachments, create_draft and

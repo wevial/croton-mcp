@@ -181,6 +181,14 @@ func TestToolCatalogIsExactlySevenReadOnlyTools(t *testing.T) {
 				MaxBytes  *int   `json:"x-maxBytes"`
 				Maximum   *int   `json:"maximum"`
 				Minimum   *int   `json:"minimum"`
+				MinItems  *int   `json:"minItems"`
+				MaxItems  *int   `json:"maxItems"`
+				Items     *struct {
+					Type      string `json:"type"`
+					MinLength *int   `json:"minLength"`
+					MaxLength *int   `json:"maxLength"`
+					MaxBytes  *int   `json:"x-maxBytes"`
+				} `json:"items"`
 			} `json:"properties"`
 		}
 		if err := json.Unmarshal(schemaJSON, &schema); err != nil {
@@ -194,9 +202,16 @@ func TestToolCatalogIsExactlySevenReadOnlyTools(t *testing.T) {
 			case property.Type == "string" && property.MaxLength != nil && property.MaxBytes != nil && *property.MaxLength > 0:
 			case property.Type == "integer" && property.Minimum != nil && property.Maximum != nil:
 			case property.Type == "boolean":
+			case property.Type == "array" && property.MinItems != nil && *property.MinItems > 0 && property.MaxItems != nil && *property.MaxItems >= *property.MinItems &&
+				property.Items != nil && property.Items.Type == "string" && property.Items.MinLength != nil && *property.Items.MinLength > 0 &&
+				property.Items.MaxLength != nil && property.Items.MaxBytes != nil && *property.Items.MaxLength >= *property.Items.MinLength:
 			default:
 				t.Errorf("%s.%s is not a bounded property: %+v", tool.Name, name, property)
 			}
+		}
+		if folders, ok := schema.Properties["extraFolders"]; tool.Name == "get_thread" && (!ok || folders.MaxItems == nil || *folders.MaxItems != maxThreadExtraFolders ||
+			folders.Items == nil || folders.Items.MaxLength == nil || *folders.Items.MaxLength != maxMailboxArgumentBytes) {
+			t.Errorf("get_thread.extraFolders = %+v, want 1 to %d names of up to %d bytes", folders, maxThreadExtraFolders, maxMailboxArgumentBytes)
 		}
 	}
 
