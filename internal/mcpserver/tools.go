@@ -94,11 +94,12 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			name:        "get_thread",
-			description: "Resolve the local conversation thread around one message using bounded read-only fetches. By default it gathers same-subject messages in the message's own mailbox. With includeSent true it instead gathers only messages linked to it by Message-ID, In-Reply-To or References, in its own mailbox and in the mailbox the server marks as Sent, so a reply whose subject changed is found; sentStatus says whether Sent was searched.",
+			description: "Resolve the local conversation thread around one message using bounded read-only fetches. By default it gathers same-subject messages in the message's own mailbox. With includeSent true or extraFolders it instead gathers only messages linked to it by Message-ID, In-Reply-To or References, never by subject: in its own mailbox, then with includeSent in the mailbox the server marks as Sent, so a reply whose subject changed is found, then in each of extraFolders, 1 to 3 exact mailbox names from list_folders, such as a folder where replies were filed. sentStatus and extraFolderStatuses, in request order, say whether each was searched, skipped, unavailable or timed_out.",
 			schema: objectSchema(map[string]json.RawMessage{
-				"messageId":   stringSchema(maxMessageIDArgumentBytes),
-				"maxMessages": integerSchema(1, maxThreadMessages),
-				"includeSent": booleanSchema(),
+				"messageId":    stringSchema(maxMessageIDArgumentBytes),
+				"maxMessages":  integerSchema(1, maxThreadMessages),
+				"includeSent":  booleanSchema(),
+				"extraFolders": mailboxListSchema(maxThreadExtraFolders),
 			}, []string{"messageId"}),
 			run: runGetThread,
 		},
@@ -343,6 +344,12 @@ func stringSchema(maxLength int) json.RawMessage {
 func searchTermSchema() json.RawMessage {
 	maximum := itoa(maxSearchTermBytes)
 	return json.RawMessage([]byte(`{"type":"string","minLength":1,"maxLength":` + maximum + `,"x-maxBytes":` + maximum + `}`))
+}
+
+func mailboxListSchema(maxItems int) json.RawMessage {
+	maximum := itoa(maxMailboxArgumentBytes)
+	return json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(maxItems) +
+		`,"items":{"type":"string","minLength":1,"maxLength":` + maximum + `,"x-maxBytes":` + maximum + `}}`)
 }
 
 func integerSchema(minimum, maximum int) json.RawMessage {
