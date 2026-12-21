@@ -26,7 +26,7 @@ type arrivalsPage struct {
 
 func arrivalsInbox() *testkit.StatefulOptions {
 	return &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{{Name: "INBOX", UIDValidity: 7101, Messages: []testkit.MessageSeed{
-		{UID: 1, Body: "From: sender@example.test\r\nSubject: Existing\r\n\r\nSynthetic\r\n"},
+		{UID: 1, Body: arrivalBody("Existing")},
 	}}}}
 }
 
