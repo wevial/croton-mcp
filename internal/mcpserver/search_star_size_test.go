@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -187,10 +188,8 @@ func TestSearchStarSize(t *testing.T) {
 		t.Fatalf("filtered first page = UIDs %v, cursor %q", got, first.NextCursor)
 	}
 	with := func(changes map[string]any) map[string]any {
-		arguments := map[string]any{"cursor": first.NextCursor}
-		for key, value := range filtered {
-			arguments[key] = value
-		}
+		arguments := maps.Clone(filtered)
+		arguments["cursor"] = first.NextCursor
 		for key, value := range changes {
 			if value == nil {
 				delete(arguments, key)
