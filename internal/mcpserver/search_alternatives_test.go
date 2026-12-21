@@ -168,6 +168,7 @@ func TestSearchAlternatives(t *testing.T) {
 	over := strings.Repeat("x", 256)
 	for _, raw := range []string{
 		`{"mailbox":"INBOX","sender":"shopa","senderAny":["shopa.test","shopb.test"]}`,
+		`{"mailbox":"INBOX","sender":"","senderAny":["shopa.test","shopb.test"]}`,
 		`{"mailbox":"INBOX","senderAny":["shopa.test"]}`,
 		`{"mailbox":"INBOX","senderAny":["a.test","b.test","c.test","d.test","e.test"]}`,
 		`{"mailbox":"INBOX","senderAny":[]}`,

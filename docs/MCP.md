@@ -572,7 +572,7 @@ terms, each matched like `sender`, as one nested `OR` of `FROM` keys;
 `NOT SUBJECT`. Both combine by AND with each other, the UID window and every
 other filter, so each window is still one `UID SEARCH`, and a message
 matching several terms is one result. Terms are data, not IMAP syntax or
-address equality. `senderAny` with `sender`, fewer than 2 or more than 4
+address equality. `senderAny` with `sender`, even an empty one, fewer than 2 or more than 4
 terms, an empty or longer term, `null`, a nested array, or an empty or longer
 `excludeSubject` fails with `invalid_argument` before any Bridge command.
 

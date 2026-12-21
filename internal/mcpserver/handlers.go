@@ -208,7 +208,7 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 		Mailbox          string   `json:"mailbox"`
 		Since            string   `json:"since"`
 		Before           string   `json:"before"`
-		Sender           string   `json:"sender"`
+		Sender           *string  `json:"sender"`
 		SenderAny        []string `json:"senderAny"`
 		Subject          string   `json:"subject"`
 		ExcludeSubject   *string  `json:"excludeSubject"`
@@ -230,7 +230,11 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 	if !validMailboxArgument(input.Mailbox) {
 		return nil, errInvalidArgument
 	}
-	if len(input.Sender) > maxSearchTermBytes || len(input.Subject) > maxSearchTermBytes || len(input.Cursor) > maxMessageIDArgumentBytes {
+	var sender string
+	if input.Sender != nil {
+		sender = *input.Sender
+	}
+	if len(sender) > maxSearchTermBytes || len(input.Subject) > maxSearchTermBytes || len(input.Cursor) > maxMessageIDArgumentBytes {
 		return nil, errInvalidArgument
 	}
 	text, textOK := searchTerm(input.Text, maxSearchTermBytes)
@@ -241,8 +245,8 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 	if !textOK || !toOK || !ccOK || !nameOK || !excludeOK {
 		return nil, errInvalidArgument
 	}
-	// senderAny replaces sender rather than narrowing it.
-	if input.SenderAny != nil && (input.Sender != "" || len(input.SenderAny) < minSenderAlternatives || len(input.SenderAny) > maxSenderAlternatives) {
+	// senderAny replaces sender rather than narrowing it, even an empty one.
+	if input.SenderAny != nil && (input.Sender != nil || len(input.SenderAny) < minSenderAlternatives || len(input.SenderAny) > maxSenderAlternatives) {
 		return nil, errInvalidArgument
 	}
 	for _, sender := range input.SenderAny {
@@ -277,7 +281,7 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 		Mailbox:          input.Mailbox,
 		Since:            since,
 		Before:           before,
-		Sender:           input.Sender,
+		Sender:           sender,
 		SenderAny:        input.SenderAny,
 		Subject:          input.Subject,
 		ExcludeSubject:   excludeSubject,
