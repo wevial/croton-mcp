@@ -267,9 +267,7 @@ func TestSearchHasAttachments(t *testing.T) {
 	requireWire(t, server, 0, false)
 
 	// On a slow Bridge the structure FETCHes end the page before the command
-	// timeout, with a cursor, and paging still returns every match once. A
-	// page that ends early keeps at least the structure it read alone, so
-	// on a slower runner paging may take one page per match.
+	// timeout, with a cursor, and paging still returns every match once.
 	slow := make([]string, 30)
 	for index := range slow {
 		slow[index] = fmt.Sprintf("From: Fixture <fixture@croton.test>\r\nSubject: Synthetic slow %d\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSynthetic slow body.\r\n", index)
@@ -277,15 +275,15 @@ func TestSearchHasAttachments(t *testing.T) {
 	_, adapter = startIntegrationAdapter(t, testkit.Options{Messages: slow, Scenario: testkit.Scenario{ResponseDelay: 60 * time.Millisecond}})
 	session = connectTestClient(t, Options{Mail: adapter})
 	// A page reads its first structure alone before the reserve can end it,
-	// and every slow message matches, so every page with a cursor returns at
-	// least one new match: paging takes at most one page per message and a
-	// last page that may find none.
+	// and an early end resumes just below the last structure it read, above
+	// one it has not. Every slow message matches, so every page returns at
+	// least one new match and paging takes at most one page per message.
 	var got []uint32
 	seen := map[uint32]bool{}
 	short := false
 	arguments = map[string]any{"mailbox": "INBOX", "hasAttachments": false}
 	for calls := 0; ; calls++ {
-		if calls == len(slow)+1 {
+		if calls == len(slow) {
 			t.Fatal("slow paging did not finish")
 		}
 		var page wireAttachmentSearch
@@ -297,11 +295,11 @@ func TestSearchHasAttachments(t *testing.T) {
 			seen[item.UID] = true
 			got = append(got, item.UID)
 		}
+		if len(page.Results) == 0 {
+			t.Fatalf("slow page %d returned no new UID", calls)
+		}
 		if page.NextCursor == "" {
 			break
-		}
-		if len(page.Results) == 0 {
-			t.Fatalf("slow page %d ended early with a cursor and no new UID", calls)
 		}
 		short = short || len(page.Results) < len(slow)
 		arguments = map[string]any{"mailbox": "INBOX", "hasAttachments": false, "cursor": page.NextCursor}
