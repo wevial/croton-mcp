@@ -194,6 +194,69 @@ func canonicalHeaderValue(header mail.Header, name string, limit int) (string, b
 	return strings.TrimSpace(decoded), truncated || wasTruncated, nil
 }
 
+// selectedCc decodes the single Cc field of header with the charsets and
+// byte limit used for To and reports whether it was cut. An absent Cc is
+// empty. Unlike To, a repeated or undecodable Cc is empty and reported as cut
+// rather than failing the shared header read.
+func selectedCc(header mail.Header, limit int) (string, bool) {
+	values := header["Cc"]
+	if len(values) != 1 {
+		return "", len(values) > 1
+	}
+
+	decoded, ok := decodeCc(values[0])
+	if !ok {
+		return "", true
+	}
+
+	decoded, truncated := truncateUTF8(decoded, limit)
+	return strings.TrimSpace(decoded), truncated
+}
+
+// decodeCc decodes value word by word. A whitespace-separated word that,
+// past any opening quote or parenthesis and before any closing quote,
+// parenthesis or comma, starts with "=?" must be one whole RFC 2047 encoded
+// word that decodes, or value is refused. "=?" inside another word, such as
+// an address, is text. Whitespace between adjacent encoded words is dropped.
+// DecodeHeader is not used because it passes malformed words through
+// verbatim and decodes words joined to other text.
+func decodeCc(value string) (string, bool) {
+	decoder := mime.WordDecoder{CharsetReader: charset.NewReaderLabel}
+	var decoded strings.Builder
+	afterEncoded := false
+	for value != "" {
+		word := strings.TrimLeft(value, " \t")
+		space := value[:len(value)-len(word)]
+		end := strings.IndexAny(word, " \t")
+		if end < 0 {
+			end = len(word)
+		}
+		word, value = word[:end], word[end:]
+
+		core := strings.TrimLeft(word, `"(`)
+		opening := word[:len(word)-len(core)]
+		core = strings.TrimRight(core, `"),`)
+		closing := word[len(opening)+len(core):]
+		if !strings.HasPrefix(core, "=?") {
+			decoded.WriteString(space + word)
+			afterEncoded = false
+			continue
+		}
+
+		text, err := decoder.Decode(core)
+		if err != nil {
+			return "", false
+		}
+		if afterEncoded && opening == "" {
+			space = ""
+		}
+		decoded.WriteString(space + opening + text + closing)
+		afterEncoded = closing == ""
+	}
+
+	return decoded.String(), true
+}
+
 func validEncodedWords(value string) bool {
 	for {
 		_, afterMarker, started := strings.Cut(value, "=?")

@@ -243,8 +243,8 @@ var replyHeader = metadataHeader(
 
 func TestMessageHeadersAdapter(t *testing.T) {
 	var _ func(*Adapter, context.Context, string) (MessageHeaders, error) = (*Adapter).GetMessageHeaders
-	if fields := reflect.TypeFor[MessageHeaders]().NumField(); fields != 3 {
-		t.Fatalf("MessageHeaders has %d fields, want 3", fields)
+	if fields := reflect.TypeFor[MessageHeaders]().NumField(); fields != 4 {
+		t.Fatalf("MessageHeaders has %d fields, want 4", fields)
 	}
 
 	t.Run("identity_and_headers", func(t *testing.T) {
@@ -421,4 +421,18 @@ func TestMessageHeadersAdapter(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A Cc problem stays out of Truncation, so the shared header read behind
+// get_thread neither fails nor reports it.
+func TestSelectedCc(t *testing.T) {
+	for _, header := range []string{
+		"Cc: <one@example.test>\r\ncc: <two@example.test>\r\n",
+		"Cc: =?x-bogus?q?one?= <one@example.test>\r\n",
+	} {
+		result, err := selectedHeaderRecord(MessageMetadata{}, []byte("Subject: kept\r\n"+header+"\r\n"), headerTestLimit)
+		if err != nil || result.Headers.Cc != "" || !result.ccTruncated || result.Headers.Subject != "kept" || result.Truncation.Any() {
+			t.Fatalf("%q: %+v, %v", header, result, err)
+		}
+	}
 }
