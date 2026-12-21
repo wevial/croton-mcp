@@ -24,6 +24,8 @@ const (
 	maxMailboxNameBytes      = 512
 	maxSearchTermBytes       = 1024
 	maxAttachmentNameBytes   = 255
+	maxSenderAlternatives    = 4
+	maxAlternativeTermBytes  = 255
 )
 
 // Bounds contains the effective finite limits used by bridge operations.
