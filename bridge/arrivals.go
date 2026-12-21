@@ -11,7 +11,6 @@ import (
 // search cursor MACs under the same key, so none is accepted as another.
 const inboxArrivalsDomain = "inbox-arrivals\x00"
 
-// arrivalsMailbox is the one mailbox InboxArrivals watches.
 const arrivalsMailbox = "INBOX"
 
 // InboxArrivalsPage is bounded metadata for INBOX messages whose UIDs were

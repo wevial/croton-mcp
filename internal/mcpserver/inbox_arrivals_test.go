@@ -34,7 +34,6 @@ func arrivalBody(subject string) string {
 	return "From: sender@example.test\r\nSubject: " + subject + "\r\n\r\nSynthetic arrival\r\n"
 }
 
-// deliver inserts one arrival into the fixture's INBOX and returns its UID.
 func deliver(t *testing.T, server *testkit.Server, subject string) uint32 {
 	t.Helper()
 	uid, err := server.InsertMessage("INBOX", testkit.MessageSeed{Body: arrivalBody(subject)})

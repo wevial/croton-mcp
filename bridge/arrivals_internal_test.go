@@ -42,7 +42,6 @@ func arrivalUIDs(page InboxArrivalsPage) []uint32 {
 	return uids
 }
 
-// verbsSince counts each verb the fixture received after mark.
 func verbsSince(server *testkit.Server, mark int) map[string]int {
 	verbs := map[string]int{}
 	for _, command := range server.Commands()[mark:] {
