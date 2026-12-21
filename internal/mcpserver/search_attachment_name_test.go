@@ -134,7 +134,6 @@ func TestSearchAttachmentName(t *testing.T) {
 	// The name filter reads the same structures hasAttachments does and no
 	// part: one row per message with a matching name, never a body hit.
 	var attached wireAttachmentSearch
-	callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX", "hasAttachments": true}, &attached)
 	before := len(server.Commands())
 	callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX", "hasAttachments": true}, &attached)
 	plainFetches := structureFetchCommands(server.Commands()[before:])
