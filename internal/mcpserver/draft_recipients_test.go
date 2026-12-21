@@ -19,9 +19,33 @@ func draftRecipientClient(t *testing.T) (*forwardFixture, string, *mcp.ClientSes
 	return f, id, connectTestClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true, WriteGroups: &organize})
 }
 
+// mailboxes returns n distinct short mailboxes, a@example.test first.
+func mailboxes(n int) []string {
+	list := make([]string, 0, n)
+	for letter := range n {
+		list = append(list, string(rune('a'+letter))+"@example.test")
+	}
+	return list
+}
+
+// longMailboxes returns n distinct valid mailboxes of 254 octets each.
+func longMailboxes(t *testing.T, n int) []string {
+	t.Helper()
+	domain := strings.Repeat("x", 63) + "." + strings.Repeat("y", 63) + "." + strings.Repeat("z", 56) + ".test"
+	var long []string
+	for letter := range n {
+		long = append(long, strings.Repeat(string(rune('a'+letter)), 64)+"@"+domain)
+	}
+	if len(long[0]) != bridge.MaxForwardAddressBytes || !bridge.ValidForwardRecipients(long) {
+		t.Fatal("expected valid mailboxes at the address limit")
+	}
+	return long
+}
+
 // requireDraftTo requires literal to hold, within 998 octets a line, one To
-// field naming exactly to in order, or none when to is nil, and no Cc or Bcc.
-func requireDraftTo(t *testing.T, literal string, to []string) {
+// field naming exactly to in order, or none when to is nil, one Cc field
+// naming exactly cc in order, or none when cc is empty, and no Bcc.
+func requireDraftTo(t *testing.T, literal string, to []string, cc ...string) {
 	t.Helper()
 	for line := range strings.SplitSeq(literal, "\r\n") {
 		if len(line) > 998 {
@@ -30,22 +54,27 @@ func requireDraftTo(t *testing.T, literal string, to []string) {
 	}
 	msg, err := mail.ReadMessage(strings.NewReader(literal))
 	requireForwardSetup(t, err)
-	if len(msg.Header["Cc"]) != 0 || len(msg.Header["Bcc"]) != 0 {
-		t.Fatal("draft carried Cc or Bcc")
+	if len(msg.Header["Bcc"]) != 0 {
+		t.Fatal("draft carried Bcc")
 	}
-	if to == nil {
-		if _, ok := msg.Header["To"]; ok {
-			t.Fatal("unaddressed draft carried To")
+	for _, field := range []struct {
+		name string
+		want []string
+	}{{"To", to}, {"Cc", cc}} {
+		if len(field.want) == 0 {
+			if _, ok := msg.Header[field.name]; ok {
+				t.Fatalf("draft carried an unrequested %s", field.name)
+			}
+			continue
 		}
-		return
-	}
-	list, err := msg.Header.AddressList("To")
-	got := make([]string, 0, len(list))
-	for _, address := range list {
-		got = append(got, address.Address)
-	}
-	if err != nil || len(msg.Header["To"]) != 1 || !slices.Equal(got, to) {
-		t.Fatalf("draft To = %q, want %q", got, to)
+		list, err := msg.Header.AddressList(field.name)
+		got := make([]string, 0, len(list))
+		for _, address := range list {
+			got = append(got, address.Address)
+		}
+		if err != nil || len(msg.Header[field.name]) != 1 || !slices.Equal(got, field.want) {
+			t.Fatalf("draft %s = %q, want %q", field.name, got, field.want)
+		}
 	}
 }
 
@@ -54,14 +83,7 @@ func TestDraftRecipientValidation(t *testing.T) {
 		f, id, session := draftRecipientClient(t)
 
 		// Ten distinct mailboxes of 254 octets each, the most one draft holds.
-		domain := strings.Repeat("x", 63) + "." + strings.Repeat("y", 63) + "." + strings.Repeat("z", 56) + ".test"
-		var long []string
-		for letter := range "abcdefghij" {
-			long = append(long, strings.Repeat(string(rune('a'+letter)), 64)+"@"+domain)
-		}
-		if len(long[0]) != bridge.MaxForwardAddressBytes || !bridge.ValidForwardRecipients(long) {
-			t.Fatal("expected ten valid mailboxes at the address limit")
-		}
+		long := longMailboxes(t, 10)
 		for _, tc := range []struct {
 			to   any
 			want []string
@@ -87,10 +109,6 @@ func TestDraftRecipientValidation(t *testing.T) {
 
 	t.Run("Invalid", func(t *testing.T) {
 		f, id, session := draftRecipientClient(t)
-		eleven := make([]string, 0, 11)
-		for letter := range 11 {
-			eleven = append(eleven, string(rune('a'+letter))+"@example.test")
-		}
 		for _, tc := range []struct {
 			to   any
 			want string
@@ -104,7 +122,7 @@ func TestDraftRecipientValidation(t *testing.T) {
 			{[]any{"a@example.test", 1}, errInvalidArgument},
 			{[]any{[]string{"a@example.test"}}, errInvalidArgument},
 			{[]string{"a@example.test", "a@EXAMPLE.test"}, errInvalidArgument},
-			{eleven, errBoundsExceeded},
+			{mailboxes(11), errBoundsExceeded},
 		} {
 			create, edit := draftArgs("Hello", "Text"), editDraftArgs(id, "Hello", "Text")
 			create["to"], edit["to"] = tc.to, tc.to
