@@ -4,6 +4,7 @@ package mcpserver
 
 import (
 	"bytes"
+	"encoding/base64"
 	"mime"
 	"net/mail"
 	"regexp"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/forwardpolicy"
 )
@@ -32,26 +34,77 @@ func replyAllPartsFixture(t *testing.T, contents ...[]byte) (*forwardFixture, []
 }
 
 func TestReplyAllParts(t *testing.T) {
+	// The parent's folded Reply-To, To and Cc project the approved envelope;
+	// its Bcc, list headers and unselected part are never sent.
 	t.Run("Wire", func(t *testing.T) {
 		payloads := [][]byte{exportPayload(1<<20 + 4099), []byte("not selected"), exportPayload(57)}
 		f, encoded, ids := replyAllPartsFixture(t, payloads...)
 		p := newSMTPPeer(t, "", "")
-		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
-		requireRemoteOutcome(t, callTool(t, session, replyAllMailTool, replyAllPartsArgs(f.id, ids[2], ids[0])), "accepted")
+		var audit, localAudit auditLog
+		send := bridge.WriteGroups{bridge.WriteGroupSend}
+		store := NewForwardPreviews(f.store.adapter)
+		store.Submission = p.config
+		local := connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: true, WriteGroups: &send, Audit: localAudit.Auditor()})
+		remote := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeGroupToken), "send.test", "2026-07-28")
 
-		// The parent's root header, then only the two selected sections in
-		// the order given, each with BODY.PEEK, so the unselected section 3
-		// is never fetched.
-		f.requireReads(t, "a reply to all with parts", slices.Concat(parentRead, partRead("4", len(encoded[2])), partRead("2", len(encoded[0]))))
-		got := <-p.deliveries
-		if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != rcptLines(slices.Concat([]string{replyAllTo}, replyAllCc)...) {
-			t.Fatalf("SMTP envelope %q differs from the approved To and Cc", got.to)
+		for _, session := range []*mcp.ClientSession{local, remote} {
+			requireRemoteOutcome(t, callTool(t, session, replyAllMailTool, replyAllPartsArgs(f.id, ids[2], ids[0])), "accepted")
+
+			// The parent's root header, then only the two selected sections
+			// in the order given, each with BODY.PEEK, so \Seen is unchanged
+			// and the unselected section 3 is never fetched.
+			f.requireReads(t, "a reply to all with parts", slices.Concat(parentRead, partRead("4", len(encoded[2])), partRead("2", len(encoded[0]))))
+			f.locked(func() {
+				if f.seen {
+					t.Fatal("reading the parent or attachments set \\Seen")
+				}
+			})
+
+			got := <-p.deliveries
+			if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != rcptLines(slices.Concat([]string{replyAllTo}, replyAllCc)...) {
+				t.Fatalf("SMTP envelope %q differs from the approved To and Cc", got.to)
+			}
+			top, _, _ := strings.Cut(got.message, "\r\n\r\n")
+			for _, hidden := range []string{"hidden@", "blind.test", "list@", "source@", "Replies", "BRIDGE"} {
+				if strings.Contains(top, hidden) {
+					t.Fatalf("reply header carried %q from the parent", hidden)
+				}
+			}
+			decoded := decodeAttached(t, got.message)
+			visible, err := decoded.header.AddressList("Cc")
+			requireForwardSetup(t, err)
+			var cc []string
+			for _, address := range visible {
+				cc = append(cc, address.Address)
+			}
+			subject, err := new(mime.WordDecoder).DecodeHeader(decoded.header.Get("Subject"))
+			requireForwardSetup(t, err)
+			if decoded.header.Get("From") != forwardLogin || decoded.header.Get("To") != replyAllTo || !slices.Equal(cc, replyAllCc) ||
+				subject != "Re: Status" || decoded.header.Get("In-Reply-To") != replyParent || decoded.header.Get("References") != replyParent {
+				t.Fatal("MIME header differs from the approved envelope and parent")
+			}
+			if decoded.text != "See attached" || !slices.EqualFunc(decoded.attachments, [][]byte{payloads[2], payloads[0]}, bytes.Equal) {
+				t.Fatal("text or attachments differ from the exact selection in order")
+			}
+			requireNoHostileNames(t, "the reply MIME headers", decoded.headers)
+			if strings.Contains(got.message, "not selected") || strings.Contains(got.message, base64.StdEncoding.EncodeToString([]byte("not selected"))) {
+				t.Fatal("an unselected parent attachment was sent")
+			}
 		}
-		if !slices.EqualFunc(decodeAttached(t, got.message).attachments, [][]byte{payloads[2], payloads[0]}, bytes.Equal) {
-			t.Fatal("attachments differ from the exact selected bytes in order")
+		if p.connections.Load() != 2 || p.data.Load() != 2 {
+			t.Fatal("expected one SMTP transaction per transport")
 		}
-		if p.connections.Load() != 1 || p.data.Load() != 1 {
-			t.Fatal("expected one SMTP transaction")
+
+		// Each transport audits one content-free event.
+		const event = `{"event":"tool_call","tool":"reply_all_mail","outcome":"accepted","client_id":"s","client_name":""}` + "\n"
+		if audit.String() != event {
+			t.Fatalf("unexpected audit fields: %s", audit.String())
+		}
+		for _, log := range []string{audit.String(), localAudit.String()} {
+			if strings.Count(log, `"tool":"reply_all_mail","outcome":"accepted"`) != 1 || strings.Contains(log, "@") || strings.Contains(log, ".test\"") {
+				t.Fatalf("audit carried mail content or missed the call: %s", log)
+			}
+			requireNoHostileNames(t, "the audit log", log)
 		}
 	})
 
@@ -101,9 +154,10 @@ func TestReplyAllParts(t *testing.T) {
 	t.Run("Refuse", func(t *testing.T) {
 		f, _, ids := replyAllPartsFixture(t, exportPayload(100))
 		p := newSMTPPeer(t, "", "")
+		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 1))
 		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
 
-		// A present but empty, oversize or wrongly cased selection, and a
+		// A present but null, empty, oversize or wrongly cased selection, and a
 		// recipient error beside a selection, are refused before Bridge.
 		withArgs := func(change func(map[string]any)) map[string]any {
 			args := replyAllPartsArgs(f.id, ids[0])
@@ -114,6 +168,7 @@ func TestReplyAllParts(t *testing.T) {
 			args map[string]any
 			want string
 		}{
+			{withArgs(func(args map[string]any) { args["partIds"] = nil }), errInvalidArgument},
 			{withArgs(func(args map[string]any) { args["partIds"] = []string{} }), errInvalidArgument},
 			{replyAllPartsArgs(f.id, slices.Repeat(ids, maxDraftFiles+1)...), errBoundsExceeded},
 			{withArgs(func(args map[string]any) { args["PartIds"] = args["partIds"]; delete(args, "partIds") }), errInvalidArgument},
@@ -128,6 +183,17 @@ func TestReplyAllParts(t *testing.T) {
 		requireToolError(t, callTool(t, session, replyAllMailTool, withArgs(func(args map[string]any) { args["to"] = "source@sender.test" })), errInvalidArgument)
 		f.requireReads(t, "a mismatched envelope", parentRead)
 		requireNoSMTP(t, p, "a refused reply")
+
+		// No refusal spent the one slot, so the corrected reply sends once
+		// and the next finds the quota spent.
+		requireRemoteOutcome(t, callTool(t, session, replyAllMailTool, replyAllPartsArgs(f.id, ids[0])), "accepted")
+		if got := decodeAttached(t, (<-p.deliveries).message); len(got.attachments) != 1 {
+			t.Fatal("the corrected reply lost its attachment")
+		}
+		requireToolError(t, callTool(t, session, replyAllMailTool, replyAllPartsArgs(f.id, ids[0])), "quota_reached")
+		if p.connections.Load() != 1 || p.data.Load() != 1 {
+			t.Fatal("expected exactly one submission under the one slot")
+		}
 	})
 
 	t.Run("Outcome", func(t *testing.T) {
