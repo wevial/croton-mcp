@@ -192,10 +192,11 @@ func (metadata *MessageMetadata) setIdentity(identifier string, payload messageI
 // matches or the unexamined range. Resume[i] resumes just below Messages[i],
 // for callers that keep only a prefix of Messages.
 //
-// AttachmentNamesIncomplete reports that an AttachmentName search left out a
-// message examined on this page whose structure could not be read or whose
-// projected filenames were truncated, so a matching name may be unseen. It
-// is independent of Truncated and can be set on the last page.
+// AttachmentNamesIncomplete reports that an AttachmentName search examined a
+// message on this page, matching or not, whose structure could not be read
+// or whose projected filenames were truncated, so a name may be unseen. A
+// match is still kept. It is independent of Truncated and can be set on the
+// last page.
 type SearchPage struct {
 	Messages                  []MessageMetadata
 	Truncated                 bool
@@ -432,9 +433,11 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 			}
 
 			for _, item := range metadata {
-				if query.AttachmentName != "" && !item.attachmentNamed {
+				if query.AttachmentName != "" {
 					namesIncomplete = namesIncomplete || !item.attachmentNamesComplete
-					continue
+					if !item.attachmentNamed {
+						continue
+					}
 				}
 				if query.HasAttachments != nil && (item.HasAttachments == nil || *item.HasAttachments != *query.HasAttachments) {
 					continue

@@ -551,10 +551,11 @@ one result, and no filename is returned. There is no wildcard, pattern or
 path meaning. An empty or longer value, `null`, or `hasAttachments: false`
 with it fails with `invalid_argument` before any Bridge command;
 `hasAttachments: true` or omitted permits matches.
-`attachmentNamesIncomplete: true` means this page left out a message it
-examined whose structure could not be read, or whose `list_attachments`
-listing has a truncation reason, so a matching file may be unseen. A match
-is kept even when a sibling was cut. The flag covers only the work of this
+`attachmentNamesIncomplete: true` means this page examined a message,
+matching or not, whose structure could not be read, or whose
+`list_attachments` listing has a truncation reason, so a file name may be
+unseen. A message with a visible match is still returned, even when a
+sibling was cut. The flag covers only the work of this
 call, is independent of `truncated`, can be set on the last page, and stays
 set when the page is cut to `limit` or shrunk for output; a client that
 needs the whole answer ORs it across pages.

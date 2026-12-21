@@ -189,7 +189,7 @@ func TestSearchAttachmentName(t *testing.T) {
 	}
 
 	// Each reason alone flags a page without a match, and a cut sibling
-	// neither hides a match nor flags its page.
+	// flags its page without hiding the match.
 	for _, check := range []struct {
 		name       string
 		structure  *testkit.BodyPart
@@ -202,7 +202,7 @@ func TestSearchAttachmentName(t *testing.T) {
 		{"MIME parts", structures[7], bridge.BoundsPatch{MaxMimeParts: bridge.Int(4)}, nil, true},
 		{"complete", structures[7], bridge.BoundsPatch{}, []uint32{101}, false},
 		{"other file", structures[2], bridge.BoundsPatch{}, nil, false},
-		{"cut sibling", structures[8], bridge.BoundsPatch{}, []uint32{101}, false},
+		{"cut sibling", structures[8], bridge.BoundsPatch{}, []uint32{101}, true},
 	} {
 		_, adapter := startIntegrationAdapter(t, attachmentNameOptions(check.structure), check.bounds)
 		session := connectTestClient(t, Options{Mail: adapter})
