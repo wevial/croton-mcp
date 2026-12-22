@@ -230,7 +230,7 @@ func TestDraftSender(t *testing.T) {
 		if got.from != "MAIL FROM:<"+draftAlias+">\r\n" || got.to != rcptLines(uploadTo...) || p.auth.Load() != 1 {
 			t.Fatalf("SMTP envelope %q, %q after %d logins, want the alternate sender as the login", got.from, got.to, p.auth.Load())
 		}
-		requireFiles(t, requireComposedParts(t, requireAlias(t, got.message), uploadTo...), files)
+		requireFiles(t, requireNormalParts(t, requireAlias(t, got.message), uploadTo...), files)
 		x.requireNoWrite(t)
 
 		// The slot was the login's, so the next send has none.
