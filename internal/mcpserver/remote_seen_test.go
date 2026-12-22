@@ -162,7 +162,7 @@ var (
 	readTools      = []string{"get_message", "get_thread", "list_attachments", "list_folders", "search_mail", "select_digest_candidates", serverStatusTool, previewCleanupTool, checkInboxArrivalsTool}
 	starTools      = []string{"star_mail", "unstar_mail"}
 	triageTools    = slices.Concat([]string{"apply_label", "archive_mail", "mark_read", "mark_spam", "mark_unread", "move_mail", "remove_label", "restore_from_trash", "trash_mail", "unmark_spam", createMailboxTool, renameMailboxTool, deleteMailboxTool}, starTools)
-	organizeTools  = slices.Concat(triageTools, []string{createDraftTool, editDraftTool, discardDraftTool})
+	organizeTools  = slices.Concat(triageTools, []string{createDraftTool, createForwardDraftTool, editDraftTool, discardDraftTool})
 	sendTools      = []string{sendForwardTool, sendMailTool, sendAttachmentsTool, replyMailTool, replyAttachmentsTool, forwardAttachmentsTool, replyAllMailTool, sendDraftTool, unsubscribeTool}
 	mailWriteTools = slices.Concat(organizeTools, []string{saveAttachmentTool, applyCleanupTool}, sendTools)
 	stdioReads     = append(slices.Clone(readTools), "prepare_forward")
@@ -190,6 +190,8 @@ func writerArgs(name string) map[string]any {
 		return map[string]any{"messageId": "m", "to": forwardTo, "subject": "s", "text": "t"}
 	case createDraftTool:
 		return map[string]any{"subject": "s", "text": "t"}
+	case createForwardDraftTool:
+		return map[string]any{"messageId": "m"}
 	case applyLabelTool:
 		return map[string]any{"messageId": "m", "label": "Labels/Work"}
 	case editDraftTool:
