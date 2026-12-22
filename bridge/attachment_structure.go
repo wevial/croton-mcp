@@ -172,6 +172,13 @@ func (projector *attachmentProjector) leaf(section string, maxEncoded, maxDecode
 	return nil, errorCode(CodeUnsupported)
 }
 
+// lists reports whether the projection, with no attachment metadata
+// truncated, lists its leaf under exactly want's name and media type, which
+// the leaf's own declarations give it in full.
+func (projector *attachmentProjector) lists(leaf *attachmentLeaf, want AttachmentMetadata) bool {
+	return !projector.truncation.Attachments && leaf.name == want.Filename && leaf.mediaType == want.ContentType
+}
+
 // read fetches the leaf's exact section with one BODY.PEEK, charged to
 // budget, and decodes it to at most maxDecoded bytes.
 func (leaf *attachmentLeaf) read(ctx context.Context, session bridgeSession, uid uint32, budget *sectionBudget, maxDecoded int) ([]byte, error) {

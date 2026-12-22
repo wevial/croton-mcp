@@ -18,7 +18,7 @@ func TestReadSelectedFilesEmpty(t *testing.T) {
 	// A valid message with no selected part is refused before any Bridge
 	// session is requested.
 	for _, partIDs := range [][]string{nil, {}} {
-		selected, err := adapter.ReadSelectedFiles(context.Background(), identifier, partIDs, 1)
+		selected, err := adapter.ReadSelectedFiles(context.Background(), identifier, partIDs, nil, 1)
 		if CodeOf(err) != CodeInvalidRequest || !reflect.DeepEqual(selected, SelectedFiles{}) {
 			t.Fatalf("empty selection = %+v, %v, want %s", selected, err, CodeInvalidRequest)
 		}

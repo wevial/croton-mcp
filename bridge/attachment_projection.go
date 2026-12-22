@@ -21,10 +21,15 @@ type attachmentProjector struct {
 
 // attachmentLeaf is one savable section: a single-part entity with an
 // explicit attachment disposition, not a nested message, in base64 or 7bit.
+// name is the one decoded name its Content-Disposition filename and
+// Content-Type name give it under fileName, untruncated, or empty when they
+// differ, and mediaType its bare media type.
 type attachmentLeaf struct {
-	part     []int
-	encoding string
-	size     uint32
+	part      []int
+	encoding  string
+	size      uint32
+	name      string
+	mediaType string
 }
 
 type projectedEntity struct {
@@ -148,7 +153,9 @@ func savableLeaf(structure bodyStructure, entity projectedEntity, part []int, pa
 		part = []int{1}
 	}
 
-	return &attachmentLeaf{part: part, encoding: encoding, size: leaf.Size}
+	name, _ := fileName(entity.dispositionParameters["filename"], entity.parameters["name"])
+
+	return &attachmentLeaf{part: part, encoding: encoding, size: leaf.Size, name: name, mediaType: entity.mediaType}
 }
 
 func structureEntity(structure bodyStructure) (projectedEntity, error) {

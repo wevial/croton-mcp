@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/mail"
@@ -16,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
 )
@@ -101,14 +104,111 @@ func (f *forwardFixture) serveSavedDraft(t *testing.T, literal string) {
 		}
 		part, err := mail.ReadMessage(strings.NewReader(partFields + "\r\n\r\n"))
 		requireForwardSetup(t, err)
+		kind, _, err := mime.ParseMediaType(part.Header.Get("Content-Type"))
+		requireForwardSetup(t, err)
 		_, disposition, err := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
 		requireForwardSetup(t, err)
-		children = append(children, fmt.Sprintf(`("application" "octet-stream" NIL NIL NIL "base64" %d NIL ("attachment" ("filename" %q)) NIL NIL)`, len(content), disposition["filename"]))
+		major, minor, _ := strings.Cut(kind, "/")
+		children = append(children, fmt.Sprintf(`(%q %q NIL NIL NIL "base64" %d NIL ("attachment" ("filename" %q)) NIL NIL)`, major, minor, len(content), disposition["filename"]))
 	}
 	f.set("("+strings.Join(children, " ")+fmt.Sprintf(` "mixed" ("boundary" %q) NIL NIL NIL)`, params["boundary"]), sections[0], bodies["1"], sections[1:]...)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.bodies, f.mimeFields, f.header, f.message = bodies, fields, header+"\r\n\r\n", literal
+}
+
+// sourceFile is one source attachment: its media type, its Content-Type and
+// Content-Disposition parameter lists as BODYSTRUCTURE gives them, and its
+// decoded bytes.
+type sourceFile struct {
+	kind, params, disposition string
+	content                   []byte
+}
+
+// namedFile is a source attachment of kind named alike by its Content-Type
+// name and Content-Disposition filename.
+func namedFile(kind, name string, content []byte) sourceFile {
+	return sourceFile{kind, fmt.Sprintf(`("name" %q)`, name), fmt.Sprintf(`("filename" %q)`, name), content}
+}
+
+// setFiles serves each file as its own base64 attachment section from 2,
+// after a plain text section 1, and returns the encoded sections and their
+// part IDs.
+func (f *forwardFixture) setFiles(t *testing.T, files ...sourceFile) ([]string, []string) {
+	t.Helper()
+	children := []string{plainStructure("Hello")}
+	var sections []string
+	encoded := make([]string, len(files))
+	bodies := map[string]string{}
+	for index, file := range files {
+		encoded[index] = wrappedBase64(file.content)
+		major, minor, _ := strings.Cut(file.kind, "/")
+		size := strconv.Itoa(len(encoded[index]))
+		if major == "text" {
+			// A text part also declares its line count.
+			size += " 1"
+		}
+		children = append(children, fmt.Sprintf(`(%q %q %s NIL NIL "base64" %s NIL ("attachment" %s) NIL NIL)`, major, minor, file.params, size, file.disposition))
+		section := strconv.Itoa(index + 2)
+		sections = append(sections, section)
+		bodies[section] = encoded[index]
+	}
+	f.set(multiStructure("mixed", children...), sections[0], "", sections[1:]...)
+	f.locked(func() { f.bodies = bodies })
+	f.takeLog()
+	return encoded, f.partIDs(t)
+}
+
+// partName is one partMetadata entry.
+func partName(partID, filename, contentType string) map[string]any {
+	return map[string]any{"partId": partID, "filename": filename, "contentType": contentType}
+}
+
+// listedName is the partMetadata entry approving part as listed.
+func listedName(part attachmentResult) map[string]any {
+	return partName(part.PartID, part.Filename, part.ContentType)
+}
+
+// savedFile is one file of a saved draft: its media type and name, read
+// back through the standard library, and its decoded bytes.
+type savedFile struct {
+	kind, name string
+	content    []byte
+}
+
+// savedFiles decodes the files that follow the text of one multipart/mixed
+// literal.
+func savedFiles(t *testing.T, literal string) []savedFile {
+	t.Helper()
+	msg, err := mail.ReadMessage(strings.NewReader(literal))
+	requireForwardSetup(t, err)
+	_, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
+	requireForwardSetup(t, err)
+	reader := multipart.NewReader(msg.Body, params["boundary"])
+	var files []savedFile
+	for index := 0; ; index++ {
+		part, err := reader.NextRawPart()
+		if err == io.EOF {
+			return files
+		}
+		requireForwardSetup(t, err)
+		body, err := io.ReadAll(part)
+		requireForwardSetup(t, err)
+		if index == 0 {
+			continue
+		}
+		kind, typeParams, err := mime.ParseMediaType(part.Header.Get("Content-Type"))
+		requireForwardSetup(t, err)
+		disposition, dispositionParams, err := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
+		requireForwardSetup(t, err)
+		if len(part.Header) != 3 || len(typeParams) != 0 || disposition != "attachment" || len(dispositionParams) != 1 ||
+			part.Header.Get("Content-Transfer-Encoding") != "base64" {
+			t.Fatalf("file %d header = %v", index, part.Header)
+		}
+		content, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(string(body), "\r\n", ""))
+		requireForwardSetup(t, err)
+		files = append(files, savedFile{kind, dispositionParams["filename"], content})
+	}
 }
 
 // locked runs change while holding f's lock.
@@ -434,5 +534,264 @@ func TestCreateDraftParts(t *testing.T) {
 		if p.connections.Load() != 0 {
 			t.Fatal("create_draft reached SMTP")
 		}
+	})
+
+	// partMetadata names a PDF and a PNG, or only the PDF, on either
+	// transport. The draft is saved by one APPEND and, read back by its
+	// fingerprints, holds the exact bytes in the selected order under the
+	// approved names and types, and any other file under its generated name.
+	t.Run("Names", func(t *testing.T) {
+		report, chart := append([]byte("%PDF-1.4\n"), exportPayload(3000)...), append([]byte("\x89PNG\r\n\x1a\n"), exportPayload(900)...)
+		organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
+		for _, transport := range []string{"HTTP", "stdio"} {
+			for _, both := range []bool{true, false} {
+				f := draftFixture(t)
+				// The PNG's name is RFC 2231 encoded, and is compared decoded.
+				encoded, ids := f.setFiles(t, namedFile("application/pdf", "report.pdf", report),
+					sourceFile{"image/png", `("name*" "UTF-8''chart.png")`, `("filename*" "UTF-8''chart.png")`, chart})
+				listed := listParts(t, f.client, f.id)
+				f.takeLog()
+				if listed[1].Filename != "chart.png" || listed[1].ContentType != "image/png" {
+					t.Fatalf("listed PNG = %+v", listed[1])
+				}
+				var session *mcp.ClientSession
+				if transport == "HTTP" {
+					session = seenClient(t, forwardEndpoint(t, f, newSMTPPeer(t, "", "").config, nil, authorizeGroupToken), "organize.test", "2026-07-28")
+				} else {
+					session = connectTestClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true, WriteGroups: &organize})
+				}
+
+				args := partsDraftArgs(f.id, ids[1], ids[0])
+				names, types := []string{"chart.png", "report.pdf"}, []string{"image/png", "application/pdf"}
+				args["partMetadata"] = []map[string]any{listedName(listed[0]), listedName(listed[1])}
+				if !both {
+					args["partMetadata"] = []map[string]any{listedName(listed[0])}
+					names[0], types[0] = "attachment-1.bin", "application/octet-stream"
+				}
+				requireRemoteOutcome(t, callTool(t, session, createDraftTool, args), "accepted")
+				literal, _ := f.requirePartsAppend(t, filesRead(sectionPeek("3", len(encoded[1])), sectionPeek("2", len(encoded[0]))))
+				var seen bool
+				f.locked(func() { seen = f.seen })
+				if seen {
+					t.Fatalf("%s: reading the attachments set \\Seen", transport)
+				}
+
+				f.serveSavedDraft(t, literal)
+				var found wireSearch
+				callJSON(t, f.client, "search_mail", map[string]any{"mailbox": draftsMailbox}, &found)
+				if len(found.Results) != 1 {
+					t.Fatal("expected the saved draft")
+				}
+				requireFingerprints(t, f.client, found.Results[0].ID, names, types, chart, report)
+			}
+		}
+	})
+
+	// Malformed, unsupported or colliding names, and names without a
+	// selection or beside parts they do not name, are refused before Bridge.
+	t.Run("Metadata", func(t *testing.T) {
+		f := draftFixture(t)
+		_, ids := f.setFiles(t, namedFile("application/pdf", "report.pdf", exportPayload(600)),
+			namedFile("image/png", "chart.png", exportPayload(700)), namedFile("text/plain", "notes.txt", exportPayload(800)))
+		organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
+		local := connectTestClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true, WriteGroups: &organize})
+		var lower wireSearch
+		callJSON(t, f.client, "search_mail", map[string]any{"mailbox": "inbox"}, &lower)
+		lowerParts := listParts(t, f.client, lower.Results[0].ID)
+		f.takeLog()
+
+		pdf, png := "application/pdf", "image/png"
+		named := func(metadata any) map[string]any {
+			args := partsDraftArgs(f.id, ids[0], ids[1])
+			args["partMetadata"] = metadata
+			return args
+		}
+		one := func(filename, contentType string) map[string]any {
+			return named([]map[string]any{partName(ids[0], filename, contentType)})
+		}
+		without := func(keys ...string) map[string]any {
+			args := one("report.pdf", pdf)
+			for _, key := range keys {
+				delete(args, key)
+			}
+			return args
+		}
+		eleven := make([]map[string]any, 11)
+		for index := range eleven {
+			eleven[index] = partName(ids[0], fmt.Sprintf("r%d.pdf", index), pdf)
+		}
+		missing, extra, folded := partName(ids[0], "report.pdf", pdf), partName(ids[0], "report.pdf", pdf), partName(ids[0], "report.pdf", pdf)
+		delete(missing, "contentType")
+		extra["disposition"] = "attachment"
+		folded["PartId"] = folded["partId"]
+		delete(folded, "partId")
+		cases := []struct {
+			args map[string]any
+			want string
+		}{
+			// Empty, null, scalar, repeated, unselected or misspelled parts.
+			{named([]any{}), errInvalidArgument},
+			{named(nil), errInvalidArgument},
+			{named("report.pdf"), errInvalidArgument},
+			{named([]map[string]any{partName(ids[0], "report.pdf", pdf), partName(ids[0], "report.pdf", pdf)}), errInvalidArgument},
+			{named([]map[string]any{partName(ids[0], "report.pdf", pdf), partName(ids[0], "chart.png", png)}), errInvalidArgument},
+			{named([]map[string]any{partName(ids[2], "notes.txt", "text/plain")}), errInvalidArgument},
+			{named([]map[string]any{partName(lowerParts[0].PartID, "report.pdf", pdf)}), errInvalidArgument},
+			{named([]map[string]any{partName(f.id, "report.pdf", pdf)}), errInvalidArgument},
+			{named([]map[string]any{missing}), errInvalidArgument},
+			{named([]map[string]any{extra}), errInvalidArgument},
+			{named([]map[string]any{folded}), errInvalidArgument},
+			{named(eleven), errBoundsExceeded},
+			// A name or type outside the four pairs, or a generated or
+			// repeated name under any case.
+			{one("report.pdf", png), errInvalidArgument},
+			{one("chart.png", pdf), errInvalidArgument},
+			{one("photo.jpg", png), errInvalidArgument},
+			{one("photo.jpeg", "image/jpg"), errInvalidArgument},
+			{one("notes.txt", "text/plain; charset=utf-8"), errInvalidArgument},
+			{one("report.pdf", "Application/PDF"), errInvalidArgument},
+			{one("report.pdf", ""), errInvalidArgument},
+			{one("report.PDF", pdf), errInvalidArgument},
+			{one("report.exe", pdf), errInvalidArgument},
+			{one("report.html", "text/html"), errInvalidArgument},
+			{one("report.svg", "image/svg+xml"), errInvalidArgument},
+			{one("report.bin", "application/octet-stream"), errInvalidArgument},
+			{one("attachment-2.bin", "application/octet-stream"), errInvalidArgument},
+			{one("ATTACHMENT-2.BIN", "application/octet-stream"), errInvalidArgument},
+			{one("../report.pdf", pdf), errInvalidArgument},
+			{one("dir/report.pdf", pdf), errInvalidArgument},
+			{one(`dir\report.pdf`, pdf), errInvalidArgument},
+			{one("_report.pdf", pdf), errInvalidArgument},
+			{one("-report.pdf", pdf), errInvalidArgument},
+			{one(".pdf", pdf), errInvalidArgument},
+			{one("report..pdf", pdf), errInvalidArgument},
+			{one("report.exe.pdf", pdf), errInvalidArgument},
+			{one("report.pdf.exe", pdf), errInvalidArgument},
+			{one("re port.pdf", pdf), errInvalidArgument},
+			{one("rapport-\u00e9.pdf", pdf), errInvalidArgument},
+			{one("report.pdf\r\nBcc: trap@sender.test", pdf), errInvalidArgument},
+			{one("report.pdf\n", pdf), errInvalidArgument},
+			{one("rep\x00ort.pdf", pdf), errInvalidArgument},
+			{one("", pdf), errInvalidArgument},
+			{one(strings.Repeat("r", 97)+".pdf", pdf), errInvalidArgument},
+			{named([]map[string]any{partName(ids[1], "attachment-1.bin", "application/octet-stream")}), errInvalidArgument},
+			{named([]map[string]any{partName(ids[0], "Report.pdf", pdf), partName(ids[1], "report.pdf", pdf)}), errInvalidArgument},
+			{named([]map[string]any{partName(ids[0], "photo.JPG", "image/jpeg")}), errInvalidArgument},
+			// Names without a selection, or beside half of one.
+			{without("messageId", "partIds"), errInvalidArgument},
+			{without("partIds"), errInvalidArgument},
+			{without("messageId"), errInvalidArgument},
+		}
+		for _, tc := range cases {
+			requireToolError(t, callTool(t, local, createDraftTool, tc.args), tc.want)
+		}
+		f.requireNoBridge(t, "refused partMetadata")
+	})
+
+	// The fresh BODYSTRUCTURE must list each named part under exactly its
+	// approved name and bare type, declared alike and in full, before any
+	// section is read; Seen stays unchanged and nothing is saved.
+	t.Run("Source", func(t *testing.T) {
+		long := strings.Repeat("r", 96) + ".pdf"
+		files := []sourceFile{
+			namedFile("application/pdf", "report.pdf", exportPayload(600)),
+			namedFile("application/octet-stream", "data.pdf", exportPayload(700)),
+			{"application/pdf", `("name" "a.pdf")`, `("filename" "b.pdf")`, exportPayload(800)},
+			namedFile("image/jpeg", "photo.jpeg", exportPayload(900)),
+			{"text/plain", `("charset" "us-ascii" "name" "notes.txt")`, `("filename" "notes.txt")`, []byte("synthetic notes\r\n")},
+			namedFile("application/pdf", long, exportPayload(1000)),
+		}
+		f := draftFixture(t)
+		encoded, ids := f.setFiles(t, files...)
+		organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
+		local := connectTestClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true, WriteGroups: &organize})
+		refuse := func(f *forwardFixture, partIDs []string, metadata ...map[string]any) {
+			t.Helper()
+			args := partsDraftArgs(f.id, partIDs...)
+			args["partMetadata"] = metadata
+			requireToolError(t, callTool(t, local, createDraftTool, args), errInvalidArgument)
+			f.requireNoAppend(t, filesRead())
+			var seen bool
+			f.locked(func() { seen = f.seen })
+			if seen {
+				t.Fatal("a refused name set \\Seen")
+			}
+		}
+		pdf := "application/pdf"
+		refuse(f, ids[:1], partName(ids[0], "other.pdf", pdf))
+		refuse(f, ids[:1], partName(ids[0], "Report.pdf", pdf))
+		refuse(f, ids[1:2], partName(ids[1], "data.pdf", pdf))
+		refuse(f, ids[2:3], partName(ids[2], "b.pdf", pdf))
+		refuse(f, ids[2:3], partName(ids[2], "a.pdf", pdf))
+		refuse(f, []string{ids[3], ids[0]}, partName(ids[3], "photo.jpeg", "image/jpeg"), partName(ids[0], "other.pdf", pdf))
+
+		// Decoded names and bare types that match are saved with the
+		// exact bytes, and an unnamed part keeps its generated name.
+		args := partsDraftArgs(f.id, ids[3], ids[4], ids[5], ids[1])
+		args["partMetadata"] = []map[string]any{partName(ids[5], long, pdf), partName(ids[3], "photo.jpeg", "image/jpeg"), partName(ids[4], "notes.txt", "text/plain")}
+		requireRemoteOutcome(t, callTool(t, local, createDraftTool, args), "accepted")
+		literal, _ := f.requirePartsAppend(t, filesRead(sectionPeek("5", len(encoded[3])), sectionPeek("6", len(encoded[4])),
+			sectionPeek("7", len(encoded[5])), sectionPeek("3", len(encoded[1]))))
+		want := []savedFile{{"image/jpeg", "photo.jpeg", files[3].content}, {"text/plain", "notes.txt", files[4].content},
+			{pdf, long, files[5].content}, {"application/octet-stream", "attachment-4.bin", files[1].content}}
+		if saved := savedFiles(t, literal); !slices.EqualFunc(saved, want, func(got, want savedFile) bool {
+			return got.kind == want.kind && got.name == want.name && bytes.Equal(got.content, want.content)
+		}) {
+			t.Fatal("the saved files differ from the approved names, types, order or bytes")
+		}
+		if strings.Contains(literal, "a.pdf") || strings.Contains(literal, "data.pdf") || strings.Contains(literal, "us-ascii") {
+			t.Fatal("the draft copied a source declaration")
+		}
+
+		// A listing that truncated any attachment's metadata names nothing,
+		// though the same selection copies under generated names.
+		truncated := draftFixture(t)
+		_, ids = truncated.setFiles(t, namedFile("application/pdf", "report.pdf", exportPayload(600)),
+			namedFile("application/pdf", strings.Repeat("n", 300)+".pdf", exportPayload(700)))
+		local = connectTestClient(t, Options{Mail: truncated.store.adapter, Forward: NewForwardPreviews(truncated.store.adapter), Writes: true, WriteGroups: &organize})
+		refuse(truncated, ids, partName(ids[0], "report.pdf", pdf))
+		requireRemoteOutcome(t, callTool(t, local, createDraftTool, partsDraftArgs(truncated.id, ids...)), "accepted")
+		if _, appended := truncated.takeLog(); len(appended) != 1 {
+			t.Fatal("the unnamed selection was not saved")
+		}
+	})
+
+	// Approved names lengthen the file headers. A draft that fits under
+	// generated names but not under the approved one is refused with its
+	// measured size after the reads and before the APPEND.
+	t.Run("Encoded", func(t *testing.T) {
+		name := strings.Repeat("r", 96) + ".pdf"
+		approvedFields, ok := fileHeaders(name, "application/pdf")
+		if !ok {
+			t.Fatal("fileHeaders refused the approved name")
+		}
+		extra := len(approvedFields) - len("Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"attachment-1.bin\"\r\n")
+		base := len(serializeForward(forwardPreview{From: forwardLogin, Subject: "Files", Body: "See attached", Attachments: [][]byte{{}}}, time.Now()))
+		size := (bridge.MaxDraftMIMEBytes - base) / 78 * 57
+		for base+base64WireLen(size+1) <= bridge.MaxDraftMIMEBytes {
+			size++
+		}
+		generated := base + base64WireLen(size)
+		if generated > bridge.MaxDraftMIMEBytes || generated+extra <= bridge.MaxDraftMIMEBytes {
+			t.Fatal("the file does not fit only under its generated name")
+		}
+
+		f := draftFixture(t)
+		encoded, ids := f.setFiles(t, namedFile("application/pdf", name, exportPayload(size)))
+		organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
+		local := connectTestClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true, WriteGroups: &organize})
+		reads := filesRead(sectionPeek("2", len(encoded[0])))
+		requireRemoteOutcome(t, callTool(t, local, createDraftTool, partsDraftArgs(f.id, ids[0])), "accepted")
+		if literal, _ := f.requirePartsAppend(t, reads); len(literal) != generated {
+			t.Fatalf("saved %d octets, want %d", len(literal), generated)
+		}
+
+		args := partsDraftArgs(f.id, ids[0])
+		args["partMetadata"] = []map[string]any{partName(ids[0], name, "application/pdf")}
+		result := callTool(t, local, createDraftTool, args)
+		if text := resultText(t, result); !result.IsError || text != fmt.Sprintf(`{"error":{"code":"bounds_exceeded","encodedBytes":%d}}`, generated+extra) {
+			t.Fatalf("result = %s, want bounds_exceeded with %d encoded bytes", text, generated+extra)
+		}
+		f.requireNoAppend(t, reads)
 	})
 }
