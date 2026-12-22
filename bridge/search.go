@@ -119,6 +119,10 @@ type SearchQuery struct {
 	AttachmentName string
 	Attachments    bool
 	Cursor         string
+	// Limit, when positive and below Bounds.MaxSearchResults, is the page's
+	// result budget, so no window selects more matches than the results the
+	// page still lacks.
+	Limit int
 	// SameLoginAs, when set, is a message ID from this adapter. The search
 	// is refused as stale before EXAMINE unless it runs under the login
 	// generation that issued it, so get_thread never mixes another login's
@@ -230,6 +234,9 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 	}
 
 	budget := adapter.config.Bounds.MaxSearchResults
+	if query.Limit > 0 && query.Limit < budget {
+		budget = query.Limit
+	}
 	structure := query.Attachments || query.HasAttachments != nil || query.AttachmentName != ""
 	name := strings.ToLower(query.AttachmentName)
 
