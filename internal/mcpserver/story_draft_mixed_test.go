@@ -3,12 +3,6 @@
 package mcpserver
 
 import (
-	"encoding/base64"
-	"io"
-	"mime"
-	"mime/multipart"
-	"net/mail"
-	"strings"
 	"testing"
 	"time"
 )
@@ -28,38 +22,7 @@ func TestStoryDraftMixed(t *testing.T) {
 		if got.from != "MAIL FROM:<"+draftAlias+">\r\n" || got.to != rcptLines(uploadTo...) || p.data.Load() != 1 {
 			t.Fatal("wrong envelope or duplicate delivery")
 		}
-		requireDraftTo(t, requireAlias(t, got.message), uploadTo)
-		m, err := mail.ReadMessage(strings.NewReader(got.message))
-		requireForwardSetup(t, err)
-		kind, params, err := mime.ParseMediaType(m.Header.Get("Content-Type"))
-		if err != nil || kind != "multipart/mixed" {
-			t.Fatal("missing mixed container")
-		}
-		reader := multipart.NewReader(m.Body, params["boundary"])
-		body, err := reader.NextRawPart()
-		requireForwardSetup(t, err)
-		data, err := io.ReadAll(body)
-		requireForwardSetup(t, err)
-		plain, html := alternative(t, "Content-Type: "+body.Header.Get("Content-Type")+"\r\n\r\n"+string(data))
-		if plain != partsText || html != partsText {
-			t.Fatal("wrong alternative body")
-		}
-		var sent []sentFile
-		for range files {
-			part, err := reader.NextRawPart()
-			requireForwardSetup(t, err)
-			dis, fields, err := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
-			if err != nil || dis != "attachment" || part.Header.Get("Content-Transfer-Encoding") != "base64" {
-				t.Fatal("wrong file headers")
-			}
-			raw, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, part))
-			requireForwardSetup(t, err)
-			sent = append(sent, sentFile{fields["filename"], part.Header.Get("Content-Type"), raw})
-		}
-		requireFiles(t, sent, files)
-		if _, err := reader.NextRawPart(); err != io.EOF {
-			t.Fatal("unexpected extra part")
-		}
+		requireFiles(t, requireNormalParts(t, requireAlias(t, got.message), uploadTo...), files)
 	case <-time.After(3 * time.Second):
 		t.Fatal("no delivery")
 	}
