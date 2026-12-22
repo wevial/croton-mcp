@@ -67,11 +67,14 @@ const importantAttribute = `\Important`
 // batch's checks, every recovery pass included, share all but the COPY's one
 // of the LabelBatchTimeouts its size counts. A sent COPY is
 // reported, never replayed: each message is applied when the OK's COPYUID
-// names its source UID and the label generation the checks verified, and
-// otherwise unknown, because Bridge applies the label through Proton before
-// it can still answer NO, an OK without that COPYUID may have copied
-// nothing, and one naming another generation went to whichever mailbox took
-// the label's name after the last check.
+// names its source UID and the label generation the checks verified, and a
+// read-only readback of the source on the same session, within the COPY's
+// command timeout, still shows the ID's generation and UID, and otherwise
+// unknown, because Bridge applies the label through Proton before it can
+// still answer NO, an OK without that COPYUID may have copied nothing, one
+// naming another generation went to whichever mailbox took the label's name
+// after the last check, and a copy whose source no longer shows the message
+// may not have kept it there.
 //
 // A batch call, made with messageIds, also reports each UID as OutcomeStaleID
 // when a listing confirms its source is gone, and recovers from a FETCH that
@@ -125,11 +128,7 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifiers []string, la
 
 	copied, err := session.CopyUIDs(operationContext, uids, target, generation)
 	if err == nil {
-		for index := range messages {
-			if slices.Contains(copied, messages[index].uid) {
-				messages[index].outcome = OutcomeApplied
-			}
-		}
+		adapter.confirmCopiedSources(operationContext, session, source, messages, copied)
 		if len(copied) == len(uids) {
 			return messages.results(), nil
 		}
@@ -157,6 +156,54 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifiers []string, la
 	// never replay it.
 	messages.settle(OutcomeUnknown, CodeOf(err))
 	return messages.results(), nil
+}
+
+// confirmCopiedSources settles each message whose UID copied names. A
+// COPYUID shows the label received a copy, not that the source still holds
+// the message, so one read-only EXAMINE of the source on the same session,
+// which changes no flag, must show the ID's generation, and a UID search must
+// then find the UID, for OutcomeApplied. Anything else is OutcomeUnknown: a
+// UID or source the readback does not show as CodeIMAPProtocol, and every
+// copied message of a readback that fails, which drops the session, with its
+// error's code. Nothing is sent again.
+func (adapter *Adapter) confirmCopiedSources(ctx context.Context, session bridgeSession, source messageIDPayload, messages labelMessages, copied []uint32) {
+	code := ""
+	var gone []uint32
+	snapshot, err := session.Examine(ctx, source.Mailbox)
+	switch {
+	case err != nil:
+		adapter.invalidate(session)
+		code = CodeOf(mapIMAPError(ctx, err))
+	case snapshot.UIDValidity != source.UIDValidity || snapshot.Messages == 0:
+		// Bridge answers NO to a UID SEARCH in an empty mailbox, so an
+		// emptied source, like one of another generation, shows no UID.
+		code = CodeIMAPProtocol
+	default:
+		for _, uid := range copied {
+			err := requireMessageUID(ctx, session, uid)
+			if CodeOf(err) == CodeStaleMessageID {
+				gone = append(gone, uid)
+				continue
+			}
+			if err != nil {
+				adapter.invalidate(session)
+				code = CodeOf(mapIMAPError(ctx, err))
+				break
+			}
+		}
+	}
+	for index := range messages {
+		uid := messages[index].uid
+		switch {
+		case !slices.Contains(copied, uid):
+		case code != "":
+			messages[index].outcome, messages[index].code = OutcomeUnknown, code
+		case slices.Contains(gone, uid):
+			messages[index].outcome, messages[index].code = OutcomeUnknown, CodeIMAPProtocol
+		default:
+			messages[index].outcome = OutcomeApplied
+		}
+	}
 }
 
 // checkLabelCopy opens the source and runs every check before the COPY,

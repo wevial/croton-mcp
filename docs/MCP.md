@@ -2700,9 +2700,10 @@ shares one budget of 2n + 1 times `imap.commandTimeoutMs` for n IDs; checks
 that outlast it fail the call, with no COPY sent. Over HTTP, a `messageIds` call of n
 IDs shares 2n + 2 times `imap.commandTimeoutMs` across reading the
 request, queuing and execution: one to open the source, one for each requested message in
-steps 1 to 3 and again in steps 4 to 6, and one for the COPY. Its response may take that long plus two
-seconds. A `messageId` call keeps the one `imap.commandTimeoutMs` every
-remote tool call shares, also counted from the start of the request.
+steps 1 to 3 and again in steps 4 to 6, and one for the COPY and its
+readback. Its response may take that long plus two seconds. A `messageId`
+call keeps the one `imap.commandTimeoutMs` every remote tool call shares,
+also counted from the start of the request.
 
 For `messageId`, the result is `{"outcome": ..., "code": ...}`. For
 `messageIds`, it is `{"results": [{"messageId": ..., "outcome": ...,
@@ -2712,19 +2713,32 @@ checks settled. Once the COPY is sent, each copied message is:
 
 - `applied`: the COPY returned a complete tagged OK line with a `COPYUID`
   naming the message's UID, the label UIDVALIDITY the checks verified and one
-  new label UID for each source UID it names. Croton follows it with one
-  `NOOP`, which completes only once that line has ended.
-- `unknown`: anything else. Bridge applies the label through Proton before it
-  updates its own state, so even a NO or BAD (`unavailable`) may follow an
-  applied label, as may a dropped connection (`unavailable`), even inside
-  an otherwise matching tagged OK line before its final newline, or an
-  expired command deadline (`timed_out`). An OK without a `COPYUID` naming
+  new label UID for each source UID it names, and the source still holds the
+  message. Croton follows the OK with one `NOOP`, which completes only once
+  that line has ended, then, on the same session, `EXAMINE`s the source,
+  which changes no flag, and checks each such UID with one `UID SEARCH`. The
+  COPY, its `NOOP` and this readback share the COPY's one
+  `imap.commandTimeoutMs`. The readback detects a source that changed by
+  then; it cannot prevent a later change.
+- `unknown`: anything else. A `COPYUID` proves the label received a copy,
+  not that the source kept the message, so a UID the readback no longer
+  finds, or a source that shows another UIDVALIDITY or is empty
+  (`unavailable`), is `unknown` while the rest are `applied`. A readback
+  that fails, as when its connection drops (`unavailable`) or its deadline
+  expires (`timed_out`), leaves every copied message `unknown`. Bridge
+  applies the label through Proton before it updates its own state, so even
+  a NO or BAD (`unavailable`) may follow an applied label, as may a dropped
+  connection (`unavailable`), even inside an otherwise matching tagged OK
+  line before its final newline, or an expired command deadline
+  (`timed_out`). An OK without a `COPYUID` naming
   the message's UID (`unavailable`) may have copied nothing, as when another
   client moved the message after the last UID check, even when the same
-  `COPYUID` names other messages of the call, which are `applied`. An OK whose `COPYUID` names another label
+  `COPYUID` names other messages of the call, which are `applied` when the
+  readback finds them. An OK whose `COPYUID` names another label
   UIDVALIDITY (`unavailable`) went to a mailbox that took the label's name
-  after the last `STATUS`. The session is discarded and the COPY is never
-  replayed. Run a fresh read before any new call.
+  after the last `STATUS`. The session is discarded unless the COPY and its
+  readback both completed and the `COPYUID` named every copied message. The
+  COPY is never replayed. Run a fresh read before any new call.
 
 Croton's check and Bridge's COPY are separate steps, and three races between
 them are accepted. A label change from another Proton client that Bridge

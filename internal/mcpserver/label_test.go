@@ -2220,33 +2220,179 @@ func TestRemoveMailLabel(t *testing.T) {
 	})
 }
 
-// TestLabelSourceConfirmation checks that a COPY with a valid COPYUID is
-// applied only while its source still holds the message. Here Folders/Work
-// 601 is copied into Labels/Blue and then leaves its source before Bridge
-// answers, so a readback of the source must report it unknown, not applied.
-func TestLabelSourceConfirmation(t *testing.T) {
-	var server *testkit.Server
+// requireReadback checks that the commands after the one UID COPY since skip
+// are its NOOP, one EXAMINE of mailbox and one UID SEARCH of each of uids, in
+// order, so the readback stores no flag and selects nothing read-write.
+func requireReadback(t *testing.T, server *testkit.Server, skip int, mailbox string, uids ...uint32) {
+	t.Helper()
+	want := []string{"NOOP", "EXAMINE " + mailbox}
+	for _, uid := range uids {
+		want = append(want, "UID SEARCH UID "+strconv.FormatUint(uint64(uid), 10))
+	}
+	commands := server.Commands()[skip:]
+	copied := slices.IndexFunc(commands, func(recorded testkit.Command) bool {
+		return testkit.ParseTranscriptCommand(recorded).Verb == "UID COPY"
+	})
+	if copied < 0 {
+		t.Fatal("no UID COPY was sent")
+	}
+	var got []string
+	for _, recorded := range commands[copied+1:] {
+		_, sent, _ := strings.Cut(recorded.Raw, " ")
+		got = append(got, sent)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("commands after the COPY = %q, want %q", got, want)
+	}
+}
+
+// sourceConfirmationSeeds is labelSeeds with an empty Labels/Blue, and
+// Folders/Work 601 carrying a Proton ID, \Seen, \Flagged and \Answered, and
+// already labelled Labels/Green.
+func sourceConfirmationSeeds() *testkit.StatefulOptions {
 	seeds := labelSeeds()
 	for index := range seeds.Mailboxes {
 		if seeds.Mailboxes[index].Name == "Folders/Work" {
-			seeds.Mailboxes[index].Messages[0].Body = "X-Pm-Internal-Id: synthetic-601==\r\n" + seeds.Mailboxes[index].Messages[0].Body
+			message := &seeds.Mailboxes[index].Messages[0]
+			message.Body = "X-Pm-Internal-Id: synthetic-601==\r\n" + message.Body
+			message.Flags = []string{`\Seen`, `\Flagged`, `\Answered`}
+			labelled := *message
+			labelled.UID = 1
+			seeds.Mailboxes = append(seeds.Mailboxes, testkit.MailboxSeed{Name: "Labels/Green", UIDValidity: 9021, Messages: []testkit.MessageSeed{labelled}})
 		}
 	}
 	seeds.Mailboxes = append(seeds.Mailboxes, testkit.MailboxSeed{Name: "Labels/Blue", UIDValidity: 9020})
-	seeds.AfterUIDCopy = func() {
-		if err := server.RemoveMessage("Folders/Work", 601); err != nil {
-			t.Error(err)
-		}
-	}
-	server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
-	session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
-	id := labelIDs(t, adapter, "Folders/Work")[601]
-	mark := len(server.Commands())
+	return seeds
+}
 
-	var got labelResult
-	decodeResult(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Blue")), &got)
-	if got.Outcome != "unknown" {
-		t.Fatalf("result = %+v, want unknown", got)
+// TestLabelSourceConfirmation checks that a COPY with a valid COPYUID is
+// applied only while a read-only readback of its source on the same session
+// still shows the message, and is otherwise unknown, with nothing sent again.
+func TestLabelSourceConfirmation(t *testing.T) {
+	// Folders/Work 601 is copied into Labels/Blue and then leaves its source
+	// before Bridge answers, so a readback of the source must report it
+	// unknown, not applied.
+	t.Run("SourceRemoved", func(t *testing.T) {
+		var server *testkit.Server
+		var want []testkit.MailboxState
+		seeds := sourceConfirmationSeeds()
+		seeds.AfterUIDCopy = func() {
+			if err := server.RemoveMessage("Folders/Work", 601); err != nil {
+				t.Error(err)
+			}
+			want = server.Snapshot()
+		}
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		id := labelIDs(t, adapter, "Folders/Work")[601]
+		mark := len(server.Commands())
+
+		var got labelResult
+		decodeResult(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Blue")), &got)
+		if got.Outcome != "unknown" {
+			t.Fatalf("result = %+v, want unknown", got)
+		}
+		if got.Code != errUnavailable {
+			t.Fatalf("result = %+v, want code %s", got, errUnavailable)
+		}
+		// 601 was the source's only message, and Bridge answers NO to a UID
+		// SEARCH in an empty mailbox, so the readback's EXAMINE settles it.
+		requireCopies(t, server, mark, `UID COPY 601 "Labels/Blue"`)
+		requireReadback(t, server, mark, `"Folders/Work"`)
+		requireState(t, server, want)
+	})
+
+	// With its source retained, the same copy is applied, and 601 keeps its
+	// UID, persistent flags and Labels/Green beside Labels/Blue.
+	t.Run("SourceRetained", func(t *testing.T) {
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: sourceConfirmationSeeds()})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		id := labelIDs(t, adapter, "Folders/Work")[601]
+		before := server.Snapshot()
+		mark := len(server.Commands())
+
+		requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Blue")), "applied")
+		requireCopies(t, server, mark, `UID COPY 601 "Labels/Blue"`)
+		requireReadback(t, server, mark, `"Folders/Work"`, 601)
+		want := wantLabeled(before, "Folders/Work", "Labels/Blue", 601)
+		requireState(t, server, want)
+		for _, mailbox := range []string{"Folders/Work", "Labels/Green", "Labels/Blue"} {
+			state, _ := server.MailboxSnapshot(mailbox)
+			if len(state.Messages) != 1 || !strings.Contains(state.Messages[0].Body, "synthetic-601") ||
+				!slices.Equal(slices.Sorted(slices.Values(state.Messages[0].Flags)), []string{`\Answered`, `\Flagged`, `\Seen`}) {
+				t.Fatalf("%s = %+v, want 601 with its flags", mailbox, state.Messages)
+			}
+			if mailbox == "Folders/Work" && state.Messages[0].UID != 601 {
+				t.Fatalf("source UID = %d, want 601", state.Messages[0].UID)
+			}
+		}
+	})
+
+	// INBOX 102 and 103 are copied into Labels/Travel, which already holds
+	// 101, and only 103 leaves INBOX before Bridge answers, so the rows keep
+	// request order: applied, unknown, already_labelled.
+	t.Run("OneOfBatchRemoved", func(t *testing.T) {
+		var server *testkit.Server
+		var want []testkit.MailboxState
+		seeds := labelSeeds()
+		seeds.AfterUIDCopy = func() {
+			if err := server.RemoveMessage("INBOX", 103); err != nil {
+				t.Error(err)
+			}
+			want = server.Snapshot()
+		}
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		ids := labelIDs(t, adapter, "INBOX")
+		mark := len(server.Commands())
+
+		result := callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Travel", 102, 103, 101))
+		requireLabelRows(t, result, ids, []uint32{102, 103, 101}, "applied", "unknown:unavailable", "already_labelled")
+		requireCopies(t, server, mark, `UID COPY 102:103 "Labels/Travel"`)
+		requireReadback(t, server, mark, "INBOX", 102, 103)
+		requireState(t, server, want)
+	})
+
+	// After a valid receipt, a source of another generation, an EXAMINE
+	// dropped without a reply and a UID SEARCH cut before its tagged line
+	// ends each leave every copied row unknown, with one COPY and no MOVE,
+	// STORE or EXPUNGE. A readback cut during 102's search leaves 103
+	// unsearched and unknown too.
+	for _, tc := range []struct {
+		name     string
+		after    func(*testkit.Server) error
+		searched []uint32
+	}{
+		{"GenerationChanged", func(server *testkit.Server) error { return server.ReplaceUIDValidity("INBOX", 7099) }, nil},
+		{"ExamineDropped", func(server *testkit.Server) error {
+			_, err := server.InjectFault(testkit.MutationFault{Command: "EXAMINE"})
+			return err
+		}, nil},
+		{"SearchTruncated", func(server *testkit.Server) error {
+			_, err := server.InjectFault(testkit.MutationFault{Command: "UID SEARCH", Truncate: true})
+			return err
+		}, []uint32{102}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var server *testkit.Server
+			var want []testkit.MailboxState
+			seeds := labelSeeds()
+			seeds.AfterUIDCopy = func() {
+				if err := tc.after(server); err != nil {
+					t.Error(err)
+				}
+				want = server.Snapshot()
+			}
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+			session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+			ids := labelIDs(t, adapter, "INBOX")
+			mark := len(server.Commands())
+
+			result := callTool(t, session, applyLabelTool, labelBatchArgs(ids, "Labels/Work", 102, 103))
+			requireLabelRows(t, result, ids, []uint32{102, 103}, "unknown:unavailable", "unknown:unavailable")
+			requireCopies(t, server, mark, `UID COPY 102:103 "Labels/Work"`)
+			requireReadback(t, server, mark, "INBOX", tc.searched...)
+			requireState(t, server, want)
+		})
 	}
-	requireCopies(t, server, mark, `UID COPY 601 "Labels/Blue"`)
 }
