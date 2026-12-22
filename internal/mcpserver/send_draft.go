@@ -36,7 +36,8 @@ var fingerprintKeys = []string{"contentType", "decodedSize", "filename", "partId
 // Absent keys stay nil; an explicit empty subject or text can match a draft.
 // To is one mailbox or an array of them, checked by draftRecipients, and an
 // absent or empty Cc approves a draft with no Cc. Absent attachments approve
-// a plain draft only, and absent from a draft from the login only.
+// a plain draft only, and absent from a draft from the login only. Absent
+// format is normal.
 type sendDraftInput struct {
 	MessageID   string                   `json:"messageId"`
 	To          json.RawMessage          `json:"to"`
@@ -45,6 +46,7 @@ type sendDraftInput struct {
 	Text        *string                  `json:"text"`
 	Attachments []draftFingerprintResult `json:"attachments"`
 	From        *string                  `json:"from"`
+	Format      *string                  `json:"format"`
 }
 
 // registerSendDraft adds send_draft on either transport. The client owns
@@ -53,7 +55,7 @@ type sendDraftInput struct {
 func registerSendDraft(server *mcp.Server, options Options, mail *bridge.Adapter, cfg bridge.ForwardConfig) {
 	server.AddTool(&mcp.Tool{
 		Name:        sendDraftTool,
-		Description: "Immediately send one selected plain-text draft from the Drafts mailbox through local Bridge, from the Bridge login or from the one address from names. Omit from only for a draft whose From is the Bridge login; otherwise from must be exactly the draft's From and an address the owner approved for this login. to is one mailbox or an ordered array of one to ten distinct mailboxes, and cc an ordered array of up to nine distinct mailboxes, with at most ten distinct mailboxes in all; to, cc, subject and text must be exactly the draft's To addresses, its Cc addresses, each in order, subject and text, and cc is omitted or [] only for a draft with no Cc. Croton refuses any difference and never substitutes, drops, adds or moves a recipient between To and Cc; there is no Bcc. For a draft with files, attachments must be exactly the draft's list_attachments draftFingerprints entries, in order; without attachments only a draft with no file is sent. The draft stays in Drafts. Call only for an exact draft, sender and files the user approved.",
+		Description: "Immediately send one selected plain-text draft from the Drafts mailbox through local Bridge, from the Bridge login or from the one address from names. Omit from only for a draft whose From is the Bridge login; otherwise from must be exactly the draft's From and an address the owner approved for this login. to is one mailbox or an ordered array of one to ten distinct mailboxes, and cc an ordered array of up to nine distinct mailboxes, with at most ten distinct mailboxes in all; to, cc, subject and text must be exactly the draft's To addresses, its Cc addresses, each in order, subject and text, and cc is omitted or [] only for a draft with no Cc. Croton refuses any difference and never substitutes, drops, adds or moves a recipient between To and Cc; there is no Bcc. For a draft with files, attachments must be exactly the draft's list_attachments draftFingerprints entries, in order; without attachments only a draft with no file is sent. format is normal, the default, to also send an HTML alternative of the same text, every line, including any markers or HTML, kept as literal text on its own line with no other markup, or plain for the text only, as send_draft sent every draft before; any files follow the text, or its alternative, intact and in order. The whole message, HTML and files included, must be at most 24,000,000 bytes; a larger one is refused, never sent as plain to fit. The draft stays in Drafts. Call only for an exact draft, sender, files and format the user approved.",
 		InputSchema: objectSchema(map[string]json.RawMessage{
 			"messageId":   stringSchema(maxMessageIDArgumentBytes),
 			"to":          toSchema(),
@@ -62,6 +64,7 @@ func registerSendDraft(server *mcp.Server, options Options, mail *bridge.Adapter
 			"text":        stringSchema(maxSendTextBytes),
 			"attachments": draftFilesSchema(),
 			"from":        stringSchema(bridge.MaxForwardAddressBytes),
+			"format":      json.RawMessage(`{"type":"string","enum":["normal","plain"]}`),
 		}, []string{"messageId", "to", "subject", "text"}),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -82,18 +85,26 @@ func draftFilesSchema() json.RawMessage {
 	return json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(maxDraftFiles) + `,"items":` + string(file) + `}`)
 }
 
-// sendDraft checks the caller's explicit to, any cc, subject, text, any files
-// and any from, then sends them only if the selected draft holds exactly
-// that payload and its one stored From is the sender the owner approved: the
-// login when from is absent, and only if the message it freezes is at most
-// bridge.MaxDraftMIMEBytes. It authenticates and charges the quota as the
-// login, and never changes or deletes the draft.
+// sendDraft checks the caller's explicit to, any cc, subject, text, any files,
+// any from and any format, then sends them only if the selected draft holds
+// exactly that payload and its one stored From is the sender the owner
+// approved: the login when from is absent, and only if the message it
+// freezes, HTML and files included, is at most bridge.MaxDraftMIMEBytes.
+// Format normal adds the matched text as literal HTML, and any files follow
+// that alternative; plain sends the text alone before them. It authenticates
+// and charges the quota as the login, and never changes or deletes the
+// draft.
 func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConfig, args json.RawMessage, audit *Auditor) *mcp.CallToolResult {
 	var in sendDraftInput
 	var message forwardPreview
 	code := errInvalidArgument
-	if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && exactFields(args, "messageId", "to", "cc", "subject", "text", "attachments", "from") &&
-		validMessageIdentifier(in.MessageID) && in.To != nil && validSender(in.From) {
+	decoded := strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in)
+	format := "normal"
+	if in.Format != nil {
+		format = *in.Format
+	}
+	if decoded && exactFields(args, "messageId", "to", "cc", "subject", "text", "attachments", "from", "format") &&
+		validMessageIdentifier(in.MessageID) && in.To != nil && validSender(in.From) && (format == "normal" || format == "plain") {
 		message, code = draftMessage(args, createDraftInput{To: in.To, Cc: in.Cc, Subject: in.Subject, Text: in.Text})
 	}
 	if code == "" {
@@ -128,6 +139,10 @@ func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 			}
 			if code == "" {
 				message.Attachments, message.FileHeaders, code = draftAttachments(draft.Files)
+			}
+			// Only the text just matched is rendered, never stored HTML.
+			if code == "" && format == "normal" {
+				message.HTML = normalHTML(message.Body)
 			}
 			message.Login, closed = draft.Login, draft.ConnectionClosed
 		}
