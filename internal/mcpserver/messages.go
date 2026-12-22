@@ -75,10 +75,8 @@ func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage
 	ctx = bridge.WithSameLogin(ctx)
 	timeout := cmp.Or(deps.messageReadTimeout, defaultMessageReadTimeout)
 	result := &getMessagesResult{Results: make([]selectedMessageResult, 0, len(input.MessageIDs))}
-	spent := false
 	for _, identifier := range input.MessageIDs {
-		spent = spent || errors.Is(ctx.Err(), context.DeadlineExceeded) || bridge.ReadBudgetSpent(ctx)
-		if spent {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) || bridge.ReadBudgetSpent(ctx) {
 			result.Results = append(result.Results, selectedMessageResult{ID: identifier, Status: selectedMessageSkipped})
 			result.Truncated = true
 			continue
@@ -97,7 +95,7 @@ func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage
 			result.Truncated = result.Truncated || message.Truncated
 		case errors.Is(ctx.Err(), context.Canceled):
 			return nil, errCanceled
-		case errors.As(err, &failure) && failure.Code == bridge.CodeStaleMessageID && failure.Gone:
+		case errors.As(err, &failure) && failure.Gone:
 			row.Code = errNotFound
 		case code == bridge.CodeStaleMessageID || code == bridge.CodeBoundsExceeded:
 			row.Code = mapAdapterError(err)
