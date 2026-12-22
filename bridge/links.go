@@ -302,7 +302,7 @@ func dnsName(host string) bool {
 		}
 		for index := range len(label) {
 			character := label[index]
-			if !isASCIILetter(character) && !isASCIIDigit(character) && character != '-' {
+			if !('a' <= character && character <= 'z' || 'A' <= character && character <= 'Z' || '0' <= character && character <= '9' || character == '-') {
 				return false
 			}
 		}
@@ -327,12 +327,4 @@ func captionText(caption string) string {
 	}
 
 	return caption
-}
-
-func isASCIILetter(character byte) bool {
-	return 'a' <= character && character <= 'z' || 'A' <= character && character <= 'Z'
-}
-
-func isASCIIDigit(character byte) bool {
-	return '0' <= character && character <= '9'
 }
