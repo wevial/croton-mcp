@@ -97,10 +97,8 @@ func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage
 			return nil, errCanceled
 		case errors.As(err, &failure) && failure.Gone:
 			row.Code = errNotFound
-		case code == bridge.CodeStaleMessageID || code == bridge.CodeBoundsExceeded:
+		case code == bridge.CodeStaleMessageID || code == bridge.CodeBoundsExceeded || code == bridge.CodeCommandTimedOut:
 			row.Code = mapAdapterError(err)
-		case code == bridge.CodeCommandTimedOut:
-			row.Code = errTimedOut
 		default:
 			return nil, mapAdapterError(err)
 		}
@@ -141,15 +139,12 @@ func (result *getMessagesResult) shrinkForOutput() bool {
 	}
 
 	result.Truncated = true
-	if message := longest(func(message *getMessageResult) int { return len(message.Text) }); message != nil {
-		message.Text = halveRunes(message.Text)
-		message.Truncation.Output, message.Truncated = true, true
-		return true
+	message := longest(func(message *getMessageResult) int { return len(message.Text) })
+	if message == nil {
+		message = longest(func(message *getMessageResult) int { return len(message.Attachments) })
 	}
-	if message := longest(func(message *getMessageResult) int { return len(message.Attachments) }); message != nil {
-		message.Attachments = message.Attachments[:len(message.Attachments)/2]
-		message.Truncation.Output, message.Truncated = true, true
-		return true
+	if message != nil {
+		return message.shrinkForOutput()
 	}
 
 	largest, size := -1, 0

@@ -56,9 +56,10 @@ func selectedMailboxes() []testkit.MailboxSeed {
 }
 
 // selectedIDs maps "mailbox/uid" to the opaque ID search_mail returns.
-func selectedIDs(t *testing.T, call func(string, map[string]any, any)) map[string]string {
+func selectedIDs(t *testing.T, session *mcp.ClientSession) map[string]string {
 	t.Helper()
 	ids := map[string]string{}
+	call := func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }
 	for mailbox, uids := range threadSentIDs(t, call, "INBOX", "Folders/Work", "Folders/Old", "Folders/Slow") {
 		for uid, id := range uids {
 			ids[fmt.Sprintf("%s/%d", mailbox, uid)] = id
@@ -132,10 +133,7 @@ func TestGetMessages(t *testing.T) {
 
 		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}, bridge.BoundsPatch{}, 0)
 		session := connectTestClient(t, Options{Mail: f.adapter})
-		call := func(name string, arguments map[string]any, target any) []byte {
-			return callJSON(t, session, name, arguments, target)
-		}
-		ids := selectedIDs(t, func(name string, arguments map[string]any, target any) { call(name, arguments, target) })
+		ids := selectedIDs(t, session)
 		snapshot := f.server.Snapshot()
 
 		requested := []string{ids["INBOX/3"], ids["Folders/Work/1"], ids["INBOX/1"]}
@@ -192,7 +190,7 @@ func TestGetMessages(t *testing.T) {
 		// Each message is exactly what get_message returns for its ID.
 		for index, id := range requested {
 			var single getMessageResult
-			call("get_message", map[string]any{"messageId": id}, &single)
+			callJSON(t, session, "get_message", map[string]any{"messageId": id}, &single)
 			if !reflect.DeepEqual(&single, result.Results[index].Message) {
 				t.Fatalf("row %d = %+v, get_message = %+v", index, result.Results[index].Message, single)
 			}
@@ -212,10 +210,7 @@ func TestGetMessages(t *testing.T) {
 		server = f.server
 		t.Cleanup(release)
 		session := connectTestClient(t, Options{Mail: f.adapter, messageReadTimeout: 300 * time.Millisecond})
-		call := func(name string, arguments map[string]any, target any) []byte {
-			return callJSON(t, session, name, arguments, target)
-		}
-		ids := selectedIDs(t, func(name string, arguments map[string]any, target any) { call(name, arguments, target) })
+		ids := selectedIDs(t, session)
 
 		if err := f.server.ReplaceUIDValidity("Folders/Old", 9103); err != nil {
 			t.Fatal(err)
@@ -264,10 +259,7 @@ func TestGetMessages(t *testing.T) {
 		budget := 2500
 		_, endpoint := serveReads(t, server, true, bridge.BoundsPatch{ReadTimeoutMs: &budget}, nil, 0, threadReadAccess)
 		session := seenClient(t, endpoint, "reader.test", "2026-07-28")
-		call := func(name string, arguments map[string]any, target any) []byte {
-			return callJSON(t, session, name, arguments, target)
-		}
-		ids := selectedIDs(t, func(name string, arguments map[string]any, target any) { call(name, arguments, target) })
+		ids := selectedIDs(t, session)
 		armed.Store(true)
 
 		before := len(server.Commands())
@@ -292,10 +284,7 @@ func TestGetMessages(t *testing.T) {
 		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{{Name: "INBOX", UIDValidity: 8201, Messages: messages}}},
 			bridge.BoundsPatch{MaxMimeParts: bridge.Int(120), MaxAttachmentCount: bridge.Int(100)}, 0)
 		session := connectTestClient(t, Options{Mail: f.adapter})
-		call := func(name string, arguments map[string]any, target any) []byte {
-			return callJSON(t, session, name, arguments, target)
-		}
-		ids := threadSentIDs(t, func(name string, arguments map[string]any, target any) { call(name, arguments, target) }, "INBOX")["INBOX"]
+		ids := threadSentIDs(t, func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }, "INBOX")["INBOX"]
 
 		// Texts of 70,000 and 40,000 bytes: halving the longer one fits.
 		long, short := strings.Repeat("l", 70000), strings.Repeat("s", 40000)
@@ -305,7 +294,7 @@ func TestGetMessages(t *testing.T) {
 			}
 		}
 		var shorter getMessageResult
-		call("get_message", map[string]any{"messageId": ids[2]}, &shorter)
+		callJSON(t, session, "get_message", map[string]any{"messageId": ids[2]}, &shorter)
 		result := getSelected(t, session, ids[1], ids[2])
 		halved, kept := result.Results[0].Message, result.Results[1].Message
 		if rowStatuses(result) != "ok ok" || !result.Truncated || halved.Truncation != (messageTruncation{Output: true}) || !halved.Truncated ||
@@ -411,10 +400,7 @@ func TestGetMessages(t *testing.T) {
 			return access, ok && !revoked.Load()
 		})
 		reader := seenClient(t, endpoint, "reader.test", "2026-07-28")
-		call := func(name string, arguments map[string]any, target any) []byte {
-			return callJSON(t, reader, name, arguments, target)
-		}
-		ids := selectedIDs(t, func(name string, arguments map[string]any, target any) { call(name, arguments, target) })
+		ids := selectedIDs(t, reader)
 		requireCatalog(t, reader, readTools...)
 
 		organizer := seenClient(t, endpoint, "organize.test", "2026-07-28")
@@ -455,7 +441,7 @@ func TestGetMessages(t *testing.T) {
 		}
 		f = newThreadSentFixture(t, options, bridge.BoundsPatch{}, 0)
 		session := connectTestClient(t, Options{Mail: f.adapter})
-		ids := selectedIDs(t, func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) })
+		ids := selectedIDs(t, session)
 
 		before := len(f.server.Commands())
 		armed.Store(true)
@@ -496,7 +482,7 @@ func TestGetMessages(t *testing.T) {
 		server = f.server
 		t.Cleanup(release)
 		session := connectTestClient(t, Options{Mail: f.adapter})
-		ids := selectedIDs(t, func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) })
+		ids := selectedIDs(t, session)
 		armed.Store(true)
 
 		ctx, cancel := context.WithCancel(t.Context())
