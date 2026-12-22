@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"fmt"
@@ -162,6 +163,9 @@ func TestCheckSentMessage(t *testing.T) {
 			"SplitRune":    {to + "Subject: =?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte("Weekly report \xe2")) + "?= =?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte("\x9c\x93")) + "?=\r\n", true},
 			"BareCR":       {to + "Subject: =?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte("Weekly ")) + "?=\r=?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte("report ✓")) + "?=\r\n", true},
 			"NoBreakSpace": {to + "Subject: =?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte("Weekly")) + "?=\u00a0report ✓\r\n", true},
+			"AsciiAlias":   {to + "Subject: =?ANSI_X3.4-1968?Q?Weekly_report_=E9?=\r\n", true},
+			"BrowserAlias": {to + "Subject: =?ascii?Q?Weekly_report_=E9?=\r\n", true},
+			"LongWord":     {to + "Subject: =?UTF-8?Q?" + strings.Repeat("w", 64) + "?=\r\n", true},
 			"GBLossy":      {to + "Subject: =?GB18030?B?" + base64.StdEncoding.EncodeToString([]byte("Weekly report \x81 ")) + "?=\r\n", true},
 			"AsciiLossy":   {to + "Subject: =?US-ASCII?Q?Weekly_report_=E2=9C=93?=\r\n", true},
 			"Lossy":        {to + "Subject: =?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte("Weekly report \xff")) + "?=\r\n", true},
@@ -173,9 +177,14 @@ func TestCheckSentMessage(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				_, adapter := startReadPool(t, BoundsPatch{MaxHeaderBytes: Int(1024)}, sentNamespace(sentSeed(1, test.header)))
 				check := weeklyCheck
-				if name == "NoBreakSpace" {
-					check.Subject = "Weekly\u00a0report ✓"
-				}
+				// Each of these would decode to its own subject if the word
+				// were accepted.
+				check.Subject = cmp.Or(map[string]string{
+					"NoBreakSpace": "Weekly\u00a0report ✓",
+					"AsciiAlias":   "Weekly report é",
+					"BrowserAlias": "Weekly report é",
+					"LongWord":     strings.Repeat("w", 64),
+				}[name], check.Subject)
 				result, err := adapter.CheckSentMessage(ctx, check)
 				if err != nil || result.Status != SentNotSeen || len(result.Matches) != 0 || result.Inspected != 1 || result.Truncated != test.truncated {
 					t.Fatalf("result = %+v, %v; want not_seen of 1, truncated %v", result, err, test.truncated)
@@ -243,16 +252,20 @@ func TestCheckSentMessage(t *testing.T) {
 
 	// A literal U+FFFD that a UTF-8 word carries intact is text like any
 	// other.
-	t.Run("Replacement", func(t *testing.T) {
-		check := SentCheck{Subject: "Weekly \uFFFD report", To: weeklyCheck.To}
+	t.Run("Charsets", func(t *testing.T) {
 		to := "To: alice@croton.test, bob@croton.test\r\n"
-		for name, header := range map[string]string{
-			"UTF8": sentHeader(check.Subject, "alice@croton.test, bob@croton.test"),
+		for name, test := range map[string]struct{ subject, header string }{
+			"UTF8Replacement": {"Weekly \uFFFD report", sentHeader("Weekly \uFFFD report", "alice@croton.test, bob@croton.test")},
 			// GB18030 encodes U+FFFD as 84 31 A4 37.
-			"GB18030": to + "Subject: =?GB18030?B?" + base64.StdEncoding.EncodeToString([]byte("Weekly \x84\x31\xa4\x37 report")) + "?=\r\n",
+			"GB18030Replacement": {"Weekly \uFFFD report", to + "Subject: =?GB18030?B?" + base64.StdEncoding.EncodeToString([]byte("Weekly \x84\x31\xa4\x37 report")) + "?=\r\n"},
+			// ESC $ @ designates JIS X 0208-1978, which encoders no longer
+			// write.
+			"ISO2022JP1978": {"Weekly 日本", to + "Subject: =?ISO-2022-JP?B?" + base64.StdEncoding.EncodeToString([]byte("Weekly \x1b$@F|K\\\x1b(B")) + "?=\r\n"},
+			"LongestWord":   {strings.Repeat("w", 63), to + "Subject: =?UTF-8?Q?" + strings.Repeat("w", 63) + "?=\r\n"},
 		} {
 			t.Run(name, func(t *testing.T) {
-				_, adapter := startReadPool(t, BoundsPatch{}, sentNamespace(sentSeed(1, header)))
+				check := SentCheck{Subject: test.subject, To: weeklyCheck.To}
+				_, adapter := startReadPool(t, BoundsPatch{}, sentNamespace(sentSeed(1, test.header)))
 				result, err := adapter.CheckSentMessage(ctx, check)
 				if err != nil || result.Status != SentMatched || !slices.Equal(sentUIDs(t, adapter, result), []uint32{1}) || result.Truncated {
 					t.Fatalf("result = %+v, %v; want UID 1 matched, not truncated", result, err)

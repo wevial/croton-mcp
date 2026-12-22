@@ -10,8 +10,6 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"golang.org/x/net/html/charset"
 )
 
 const (
@@ -229,11 +227,12 @@ func (check SentCheck) compare(raw []byte, limit int) (match, certain bool) {
 // sentSubject decodes the one Subject value whole, keeping any whitespace an
 // encoded word carries. An absent Subject is empty. A repeated one, a control
 // other than tab before or after decoding, a "=?" that does not open one
-// complete RFC 2047 word set apart by spaces or tabs, or a word that alone
-// decodes to invalid UTF-8 is unknown, so split characters never join. A word
-// decodes only losslessly: UTF-8 passes unconverted, US-ASCII may not hold
-// U+FFFD, which Go writes for its other bytes, and any other charset must
-// encode its text back to the same bytes, so a U+FFFD it holds was text.
+// complete RFC 2047 word of at most 75 characters set apart by spaces or
+// tabs, or a word that alone decodes to invalid UTF-8 is unknown, so split
+// characters never join. A word decodes only losslessly: UTF-8 passes
+// unconverted, US-ASCII may not hold U+FFFD, which Go writes for its other
+// bytes, and any other charset decodes under the strict MIME rules message
+// bodies use (see decodeForwardCharset), never browser aliases.
 func sentSubject(values []string) (string, bool) {
 	if len(values) != 1 {
 		return "", len(values) == 0
@@ -243,10 +242,13 @@ func sentSubject(values []string) (string, bool) {
 	if !utf8.ValidString(value) || strings.ContainsFunc(value, sentControl) || !validSenderEncodedWords(value) {
 		return "", false
 	}
-	decoder := mime.WordDecoder{CharsetReader: losslessCharset}
+	decoder := mime.WordDecoder{CharsetReader: mimeCharset}
 	for _, word := range strings.FieldsFunc(value, func(r rune) bool { return r == ' ' || r == '\t' }) {
 		if !strings.Contains(word, "=?") {
 			continue
+		}
+		if len(word) > maxEncodedWordBytes {
+			return "", false
 		}
 		text, err := decoder.Decode(word)
 		charsetName, _, _ := strings.Cut(word[2:], "?")
@@ -261,22 +263,20 @@ func sentSubject(values []string) (string, bool) {
 	return decoded, true
 }
 
-// losslessCharset decodes input from the charset label names only when its
-// text encodes back to the same bytes.
-func losslessCharset(label string, input io.Reader) (io.Reader, error) {
-	encoding, _ := charset.Lookup(label)
-	if encoding == nil {
-		return nil, errorCode(CodeUnsupported)
-	}
+// maxEncodedWordBytes is RFC 2047's limit on one encoded word.
+const maxEncodedWordBytes = 75
+
+// mimeCharset decodes the octets of a word in a charset Go does not decode
+// itself under the strict MIME rules of decodeForwardCharset: IANA names
+// only, ASCII aliases holding only ASCII, and U+FFFD only where the charset
+// encodes it literally.
+func mimeCharset(label string, input io.Reader) (io.Reader, error) {
 	raw, err := io.ReadAll(input)
 	if err != nil {
 		return nil, err
 	}
-	text, err := encoding.NewDecoder().Bytes(raw)
-	if err != nil {
-		return nil, err
-	}
-	if again, err := encoding.NewEncoder().Bytes(text); err != nil || !bytes.Equal(again, raw) {
+	text, err := decodeForwardCharset(raw, label)
+	if err != nil || !utf8.Valid(text) {
 		return nil, errorCode(CodeUnsupported)
 	}
 	return bytes.NewReader(text), nil
