@@ -30,16 +30,6 @@ func forwardQuote(text string) string {
 
 const forwardDraftAccepted = `{"event":"tool_call","tool":"create_forward_draft","outcome":"accepted","client_id":"o","client_name":""}` + "\n"
 
-// requireForwardDraftHints requires create_forward_draft to be listed as a
-// non-destructive, non-idempotent, closed-world write.
-func requireForwardDraftHints(t *testing.T, session *mcp.ClientSession) {
-	t.Helper()
-	hints := listedTool(t, session, createForwardDraftTool).Annotations
-	if hints.ReadOnlyHint || hints.DestructiveHint == nil || *hints.DestructiveHint || hints.IdempotentHint || hints.OpenWorldHint == nil || *hints.OpenWorldHint {
-		t.Fatalf("create_forward_draft annotations = %+v, want a non-destructive, non-idempotent, closed-world write", hints)
-	}
-}
-
 // plainDraftText requires literal to be one plain quoted-printable message
 // with no To or Cc, and returns its decoded text.
 func plainDraftText(t *testing.T, literal string) string {
@@ -67,7 +57,7 @@ func TestCreateForwardDraft(t *testing.T) {
 		p := newSMTPPeer(t, "", "")
 		var audit auditLog
 		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeGroupToken), "organize.test", "2026-07-28")
-		requireForwardDraftHints(t, session)
+		requireLabelHints(t, session, createForwardDraftTool, false)
 
 		intro := "Please review é\n--=_BOUNDARY\nTo: trap@sender.test"
 		args := map[string]any{"messageId": f.id, "text": intro, "to": []string{forwardTo, uploadTo[0]}, "cc": []string{uploadTo[1]},
@@ -84,21 +74,10 @@ func TestCreateForwardDraft(t *testing.T) {
 		}
 
 		decoded := decodeAttached(t, requireAlias(t, literal))
-		to, err := decoded.header.AddressList("To")
-		requireForwardSetup(t, err)
-		cc, err := decoded.header.AddressList("Cc")
-		requireForwardSetup(t, err)
-		addresses := func(list []*mail.Address) []string {
-			var out []string
-			for _, address := range list {
-				out = append(out, address.Address)
-			}
-			return out
-		}
+		requireDraftTo(t, literal, []string{forwardTo, uploadTo[0]}, uploadTo[1])
 		subject, err := new(mime.WordDecoder).DecodeHeader(decoded.header.Get("Subject"))
 		requireForwardSetup(t, err)
-		if !slices.Equal(addresses(to), []string{forwardTo, uploadTo[0]}) || !slices.Equal(addresses(cc), []string{uploadTo[1]}) ||
-			len(decoded.header["Bcc"]) != 0 || decoded.header.Get("Reply-To") != "" || decoded.header.Get("In-Reply-To") != "" ||
+		if decoded.header.Get("Reply-To") != "" || decoded.header.Get("In-Reply-To") != "" ||
 			subject != "Fwd: Original subject" || !strings.HasSuffix(decoded.header.Get("Message-ID"), "@croton.invalid>") {
 			t.Fatalf("draft header = %v, want the approved addresses and the source subject", decoded.header)
 		}
@@ -141,7 +120,7 @@ func TestCreateForwardDraft(t *testing.T) {
 		local := connectTestClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true, WriteGroups: &organize, Audit: audit.Auditor()})
 		remote := seenClient(t, timedEndpoint(t, f.store.adapter, true, nil, audit.Auditor(), authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28")
 		for _, session := range []*mcp.ClientSession{local, remote} {
-			requireForwardDraftHints(t, session)
+			requireLabelHints(t, session, createForwardDraftTool, false)
 			requireForwardOutcome(t, callTool(t, session, createForwardDraftTool, map[string]any{"messageId": f.id}), "accepted", 0, 0)
 			literal, _ := f.requirePartsAppend(t, plainSourceRead)
 			requireLoginFrom(t, literal)
