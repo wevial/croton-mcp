@@ -422,7 +422,7 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, sender
 				keptSections = append(keptSections, part.Part)
 				continue
 			}
-			added, err := adapter.readSelectedFiles(ctx, worker, part, []string{part.Part}, selectionBudget)
+			added, err := adapter.readSelectedFiles(ctx, worker, part, []string{part.Part}, nil, selectionBudget)
 			if err != nil {
 				return err
 			}
