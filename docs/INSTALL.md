@@ -388,7 +388,7 @@ secrets, mail, account identifiers, token-bearing URLs and raw requests.
 
 Listing tools validates the configuration but does not run the helper or dial
 Bridge. Both transports list `list_folders`, `search_mail`, `get_message`,
-`get_thread`, `list_attachments`, `select_digest_candidates`,
+`get_messages`, `get_thread`, `list_attachments`, `select_digest_candidates`,
 `preview_cleanup`, `check_inbox_arrivals`, `check_sent_message` and
 `server_status`. Local stdio
 also lists `prepare_forward` and, unless writes are off, the triage tools

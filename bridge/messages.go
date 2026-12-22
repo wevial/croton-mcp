@@ -21,7 +21,7 @@ func (adapter *Adapter) GetMessageMetadata(ctx context.Context, identifier strin
 	var result MessageMetadata
 	err = adapter.execute(ctx, "get_message_metadata", func(operationContext context.Context, worker *bridgeWorker) error {
 		session := worker.session
-		if err := payload.checkUID(operationContext, worker); err != nil {
+		if err := adapter.checkMessage(operationContext, worker, payload); err != nil {
 			return err
 		}
 
@@ -62,7 +62,7 @@ func (adapter *Adapter) GetMessage(ctx context.Context, identifier string) (Norm
 	var raw []byte
 	err = adapter.execute(ctx, "get_message", func(operationContext context.Context, worker *bridgeWorker) error {
 		session := worker.session
-		if err := payload.checkUID(operationContext, worker); err != nil {
+		if err := adapter.checkMessage(operationContext, worker, payload); err != nil {
 			return err
 		}
 
@@ -263,8 +263,47 @@ func (adapter *Adapter) GetMessageHeaders(ctx context.Context, identifier string
 	return result, nil
 }
 
+// mailboxListed reports whether a fresh, bounded LIST shows mailbox as
+// selectable. One renamed or removed since, or shown only as a nonselectable
+// entry such as a hierarchy root, is not. A LIST cut at its bounds does not
+// show it either, and leaves the session unusable.
+func (adapter *Adapter) mailboxListed(ctx context.Context, session bridgeSession, mailbox string) (bool, error) {
+	listing, err := session.ListMailboxes(ctx, adapter.config.Bounds.MaxFolderResults)
+	if CodeOf(err) == CodeBoundsExceeded {
+		adapter.invalidate(session)
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(listing, func(entry listedMailbox) bool {
+		return mailboxIdentityMatches(mailbox, entry.Name) && !hasAttribute(entry.Attributes, []string{`\Noselect`, `\NonExistent`})
+	}), nil
+}
+
+// checkMessage runs checkUID. Under WithSelection, it marks a refused
+// command Gone, its code kept, when a fresh LIST no longer shows the ID's
+// mailbox as selectable, and a LIST that fails, such as by timing out,
+// returns its own error. Any other read sends no LIST.
+func (adapter *Adapter) checkMessage(ctx context.Context, worker *bridgeWorker, payload messageIDPayload) error {
+	err := payload.checkUID(ctx, worker)
+	if _, selected := ctx.Value(selectionKey{}).(*selection); !selected || CodeOf(mapIMAPError(ctx, err)) != CodeIMAPCommand {
+		return err
+	}
+	listed, listErr := adapter.mailboxListed(ctx, worker.session, payload.Mailbox)
+	if listErr != nil {
+		return listErr
+	}
+	if listed {
+		return err
+	}
+	return &Error{Code: CodeIMAPCommand, Gone: true}
+}
+
 // checkUID refuses an ID issued before worker's session last changed login,
 // then confirms its generation and UID with a fresh EXAMINE and UID SEARCH.
+// Under WithSelection, an empty mailbox holds no UID, so it is not searched:
+// Bridge refuses a UID SEARCH there.
 func (payload messageIDPayload) checkUID(ctx context.Context, worker *bridgeWorker) error {
 	if payload.Account != worker.account {
 		return errorCode(CodeStaleMessageID)
@@ -276,6 +315,9 @@ func (payload messageIDPayload) checkUID(ctx context.Context, worker *bridgeWork
 	}
 	if snapshot.UIDValidity != payload.UIDValidity {
 		return errorCode(CodeStaleMessageID)
+	}
+	if _, selected := ctx.Value(selectionKey{}).(*selection); selected && snapshot.Messages == 0 {
+		return &Error{Code: CodeStaleMessageID, Gone: true}
 	}
 
 	return requireMessageUID(ctx, session, payload.UID)
@@ -290,7 +332,7 @@ func requireMessageUID(ctx context.Context, session bridgeSession, uid uint32) e
 		return err
 	}
 	if len(uids) == 0 {
-		return errorCode(CodeStaleMessageID)
+		return &Error{Code: CodeStaleMessageID, Gone: true}
 	}
 	if len(uids) != 1 || uids[0] != uid {
 		return errorCode(CodeIMAPProtocol)

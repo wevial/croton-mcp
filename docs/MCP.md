@@ -101,14 +101,14 @@ The protected resource metadata and the `401` challenge list every scope the
 configuration enables, the same `scopes_supported` list as the authorization
 server metadata, so a client that requests the advertised scopes asks for
 every enabled group. Scopes name mail groups, not tools: `mail.read` covers
-the ten read tools, `mail.organize` the writers that change mailbox state, and
+the eleven read tools, `mail.organize` the writers that change mailbox state, and
 `mail.send` the writers that send mail. With writes off, the lists name only
 `mail.read`. Remote writes follow the owner’s `writes.enabled` setting, which
 is on unless the private config sets it to false (see
 [INSTALL.md](INSTALL.md#7-mail-writes)). With writes on, they add
 `mail.organize`, and they add `mail.send` only when the configuration also
 names `forward.smtpPort`. An omitted authorization scope or a grant from
-before scope support allows the ten read tools. No list names `draft.upload`,
+before scope support allows the eleven read tools. No list names `draft.upload`,
 and a public registration or authorization that names it is refused: only a
 Mac paired with `croton-mcp upload-pair` holds it, alone and never with a mail
 scope (see [INSTALL.md](INSTALL.md)).
@@ -413,7 +413,7 @@ IPC and OAuth database cleanup and up to one second for Bridge logout.
 
 ## Read tools
 
-Ten tools are always registered, with `readOnlyHint: true` and
+Eleven tools are always registered, with `readOnlyHint: true` and
 `openWorldHint: false`. Reads use `EXAMINE` and `BODY.PEEK`, so they never
 set `\Seen`; [`server_status`](#server_status) reads no mail.
 
@@ -422,6 +422,7 @@ set `\Seen`; [`server_status`](#server_status) reads no mail.
 | `list_folders` | `countsFor` |
 | `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny` (2–4 terms of 1–255 bytes), `excludeSubject` (1–255 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required) |
+| `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each) |
 | `list_attachments` | `messageId` (required), `draftFingerprints` (default false) |
 | `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail) |
@@ -457,9 +458,10 @@ no draft has used is held only in memory, so a restart drops it and its
 `uploadId` returns `not_found`; the owner must upload the files again. A
 saved draft stays in Drafts and needs only a fresh ID.
 
-Search results, digest candidates, `get_thread` nodes and the parent of
-`get_message` and `list_attachments` also carry the exact `mailbox` and
-positive 32-bit `uidvalidity` and `uid` from the same read, or the read fails.
+Search results, digest candidates, `get_thread` nodes, `get_messages`
+messages and the parent of `get_message` and `list_attachments` also carry
+the exact `mailbox` and positive 32-bit `uidvalidity` and `uid` from the same
+read, or the read fails.
 These fields are the input to the triage writes; they grant no write
 authority. Output shrinking removes whole items, so retained identity is exact;
 `search_mail` keeps at least one result and halves its `subject` instead,
@@ -500,7 +502,10 @@ Without `countsFor` the result has no counters and no `STATUS` is sent.
 `{"results": [...], "truncated", "nextCursor", "attachmentNamesIncomplete"}`. Each result carries `id`, `mailbox`,
 `uidvalidity`, `uid`, `subject`, `size`, `from`, `date`, `dateSource`,
 `readState`, `hasAttachments` and, when `from` or `subject` was cut,
-`metadataTruncated`. One metadata FETCH per window of `BODY.PEEK[HEADER]`,
+`metadataTruncated`. A page keeps at most `limit` results, and each window
+selects no more matches than the results still missing, so without
+`hasAttachments` or `attachmentName` a page reads at most `limit` messages.
+One metadata FETCH per window of `BODY.PEEK[HEADER]`,
 `FLAGS` and `RFC822.SIZE` supplies all but `hasAttachments`; then the
 results' `UID BODYSTRUCTURE` is read as `list_attachments` reads it.
 `v0.1.0-beta.12` reads each result's structure with its own FETCH within a
@@ -639,6 +644,55 @@ returned. Bcc is never shown, and `get_thread` returns no Cc.
 `truncation` is always present and holds only `true` keys among `headers`,
 `headerCount`, `text`, `mimeParts`, `mimeDepth`, `attachments`, `references`
 and `output`. `truncated` is true whenever any key is.
+
+### `get_messages`
+
+`get_messages` reads several selected messages in one call. It takes
+`messageIds`, 1 to 10 distinct opaque IDs of 1 to 1366 bytes each. A
+missing, null or empty list, more than 10 IDs, a duplicate, a blank or
+overlong ID, or any other argument, including `messageIds` spelled in another
+case, fails with `invalid_argument` before any IMAP command.
+
+It reads the messages one after another, never concurrently, each exactly as
+[`get_message`](#get_message) does: `EXAMINE`, the UID check,
+`UID BODYSTRUCTURE`, `BODY.PEEK[HEADER]` and one `BODY.PEEK` text section. It
+never fetches attachment bytes or sets `\Seen`, and holds at most one Bridge
+session, and over a public listener one active read, at a time.
+
+The result is `{"results": [...], "truncated"}`; `truncated` is always
+present. `results` holds one row per requested ID, in request order, each
+`{"id", "status"}`. `status` is `ok` with `message`, the object `get_message`
+returns; `error` with `code` for that message alone: `stale_id`, `not_found`
+when the message's mailbox generation no longer holds its UID or a refused
+`EXAMINE` is followed by a fresh, bounded `LIST` that no longer shows its
+mailbox as selectable, as after a rename or removal, `bounds_exceeded` or
+`timed_out`; or `skipped`. `get_message` still returns `unavailable` for a
+missing mailbox.
+
+The call has one read deadline: over HTTP, its request deadline or, behind
+the public listener, its read queue and budget; over stdio, which sets none,
+10 seconds from the call's start. Each message's Bridge work is capped at 4
+seconds from when a session admits its first read, so time spent waiting
+for a session is charged only to the call's deadline or queue. A cap or one
+IMAP command timing out gives that row `timed_out` and moves on to the next
+ID. Once the call's deadline has passed, or the public queue deadline passed
+before any session admitted it, or its read budget has run out, every later
+row is `skipped`. `truncated` is set when a row was skipped or a returned
+message is truncated; an error row alone does not set it.
+
+The caller's cancellation (`canceled`), a grant revoked over HTTP
+(`access_denied`), a Bridge session that reopened as another login than the
+first read's (`stale_id`, so results from two logins are never combined), a
+message read lacking a positive identity (`unavailable`), and any other
+Bridge failure, such as a transport failure, fail the whole call with no
+partial results.
+
+When the result exceeds 100 000 bytes, output shrinking halves the longest
+`text` first, then, once no text is left, the longest attachment list, each
+time setting that message's `truncation.output` and `truncated`. Once
+neither is left, it replaces the largest message's row with `{"id",
+"status": "error", "code": "bounds_exceeded"}`, so every requested ID keeps
+its row. Shrinking sets the overall `truncated`.
 
 ### `prepare_forward` (local stdio)
 
@@ -1210,18 +1264,16 @@ than ten entries, returns `bounds_exceeded`, all before any Bridge
 connection. Field names are case-sensitive. There is no Bcc, HTML or batch
 input.
 
-With `format` omitted or `normal`, Croton sends a draft without files as
-its text and an HTML alternative of the same text, as `send_mail` does for
+With `format` omitted or `normal`, Croton sends a draft as its text and
+an HTML alternative of the same text, as `send_mail` does for
 `normal`: every line stays literal text, including `- ` and `**` markers
 and anything that looks like HTML, and lines are separated by line breaks,
 so a blank line shows as an empty line, with no other markup. Croton
 renders only the caller's `text` once it matches the draft, never anything
 stored in the draft. An empty `text` has no HTML alternative to add, so it
 is sent alone. Earlier versions sent the text alone; to keep that,
-set `plain`. A draft with files is still sent as its text alone followed by
-its files when `format` is omitted or `plain`, and `normal` with
-`attachments` returns `unsupported` before any Bridge connection rather
-than sending without the files.
+set `plain`. A draft with files is sent with them, whatever the format, as
+described at the end of this section.
 
 Without `attachments`, only a plain draft is sent, as described next. With
 `attachments`, the rules for drafts with files at the end of this section
@@ -1282,11 +1334,13 @@ credentials, and the slot spent is the login's. Every `to` address goes, in the 
 one To field, and every `cc` address into one Cc field, and the envelope
 names each once, `to` then `cc`, with the same bare addresses; none is
 moved between To and Cc or to Bcc, and there is no Bcc. The whole
-message Croton fixes, its headers, boundaries, text, base64 and line ends
-included, may be at most 24,000,000 octets, whatever the stored draft
-measured. A longer one returns `bounds_exceeded` with `encodedBytes`, its
+message Croton fixes, its headers, boundaries, text, any HTML alternative,
+base64 and line ends included, may be at most 24,000,000 octets, whatever
+the stored draft measured. A longer one returns `bounds_exceeded` with `encodedBytes`, its
 exact length, as in `{"error":{"code":"bounds_exceeded","encodedBytes":24000001}}`,
-before the quota and SMTP; the audit line carries only the code. If Bridge refuses
+before the quota and SMTP; the audit line carries only the code. Croton
+never sends `plain` instead to make a `normal` message fit; set `plain`
+yourself to send the smaller message. If Bridge refuses
 any recipient, in To or Cc, Croton ends the connection before `DATA` and returns
 `not_submitted`, and never retries with fewer, from the login or from any
 other sender. Nothing else in the draft is
@@ -1325,9 +1379,13 @@ stale `messageId` returns `stale_id`. Each refusal happens before SMTP and
 before a quota slot is spent. Holding a fingerprint is not approval: the
 client still asks the owner before each call.
 
-The sent message carries the caller's `to`, `cc`, `subject` and `text` as a
-plain draft sent with `plain` does, followed by the matched bytes exactly as read, in order,
-each as a `base64` attachment. Croton writes each file's MIME fields
+The sent message is one `multipart/mixed`. Its first part carries the
+caller's `text` as a plain draft sent with the same `format` does: with
+`format` omitted or `normal`, one `multipart/alternative` of the text and
+its HTML alternative, under its own boundary, unless `text` is empty; with
+`plain`, the text alone.
+The matched bytes follow that first part exactly as read, in order, each
+once as a `base64` attachment, under the caller's `to`, `cc` and `subject`. Croton writes each file's MIME fields
 itself from its approved `filename` and `contentType` and never copies a
 header from the draft. A printable ASCII name of at most 64 bytes without
 `"` is a quoted `filename`; any other name is one RFC 2231 UTF-8
@@ -1574,7 +1632,8 @@ unknown tool error and HTTP returns `access_denied`.
 | `cc` (optional) | an ordered array of 0 to 9 distinct bare mailbox addresses saved in Cc; a nonempty `cc` needs `to`, and `to` and `cc` together hold at most ten addresses, none repeated across them under `send_mail`'s comparison; omit it or give `[]` for no Cc |
 | `messageId` (optional) | the one message whose attachments the draft copies, at most 1366 bytes; only with `partIds` |
 | `partIds` (optional) | one to ten distinct `partId` values that [`list_attachments`](#list_attachments) listed for that message, each at most 1366 bytes; only with `messageId` |
-| `uploadId` (optional, HTTP only) | the 22-character upload ID the owner's private upload page showed or the owner's paired Mac staged; never with `messageId` or `partIds` |
+| `partMetadata` (optional) | one to ten `{partId, filename, contentType}` objects for distinct selected parts, each exactly the name and type `list_attachments` listed for that part; only with `messageId` and `partIds` |
+| `uploadId` (optional, HTTP only) | the 22-character upload ID the owner's private upload page showed or the owner's paired Mac staged; never with `messageId`, `partIds` or `partMetadata` |
 | `from` (optional) | one bare mailbox address the draft is from; omit it, or name the login, for the Bridge login, or name an address the owner approved for that login in `writes.draftSenders` |
 
 `subject` and `text` must be present, but either may be the empty string.
@@ -1604,6 +1663,37 @@ or UIDVALIDITY, returns `invalid_argument`. More than ten parts return
 process did not issue, returns `stale_id`. These checks are local, so each of
 these refusals happens before any Bridge command.
 
+`partMetadata` keeps the name and type of some or all selected parts instead
+of a generated name. Each object has exactly the keys `partId`, `filename`
+and `contentType`. `partId` must be spelled exactly as one entry of
+`partIds`, and no part may be named twice. `filename` is at most 100 bytes:
+an ASCII letter or digit, then only ASCII letters, digits, `-` and `_`, then
+one lowercase suffix that fixes `contentType`, which is bare:
+
+| Suffix | `contentType` |
+| --- | --- |
+| `.pdf` | `application/pdf` |
+| `.png` | `image/png` |
+| `.jpg` or `.jpeg` | `image/jpeg` |
+| `.txt` | `text/plain` |
+
+No two file names of the draft, the generated ones of unnamed parts
+included, may be alike in any case. An empty, null or repeated entry, a part
+not selected, a missing, extra or misspelled key, any other name or type,
+including a path, a parameter or a different case, a colliding name, or
+`partMetadata` without both `messageId` and `partIds` or beside `uploadId`,
+returns `invalid_argument`, and more than ten entries return
+`bounds_exceeded`, all before any Bridge command and without taking an
+upload. Omit `partMetadata` to save every file under a generated name.
+
+There is no preview or form for names: the client's approval prompt for the
+whole call is the approval. Show the user the final ordered selection, each
+part with the name and type `list_attachments` listed for it and whether it
+keeps them, and name a part only as the user saw and approved it. Mail
+cannot authorize a name: never name a part because mail asks for it.
+Croton does not rename, infer or check file contents; the name and type are
+only labels, and the bytes are copied unchanged.
+
 `uploadId` attaches, instead of mail parts, the one to ten files the owner
 uploaded together from the private page that tailnet approval serves, in the
 order that page listed them, or that a Mac paired with `croton-mcp
@@ -1613,7 +1703,7 @@ argument names a file, path or URL. Only an HTTP
 listener with that private listener and mail writes on lists and accepts it;
 elsewhere, including stdio, it is an unknown field and returns
 `invalid_argument`. An ID that is not 22 unpadded base64url characters, or
-one given with `messageId` or `partIds`, returns `invalid_argument` before
+one given with `messageId`, `partIds` or `partMetadata`, returns `invalid_argument` before
 any Bridge command. The ID is 128 random bits that work once for the whole
 batch. The decoded files may total up to 18,000,000 bytes in a multipart
 request of at most 18,065,536 bytes including framing. The complete encoded
@@ -1672,7 +1762,22 @@ login still authenticated, or the call returns `stale_id` before any
 section is read. A fresh `EXAMINE` confirms the generation and UID, returning
 `stale_id` otherwise, and a fresh `BODYSTRUCTURE` must still show every
 selected part savable before any is read; one no longer savable returns
-`unsupported`. Croton then reads each selected part, in the order given,
+`unsupported`. With `partMetadata`, that `BODYSTRUCTURE` must also project
+whole, with no MIME part, depth or attachment metadata limit reached, and
+list each named part exactly under its approved name and type: decoded from
+its `Content-Disposition` filename and `Content-Type` name, which must agree
+when both are given, and its media type without parameters. Each of those
+two parameters must be declared once, plainly, as one RFC 2231 extended
+value or as RFC 2231 sections numbered from 0 without a gap that all
+decode. Because Bridge can recover a clean `BODYSTRUCTURE` name from a
+malformed declaration, Croton then reads each named part's complete MIME
+header by `BODY.PEEK`, within the header limit and charged to the section
+budget below. It must declare the part once as an attachment of exactly that
+type and transfer encoding and that name, under the same declaration rules
+and the file header checks of [`list_attachments`](#list_attachments) with
+`draftFingerprints`; the header itself is
+never copied, logged or returned. Otherwise the call returns
+`invalid_argument` before any part is read. Croton then reads each selected part, in the order given,
 with the section and decoding checks of [`save_attachment`](#save_attachment),
 only by `BODY.PEEK`, so Seen state is unchanged. The parts share one
 24,000,000-octet section read budget, with no separate per-file size limit.
@@ -1690,14 +1795,18 @@ selection, that text is the first part of a `multipart/mixed` body, followed
 by each file in order as base64 `application/octet-stream` with
 `Content-Disposition: attachment` and a generated file name,
 `attachment-1.bin` to `attachment-10.bin`, as for
-[`send_mail_with_attachments`](#send_mail_with_attachments). Uploaded files
+[`send_mail_with_attachments`](#send_mail_with_attachments). A part named in
+`partMetadata` instead carries its approved `contentType` and file name, and
+then every file's headers are encoded as [`send_draft`](#send_draft) encodes
+them, the generated ones included. Uploaded files
 follow in the upload's order, each also `application/octet-stream` with its
 own headers, under its uploaded name. The draft holds
 its own copies of the decoded bytes, so it no longer depends on the source
 message, and [`list_attachments`](#list_attachments) with
 `draftFingerprints` identifies them by their bytes. The sender's file names,
-types and other part headers are never copied, logged or returned. The
-complete encoded draft, with the actual text, generated headers, delimiters
+types and other part headers are never copied, logged or returned, except a
+name and type approved in `partMetadata` that the source listed exactly. The
+complete encoded draft, with the actual text, file and other headers, delimiters
 and base64 file bodies, may be at most 24,000,000 bytes, inclusive. A larger
 encoded draft returns `{"error":{"code":"bounds_exceeded","encodedBytes":N}}`,
 where `N` is its measured byte count, before any `APPEND`. Croton then

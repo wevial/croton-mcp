@@ -211,6 +211,43 @@ func WithReadAdmission(ctx context.Context, admit func() bool) context.Context {
 	return context.WithValue(ctx, readAdmissionKey{}, admit)
 }
 
+type selectionKey struct{}
+
+// selection is the login generation the first session of a selection read
+// held.
+type selection struct {
+	held    bool
+	account uint64
+}
+
+// WithSelection marks the reads of one call that reads a selection of
+// messages, one at a time. They run under one Bridge login: the first read to
+// hold a session records its login, and any later session, a replay's
+// included, under another login fails with CodeLoginChanged before any
+// command. A message read whose mailbox is refused is told apart from other
+// failures with a LIST, and one whose mailbox is empty fails as gone without
+// a UID SEARCH; see checkMessage and checkUID.
+func WithSelection(ctx context.Context) context.Context {
+	return context.WithValue(ctx, selectionKey{}, &selection{})
+}
+
+type readCapKey struct{}
+
+// readCap is one item's Bridge work allowance, which ends at ends once its
+// first lease is held.
+type readCap struct {
+	run  time.Duration
+	ends time.Time
+}
+
+// WithReadCap caps the Bridge work of the reads under ctx, run one at a
+// time, at run from the first one's lease. The wait for that lease is not
+// charged, so a read queue keeps its own admission deadline; each later read
+// waits and runs only until the cap.
+func WithReadCap(ctx context.Context, run time.Duration) context.Context {
+	return context.WithValue(ctx, readCapKey{}, &readCap{run: run})
+}
+
 // execute runs one read on a leased worker, replaying it once on a fresh
 // session of the same worker after a transport failure.
 func (adapter *Adapter) execute(ctx context.Context, name string, operation func(context.Context, *bridgeWorker) error) error {
@@ -230,6 +267,14 @@ func (adapter *Adapter) executeRead(ctx context.Context, name string, replay boo
 	}
 	defer release()
 
+	if capped, ok := ctx.Value(readCapKey{}).(*readCap); ok {
+		if capped.ends.IsZero() {
+			capped.ends = time.Now().Add(capped.run)
+		}
+		var stop context.CancelFunc
+		ctx, stop = context.WithDeadline(ctx, capped.ends)
+		defer stop()
+	}
 	if budget, ok := ctx.Value(readBudgetKey{}).(*readBudget); ok {
 		var stop context.CancelFunc
 		ctx, stop = context.WithDeadline(ctx, budget.execution)
@@ -237,11 +282,17 @@ func (adapter *Adapter) executeRead(ctx context.Context, name string, replay boo
 	}
 	operationContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
+	login, _ := ctx.Value(selectionKey{}).(*selection)
 
 	for attempt := 0; ; attempt++ {
 		if _, err = adapter.connect(operationContext, worker); err != nil {
 			err = mapIMAPError(operationContext, err)
+		} else if login != nil && login.held && login.account != worker.account {
+			return errorCode(CodeLoginChanged)
 		} else {
+			if login != nil {
+				login.held, login.account = true, worker.account
+			}
 			err = operation(operationContext, worker)
 		}
 		if err == nil {
@@ -373,6 +424,11 @@ func (adapter *Adapter) lease(ctx context.Context, operation string, exclusive b
 		defer cancel()
 	} else {
 		budget = nil
+	}
+	if capped, ok := ctx.Value(readCapKey{}).(*readCap); ok && !exclusive && !capped.ends.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, capped.ends)
+		defer cancel()
 	}
 	adapter.mu.Lock()
 	if adapter.workers == nil {

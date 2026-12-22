@@ -134,7 +134,7 @@ func TestPublicReadIdentityAdapter(t *testing.T) {
 			t.Run(fixture.name, func(t *testing.T) {
 				// UIDNEXT is one past the largest fixture UID; it never wraps.
 				session := &publicIdentitySession{
-					snapshot: mailboxSnapshot{UIDValidity: fixture.uidValidity, UIDNext: fixture.members[len(fixture.members)-1] + 1},
+					snapshot: mailboxSnapshot{UIDValidity: fixture.uidValidity, UIDNext: fixture.members[len(fixture.members)-1] + 1, Messages: uint32(len(fixture.members))},
 					members:  fixture.members,
 				}
 				adapter := newPublicIdentityAdapter(session, session)
@@ -166,7 +166,7 @@ func TestPublicReadIdentityAdapter(t *testing.T) {
 			} {
 				// Selected metadata needs no UIDNEXT, so the maximum UID is
 				// exercised without a wrapping mailbox snapshot.
-				session := &publicIdentitySession{snapshot: mailboxSnapshot{UIDValidity: want.UIDValidity}, members: []uint32{want.UID}}
+				session := &publicIdentitySession{snapshot: mailboxSnapshot{UIDValidity: want.UIDValidity, Messages: 1}, members: []uint32{want.UID}}
 				adapter := newPublicIdentityAdapter(session)
 				identifier, err := adapter.encodeMessageID(want)
 				if err != nil {
@@ -230,17 +230,17 @@ func TestPublicReadIdentityAdapter(t *testing.T) {
 			{
 				name:    "missing UID",
 				payload: messageIDPayload{Mailbox: "INBOX", UIDValidity: 9001, UID: 1},
-				session: &publicIdentitySession{snapshot: mailboxSnapshot{UIDValidity: 9001}},
+				session: &publicIdentitySession{snapshot: mailboxSnapshot{UIDValidity: 9001, Messages: 1}, members: []uint32{2}},
 			},
 			{
 				name:    "FETCH answers another UID",
 				payload: messageIDPayload{Mailbox: "INBOX", UIDValidity: 9001, UID: 1},
-				session: &publicIdentitySession{snapshot: mailboxSnapshot{UIDValidity: 9001}, members: []uint32{1}, fetched: []MessageMetadata{{uid: 2}}},
+				session: &publicIdentitySession{snapshot: mailboxSnapshot{UIDValidity: 9001, Messages: 1}, members: []uint32{1}, fetched: []MessageMetadata{{uid: 2}}},
 			},
 			{
 				name:    "FETCH answers extra UIDs",
 				payload: messageIDPayload{Mailbox: "INBOX", UIDValidity: 9001, UID: 1},
-				session: &publicIdentitySession{snapshot: mailboxSnapshot{UIDValidity: 9001}, members: []uint32{1}, fetched: []MessageMetadata{{uid: 1}, {uid: 2}}},
+				session: &publicIdentitySession{snapshot: mailboxSnapshot{UIDValidity: 9001, Messages: 1}, members: []uint32{1}, fetched: []MessageMetadata{{uid: 1}, {uid: 2}}},
 			},
 			{
 				name:    "forged zero UIDVALIDITY",
@@ -251,7 +251,7 @@ func TestPublicReadIdentityAdapter(t *testing.T) {
 			{
 				name:    "forged zero UID",
 				payload: messageIDPayload{Mailbox: "INBOX", UIDValidity: 9001, UID: 0},
-				session: &publicIdentitySession{snapshot: mailboxSnapshot{UIDValidity: 9001}, members: []uint32{0}},
+				session: &publicIdentitySession{snapshot: mailboxSnapshot{UIDValidity: 9001, Messages: 1}, members: []uint32{0}},
 				forged:  true,
 			},
 		}

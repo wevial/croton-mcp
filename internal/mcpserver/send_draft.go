@@ -55,7 +55,7 @@ type sendDraftInput struct {
 func registerSendDraft(server *mcp.Server, options Options, mail *bridge.Adapter, cfg bridge.ForwardConfig) {
 	server.AddTool(&mcp.Tool{
 		Name:        sendDraftTool,
-		Description: "Immediately send one selected plain-text draft from the Drafts mailbox through local Bridge, from the Bridge login or from the one address from names. Omit from only for a draft whose From is the Bridge login; otherwise from must be exactly the draft's From and an address the owner approved for this login. to is one mailbox or an ordered array of one to ten distinct mailboxes, and cc an ordered array of up to nine distinct mailboxes, with at most ten distinct mailboxes in all; to, cc, subject and text must be exactly the draft's To addresses, its Cc addresses, each in order, subject and text, and cc is omitted or [] only for a draft with no Cc. Croton refuses any difference and never substitutes, drops, adds or moves a recipient between To and Cc; there is no Bcc. For a draft with files, attachments must be exactly the draft's list_attachments draftFingerprints entries, in order; without attachments only a draft with no file is sent. format is normal, the default, to also send an HTML alternative of the same text, every line, including any markers or HTML, kept as literal text on its own line with no other markup, or plain for the text only, as send_draft sent every draft before; a draft with files is sent as its plain text and files only when format is omitted or plain, and normal with attachments is refused. The draft stays in Drafts. Call only for an exact draft, sender, files and format the user approved.",
+		Description: "Immediately send one selected plain-text draft from the Drafts mailbox through local Bridge, from the Bridge login or from the one address from names. Omit from only for a draft whose From is the Bridge login; otherwise from must be exactly the draft's From and an address the owner approved for this login. to is one mailbox or an ordered array of one to ten distinct mailboxes, and cc an ordered array of up to nine distinct mailboxes, with at most ten distinct mailboxes in all; to, cc, subject and text must be exactly the draft's To addresses, its Cc addresses, each in order, subject and text, and cc is omitted or [] only for a draft with no Cc. Croton refuses any difference and never substitutes, drops, adds or moves a recipient between To and Cc; there is no Bcc. For a draft with files, attachments must be exactly the draft's list_attachments draftFingerprints entries, in order; without attachments only a draft with no file is sent. format is normal, the default, to also send an HTML alternative of the same text, every line, including any markers or HTML, kept as literal text on its own line with no other markup, or plain for the text only, as send_draft sent every draft before; any files follow the text, or its alternative, intact and in order. The whole message, HTML and files included, must be at most 24,000,000 bytes; a larger one is refused, never sent as plain to fit. The draft stays in Drafts. Call only for an exact draft, sender, files and format the user approved.",
 		InputSchema: objectSchema(map[string]json.RawMessage{
 			"messageId":   stringSchema(maxMessageIDArgumentBytes),
 			"to":          toSchema(),
@@ -89,10 +89,11 @@ func draftFilesSchema() json.RawMessage {
 // any from and any format, then sends them only if the selected draft holds
 // exactly that payload and its one stored From is the sender the owner
 // approved: the login when from is absent, and only if the message it
-// freezes is at most bridge.MaxDraftMIMEBytes. Without files, format normal
-// adds the matched text as literal HTML; files are sent beside the plain
-// text alone, so normal with files is refused. It authenticates and charges
-// the quota as the login, and never changes or deletes the draft.
+// freezes, HTML and files included, is at most bridge.MaxDraftMIMEBytes.
+// Format normal adds the matched text as literal HTML, and any files follow
+// that alternative; plain sends the text alone before them. It authenticates
+// and charges the quota as the login, and never changes or deletes the
+// draft.
 func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConfig, args json.RawMessage, audit *Auditor) *mcp.CallToolResult {
 	var in sendDraftInput
 	var message forwardPreview
@@ -108,10 +109,6 @@ func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 	}
 	if code == "" {
 		code = approvedFiles(args, in.Attachments)
-	}
-	// Until files travel beside HTML, an explicit normal never drops them.
-	if code == "" && in.Attachments != nil && in.Format != nil && format == "normal" {
-		code = errUnsupported
 	}
 	if code == "" && mail == nil {
 		code = errUnavailable
@@ -144,7 +141,7 @@ func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 				message.Attachments, message.FileHeaders, code = draftAttachments(draft.Files)
 			}
 			// Only the text just matched is rendered, never stored HTML.
-			if code == "" && in.Attachments == nil && format == "normal" {
+			if code == "" && format == "normal" {
 				message.HTML = normalHTML(message.Body)
 			}
 			message.Login, closed = draft.Login, draft.ConnectionClosed
