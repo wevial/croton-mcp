@@ -1196,19 +1196,34 @@ does not grant it.
 | `text` (required) | the draft's text, under the `create_draft` `text` rules |
 | `attachments` | one to ten objects, exactly the draft's [`list_attachments`](#list_attachments) `draftFingerprints: true` entries in their order, each with `partId`, `filename`, `contentType`, `decodedSize` and `sha256` |
 | `from` | the draft's From when it is not the login: one bare mailbox address the owner approved for the login, under the `create_draft` `from` rules; omit it, or name the login, for a draft from the login |
+| `format` | `normal`, the default, or `plain` |
 
 Malformed arguments, including a missing, empty or null `to`, an empty
 array, a comma-separated string, a malformed or repeated address, a scalar
 or null `cc`, an address repeated within `cc` or across `to` and `cc`, any
 other field such as `bcc` or `Subject`, an empty `attachments` list, an
 entry missing a key or spelling one differently, an entry whose `decodedSize` is negative or
-over 24,000,000 or whose `sha256` is not 64 characters, or a `from` that is not
-one bare mailbox address, return
+over 24,000,000 or whose `sha256` is not 64 characters, a `from` that is not
+one bare mailbox address, or a `format` other than `normal` or `plain`,
+including `simple`, `html` and null, return
 `invalid_argument`, and more than ten `to` addresses, ten `cc` addresses,
 more than ten addresses in all, an oversize `subject` or `text`, or more
 than ten entries, returns `bounds_exceeded`, all before any Bridge
 connection. Field names are case-sensitive. There is no Bcc, HTML or batch
 input.
+
+With `format` omitted or `normal`, Croton sends a draft without files as
+its text and an HTML alternative of the same text, as `send_mail` does for
+`normal`: every line stays literal text, including `- ` and `**` markers
+and anything that looks like HTML, and lines are separated by line breaks,
+so a blank line shows as an empty line, with no other markup. Croton
+renders only the caller's `text` once it matches the draft, never anything
+stored in the draft. An empty `text` has no HTML alternative to add, so it
+is sent alone. Earlier versions sent the text alone; to keep that,
+set `plain`. A draft with files is still sent as its text alone followed by
+its files when `format` is omitted or `plain`, and `normal` with
+`attachments` returns `unsupported` before any Bridge connection rather
+than sending without the files.
 
 Without `attachments`, only a plain draft is sent, as described next. With
 `attachments`, the rules for drafts with files at the end of this section
@@ -1262,8 +1277,8 @@ approves a sender. Croton never substitutes a sender, recipient, subject or
 text from the draft. Each refusal happens before SMTP and before a quota
 slot is spent.
 
-The envelope and plain-text MIME are those of `send_mail` with the caller's `to`,
-`cc`, `subject` and `text`, except that From and `MAIL FROM` are the sender, with
+The envelope and MIME are those of `send_mail` with the caller's `to`,
+`cc`, `subject`, `text` and `format`, except that From and `MAIL FROM` are the sender, with
 a fresh `Message-ID`. Croton still signs in to SMTP with the login's Bridge
 credentials, and the slot spent is the login's. Every `to` address goes, in the order given, into the
 one To field, and every `cc` address into one Cc field, and the envelope
@@ -1313,7 +1328,7 @@ before a quota slot is spent. Holding a fingerprint is not approval: the
 client still asks the owner before each call.
 
 The sent message carries the caller's `to`, `cc`, `subject` and `text` as a
-plain draft does, followed by the matched bytes exactly as read, in order,
+plain draft sent with `plain` does, followed by the matched bytes exactly as read, in order,
 each as a `base64` attachment. Croton writes each file's MIME fields
 itself from its approved `filename` and `contentType` and never copies a
 header from the draft. A printable ASCII name of at most 64 bytes without
