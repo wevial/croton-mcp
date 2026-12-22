@@ -289,12 +289,14 @@ func TestSearchMailPageReadsAtMostLimit(t *testing.T) {
 		query.Cursor = page.NextCursor
 	}
 
-	// A limit above the bound keeps the bound.
-	page, err := adapter.SearchMailPage(context.Background(), bridge.SearchQuery{Mailbox: "INBOX", Attachments: true, Limit: 9})
-	if err != nil || !page.Truncated {
-		t.Fatalf("limit 9 page = truncated %v, %v; want a truncated page", page.Truncated, err)
+	// No limit, or one above the bound, keeps the bound.
+	for _, limit := range []int{0, 9} {
+		page, err := adapter.SearchMailPage(context.Background(), bridge.SearchQuery{Mailbox: "INBOX", Attachments: true, Limit: limit})
+		if err != nil || !page.Truncated {
+			t.Fatalf("limit %d page = truncated %v, %v; want a truncated page", limit, page.Truncated, err)
+		}
+		requireStructureFlags(t, page.Messages, all[:8], nil)
 	}
-	requireStructureFlags(t, page.Messages, all[:8], nil)
 }
 
 func TestSearchStructureBounds(t *testing.T) {

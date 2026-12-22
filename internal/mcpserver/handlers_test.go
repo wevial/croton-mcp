@@ -413,24 +413,27 @@ func TestSearchToolsPreservePartialPages(t *testing.T) {
 	}
 }
 
-// queryMail records the query search_mail sends.
+// queryMail records the query search_mail sends and, as the adapter does,
+// returns a page of at most its Limit results with a cursor below them.
 type queryMail struct {
 	fakeMail
 	query bridge.SearchQuery
 }
 
-func (mail *queryMail) SearchMailPage(ctx context.Context, query bridge.SearchQuery) (bridge.SearchPage, error) {
+func (mail *queryMail) SearchMailPage(_ context.Context, query bridge.SearchQuery) (bridge.SearchPage, error) {
 	mail.query = query
-	return mail.fakeMail.SearchMailPage(ctx, query)
+	messages := mail.searched[:min(max(query.Limit, 0), len(mail.searched))]
+	return bridge.SearchPage{Messages: messages, Truncated: true, NextCursor: "opaque-cursor"}, nil
 }
 
 func TestSearchMailPassesLimit(t *testing.T) {
 	t.Parallel()
 
-	mail := &queryMail{}
-	decodeResult(t, callTool(t, connectTestClient(t, Options{Mail: mail}), "search_mail", map[string]any{"mailbox": "INBOX", "limit": 2}), &wireSearch{})
-	if mail.query.Limit != 2 {
-		t.Fatalf("adapter Limit = %d, want 2", mail.query.Limit)
+	mail := &queryMail{fakeMail: fakeMail{searched: []bridge.MessageMetadata{identity("opaque-1", 4), identity("opaque-2", 3), identity("opaque-3", 2), identity("opaque-4", 1)}}}
+	var search wireSearch
+	decodeResult(t, callTool(t, connectTestClient(t, Options{Mail: mail}), "search_mail", map[string]any{"mailbox": "INBOX", "limit": 2}), &search)
+	if mail.query.Limit != 2 || len(search.Results) != 2 || search.NextCursor == "" {
+		t.Fatalf("adapter Limit %d, search %+v; want Limit 2 and two results with a nextCursor", mail.query.Limit, search)
 	}
 }
 

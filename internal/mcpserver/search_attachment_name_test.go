@@ -215,7 +215,7 @@ func TestSearchAttachmentName(t *testing.T) {
 
 	// The first page meets an unreadable structure at once and is empty with
 	// an advancing cursor; resuming with limit one returns each match once in
-	// order, and the page cut to its limit keeps its warning.
+	// order, and only a page that examined an unreadable structure warns.
 	server, adapter = startIntegrationAdapter(t, testkit.Options{Messages: namePagingMessages()})
 	session = connectTestClient(t, Options{Mail: adapter})
 	arguments := map[string]any{"mailbox": "INBOX", "attachmentName": "invoice.pdf", "limit": 1}
@@ -242,13 +242,15 @@ func TestSearchAttachmentName(t *testing.T) {
 		got = append(got, nameResultUIDs(page)...)
 		flags = append(flags, page.AttachmentNamesIncomplete)
 	}
-	// 107 ends the first page; 106 and 104 are found before 103 ends the
-	// second, which the limit cuts to 106; 104 is found again before 103.
+	// Each page selects one message at a time: 107 ends the first page; 106
+	// fills the second; 105 is passed over before 104 fills the third; 103
+	// ends the fourth; 102 is passed over before 101 fills the fifth; the
+	// sixth finds nothing older.
 	if len(pages[0].Results) != 0 || pages[0].NextCursor == "" {
 		t.Fatalf("first page = %d results, cursor %q; want none with a cursor", len(pages[0].Results), pages[0].NextCursor)
 	}
-	if !slices.Equal(got, []uint32{106, 104, 101}) || !slices.Equal(flags, []bool{true, true, true, false}) {
-		t.Fatalf("limit one pages = UIDs %v, incomplete %v; want [106 104 101], [true true true false]", got, flags)
+	if !slices.Equal(got, []uint32{106, 104, 101}) || !slices.Equal(flags, []bool{true, false, false, true, false, false}) {
+		t.Fatalf("limit one pages = UIDs %v, incomplete %v; want [106 104 101], [true false false true false false]", got, flags)
 	}
 	requireWire(t, server, 0, false)
 
