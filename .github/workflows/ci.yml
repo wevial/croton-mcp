@@ -18,8 +18,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+        # os names the required checks. macOS runs on Intel while GitHub is short of arm64 runners.
+        include:
+          - os: ubuntu-latest
+            runner: ubuntu-latest
+          - os: macos-latest
+            runner: macos-26-intel
+            # The Intel runners are too slow for the tests' time limits when packages run side by side.
+            test-flags: -p 1 -timeout 20m
+    runs-on: ${{ matrix.runner }}
     env:
       GOBIN: ${{ github.workspace }}/.bin
     steps:
@@ -35,6 +42,13 @@ jobs:
         run: |
           go build ./...
           go vet ./...
+      - name: Build and vet for Apple silicon
+        if: runner.os == 'macOS'
+        env:
+          GOARCH: arm64
+        run: |
+          go build ./...
+          go vet ./...
       - name: Install pinned analysis tools
         run: |
           go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
@@ -43,7 +57,7 @@ jobs:
         run: |
           "$GOBIN/staticcheck" ./...
       - name: Race-enabled tests
-        run: go test -race ./...
+        run: go test -race ${{ matrix.test-flags }} ./...
       - name: Verify owner socket rejection across UIDs
         run: go test -race -count=1 -timeout=180s -v -exec 'sudo -n' ./cmd/croton-mcp -run '^TestOwnerOAuthClientsWrongUID$'
       - name: Verify module metadata
