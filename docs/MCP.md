@@ -1695,7 +1695,14 @@ its `Content-Disposition` filename and `Content-Type` name, which must agree
 when both are given, and its media type without parameters. Each of those
 two parameters must be declared once, plainly, as one RFC 2231 extended
 value or as RFC 2231 sections numbered from 0 without a gap that all
-decode. Otherwise the call returns
+decode. Because Bridge can recover a clean `BODYSTRUCTURE` name from a
+malformed declaration, Croton then reads each named part's complete MIME
+header by `BODY.PEEK`, within the header limit and charged to the section
+budget below. It must declare the part once as an attachment of exactly that
+type and transfer encoding and that name, under the same declaration rules
+and the file header checks of [`list_attachments`](#list_attachments) with
+`draftFingerprints`; the header itself is
+never copied, logged or returned. Otherwise the call returns
 `invalid_argument` before any part is read. Croton then reads each selected part, in the order given,
 with the section and decoding checks of [`save_attachment`](#save_attachment),
 only by `BODY.PEEK`, so Seen state is unchanged. The parts share one

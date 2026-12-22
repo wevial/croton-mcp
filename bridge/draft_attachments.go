@@ -114,7 +114,9 @@ type SelectedFiles struct {
 // with no part, depth or attachment metadata truncated, and list each
 // approved part exactly under its name and type, which its own
 // Content-Disposition filename and Content-Type name must give decoded, in
-// full and alike, each declared whole under draftFileParameter.
+// full and alike, each declared whole under draftFileParameter. Then each
+// approved part's complete MIME header, read by PEEK within the header bound
+// and the section budget, must declare it once under validDraftFileHeader.
 func (adapter *Adapter) ReadSelectedFiles(ctx context.Context, identifier string, partIDs []string, approved []AttachmentMetadata, maxBytes int) (SelectedFiles, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
@@ -211,6 +213,21 @@ func (adapter *Adapter) readSelectedFiles(ctx context.Context, worker *bridgeWor
 			return nil, errorCode(CodeInvalidRequest)
 		}
 		leaves = append(leaves, leaf)
+	}
+	// Gluon can recover a clean BODYSTRUCTURE name from a malformed
+	// declaration, so each approved part's own MIME header must also declare
+	// it exactly so before any content is read.
+	for index, leaf := range leaves {
+		if approved == nil || approved[index].Filename == "" {
+			continue
+		}
+		raw, err := readDraftHeader(ctx, session, id.UID, leaf.part, adapter.config.Bounds.MaxHeaderBytes, budget)
+		if err != nil {
+			return nil, err
+		}
+		if !validDraftFileHeader(raw, approved[index], leaf.encoding) {
+			return nil, errorCode(CodeInvalidRequest)
+		}
 	}
 
 	files := make([][]byte, 0, len(leaves))
