@@ -24,6 +24,8 @@ jobs:
             runner: ubuntu-latest
           - os: macos-latest
             runner: macos-26-intel
+            # The Intel runners are too slow for the tests' time limits when packages run side by side.
+            test-flags: -p 1 -timeout 20m
     runs-on: ${{ matrix.runner }}
     env:
       GOBIN: ${{ github.workspace }}/.bin
@@ -55,7 +57,7 @@ jobs:
         run: |
           "$GOBIN/staticcheck" ./...
       - name: Race-enabled tests
-        run: go test -race ./...
+        run: go test -race ${{ matrix.test-flags }} ./...
       - name: Verify owner socket rejection across UIDs
         run: go test -race -count=1 -timeout=180s -v -exec 'sudo -n' ./cmd/croton-mcp -run '^TestOwnerOAuthClientsWrongUID$'
       - name: Verify module metadata
