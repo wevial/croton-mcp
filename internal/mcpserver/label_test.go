@@ -2287,14 +2287,7 @@ func TestLabelSourceConfirmation(t *testing.T) {
 		id := labelIDs(t, adapter, "Folders/Work")[601]
 		mark := len(server.Commands())
 
-		var got labelResult
-		decodeResult(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Blue")), &got)
-		if got.Outcome != "unknown" {
-			t.Fatalf("result = %+v, want unknown", got)
-		}
-		if got.Code != errUnavailable {
-			t.Fatalf("result = %+v, want code %s", got, errUnavailable)
-		}
+		requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Blue")), "unknown:unavailable")
 		// 601 was the source's only message, and Bridge answers NO to a UID
 		// SEARCH in an empty mailbox, so the readback's EXAMINE settles it.
 		requireCopies(t, server, mark, `UID COPY 601 "Labels/Blue"`)
