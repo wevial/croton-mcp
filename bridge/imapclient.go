@@ -1411,10 +1411,6 @@ func (session *imapSession) fetchMIMEHeader(ctx context.Context, uid uint32, par
 // BODY.PEEK[HEADER] partial, so a longer header arrives cut, one octet past
 // limit, rather than failing the read.
 func (session *imapSession) fetchHeaderPrefix(ctx context.Context, uid uint32, limit int) ([]byte, error) {
-	if limit < 1 {
-		return nil, errorCode(CodeBoundsExceeded)
-	}
-
 	section := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, Peek: true, Partial: &imap.SectionPartial{Offset: 0, Size: int64(limit) + 1}}
 	return session.fetchSection(ctx, uid, section, limit+1, 1, nil)
 }

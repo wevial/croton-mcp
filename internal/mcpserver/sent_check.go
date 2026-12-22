@@ -40,10 +40,10 @@ func checkSentToolDefinition() toolDefinition {
 
 func runCheckSentMessage(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input struct {
-		Subject string    `json:"subject"`
-		To      []string  `json:"to"`
-		Cc      *[]string `json:"cc"`
-		From    *string   `json:"from"`
+		Subject string   `json:"subject"`
+		To      []string `json:"to"`
+		Cc      []string `json:"cc"`
+		From    *string  `json:"from"`
 	}
 	if !decodeArguments(arguments, &input) || !exactFields(arguments, "subject", "to", "cc", "from") || input.Subject == "" || len(input.To) == 0 {
 		return nil, errInvalidArgument
@@ -51,10 +51,7 @@ func runCheckSentMessage(ctx context.Context, deps Options, arguments json.RawMe
 	if _, code := authoredMessage(arguments, input.Subject, ""); code != "" {
 		return nil, code
 	}
-	check := bridge.SentCheck{Subject: input.Subject, To: input.To}
-	if input.Cc != nil {
-		check.Cc = append([]string{}, *input.Cc...)
-	}
+	check := bridge.SentCheck{Subject: input.Subject, To: input.To, Cc: input.Cc}
 	if input.From != nil {
 		if !bridge.ValidForwardMailbox(*input.From) {
 			return nil, errInvalidArgument
