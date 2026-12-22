@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
 )
@@ -535,35 +536,66 @@ func TestCreateDraftParts(t *testing.T) {
 		}
 	})
 
-	// partMetadata names a PDF and a PNG. The draft is saved by one APPEND
-	// and, read back by its fingerprints, holds the exact bytes in the
-	// selected order under the approved names and types.
+	// partMetadata names a PDF and a PNG, only the PDF or only the PNG, on
+	// either transport. The draft is saved by one APPEND and, read back by its
+	// fingerprints, holds the exact bytes in the selected order under the
+	// approved names and types, and any other file under its generated name.
 	t.Run("Names", func(t *testing.T) {
 		report, chart := append([]byte("%PDF-1.4\n"), exportPayload(3000)...), append([]byte("\x89PNG\r\n\x1a\n"), exportPayload(900)...)
-		f := draftFixture(t)
-		// The PNG's name is RFC 2231 encoded, and is compared decoded.
-		encoded, ids := f.setFiles(t, namedFile("application/pdf", "report.pdf", report),
-			sourceFile{"image/png", `("name*" "UTF-8''chart.png")`, `("filename*" "UTF-8''chart.png")`, chart})
-		listed := listParts(t, f.client, f.id)
-		f.takeLog()
-		if listed[1].Filename != "chart.png" || listed[1].ContentType != "image/png" {
-			t.Fatalf("listed PNG = %+v", listed[1])
-		}
 		organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
-		local := connectTestClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true, WriteGroups: &organize})
+		octets := "application/octet-stream"
+		for _, transport := range []string{"HTTP", "stdio"} {
+			for _, named := range []struct {
+				pdf, png     bool
+				names, types []string
+			}{
+				{true, true, []string{"chart.png", "report.pdf"}, []string{"image/png", "application/pdf"}},
+				{true, false, []string{"attachment-1.bin", "report.pdf"}, []string{octets, "application/pdf"}},
+				{false, true, []string{"chart.png", "attachment-2.bin"}, []string{"image/png", octets}},
+			} {
+				f := draftFixture(t)
+				// The PNG's name is RFC 2231 encoded, and is compared decoded.
+				encoded, ids := f.setFiles(t, namedFile("application/pdf", "report.pdf", report),
+					sourceFile{"image/png", `("name*" "UTF-8''chart.png")`, `("filename*" "UTF-8''chart.png")`, chart})
+				listed := listParts(t, f.client, f.id)
+				f.takeLog()
+				if listed[1].Filename != "chart.png" || listed[1].ContentType != "image/png" {
+					t.Fatalf("listed PNG = %+v", listed[1])
+				}
+				var session *mcp.ClientSession
+				if transport == "HTTP" {
+					session = seenClient(t, forwardEndpoint(t, f, newSMTPPeer(t, "", "").config, nil, authorizeGroupToken), "organize.test", "2026-07-28")
+				} else {
+					session = connectTestClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true, WriteGroups: &organize})
+				}
 
-		args := partsDraftArgs(f.id, ids[1], ids[0])
-		args["partMetadata"] = []map[string]any{listedName(listed[0]), listedName(listed[1])}
-		requireRemoteOutcome(t, callTool(t, local, createDraftTool, args), "accepted")
-		literal, _ := f.requirePartsAppend(t, filesRead(sectionPeek("3", len(encoded[1])), sectionPeek("2", len(encoded[0]))))
+				// The PNG is selected first; the entries may come in any order.
+				args := partsDraftArgs(f.id, ids[1], ids[0])
+				var metadata []map[string]any
+				if named.pdf {
+					metadata = append(metadata, listedName(listed[0]))
+				}
+				if named.png {
+					metadata = append(metadata, listedName(listed[1]))
+				}
+				args["partMetadata"] = metadata
+				requireRemoteOutcome(t, callTool(t, session, createDraftTool, args), "accepted")
+				literal, _ := f.requirePartsAppend(t, filesRead(sectionPeek("3", len(encoded[1])), sectionPeek("2", len(encoded[0]))))
+				var seen bool
+				f.locked(func() { seen = f.seen })
+				if seen {
+					t.Fatalf("%s: reading the attachments set \\Seen", transport)
+				}
 
-		f.serveSavedDraft(t, literal)
-		var found wireSearch
-		callJSON(t, f.client, "search_mail", map[string]any{"mailbox": draftsMailbox}, &found)
-		if len(found.Results) != 1 {
-			t.Fatal("expected the saved draft")
+				f.serveSavedDraft(t, literal)
+				var found wireSearch
+				callJSON(t, f.client, "search_mail", map[string]any{"mailbox": draftsMailbox}, &found)
+				if len(found.Results) != 1 {
+					t.Fatal("expected the saved draft")
+				}
+				requireFingerprints(t, f.client, found.Results[0].ID, named.names, named.types, chart, report)
+			}
 		}
-		requireFingerprints(t, f.client, found.Results[0].ID, []string{"chart.png", "report.pdf"}, []string{"image/png", "application/pdf"}, chart, report)
 	})
 
 	// Malformed, unsupported or colliding names, and names without a
@@ -690,6 +722,11 @@ func TestCreateDraftParts(t *testing.T) {
 			args["partMetadata"] = metadata
 			requireToolError(t, callTool(t, local, createDraftTool, args), errInvalidArgument)
 			f.requireNoAppend(t, filesRead())
+			var seen bool
+			f.locked(func() { seen = f.seen })
+			if seen {
+				t.Fatal("a refused name set \\Seen")
+			}
 		}
 		pdf := "application/pdf"
 		refuse(f, ids[:1], partName(ids[0], "other.pdf", pdf))
@@ -726,6 +763,46 @@ func TestCreateDraftParts(t *testing.T) {
 		refuse(truncated, ids, partName(ids[0], "report.pdf", pdf))
 		requireRemoteOutcome(t, callTool(t, local, createDraftTool, partsDraftArgs(truncated.id, ids...)), "accepted")
 		if _, appended := truncated.takeLog(); len(appended) != 1 {
+			t.Fatal("the unnamed selection was not saved")
+		}
+
+		// So does a projection that stopped at the MIME part limit before a
+		// later file, though the named part itself was listed whole.
+		limited := newForwardFixture(t, bridge.BoundsPatch{MaxMimeParts: bridge.Int(3)})
+		limited.locked(func() { limited.listing, limited.commands, limited.log = draftListing, nil, nil })
+		_, ids = limited.setFiles(t, namedFile("application/pdf", "report.pdf", exportPayload(600)),
+			namedFile("image/png", "chart.png", exportPayload(700)))
+		if len(ids) != 1 {
+			t.Fatalf("the limited listing shows %d files, want 1", len(ids))
+		}
+		local = connectTestClient(t, Options{Mail: limited.store.adapter, Forward: NewForwardPreviews(limited.store.adapter), Writes: true, WriteGroups: &organize})
+		refuse(limited, ids, partName(ids[0], "report.pdf", pdf))
+		requireRemoteOutcome(t, callTool(t, local, createDraftTool, partsDraftArgs(limited.id, ids...)), "accepted")
+		if _, appended := limited.takeLog(); len(appended) != 1 {
+			t.Fatal("the unnamed selection was not saved")
+		}
+
+		// A name that decodes only because MIME parsing dropped a section
+		// after a gap, skipped one that does not decode, or chose between a
+		// plain and an extended declaration names nothing, though the same
+		// selection copies under generated names.
+		malformed := draftFixture(t)
+		_, ids = malformed.setFiles(t,
+			sourceFile{pdf, `("name" "report.pdf")`, `("filename*0" "report.pdf" "filename*2" ".exe")`, exportPayload(600)},
+			sourceFile{pdf, `("name" "report.pdf")`, `("filename*0" "report.pdf" "filename*1*" "%ZZ")`, exportPayload(700)},
+			sourceFile{pdf, `("name" "report.pdf")`, `("filename" "report.pdf" "filename*" "UTF-8''report.pdf")`, exportPayload(800)},
+			sourceFile{"image/png", `("name*0" "chart.png" "name*2" ".exe")`, `("filename" "chart.png")`, exportPayload(900)})
+		listed := listParts(t, malformed.client, malformed.id)
+		malformed.takeLog()
+		if len(listed) != 4 || listed[0].Filename != "report.pdf" || listed[1].Filename != "report.pdf" || listed[3].Filename != "chart.png" {
+			t.Fatalf("listed = %+v, want the decoded names", listed)
+		}
+		local = connectTestClient(t, Options{Mail: malformed.store.adapter, Forward: NewForwardPreviews(malformed.store.adapter), Writes: true, WriteGroups: &organize})
+		for index, part := range listed {
+			refuse(malformed, ids[index:index+1], partName(part.PartID, part.Filename, part.ContentType))
+		}
+		requireRemoteOutcome(t, callTool(t, local, createDraftTool, partsDraftArgs(malformed.id, ids...)), "accepted")
+		if _, appended := malformed.takeLog(); len(appended) != 1 {
 			t.Fatal("the unnamed selection was not saved")
 		}
 	})

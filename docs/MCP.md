@@ -1688,11 +1688,14 @@ login still authenticated, or the call returns `stale_id` before any
 section is read. A fresh `EXAMINE` confirms the generation and UID, returning
 `stale_id` otherwise, and a fresh `BODYSTRUCTURE` must still show every
 selected part savable before any is read; one no longer savable returns
-`unsupported`. With `partMetadata`, that `BODYSTRUCTURE` must also list
-every attachment with no metadata truncated, and each named part exactly
-under its approved name and type: decoded from its `Content-Disposition`
-filename and `Content-Type` name, which must agree when both are given, and
-its media type without parameters. Otherwise the call returns
+`unsupported`. With `partMetadata`, that `BODYSTRUCTURE` must also project
+whole, with no MIME part, depth or attachment metadata limit reached, and
+list each named part exactly under its approved name and type: decoded from
+its `Content-Disposition` filename and `Content-Type` name, which must agree
+when both are given, and its media type without parameters. Each of those
+two parameters must be declared once, plainly, as one RFC 2231 extended
+value or as RFC 2231 sections numbered from 0 without a gap that all
+decode. Otherwise the call returns
 `invalid_argument` before any part is read. Croton then reads each selected part, in the order given,
 with the section and decoding checks of [`save_attachment`](#save_attachment),
 only by `BODY.PEEK`, so Seen state is unchanged. The parts share one

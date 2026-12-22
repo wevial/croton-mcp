@@ -110,10 +110,11 @@ type SelectedFiles struct {
 //
 // approved is nil or holds, at each selected part's index, the name and bare
 // media type the caller approved for it, or no name for a part it did not.
-// Before any section is read, the fresh BODYSTRUCTURE must list every file
-// without truncating any metadata, and each approved part exactly under its
-// name and type, which its own Content-Disposition filename and Content-Type
-// name must give decoded, in full and alike.
+// Before any section is read, the fresh BODYSTRUCTURE must project whole,
+// with no part, depth or attachment metadata truncated, and list each
+// approved part exactly under its name and type, which its own
+// Content-Disposition filename and Content-Type name must give decoded, in
+// full and alike, each declared whole under draftFileParameter.
 func (adapter *Adapter) ReadSelectedFiles(ctx context.Context, identifier string, partIDs []string, approved []AttachmentMetadata, maxBytes int) (SelectedFiles, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
@@ -205,7 +206,7 @@ func (adapter *Adapter) readSelectedFiles(ctx context.Context, worker *bridgeWor
 		if err != nil {
 			return nil, err
 		}
-		if approved != nil && approved[index].Filename != "" && (projector.truncation.Attachments ||
+		if approved != nil && approved[index].Filename != "" && (projector.truncation != (Truncation{}) ||
 			leaf.name != approved[index].Filename || leaf.mediaType != approved[index].ContentType) {
 			return nil, errorCode(CodeInvalidRequest)
 		}

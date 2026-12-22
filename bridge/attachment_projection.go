@@ -23,7 +23,7 @@ type attachmentProjector struct {
 // explicit attachment disposition, not a nested message, in base64 or 7bit.
 // name is the one decoded name its Content-Disposition filename and
 // Content-Type name give it under fileName, untruncated, or empty when they
-// differ, and mediaType its bare media type.
+// differ or either is not declared whole, and mediaType its bare media type.
 type attachmentLeaf struct {
 	part      []int
 	encoding  string
@@ -154,6 +154,10 @@ func savableLeaf(structure bodyStructure, entity projectedEntity, part []int, pa
 	}
 
 	name, _ := fileName(entity.dispositionParameters["filename"], entity.parameters["name"])
+	if disposition := structure.Disposition(); !wholeParameter(disposition.Value, disposition.Params, "filename") ||
+		!wholeParameter(leaf.Type+"/"+leaf.Subtype, leaf.Params, "name") {
+		name = ""
+	}
 
 	return &attachmentLeaf{part: part, encoding: encoding, size: leaf.Size, name: name, mediaType: entity.mediaType}
 }
@@ -205,15 +209,31 @@ var structureParameterEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
 
 // Quote values without re-encoding RFC 2231 keys or their continuations.
 func parseStructureMediaType(base string, parameters map[string]string) (string, map[string]string, error) {
-	if strings.ContainsRune(base, ';') {
+	header, ok := structureHeader(base, parameters)
+	if !ok {
 		return "", nil, &NormalizeError{Code: errorCodeMalformedMIME}
+	}
+
+	mediaType, parsed, err := mime.ParseMediaType(header)
+	if err != nil {
+		return "", nil, &NormalizeError{Code: errorCodeMalformedMIME}
+	}
+
+	return mediaType, parsed, nil
+}
+
+// structureHeader rebuilds one header value from a BODYSTRUCTURE type or
+// disposition and its parameters, each value quoted.
+func structureHeader(base string, parameters map[string]string) (string, bool) {
+	if strings.ContainsRune(base, ';') {
+		return "", false
 	}
 
 	var header strings.Builder
 	header.WriteString(base)
 	for _, key := range slices.Sorted(maps.Keys(parameters)) {
 		if !structureParameterToken(key) {
-			return "", nil, &NormalizeError{Code: errorCodeMalformedMIME}
+			return "", false
 		}
 
 		header.WriteString("; ")
@@ -223,12 +243,20 @@ func parseStructureMediaType(base string, parameters map[string]string) (string,
 		header.WriteString(`"`)
 	}
 
-	mediaType, parsed, err := mime.ParseMediaType(header.String())
-	if err != nil {
-		return "", nil, &NormalizeError{Code: errorCodeMalformedMIME}
-	}
+	return header.String(), true
+}
 
-	return mediaType, parsed, nil
+// wholeParameter reports whether fileParam, among the BODYSTRUCTURE
+// parameters of base, is absent or declared once under draftFileParameter:
+// plainly, as one extended value or as complete sections that all decode, so
+// decoding dropped no part of it.
+func wholeParameter(base string, parameters map[string]string, fileParam string) bool {
+	header, ok := structureHeader(base, parameters)
+	if !ok {
+		return false
+	}
+	_, _, ok = draftFileParameter(header, fileParam)
+	return ok
 }
 
 // structureParameterToken reports whether key is an RFC 2045 token, which
