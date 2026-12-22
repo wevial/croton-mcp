@@ -282,14 +282,18 @@ func (adapter *Adapter) mailboxListed(ctx context.Context, session bridgeSession
 }
 
 // checkMessage runs checkUID and marks a refused command Gone, its code
-// kept, when a fresh LIST no longer shows the ID's mailbox as selectable.
+// kept, when a fresh LIST no longer shows the ID's mailbox as selectable. A
+// LIST that fails, such as by timing out, returns its own error.
 func (adapter *Adapter) checkMessage(ctx context.Context, worker *bridgeWorker, payload messageIDPayload) error {
 	err := payload.checkUID(ctx, worker)
 	if CodeOf(mapIMAPError(ctx, err)) != CodeIMAPCommand {
 		return err
 	}
 	listed, listErr := adapter.mailboxListed(ctx, worker.session, payload.Mailbox)
-	if listErr != nil || listed {
+	if listErr != nil {
+		return listErr
+	}
+	if listed {
 		return err
 	}
 	return &Error{Code: CodeIMAPCommand, Gone: true}
@@ -297,6 +301,8 @@ func (adapter *Adapter) checkMessage(ctx context.Context, worker *bridgeWorker, 
 
 // checkUID refuses an ID issued before worker's session last changed login,
 // then confirms its generation and UID with a fresh EXAMINE and UID SEARCH.
+// An empty mailbox holds no UID, so it is not searched: Bridge refuses a UID
+// SEARCH there.
 func (payload messageIDPayload) checkUID(ctx context.Context, worker *bridgeWorker) error {
 	if payload.Account != worker.account {
 		return errorCode(CodeStaleMessageID)
@@ -308,6 +314,9 @@ func (payload messageIDPayload) checkUID(ctx context.Context, worker *bridgeWork
 	}
 	if snapshot.UIDValidity != payload.UIDValidity {
 		return errorCode(CodeStaleMessageID)
+	}
+	if snapshot.Messages == 0 {
+		return &Error{Code: CodeStaleMessageID, Gone: true}
 	}
 
 	return requireMessageUID(ctx, session, payload.UID)

@@ -41,8 +41,8 @@ func selectedBody(subject, text string, files ...string) string {
 }
 
 // selectedMailboxes holds INBOX UIDs 1 to 4, a message filed in Folders/Work
-// whose file is an attachment, one each in Folders/Old and Folders/Gone and
-// three in Folders/Slow.
+// whose file is an attachment, one each in Folders/Old, Folders/Gone and
+// Folders/Emptied and three in Folders/Slow.
 func selectedMailboxes() []testkit.MailboxSeed {
 	seed := func(uid uint32, subject string) testkit.MessageSeed {
 		return testkit.MessageSeed{UID: uid, Body: selectedBody(subject, "Synthetic "+strings.ToLower(subject)+" body")}
@@ -54,6 +54,7 @@ func selectedMailboxes() []testkit.MailboxSeed {
 		{Name: "Folders/Old", UIDValidity: 8103, Messages: []testkit.MessageSeed{seed(1, "Old one")}},
 		{Name: "Folders/Slow", UIDValidity: 8104, Messages: []testkit.MessageSeed{seed(1, "Slow one"), seed(2, "Slow two"), seed(3, "Slow three")}},
 		{Name: "Folders/Gone", UIDValidity: 8105, Messages: []testkit.MessageSeed{seed(1, "Gone one")}},
+		{Name: "Folders/Emptied", UIDValidity: 8106, Messages: []testkit.MessageSeed{seed(1, "Emptied one")}},
 	}
 }
 
@@ -62,7 +63,7 @@ func selectedIDs(t *testing.T, session *mcp.ClientSession) map[string]string {
 	t.Helper()
 	ids := map[string]string{}
 	call := func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }
-	for mailbox, uids := range threadSentIDs(t, call, "INBOX", "Folders/Work", "Folders/Old", "Folders/Slow", "Folders/Gone") {
+	for mailbox, uids := range threadSentIDs(t, call, "INBOX", "Folders/Work", "Folders/Old", "Folders/Slow", "Folders/Gone", "Folders/Emptied") {
 		for uid, id := range uids {
 			ids[fmt.Sprintf("%s/%d", mailbox, uid)] = id
 		}
@@ -207,7 +208,9 @@ func TestGetMessages(t *testing.T) {
 
 		var armed atomic.Bool
 		var server *testkit.Server
-		options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
+		// As Bridge does, the fixture refuses a UID SEARCH in an empty
+		// mailbox.
+		options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes(), RefuseEmptyUIDSearch: true}
 		release, _ := holdSlow(options, &server, &armed)
 		f := newThreadSentFixture(t, options, bridge.BoundsPatch{}, 0)
 		server = f.server
@@ -221,6 +224,9 @@ func TestGetMessages(t *testing.T) {
 		if err := f.server.RemoveMailbox("Folders/Gone"); err != nil {
 			t.Fatal(err)
 		}
+		if err := f.server.RemoveMessage("Folders/Emptied", 1); err != nil {
+			t.Fatal(err)
+		}
 		if err := f.server.RemoveMessage("INBOX", 2); err != nil {
 			t.Fatal(err)
 		}
@@ -232,19 +238,50 @@ func TestGetMessages(t *testing.T) {
 
 		before := len(f.server.Commands())
 		started := time.Now()
-		result := getSelected(t, session, ids["INBOX/1"], ids["Folders/Old/1"], ids["Folders/Gone/1"], ids["INBOX/2"], ids["INBOX/3"], ids["Folders/Slow/1"], ids["INBOX/4"])
+		result := getSelected(t, session, ids["INBOX/1"], ids["Folders/Old/1"], ids["Folders/Gone/1"], ids["Folders/Emptied/1"], ids["INBOX/2"], ids["INBOX/3"], ids["Folders/Slow/1"], ids["INBOX/4"])
 		if elapsed := time.Since(started); elapsed > 4*time.Second {
 			t.Fatalf("get_messages took %v; the item cap did not end the held read", elapsed)
 		}
 		requireWire(t, f.server, before, true)
-		if got := rowStatuses(result); got != "ok error:stale_id error:not_found error:not_found error:bounds_exceeded error:timed_out ok" || result.Truncated {
+		if got := rowStatuses(result); got != "ok error:stale_id error:not_found error:not_found error:not_found error:bounds_exceeded error:timed_out ok" || result.Truncated {
 			t.Fatalf("rows = %s, truncated %v", got, result.Truncated)
 		}
-		if result.Results[0].Message.Headers.Subject != "Inbox one" || result.Results[6].Message.Headers.Subject != "Inbox four" {
-			t.Fatalf("neighbours = %+v and %+v", result.Results[0].Message, result.Results[6].Message)
+		if result.Results[0].Message.Headers.Subject != "Inbox one" || result.Results[7].Message.Headers.Subject != "Inbox four" {
+			t.Fatalf("neighbours = %+v and %+v", result.Results[0].Message, result.Results[7].Message)
 		}
+		// get_message reports the emptied mailbox's message as stale, as
+		// for any missing UID.
+		requireToolError(t, callTool(t, session, "get_message", map[string]any{"messageId": ids["Folders/Emptied/1"]}), errStaleID)
 		// get_message still reports a removed mailbox as unavailable.
 		requireToolError(t, callTool(t, session, "get_message", map[string]any{"messageId": ids["Folders/Gone/1"]}), errUnavailable)
+	})
+
+	// A LIST that checks a refused mailbox and is held past the message's
+	// cap times that message out alone.
+	t.Run("Listing", func(t *testing.T) {
+		t.Parallel()
+
+		var armed atomic.Bool
+		gate := make(chan struct{})
+		options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
+		options.BeforeList = func() {
+			if armed.Load() {
+				<-gate
+			}
+		}
+		f := newThreadSentFixture(t, options, bridge.BoundsPatch{}, 0)
+		t.Cleanup(func() { close(gate) })
+		session := connectTestClient(t, Options{Mail: f.adapter, messageReadTimeout: 300 * time.Millisecond})
+		ids := selectedIDs(t, session)
+		if err := f.server.RemoveMailbox("Folders/Gone"); err != nil {
+			t.Fatal(err)
+		}
+		armed.Store(true)
+
+		result := getSelected(t, session, ids["INBOX/1"], ids["Folders/Gone/1"], ids["INBOX/4"])
+		if got := rowStatuses(result); got != "ok error:timed_out ok" || result.Truncated {
+			t.Fatalf("rows = %s, truncated %v", got, result.Truncated)
+		}
 	})
 
 	// Over a public listener, the call's read budget running out while a
