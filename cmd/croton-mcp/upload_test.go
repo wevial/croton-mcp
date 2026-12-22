@@ -423,11 +423,7 @@ func newUploadCroton(t *testing.T) *uploadCroton {
 		t.Fatal(err)
 	}
 	editConfig(t, configPath, func(cfg map[string]any) {
-		imap := cfg["imap"].(map[string]any)
-		imap["credentialCommand"] = []string{cat, credentials}
-		// Hashing the 15 MB synthetic report under -race on a loaded runner
-		// can outlast the default command timeout.
-		imap["commandTimeoutMs"] = 30000
+		cfg["imap"].(map[string]any)["credentialCommand"] = []string{cat, credentials}
 	})
 	cfg, err := config.Load(configPath)
 	if err != nil {
