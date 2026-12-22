@@ -101,14 +101,14 @@ The protected resource metadata and the `401` challenge list every scope the
 configuration enables, the same `scopes_supported` list as the authorization
 server metadata, so a client that requests the advertised scopes asks for
 every enabled group. Scopes name mail groups, not tools: `mail.read` covers
-the nine read tools, `mail.organize` the writers that change mailbox state, and
+the ten read tools, `mail.organize` the writers that change mailbox state, and
 `mail.send` the writers that send mail. With writes off, the lists name only
 `mail.read`. Remote writes follow the owner’s `writes.enabled` setting, which
 is on unless the private config sets it to false (see
 [INSTALL.md](INSTALL.md#7-mail-writes)). With writes on, they add
 `mail.organize`, and they add `mail.send` only when the configuration also
 names `forward.smtpPort`. An omitted authorization scope or a grant from
-before scope support allows the nine read tools. No list names `draft.upload`,
+before scope support allows the ten read tools. No list names `draft.upload`,
 and a public registration or authorization that names it is refused: only a
 Mac paired with `croton-mcp upload-pair` holds it, alone and never with a mail
 scope (see [INSTALL.md](INSTALL.md)).
@@ -413,7 +413,7 @@ IPC and OAuth database cleanup and up to one second for Bridge logout.
 
 ## Read tools
 
-Nine tools are always registered, with `readOnlyHint: true` and
+Ten tools are always registered, with `readOnlyHint: true` and
 `openWorldHint: false`. Reads use `EXAMINE` and `BODY.PEEK`, so they never
 set `\Seen`; [`server_status`](#server_status) reads no mail.
 
@@ -422,6 +422,7 @@ set `\Seen`; [`server_status`](#server_status) reads no mail.
 | `list_folders` | `countsFor` |
 | `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny` (2–4 terms of 1–255 bytes), `excludeSubject` (1–255 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required) |
+| `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each) |
 | `list_attachments` | `messageId` (required), `draftFingerprints` (default false) |
 | `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail) |
@@ -456,9 +457,10 @@ no draft has used is held only in memory, so a restart drops it and its
 `uploadId` returns `not_found`; the owner must upload the files again. A
 saved draft stays in Drafts and needs only a fresh ID.
 
-Search results, digest candidates, `get_thread` nodes and the parent of
-`get_message` and `list_attachments` also carry the exact `mailbox` and
-positive 32-bit `uidvalidity` and `uid` from the same read, or the read fails.
+Search results, digest candidates, `get_thread` nodes, `get_messages`
+messages and the parent of `get_message` and `list_attachments` also carry
+the exact `mailbox` and positive 32-bit `uidvalidity` and `uid` from the same
+read, or the read fails.
 These fields are the input to the triage writes; they grant no write
 authority. Output shrinking removes whole items, so retained identity is exact;
 `search_mail` keeps at least one result and halves its `subject` instead,
@@ -641,6 +643,55 @@ returned. Bcc is never shown, and `get_thread` returns no Cc.
 `truncation` is always present and holds only `true` keys among `headers`,
 `headerCount`, `text`, `mimeParts`, `mimeDepth`, `attachments`, `references`
 and `output`. `truncated` is true whenever any key is.
+
+### `get_messages`
+
+`get_messages` reads several selected messages in one call. It takes
+`messageIds`, 1 to 10 distinct opaque IDs of 1 to 1366 bytes each. A
+missing, null or empty list, more than 10 IDs, a duplicate, a blank or
+overlong ID, or any other argument, including `messageIds` spelled in another
+case, fails with `invalid_argument` before any IMAP command.
+
+It reads the messages one after another, never concurrently, each exactly as
+[`get_message`](#get_message) does: `EXAMINE`, the UID check,
+`UID BODYSTRUCTURE`, `BODY.PEEK[HEADER]` and one `BODY.PEEK` text section. It
+never fetches attachment bytes or sets `\Seen`, and holds at most one Bridge
+session, and over a public listener one active read, at a time.
+
+The result is `{"results": [...], "truncated"}`; `truncated` is always
+present. `results` holds one row per requested ID, in request order, each
+`{"id", "status"}`. `status` is `ok` with `message`, the object `get_message`
+returns; `error` with `code` for that message alone: `stale_id`, `not_found`
+when the message's mailbox generation no longer holds its UID or a refused
+`EXAMINE` is followed by a fresh, bounded `LIST` that no longer shows its
+mailbox as selectable, as after a rename or removal, `bounds_exceeded` or
+`timed_out`; or `skipped`. `get_message` still returns `unavailable` for a
+missing mailbox.
+
+The call has one read deadline: over HTTP, its request deadline or, behind
+the public listener, its read queue and budget; over stdio, which sets none,
+10 seconds from the call's start. Each message's Bridge work is capped at 4
+seconds from when a session admits its first read, so time spent waiting
+for a session is charged only to the call's deadline or queue. A cap or one
+IMAP command timing out gives that row `timed_out` and moves on to the next
+ID. Once the call's deadline has passed, or the public queue deadline passed
+before any session admitted it, or its read budget has run out, every later
+row is `skipped`. `truncated` is set when a row was skipped or a returned
+message is truncated; an error row alone does not set it.
+
+The caller's cancellation (`canceled`), a grant revoked over HTTP
+(`access_denied`), a Bridge session that reopened as another login than the
+first read's (`stale_id`, so results from two logins are never combined), a
+message read lacking a positive identity (`unavailable`), and any other
+Bridge failure, such as a transport failure, fail the whole call with no
+partial results.
+
+When the result exceeds 100 000 bytes, output shrinking halves the longest
+`text` first, then, once no text is left, the longest attachment list, each
+time setting that message's `truncation.output` and `truncated`. Once
+neither is left, it replaces the largest message's row with `{"id",
+"status": "error", "code": "bounds_exceeded"}`, so every requested ID keeps
+its row. Shrinking sets the overall `truncated`.
 
 ### `prepare_forward` (local stdio)
 
