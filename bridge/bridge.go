@@ -211,6 +211,22 @@ func WithReadAdmission(ctx context.Context, admit func() bool) context.Context {
 	return context.WithValue(ctx, readAdmissionKey{}, admit)
 }
 
+type sameLoginKey struct{}
+
+// sameLogin is the login generation the first session of a call held.
+type sameLogin struct {
+	held    bool
+	account uint64
+}
+
+// WithSameLogin binds the reads of one call, run one at a time, to one Bridge
+// login: the first read to hold a session records its login, and any later
+// session, a replay's included, under another login fails with
+// CodeLoginChanged before any command.
+func WithSameLogin(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sameLoginKey{}, &sameLogin{})
+}
+
 // execute runs one read on a leased worker, replaying it once on a fresh
 // session of the same worker after a transport failure.
 func (adapter *Adapter) execute(ctx context.Context, name string, operation func(context.Context, *bridgeWorker) error) error {
@@ -227,11 +243,17 @@ func (adapter *Adapter) execute(ctx context.Context, name string, operation func
 	}
 	operationContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
+	login, _ := ctx.Value(sameLoginKey{}).(*sameLogin)
 
 	for attempt := 0; ; attempt++ {
 		if _, err = adapter.connect(operationContext, worker); err != nil {
 			err = mapIMAPError(operationContext, err)
+		} else if login != nil && login.held && login.account != worker.account {
+			return errorCode(CodeLoginChanged)
 		} else {
+			if login != nil {
+				login.held, login.account = true, worker.account
+			}
 			err = operation(operationContext, worker)
 		}
 		if err == nil {

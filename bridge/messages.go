@@ -290,7 +290,7 @@ func requireMessageUID(ctx context.Context, session bridgeSession, uid uint32) e
 		return err
 	}
 	if len(uids) == 0 {
-		return errorCode(CodeStaleMessageID)
+		return &Error{Code: CodeStaleMessageID, Gone: true}
 	}
 	if len(uids) != 1 || uids[0] != uid {
 		return errorCode(CodeIMAPProtocol)
