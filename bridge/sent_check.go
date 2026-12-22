@@ -68,7 +68,8 @@ type SentCheckResult struct {
 // descending UID SEARCH windows, none when Sent is empty, for the newest
 // maxSentInspected UIDs; then one BODY.PEEK[HEADER] partial of at most
 // MaxHeaderBytes plus one octet per UID, newest first. Headers are compared
-// locally, never by IMAP SEARCH. A header that is cut or malformed cannot
+// locally, never by IMAP SEARCH. A transport failure fails the check and is
+// never replayed on a second login. A header that is cut or malformed cannot
 // match and is skipped, marking the result truncated. So is one that repeats
 // a compared field, holds one that does not decode cleanly, or differs only
 // in outer subject whitespace or address case, as a rewritten copy might,
@@ -82,7 +83,7 @@ func (adapter *Adapter) CheckSentMessage(ctx context.Context, check SentCheck) (
 
 	limit := adapter.config.Bounds.MaxHeaderBytes
 	var result SentCheckResult
-	err := adapter.execute(ctx, "check_sent_message", func(operationContext context.Context, worker *bridgeWorker) error {
+	err := adapter.executeOnce(ctx, "check_sent_message", func(operationContext context.Context, worker *bridgeWorker) error {
 		session := worker.session
 		listing, err := session.ListMailboxes(operationContext, adapter.config.Bounds.MaxFolderResults)
 		if err != nil {
@@ -223,7 +224,8 @@ func (check SentCheck) compare(raw []byte, limit int) (match, certain bool) {
 // sentSubject decodes the one Subject value whole, keeping any whitespace an
 // encoded word carries. An absent Subject is empty. A repeated one, a "=?"
 // that does not open one complete RFC 2047 word standing apart from other
-// text, or a lossy or control-bearing decode is unknown.
+// text, a word that alone decodes to invalid UTF-8, or a lossy or
+// control-bearing decode is unknown, so split characters never join.
 func sentSubject(values []string) (string, bool) {
 	if len(values) != 1 {
 		return "", len(values) == 0
@@ -238,7 +240,8 @@ func sentSubject(values []string) (string, bool) {
 		if !strings.Contains(word, "=?") {
 			continue
 		}
-		if _, err := decoder.Decode(word); err != nil {
+		text, err := decoder.Decode(word)
+		if err != nil || !utf8.ValidString(text) || strings.ContainsRune(text, utf8.RuneError) {
 			return "", false
 		}
 	}

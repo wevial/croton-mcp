@@ -214,6 +214,16 @@ func WithReadAdmission(ctx context.Context, admit func() bool) context.Context {
 // execute runs one read on a leased worker, replaying it once on a fresh
 // session of the same worker after a transport failure.
 func (adapter *Adapter) execute(ctx context.Context, name string, operation func(context.Context, *bridgeWorker) error) error {
+	return adapter.executeRead(ctx, name, true, operation)
+}
+
+// executeOnce is execute without the replay: a transport failure is the
+// read's result, and no second login follows it.
+func (adapter *Adapter) executeOnce(ctx context.Context, name string, operation func(context.Context, *bridgeWorker) error) error {
+	return adapter.executeRead(ctx, name, false, operation)
+}
+
+func (adapter *Adapter) executeRead(ctx context.Context, name string, replay bool, operation func(context.Context, *bridgeWorker) error) error {
 	worker, release, err := adapter.lease(ctx, name, false, nil)
 	if err != nil {
 		return err
@@ -241,7 +251,7 @@ func (adapter *Adapter) execute(ctx context.Context, name string, operation func
 			return errorCode(CodeBoundsExceeded)
 		}
 
-		retry := attempt == 0 && adapter.canReplay(operationContext, err)
+		retry := replay && attempt == 0 && adapter.canReplay(operationContext, err)
 		if adapter.invalidatesSession(err) {
 			// The operation may have replaced the session it began on.
 			adapter.mu.Lock()

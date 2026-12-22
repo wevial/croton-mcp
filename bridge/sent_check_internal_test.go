@@ -158,6 +158,7 @@ func TestCheckSentMessage(t *testing.T) {
 			"BadWord":      {to + "Subject: =?UTF-8?X?V2Vla2x5?= report\r\n", true},
 			"Unterminated": {to + "Subject: =?UTF-8?B?V2Vla2x5 report\r\n", true},
 			"Glued":        {to + "Subject: Weekly=?UTF-8?Q?_report_=E2=9C=93?=\r\n", true},
+			"SplitRune":    {to + "Subject: =?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte("Weekly report \xe2")) + "?= =?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte("\x9c\x93")) + "?=\r\n", true},
 			"Lossy":        {to + "Subject: =?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte("Weekly report \xff")) + "?=\r\n", true},
 			"Control":      {to + "Subject: =?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte("Weekly report ✓\x00")) + "?=\r\n", true},
 			"Fields":       {to + "not a field\r\n" + subject, true},
@@ -231,17 +232,27 @@ func TestCheckSentMessage(t *testing.T) {
 		}
 	})
 
-	// A transport failure is an error, never not_seen, even after the
-	// read's one replay.
-	t.Run("Transport", func(t *testing.T) {
-		server, adapter := startReadPool(t, BoundsPatch{}, sentNamespace(sentSeed(1, sentHeader("Other", "alice@croton.test"))))
-		for range 2 {
-			if _, err := server.InjectFault(testkit.MutationFault{Command: "UID SEARCH", Truncate: true}); err != nil {
+	// A single transport failure is the check's error, never not_seen, and
+	// no second login replays it.
+	for name, fault := range map[string]testkit.MutationFault{
+		"DroppedExamine":  {Command: "EXAMINE"},
+		"TruncatedSearch": {Command: "UID SEARCH", Truncate: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server, adapter := startReadPool(t, BoundsPatch{}, sentNamespace(sentSeed(1, sentHeader("Other", "alice@croton.test"))))
+			if _, err := adapter.CheckSentMessage(ctx, weeklyCheck); err != nil {
 				t.Fatal(err)
 			}
-		}
-		if result, err := adapter.CheckSentMessage(ctx, weeklyCheck); err == nil {
-			t.Fatalf("result = %+v, want an error", result)
-		}
-	})
+			if _, err := server.InjectFault(fault); err != nil {
+				t.Fatal(err)
+			}
+			mark := len(server.Commands())
+			if result, err := adapter.CheckSentMessage(ctx, weeklyCheck); err == nil {
+				t.Fatalf("result = %+v, want an error", result)
+			}
+			if verbs := verbsSince(server, mark); verbs["LOGIN"] != 0 || verbs["LIST"] != 1 || verbs["EXAMINE"] != 1 {
+				t.Fatalf("commands = %v, want one attempt on the open session", verbs)
+			}
+		})
+	}
 }

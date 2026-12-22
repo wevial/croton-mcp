@@ -2436,8 +2436,8 @@ Mailboxes compare with the domain in any case and the local part exactly;
 display names, `Bcc` and other headers are ignored. A header longer than
 `bounds.maxHeaderBytes` or malformed cannot match: the message is skipped and
 the result is `truncated`. So is a message with a compared field that is
-repeated, does not parse, holds an encoded word that is malformed or joined
-to other text, or decodes lossily, or that differs only in the subject's outer
+repeated, does not parse, holds an encoded word that is malformed, joined
+to other text or not valid UTF-8 on its own, or decodes lossily, or that differs only in the subject's outer
 whitespace or a mailbox's case, as a rewritten copy might, unless another
 compared field certainly differs.
 
@@ -2449,7 +2449,7 @@ of them, newest UID first, each with its opaque `id` and, when its single
 Sent mail may not have been inspected, a message was skipped, or more than
 three messages matched; even when it is false, `matched` says nothing of mail
 outside the inspected messages. A transport or protocol failure returns an
-error, never `not_seen`.
+error, never `not_seen`, and the check is not retried on a new login.
 
 ### `apply_cleanup`
 
