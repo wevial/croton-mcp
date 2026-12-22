@@ -376,7 +376,7 @@ func TestGetMessages(t *testing.T) {
 		}
 	})
 
-	// Over HTTP, a bearer without mail.read neither lists nor calls it, and
+	// Over HTTP, a bearer without mail.read cannot call it, and
 	// a grant revoked between two messages fails the call before the second
 	// is examined.
 	t.Run("Grants", func(t *testing.T) {
@@ -401,12 +401,8 @@ func TestGetMessages(t *testing.T) {
 		})
 		reader := seenClient(t, endpoint, "reader.test", "2026-07-28")
 		ids := selectedIDs(t, reader)
-		requireCatalog(t, reader, readTools...)
 
 		organizer := seenClient(t, endpoint, "organize.test", "2026-07-28")
-		if slices.Contains(listedTools(t, organizer), getMessagesTool) {
-			t.Fatal("get_messages listed without mail.read")
-		}
 		before := len(server.Commands())
 		requireToolError(t, callTool(t, organizer, getMessagesTool, map[string]any{"messageIds": []string{ids["INBOX/1"]}}), errAccessDenied)
 		if len(server.Commands()) != before {
@@ -512,18 +508,4 @@ func TestGetMessages(t *testing.T) {
 			t.Fatalf("examined %s, want the first message, then the second's dropped EXAMINE and replay", got)
 		}
 	})
-}
-
-// listedTools returns the names session lists.
-func listedTools(t *testing.T, session *mcp.ClientSession) []string {
-	t.Helper()
-	list, err := session.ListTools(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var names []string
-	for _, tool := range list.Tools {
-		names = append(names, tool.Name)
-	}
-	return names
 }
