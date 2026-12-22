@@ -43,6 +43,9 @@ type StatefulOptions struct {
 	BeforeExamine func()
 	// BeforeUIDCopy runs before the fixture answers an authenticated UID COPY.
 	BeforeUIDCopy func()
+	// AfterUIDCopy runs after the fixture applies an authenticated UID COPY,
+	// before it writes the reply.
+	AfterUIDCopy func()
 	// BeforeUIDStore runs before the fixture answers an authenticated UID STORE.
 	BeforeUIDStore func()
 	// BeforeLogin runs before the fixture answers a LOGIN over TLS.
@@ -595,6 +598,9 @@ func (server *Server) serveStateful(session *statefulSession, reader *bufio.Read
 		lines = server.statefulStatus(tag, arguments)
 	case "UID":
 		lines = server.statefulUID(session, tag, arguments)
+		if after := server.options.Stateful.AfterUIDCopy; after != nil && len(arguments) > 0 && strings.EqualFold(arguments[0].value, "COPY") {
+			after()
+		}
 	case "CREATE", "RENAME", "DELETE":
 		lines = server.statefulManage(tag, name, arguments)
 	case "COPY", "MOVE", "STORE", "EXPUNGE", "APPEND", "SUBSCRIBE", "UNSUBSCRIBE", "CLOSE":
