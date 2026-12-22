@@ -341,8 +341,9 @@ func TestGetMessages(t *testing.T) {
 			}
 			lists = append(lists, len(message.Attachments))
 		}
-		if !slices.Contains(lists, len(files)/2) {
-			t.Fatalf("attachment lists = %v, want one halved", lists)
+		// Equal lists are halved in row order, so the halved ones lead.
+		if !slices.Contains(lists, len(files)/2) || !slices.IsSorted(lists) {
+			t.Fatalf("attachment lists = %v, want the first ones halved", lists)
 		}
 
 		// Subjects of 12,000 and 10,000 '<', six JSON bytes each, cannot
@@ -474,10 +475,23 @@ func TestGetMessages(t *testing.T) {
 	t.Run("Failure", func(t *testing.T) {
 		t.Parallel()
 
-		var armed atomic.Bool
+		var armed, drop atomic.Bool
 		var server *testkit.Server
 		options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
 		release := holdSlow(options, &server, &armed)
+		// Once the first message's text is read, the next EXAMINE and its
+		// replay drop.
+		slow := options.BeforeUIDFetch
+		options.BeforeUIDFetch = func() {
+			if fetchedText(server) && drop.CompareAndSwap(true, false) {
+				for range 2 {
+					if _, err := server.InjectFault(testkit.MutationFault{Command: "EXAMINE"}); err != nil {
+						panic(err)
+					}
+				}
+			}
+			slow()
+		}
 		f := newThreadSentFixture(t, options, bridge.BoundsPatch{}, 0)
 		server = f.server
 		t.Cleanup(release)
@@ -505,13 +519,12 @@ func TestGetMessages(t *testing.T) {
 			t.Fatalf("examined %s after cancellation", got)
 		}
 
-		// Both the second message's EXAMINE and its replay drop.
-		for range 2 {
-			if _, err := f.server.InjectFault(testkit.MutationFault{Command: "EXAMINE"}); err != nil {
-				t.Fatal(err)
-			}
+		before = len(f.server.Commands())
+		drop.Store(true)
+		requireToolError(t, callTool(t, session, getMessagesTool, map[string]any{"messageIds": []string{ids["INBOX/1"], ids["INBOX/4"]}}), errUnavailable)
+		if got := fmt.Sprint(examined(f.server, before)); got != "[INBOX INBOX INBOX INBOX]" {
+			t.Fatalf("examined %s, want the first message, then the second's dropped EXAMINE and replay", got)
 		}
-		requireToolError(t, callTool(t, session, getMessagesTool, map[string]any{"messageIds": []string{ids["INBOX/1"]}}), errUnavailable)
 	})
 }
 

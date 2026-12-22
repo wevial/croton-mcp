@@ -277,6 +277,7 @@ func TestToolErrorsMapBridgeCodesStably(t *testing.T) {
 		&bridge.Error{Code: bridge.CodeInvalidRequest}:                       errInvalidArgument,
 		&bridge.Error{Code: bridge.CodeUnsupported}:                          errUnsupported,
 		&bridge.Error{Code: bridge.CodeStaleMessageID}:                       errStaleID,
+		&bridge.Error{Code: bridge.CodeLoginChanged}:                         errStaleID,
 		&bridge.Error{Code: bridge.CodeBoundsExceeded}:                       errBoundsExceeded,
 		&bridge.Error{Code: bridge.CodeCommandTimedOut}:                      errTimedOut,
 		&bridge.Error{Code: bridge.CodeOperationCanceled}:                    errCanceled,
