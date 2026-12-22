@@ -249,9 +249,15 @@ func TestGetMessages(t *testing.T) {
 		if result.Results[0].Message.Headers.Subject != "Inbox one" || result.Results[7].Message.Headers.Subject != "Inbox four" {
 			t.Fatalf("neighbours = %+v and %+v", result.Results[0].Message, result.Results[7].Message)
 		}
-		// get_message reports the emptied mailbox's message as stale, as
-		// for any missing UID.
-		requireToolError(t, callTool(t, session, "get_message", map[string]any{"messageId": ids["Folders/Emptied/1"]}), errStaleID)
+		// get_message still searches the emptied mailbox, and Bridge's
+		// refusal leaves it unavailable.
+		before = len(f.server.Commands())
+		requireToolError(t, callTool(t, session, "get_message", map[string]any{"messageId": ids["Folders/Emptied/1"]}), errUnavailable)
+		if !slices.ContainsFunc(f.server.Commands()[before:], func(command testkit.Command) bool {
+			return strings.HasPrefix(strings.ToUpper(testkit.ParseTranscriptCommand(command).Verb), "UID SEARCH")
+		}) {
+			t.Fatal("get_message did not search the emptied mailbox")
+		}
 		// get_message still reports a removed mailbox as unavailable.
 		requireToolError(t, callTool(t, session, "get_message", map[string]any{"messageId": ids["Folders/Gone/1"]}), errUnavailable)
 	})

@@ -302,8 +302,8 @@ func (adapter *Adapter) checkMessage(ctx context.Context, worker *bridgeWorker, 
 
 // checkUID refuses an ID issued before worker's session last changed login,
 // then confirms its generation and UID with a fresh EXAMINE and UID SEARCH.
-// An empty mailbox holds no UID, so it is not searched: Bridge refuses a UID
-// SEARCH there.
+// Under WithSelection, an empty mailbox holds no UID, so it is not searched:
+// Bridge refuses a UID SEARCH there.
 func (payload messageIDPayload) checkUID(ctx context.Context, worker *bridgeWorker) error {
 	if payload.Account != worker.account {
 		return errorCode(CodeStaleMessageID)
@@ -316,7 +316,7 @@ func (payload messageIDPayload) checkUID(ctx context.Context, worker *bridgeWork
 	if snapshot.UIDValidity != payload.UIDValidity {
 		return errorCode(CodeStaleMessageID)
 	}
-	if snapshot.Messages == 0 {
+	if _, selected := ctx.Value(selectionKey{}).(*selection); selected && snapshot.Messages == 0 {
 		return &Error{Code: CodeStaleMessageID, Gone: true}
 	}
 

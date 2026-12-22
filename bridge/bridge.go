@@ -225,7 +225,8 @@ type selection struct {
 // hold a session records its login, and any later session, a replay's
 // included, under another login fails with CodeLoginChanged before any
 // command. A message read whose mailbox is refused is told apart from other
-// failures with a LIST; see checkMessage.
+// failures with a LIST, and one whose mailbox is empty fails as gone without
+// a UID SEARCH; see checkMessage and checkUID.
 func WithSelection(ctx context.Context) context.Context {
 	return context.WithValue(ctx, selectionKey{}, &selection{})
 }
