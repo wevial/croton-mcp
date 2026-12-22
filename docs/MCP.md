@@ -499,7 +499,10 @@ Without `countsFor` the result has no counters and no `STATUS` is sent.
 `{"results": [...], "truncated", "nextCursor", "attachmentNamesIncomplete"}`. Each result carries `id`, `mailbox`,
 `uidvalidity`, `uid`, `subject`, `size`, `from`, `date`, `dateSource`,
 `readState`, `hasAttachments` and, when `from` or `subject` was cut,
-`metadataTruncated`. One metadata FETCH per window of `BODY.PEEK[HEADER]`,
+`metadataTruncated`. A page keeps at most `limit` results, and each window
+selects no more matches than the results still missing, so without
+`hasAttachments` or `attachmentName` a page reads at most `limit` messages.
+One metadata FETCH per window of `BODY.PEEK[HEADER]`,
 `FLAGS` and `RFC822.SIZE` supplies all but `hasAttachments`; then the
 results' `UID BODYSTRUCTURE` is read as `list_attachments` reads it.
 `v0.1.0-beta.12` reads each result's structure with its own FETCH within a
