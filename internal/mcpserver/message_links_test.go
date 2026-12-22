@@ -125,11 +125,8 @@ func TestMessageLinkHosts(t *testing.T) {
 			}
 
 			before := len(server.Commands())
-			for _, raw := range []string{
-				`{"messageId":"` + ids[1] + `","includeLinks":null}`,
-				`{"messageId":"` + ids[1] + `","includeLinks":"true"}`,
-				`{"messageId":"` + ids[1] + `","includeLinks":1}`,
-			} {
+			for _, value := range []string{`null`, `"true"`, `1`} {
+				raw := `{"messageId":"` + ids[1] + `","includeLinks":` + value + `}`
 				requireToolError(t, callTool(t, transport.session, "get_message", json.RawMessage(raw)), errInvalidArgument)
 			}
 			if commands := server.Commands()[before:]; len(commands) != 0 {
