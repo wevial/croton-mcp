@@ -779,18 +779,22 @@ func TestSearchMailCursorPages(t *testing.T) {
 		t.Fatalf("oversized terminal result = %d results, truncated %v, cursor %q", len(terminal.Results), terminal.Truncated, terminal.NextCursor)
 	}
 
-	// A limit below the configured bound still examines every window, so a
-	// lone match ends the search.
+	// A lone match fills a page of limit 1, which leaves the older window
+	// unexamined; its cursor ends the search with an empty page.
 	seenFlags := make([]bool, 100)
 	for index := range 99 {
 		seenFlags[index] = true
 	}
 	_, adapter = startIntegrationAdapter(t, testkit.Options{Messages: messages[:100], Seen: seenFlags})
 	session = connectTestClient(t, Options{Mail: adapter})
-	var lone wireSearch
+	var lone, after wireSearch
 	callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX", "unreadOnly": true, "limit": 1}, &lone)
-	if len(lone.Results) != 1 || lone.Results[0].UID != 200 || lone.Truncated || lone.NextCursor != "" {
+	if len(lone.Results) != 1 || lone.Results[0].UID != 200 || !lone.Truncated || lone.NextCursor == "" {
 		t.Fatalf("lone match = %d results, truncated %v, cursor %q", len(lone.Results), lone.Truncated, lone.NextCursor)
+	}
+	callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX", "unreadOnly": true, "limit": 1, "cursor": lone.NextCursor}, &after)
+	if len(after.Results) != 0 || after.Truncated || after.NextCursor != "" {
+		t.Fatalf("page after lone match = %d results, truncated %v, cursor %q; want an empty last page", len(after.Results), after.Truncated, after.NextCursor)
 	}
 }
 

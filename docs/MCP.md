@@ -499,7 +499,10 @@ Without `countsFor` the result has no counters and no `STATUS` is sent.
 `{"results": [...], "truncated", "nextCursor", "attachmentNamesIncomplete"}`. Each result carries `id`, `mailbox`,
 `uidvalidity`, `uid`, `subject`, `size`, `from`, `date`, `dateSource`,
 `readState`, `hasAttachments` and, when `from` or `subject` was cut,
-`metadataTruncated`. One metadata FETCH per window of `BODY.PEEK[HEADER]`,
+`metadataTruncated`. A page keeps at most `limit` results, and each window
+selects no more matches than the results still missing, so without
+`hasAttachments` or `attachmentName` a page reads at most `limit` messages.
+One metadata FETCH per window of `BODY.PEEK[HEADER]`,
 `FLAGS` and `RFC822.SIZE` supplies all but `hasAttachments`; then the
 results' `UID BODYSTRUCTURE` is read as `list_attachments` reads it.
 `v0.1.0-beta.12` reads each result's structure with its own FETCH within a
@@ -1193,19 +1196,32 @@ does not grant it.
 | `text` (required) | the draft's text, under the `create_draft` `text` rules |
 | `attachments` | one to ten objects, exactly the draft's [`list_attachments`](#list_attachments) `draftFingerprints: true` entries in their order, each with `partId`, `filename`, `contentType`, `decodedSize` and `sha256` |
 | `from` | the draft's From when it is not the login: one bare mailbox address the owner approved for the login, under the `create_draft` `from` rules; omit it, or name the login, for a draft from the login |
+| `format` | `normal`, the default, or `plain` |
 
 Malformed arguments, including a missing, empty or null `to`, an empty
 array, a comma-separated string, a malformed or repeated address, a scalar
 or null `cc`, an address repeated within `cc` or across `to` and `cc`, any
 other field such as `bcc` or `Subject`, an empty `attachments` list, an
 entry missing a key or spelling one differently, an entry whose `decodedSize` is negative or
-over 24,000,000 or whose `sha256` is not 64 characters, or a `from` that is not
-one bare mailbox address, return
+over 24,000,000 or whose `sha256` is not 64 characters, a `from` that is not
+one bare mailbox address, or a `format` other than `normal` or `plain`,
+including `simple`, `html` and null, return
 `invalid_argument`, and more than ten `to` addresses, ten `cc` addresses,
 more than ten addresses in all, an oversize `subject` or `text`, or more
 than ten entries, returns `bounds_exceeded`, all before any Bridge
 connection. Field names are case-sensitive. There is no Bcc, HTML or batch
 input.
+
+With `format` omitted or `normal`, Croton sends a draft as its text and
+an HTML alternative of the same text, as `send_mail` does for
+`normal`: every line stays literal text, including `- ` and `**` markers
+and anything that looks like HTML, and lines are separated by line breaks,
+so a blank line shows as an empty line, with no other markup. Croton
+renders only the caller's `text` once it matches the draft, never anything
+stored in the draft. An empty `text` has no HTML alternative to add, so it
+is sent alone. Earlier versions sent the text alone; to keep that,
+set `plain`. A draft with files is sent with them, whatever the format, as
+described at the end of this section.
 
 Without `attachments`, only a plain draft is sent, as described next. With
 `attachments`, the rules for drafts with files at the end of this section
@@ -1259,18 +1275,20 @@ approves a sender. Croton never substitutes a sender, recipient, subject or
 text from the draft. Each refusal happens before SMTP and before a quota
 slot is spent.
 
-The envelope and plain-text MIME are those of `send_mail` with the caller's `to`,
-`cc`, `subject` and `text`, except that From and `MAIL FROM` are the sender, with
+The envelope and MIME are those of `send_mail` with the caller's `to`,
+`cc`, `subject`, `text` and `format`, except that From and `MAIL FROM` are the sender, with
 a fresh `Message-ID`. Croton still signs in to SMTP with the login's Bridge
 credentials, and the slot spent is the login's. Every `to` address goes, in the order given, into the
 one To field, and every `cc` address into one Cc field, and the envelope
 names each once, `to` then `cc`, with the same bare addresses; none is
 moved between To and Cc or to Bcc, and there is no Bcc. The whole
-message Croton fixes, its headers, boundaries, text, base64 and line ends
-included, may be at most 24,000,000 octets, whatever the stored draft
-measured. A longer one returns `bounds_exceeded` with `encodedBytes`, its
+message Croton fixes, its headers, boundaries, text, any HTML alternative,
+base64 and line ends included, may be at most 24,000,000 octets, whatever
+the stored draft measured. A longer one returns `bounds_exceeded` with `encodedBytes`, its
 exact length, as in `{"error":{"code":"bounds_exceeded","encodedBytes":24000001}}`,
-before the quota and SMTP; the audit line carries only the code. If Bridge refuses
+before the quota and SMTP; the audit line carries only the code. Croton
+never sends `plain` instead to make a `normal` message fit; set `plain`
+yourself to send the smaller message. If Bridge refuses
 any recipient, in To or Cc, Croton ends the connection before `DATA` and returns
 `not_submitted`, and never retries with fewer, from the login or from any
 other sender. Nothing else in the draft is
@@ -1309,9 +1327,13 @@ stale `messageId` returns `stale_id`. Each refusal happens before SMTP and
 before a quota slot is spent. Holding a fingerprint is not approval: the
 client still asks the owner before each call.
 
-The sent message carries the caller's `to`, `cc`, `subject` and `text` as a
-plain draft does, followed by the matched bytes exactly as read, in order,
-each as a `base64` attachment. Croton writes each file's MIME fields
+The sent message is one `multipart/mixed`. Its first part carries the
+caller's `text` as a plain draft sent with the same `format` does: with
+`format` omitted or `normal`, one `multipart/alternative` of the text and
+its HTML alternative, under its own boundary, unless `text` is empty; with
+`plain`, the text alone.
+The matched bytes follow that first part exactly as read, in order, each
+once as a `base64` attachment, under the caller's `to`, `cc` and `subject`. Croton writes each file's MIME fields
 itself from its approved `filename` and `contentType` and never copies a
 header from the draft. A printable ASCII name of at most 64 bytes without
 `"` is a quoted `filename`; any other name is one RFC 2231 UTF-8
