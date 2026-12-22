@@ -160,12 +160,8 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifiers []string, la
 
 // confirmCopiedSources settles each message whose UID copied names. A
 // COPYUID shows the label received a copy, not that the source still holds
-// the message, so one read-only EXAMINE of the source on the same session,
-// which changes no flag, must show the ID's generation, and a UID search must
-// then find the UID, for OutcomeApplied. Anything else is OutcomeUnknown: a
-// UID or source the readback does not show as CodeIMAPProtocol, and every
-// copied message of a readback that fails, which drops the session, with its
-// error's code. Nothing is sent again.
+// the message, so it is OutcomeApplied only when one read-only EXAMINE of the
+// source shows the ID's generation and a UID search still finds the UID.
 func (adapter *Adapter) confirmCopiedSources(ctx context.Context, session bridgeSession, source messageIDPayload, messages labelMessages, copied []uint32) {
 	code := ""
 	var gone []uint32
