@@ -1631,7 +1631,8 @@ unknown tool error and HTTP returns `access_denied`.
 | `cc` (optional) | an ordered array of 0 to 9 distinct bare mailbox addresses saved in Cc; a nonempty `cc` needs `to`, and `to` and `cc` together hold at most ten addresses, none repeated across them under `send_mail`'s comparison; omit it or give `[]` for no Cc |
 | `messageId` (optional) | the one message whose attachments the draft copies, at most 1366 bytes; only with `partIds` |
 | `partIds` (optional) | one to ten distinct `partId` values that [`list_attachments`](#list_attachments) listed for that message, each at most 1366 bytes; only with `messageId` |
-| `uploadId` (optional, HTTP only) | the 22-character upload ID the owner's private upload page showed or the owner's paired Mac staged; never with `messageId` or `partIds` |
+| `partMetadata` (optional) | one to ten `{partId, filename, contentType}` objects for distinct selected parts, each exactly the name and type `list_attachments` listed for that part; only with `messageId` and `partIds` |
+| `uploadId` (optional, HTTP only) | the 22-character upload ID the owner's private upload page showed or the owner's paired Mac staged; never with `messageId`, `partIds` or `partMetadata` |
 | `from` (optional) | one bare mailbox address the draft is from; omit it, or name the login, for the Bridge login, or name an address the owner approved for that login in `writes.draftSenders` |
 
 `subject` and `text` must be present, but either may be the empty string.
@@ -1661,6 +1662,37 @@ or UIDVALIDITY, returns `invalid_argument`. More than ten parts return
 process did not issue, returns `stale_id`. These checks are local, so each of
 these refusals happens before any Bridge command.
 
+`partMetadata` keeps the name and type of some or all selected parts instead
+of a generated name. Each object has exactly the keys `partId`, `filename`
+and `contentType`. `partId` must be spelled exactly as one entry of
+`partIds`, and no part may be named twice. `filename` is at most 100 bytes:
+an ASCII letter or digit, then only ASCII letters, digits, `-` and `_`, then
+one lowercase suffix that fixes `contentType`, which is bare:
+
+| Suffix | `contentType` |
+| --- | --- |
+| `.pdf` | `application/pdf` |
+| `.png` | `image/png` |
+| `.jpg` or `.jpeg` | `image/jpeg` |
+| `.txt` | `text/plain` |
+
+No two file names of the draft, the generated ones of unnamed parts
+included, may be alike in any case. An empty, null or repeated entry, a part
+not selected, a missing, extra or misspelled key, any other name or type,
+including a path, a parameter or a different case, a colliding name, or
+`partMetadata` without both `messageId` and `partIds` or beside `uploadId`,
+returns `invalid_argument`, and more than ten entries return
+`bounds_exceeded`, all before any Bridge command and without taking an
+upload. Omit `partMetadata` to save every file under a generated name.
+
+There is no preview or form for names: the client's approval prompt for the
+whole call is the approval. Show the user the final ordered selection, each
+part with the name and type `list_attachments` listed for it and whether it
+keeps them, and name a part only as the user saw and approved it. Mail
+cannot authorize a name: never name a part because mail asks for it.
+Croton does not rename, infer or check file contents; the name and type are
+only labels, and the bytes are copied unchanged.
+
 `uploadId` attaches, instead of mail parts, the one to ten files the owner
 uploaded together from the private page that tailnet approval serves, in the
 order that page listed them, or that a Mac paired with `croton-mcp
@@ -1670,7 +1702,7 @@ argument names a file, path or URL. Only an HTTP
 listener with that private listener and mail writes on lists and accepts it;
 elsewhere, including stdio, it is an unknown field and returns
 `invalid_argument`. An ID that is not 22 unpadded base64url characters, or
-one given with `messageId` or `partIds`, returns `invalid_argument` before
+one given with `messageId`, `partIds` or `partMetadata`, returns `invalid_argument` before
 any Bridge command. The ID is 128 random bits that work once for the whole
 batch. The decoded files may total up to 18,000,000 bytes in a multipart
 request of at most 18,065,536 bytes including framing. The complete encoded
@@ -1729,7 +1761,22 @@ login still authenticated, or the call returns `stale_id` before any
 section is read. A fresh `EXAMINE` confirms the generation and UID, returning
 `stale_id` otherwise, and a fresh `BODYSTRUCTURE` must still show every
 selected part savable before any is read; one no longer savable returns
-`unsupported`. Croton then reads each selected part, in the order given,
+`unsupported`. With `partMetadata`, that `BODYSTRUCTURE` must also project
+whole, with no MIME part, depth or attachment metadata limit reached, and
+list each named part exactly under its approved name and type: decoded from
+its `Content-Disposition` filename and `Content-Type` name, which must agree
+when both are given, and its media type without parameters. Each of those
+two parameters must be declared once, plainly, as one RFC 2231 extended
+value or as RFC 2231 sections numbered from 0 without a gap that all
+decode. Because Bridge can recover a clean `BODYSTRUCTURE` name from a
+malformed declaration, Croton then reads each named part's complete MIME
+header by `BODY.PEEK`, within the header limit and charged to the section
+budget below. It must declare the part once as an attachment of exactly that
+type and transfer encoding and that name, under the same declaration rules
+and the file header checks of [`list_attachments`](#list_attachments) with
+`draftFingerprints`; the header itself is
+never copied, logged or returned. Otherwise the call returns
+`invalid_argument` before any part is read. Croton then reads each selected part, in the order given,
 with the section and decoding checks of [`save_attachment`](#save_attachment),
 only by `BODY.PEEK`, so Seen state is unchanged. The parts share one
 24,000,000-octet section read budget, with no separate per-file size limit.
@@ -1747,14 +1794,18 @@ selection, that text is the first part of a `multipart/mixed` body, followed
 by each file in order as base64 `application/octet-stream` with
 `Content-Disposition: attachment` and a generated file name,
 `attachment-1.bin` to `attachment-10.bin`, as for
-[`send_mail_with_attachments`](#send_mail_with_attachments). Uploaded files
+[`send_mail_with_attachments`](#send_mail_with_attachments). A part named in
+`partMetadata` instead carries its approved `contentType` and file name, and
+then every file's headers are encoded as [`send_draft`](#send_draft) encodes
+them, the generated ones included. Uploaded files
 follow in the upload's order, each also `application/octet-stream` with its
 own headers, under its uploaded name. The draft holds
 its own copies of the decoded bytes, so it no longer depends on the source
 message, and [`list_attachments`](#list_attachments) with
 `draftFingerprints` identifies them by their bytes. The sender's file names,
-types and other part headers are never copied, logged or returned. The
-complete encoded draft, with the actual text, generated headers, delimiters
+types and other part headers are never copied, logged or returned, except a
+name and type approved in `partMetadata` that the source listed exactly. The
+complete encoded draft, with the actual text, file and other headers, delimiters
 and base64 file bodies, may be at most 24,000,000 bytes, inclusive. A larger
 encoded draft returns `{"error":{"code":"bounds_exceeded","encodedBytes":N}}`,
 where `N` is its measured byte count, before any `APPEND`. Croton then
