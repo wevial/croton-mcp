@@ -533,12 +533,9 @@ func singleDraftTo(raw []byte) bool {
 }
 
 // editSender checks the From of a draft's complete root header raw against
-// sender, the From of its replacement. For login, every From field must name
-// only login under loginDraft. For an approved alternate, the header must
-// hold exactly one From field naming one mailbox outside any group, as
-// ReadDraft requires, and that mailbox must be sender itself: a malformed or
-// repeated From is unsupported, and any other sender is refused as a request
-// that does not match the original.
+// sender, the From of its replacement: under loginDraft for login, otherwise
+// as the one From mailbox ReadDraft requires. A malformed or repeated From is
+// unsupported, and any other sender is an invalid request.
 func editSender(raw []byte, login, sender string) error {
 	if sender == login {
 		if !loginDraft(raw, login) {
