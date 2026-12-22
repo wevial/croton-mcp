@@ -27,7 +27,6 @@ func sentFixture() testkit.Options {
 	}}}
 }
 
-// checkSentPage is a check_sent_message result.
 type checkSentPage struct {
 	Status  string `json:"status"`
 	Matches []struct {
