@@ -77,20 +77,33 @@ func requireFiles(t *testing.T, got, want []sentFile) {
 	}
 }
 
-// requireSentParts parses one submitted message, requires its envelope and
-// MIME as requireComposedParts does, and returns its files in order.
+// requireSentParts parses one message submitted with format normal,
+// requires its envelope and MIME as requireNormalParts does, and returns its
+// files in order.
 func requireSentParts(t *testing.T, got smtpDelivery, to ...string) []sentFile {
 	t.Helper()
 	if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != rcptLines(to...) {
 		t.Fatalf("SMTP envelope %q, %q differs from the approved To", got.from, got.to)
 	}
-	return requireComposedParts(t, got.message, to...)
+	return requireNormalParts(t, got.message, to...)
 }
 
 // requireComposedParts parses one composed message, requires it to carry
 // only the approved To, in order, and plain text first, and returns its
 // files in order.
 func requireComposedParts(t *testing.T, message string, to ...string) []sentFile {
+	t.Helper()
+	return requireMixedParts(t, message, false, to...)
+}
+
+// requireNormalParts is requireComposedParts with the text and its literal
+// HTML alternative first, under a boundary of its own, instead.
+func requireNormalParts(t *testing.T, message string, to ...string) []sentFile {
+	t.Helper()
+	return requireMixedParts(t, message, true, to...)
+}
+
+func requireMixedParts(t *testing.T, message string, normal bool, to ...string) []sentFile {
 	t.Helper()
 	requireDraftTo(t, message, to)
 	msg, err := mail.ReadMessage(strings.NewReader(message))
@@ -108,10 +121,22 @@ func requireComposedParts(t *testing.T, message string, to ...string) []sentFile
 	reader := multipart.NewReader(msg.Body, params["boundary"])
 	text, err := reader.NextRawPart()
 	requireForwardSetup(t, err)
-	body, err := io.ReadAll(quotedprintable.NewReader(text))
-	requireForwardSetup(t, err)
-	if text.Header.Get("Content-Type") != "text/plain; charset=UTF-8" || string(body) != partsText {
-		t.Fatal("the sent text differs from the approved text")
+	if normal {
+		data, err := io.ReadAll(text)
+		requireForwardSetup(t, err)
+		kind, inner, err := mime.ParseMediaType(text.Header.Get("Content-Type"))
+		if err != nil || kind != "multipart/alternative" || len(text.Header) != 1 || inner["boundary"] == params["boundary"] {
+			t.Fatalf("first part header = %v under boundary %q", text.Header, params["boundary"])
+		}
+		if plain, html := alternative(t, "Content-Type: "+text.Header.Get("Content-Type")+"\r\n\r\n"+string(data)); plain != partsText || html != partsText {
+			t.Fatal("the sent text or its alternative differs from the approved text")
+		}
+	} else {
+		body, err := io.ReadAll(quotedprintable.NewReader(text))
+		requireForwardSetup(t, err)
+		if text.Header.Get("Content-Type") != "text/plain; charset=UTF-8" || string(body) != partsText {
+			t.Fatal("the sent text differs from the approved text")
+		}
 	}
 	var files []sentFile
 	for {
@@ -150,6 +175,7 @@ func TestSendDraftParts(t *testing.T) {
 
 	t.Run("HTTP", func(t *testing.T) {
 		f, id := partsFixture(t, two()...)
+		both := []sentFile{{"report.pdf", "application/pdf", report}, {"notes.txt", "text/plain", notes}}
 		p := newSMTPPeer(t, "", "")
 		var audit auditLog
 		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeGroupToken), "all.test", "2026-07-28")
@@ -166,10 +192,20 @@ func TestSendDraftParts(t *testing.T) {
 		}
 
 		sent := requireSentParts(t, <-p.deliveries, forwardTo)
-		requireFiles(t, sent, []sentFile{{"report.pdf", "application/pdf", report}, {"notes.txt", "text/plain", notes}})
+		requireFiles(t, sent, both)
 		time.Sleep(100 * time.Millisecond)
 		if p.connections.Load() != 1 || p.data.Load() != 1 || len(p.deliveries) != 0 {
 			t.Fatal("expected exactly one SMTP transaction")
+		}
+
+		// An explicit normal sends the same alternative and files, and plain
+		// the text alone before the same files.
+		for _, format := range []string{"normal", "plain"} {
+			args := sendPartsArgs(id, files)
+			args["format"] = format
+			requireRemoteOutcome(t, callTool(t, session, sendDraftTool, args), "accepted")
+			f.requireInspectionReads(t, "1", "2", "3")
+			requireFiles(t, requireMixedParts(t, (<-p.deliveries).message, format == "normal", forwardTo), both)
 		}
 		const event = `{"event":"tool_call","tool":"send_draft","outcome":"accepted","client_id":"a","client_name":""}` + "\n"
 		if !strings.HasSuffix(audit.String(), event) || strings.Contains(audit.String(), ".pdf") {
@@ -407,8 +443,8 @@ func TestSendDraftParts(t *testing.T) {
 	})
 
 	t.Run("Outcome", func(t *testing.T) {
-		// Plain stdio input sends a plain draft as plain text and refuses a
-		// draft with files.
+		// Plain stdio input with format plain sends a plain draft as plain
+		// text, and input without files refuses a draft with files.
 		f, id := draftSendFixture(t, bridge.BoundsPatch{})
 		p := newSMTPPeer(t, "", "")
 		stdio := func(groups bridge.WriteGroups) *mcp.ClientSession {
@@ -417,13 +453,18 @@ func TestSendDraftParts(t *testing.T) {
 			return connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: true, WriteGroups: &groups})
 		}
 		local := stdio(bridge.WriteGroups{bridge.WriteGroupSend})
-		requireRemoteOutcome(t, callTool(t, local, sendDraftTool, sendDraftArgs(id, forwardTo, draftSubject, draftText)), "accepted")
+		plain := sendDraftArgs(id, forwardTo, draftSubject, draftText)
+		plain["format"] = "plain"
+		requireRemoteOutcome(t, callTool(t, local, sendDraftTool, plain), "accepted")
 		f.requireDraftReads(t, 1)
 		got := <-p.deliveries
 		msg, err := mail.ReadMessage(strings.NewReader(got.message))
 		requireForwardSetup(t, err)
-		if msg.Header.Get("Content-Type") != "text/plain; charset=UTF-8" || got.to != rcptLines(forwardTo) {
-			t.Fatal("a plain draft was not sent as plain text")
+		body, err := io.ReadAll(quotedprintable.NewReader(msg.Body))
+		requireForwardSetup(t, err)
+		if msg.Header.Get("Content-Type") != "text/plain; charset=UTF-8" || string(body) != strings.ReplaceAll(draftText, "\n", "\r\n") ||
+			got.to != rcptLines(forwardTo) {
+			t.Fatal("a plain draft was not sent as its original text alone")
 		}
 		f.setSendParts(partsHeader, partsText, two()...)
 		f.takeLog()

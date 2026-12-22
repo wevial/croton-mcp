@@ -80,7 +80,7 @@ func TestDraftWireBudget(t *testing.T) {
 		if got.from != "MAIL FROM:<"+draftAlias+">\r\n" || got.to != rcptLines(uploadTo...) {
 			t.Fatalf("SMTP envelope %q, %q differs from the approved sender and To", got.from, got.to)
 		}
-		sent := requireComposedParts(t, requireAlias(t, got.message), uploadTo...)
+		sent := requireNormalParts(t, requireAlias(t, got.message), uploadTo...)
 		want := make([]sentFile, len(contents))
 		for index, content := range contents {
 			want[index] = sentFile{names[index], types[index], content}
@@ -118,13 +118,14 @@ func TestDraftWireBudget(t *testing.T) {
 		}
 	})
 
-	// From a fitting source, a frozen message one octet over is refused
-	// with its exact length before the quota or SMTP, and one of exactly
-	// 24,000,000 octets is sent over stdio with the one slot.
+	// From a fitting source, a normal frozen message one octet over is
+	// refused with its exact length before the quota or SMTP, one of exactly
+	// 24,000,000 octets is sent over stdio, and the same oversized draft
+	// fits with an explicit plain.
 	t.Run("Output", func(t *testing.T) {
 		f, id := fingerprintFixture(t, bridge.BoundsPatch{})
 		p := newSMTPPeer(t, "", "")
-		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 1))
+		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 2))
 		var audit auditLog
 		store := NewForwardPreviews(f.store.adapter)
 		store.Submission = p.config
@@ -132,20 +133,27 @@ func TestDraftWireBudget(t *testing.T) {
 		stdio := connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: true, WriteGroups: &groups, Audit: audit.Auditor()})
 
 		// The frozen length grows by the file's wrapped encoding, and by
-		// one octet per character of a short text. Size the file to leave
-		// at most six octets, which the text then fills.
+		// each character of a short text in the text and in its HTML: "a"
+		// by two octets, "<" by five, as "&lt;", and "&" by six, as "&amp;".
+		// Size the file to leave five to ten octets, which the text fills.
 		fields, ok := fileHeaders("file-1.bin", "application/octet-stream")
 		if !ok {
 			t.Fatal("setup: file headers")
 		}
 		base := len(serializeForward(forwardPreview{From: forwardLogin, To: forwardTo, Subject: partsSubject, Body: "H",
-			Attachments: [][]byte{{}}, FileHeaders: []string{fields}}, time.Now()))
+			HTML: normalHTML("H"), Attachments: [][]byte{{}}, FileHeaders: []string{fields}}, time.Now()))
 		size := (bridge.MaxDraftMIMEBytes-base)/78*57 - 57
-		for base+base64WireLen(size+3) < bridge.MaxDraftMIMEBytes {
+		for base+base64WireLen(size+3)+5 <= bridge.MaxDraftMIMEBytes {
 			size += 3
 		}
-		fit := "H" + strings.Repeat("a", bridge.MaxDraftMIMEBytes-base-base64WireLen(size))
-		over := fit + "a"
+		text := func(grows int) string {
+			if grows%2 == 1 {
+				return "H<" + strings.Repeat("a", (grows-5)/2)
+			}
+			return "H&" + strings.Repeat("a", (grows-6)/2)
+		}
+		fit := text(bridge.MaxDraftMIMEBytes - base - base64WireLen(size))
+		over := text(bridge.MaxDraftMIMEBytes - base - base64WireLen(size) + 1)
 		parts, _, _, contents := binaryParts(size)
 
 		f.setSendParts(partsHeader, over, parts...)
@@ -176,6 +184,19 @@ func TestDraftWireBudget(t *testing.T) {
 		}
 		if !strings.Contains(got.message, wrappedBase64(contents[0][:57*1000])) {
 			t.Fatal("the delivered file differs from the draft's")
+		}
+
+		// Plain drops only the HTML the owner opted out of, so the same
+		// draft fits, and the refusal above spent no slot.
+		f.setSendParts(partsHeader, over, parts...)
+		f.takeLog()
+		args["text"], args["format"] = over, "plain"
+		requireRemoteOutcome(t, callTool(t, stdio, sendDraftTool, args), "accepted")
+		f.requireInspectionReads(t, "1", "2")
+		got = <-p.deliveries
+		if len(got.message) >= bridge.MaxDraftMIMEBytes || strings.Contains(got.message, "text/html") ||
+			!strings.Contains(got.message, wrappedBase64(contents[0][:57*1000])) {
+			t.Fatalf("plain delivered %d octets", len(got.message))
 		}
 		f.requireNoWrite(t)
 	})
@@ -300,7 +321,7 @@ func TestDraftWireBudget(t *testing.T) {
 		f.setSendParts(aliasPartsHeader, partsText, parts...)
 		f.takeLog()
 		requireRemoteOutcome(t, callTool(t, session, sendDraftTool, aliasPartsArgs(id, listed)), "accepted")
-		if sent := requireComposedParts(t, requireAlias(t, (<-p.deliveries).message), uploadTo...); len(sent) != maxDraftFiles {
+		if sent := requireNormalParts(t, requireAlias(t, (<-p.deliveries).message), uploadTo...); len(sent) != maxDraftFiles {
 			t.Fatalf("%d files sent, want %d", len(sent), maxDraftFiles)
 		}
 	})
