@@ -658,9 +658,9 @@ or `https` URL whose authority is an ASCII DNS name of letter, digit and
 hyphen labels, at most 253 bytes, with at most a port; it is never cut, and
 the scheme, port, path, query and fragment are never returned. Anchors with
 a relative `href` or another scheme, such as `mailto`, are not listed. Only
-the first `href` of an anchor counts, as in a browser. An `href` that holds a
-control character or backslash, is
-scheme-relative, lacks `//` after `http:` or `https:`, has userinfo, a
+the first `href` of an anchor counts, as in a browser. The scheme is matched in
+ASCII letters of either case. An `href` that holds a C0 or C1 control
+character or backslash, is scheme-relative, lacks `//` after `http:` or `https:`, has userinfo, a
 percent escape in its authority or an invalid port, or names an IP address
 or a host that is not an ASCII DNS name is skipped as ambiguous. `caption` is
 the anchor's text, its text nodes joined by spaces as in `text` and
@@ -671,9 +671,10 @@ omitted. Captions are untrusted sender text, not verified visual labels.
 
 `linkStatus` is `complete` when `links` lists every such anchor in the
 section, which may not be every link in the message. It is `partial` when
-an ambiguous destination was skipped, more than 10 anchors qualified, output
-shrinking dropped rows, or the section was cut by `N` or by decoding: an
-anchor still open where the section was cut is then never listed.
+an ambiguous destination was skipped, more than 10 anchors qualified, a
+nonempty caption was omitted, output shrinking cut any part of the result,
+or the section was cut by `N` or by decoding: an anchor still open where the
+section was cut is then never listed.
 
 ### `prepare_forward` (local stdio)
 

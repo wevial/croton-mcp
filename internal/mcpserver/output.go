@@ -114,7 +114,8 @@ func (result *inboxArrivalsResult) shrinkForOutput() bool {
 }
 
 // Message shrinking halves the text, then drops whole attachments, then
-// whole link rows, marking linkStatus partial, so no host is ever cut.
+// whole link rows, so no host is ever cut. Any shrink of a result with
+// links marks linkStatus partial.
 func (result *getMessageResult) shrinkForOutput() bool {
 	switch {
 	case result.Text != "":
@@ -123,11 +124,13 @@ func (result *getMessageResult) shrinkForOutput() bool {
 		result.Attachments = result.Attachments[:len(result.Attachments)/2]
 	case len(result.Links) > 0:
 		result.Links = result.Links[:len(result.Links)/2]
-		result.LinkStatus = string(bridge.LinkStatusPartial)
 	default:
 		return false
 	}
 
+	if result.LinkStatus == string(bridge.LinkStatusComplete) {
+		result.LinkStatus = string(bridge.LinkStatusPartial)
+	}
 	result.Truncation.Output = true
 	result.Truncated = true
 	return true

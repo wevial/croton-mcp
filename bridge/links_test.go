@@ -56,8 +56,9 @@ func TestLinkHosts(t *testing.T) {
 			status: bridge.LinkStatusComplete,
 		},
 		{
-			name:   "unsupported destinations are not links",
-			body:   `<a>none</a><a href="mailto:reader@croton.test">mail</a><a href="/relative">rel</a><a href="#top">top</a><a href="javascript:void(0)">js</a><a href="page?x=a:b">query</a><area href="https://area.example/">`,
+			name: "unsupported destinations are not links",
+			body: `<a>none</a><a href="mailto:reader@croton.test">mail</a><a href="/relative">rel</a><a href="#top">top</a><a href="javascript:void(0)">js</a><a href="page?x=a:b">query</a><area href="https://area.example/">` +
+				`<a href="http` + "\u017f" + `://bank.example/">long s</a>`,
 			status: bridge.LinkStatusComplete,
 		},
 		{
@@ -98,13 +99,19 @@ func TestLinkHosts(t *testing.T) {
 				{Caption: "Zoë's re-order", Host: "i.example"},
 				{Host: "j.example"},
 			},
+			status: bridge.LinkStatusPartial,
+		},
+		{
+			name:   "empty captions drop nothing",
+			body:   `<a href="https://a.example/"><img src="cid:logo"></a><a href="https://b.example/">  </a>`,
+			want:   []bridge.LinkHost{{Host: "a.example"}, {Host: "b.example"}},
 			status: bridge.LinkStatusComplete,
 		},
 		{
 			name:   "separate or non-ASCII captions never pass as a host",
 			body:   `<a href="https://k.example/">login<br>bank.example</a><a href="https://l.example/">ban` + "\u212a" + `.example</a>`,
 			want:   []bridge.LinkHost{{Host: "k.example"}, {Host: "l.example"}},
-			status: bridge.LinkStatusComplete,
+			status: bridge.LinkStatusPartial,
 		},
 		{
 			name: "anchor inside anchor keeps both rows",
@@ -137,6 +144,8 @@ func TestLinkHosts(t *testing.T) {
 			"https://bank.exa&#9;mple/",
 			"https://bank.example/&#10;",
 			"\x01https://bank.example/",
+			"https://bank.example/a\u0085b",
+			"https://bank.example/\u009b",
 			"//bank.example/",
 			"https:bank.example",
 			"https:///bank.example",
@@ -217,9 +226,21 @@ func TestLinkHosts(t *testing.T) {
 			if !message.Truncation.Text || !slices.Equal(message.Links, want) || message.LinkStatus != bridge.LinkStatusPartial {
 				t.Errorf("%s: links = %+v %q, truncation %+v", tc.name, message.Links, message.LinkStatus, message.Truncation)
 			}
-			if complete := htmlLinks(t, body, 0); complete.LinkStatus != bridge.LinkStatusComplete || len(complete.Links) < 2 {
+			if complete := htmlLinks(t, body, 0); len(complete.Links) < 2 {
 				t.Errorf("%s: uncut links = %+v %q", tc.name, complete.Links, complete.LinkStatus)
 			}
+		}
+	})
+
+	t.Run("only the selected leaf's cut counts", func(t *testing.T) {
+		t.Parallel()
+
+		raw := "Subject: Two\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/html\r\n\r\n<a href=\"https://first.example/\">First</a>\r\n" +
+			"--b\r\nContent-Type: text/html\r\n\r\n" + strings.Repeat("x", 200) + "\r\n--b--\r\n"
+		message, err := bridge.NormalizeMessage(strings.NewReader(raw), bridge.NormalizeOptions{Limits: bridge.NormalizeLimits{MaxDecodedTextBytes: 100}})
+		want := []bridge.LinkHost{{Caption: "First", Host: "first.example"}}
+		if err != nil || !message.Truncation.Text || !slices.Equal(message.Links, want) || message.LinkStatus != bridge.LinkStatusComplete {
+			t.Fatalf("links = %+v %q, truncation %+v, %v", message.Links, message.LinkStatus, message.Truncation, err)
 		}
 	})
 

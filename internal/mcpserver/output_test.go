@@ -54,6 +54,15 @@ func TestOversizeResultsShrinkToValidBoundedJSON(t *testing.T) {
 			t.Fatalf("link shrink cut a row: %+v", link)
 		}
 	}
+
+	// Shrinking only the text still marks complete links partial.
+	texted := &getMessageResult{ID: "opaque-text", Mailbox: "INBOX", UIDValidity: 3001, UID: 8, Text: strings.Repeat("t", maxToolResultBytes),
+		Links: []bridge.LinkHost{{Caption: "bank.example", Host: "other.example"}}, LinkStatus: string(bridge.LinkStatusComplete)}
+	encoded, truncated, err = encodeBounded(texted)
+	kept = getMessageResult{}
+	if err != nil || !truncated || json.Unmarshal(encoded, &kept) != nil || len(kept.Links) != 1 || kept.Links[0].Host != "other.example" || kept.LinkStatus != "partial" || kept.Truncation != (messageTruncation{Output: true}) {
+		t.Fatalf("text shrink = %.200s, %v, %v", encoded, truncated, err)
+	}
 }
 
 func TestUnshrinkableOversizeResultIsBoundsExceeded(t *testing.T) {

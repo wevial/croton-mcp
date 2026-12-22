@@ -120,6 +120,8 @@ func (links *linkCollector) text(data string) {
 	}
 }
 
+// result projects the listed rows. Omitting a nonempty caption drops data,
+// so it makes the status partial.
 func (links *linkCollector) result() ([]LinkHost, LinkStatus) {
 	var hosts []LinkHost
 	for _, row := range links.rows {
@@ -127,6 +129,7 @@ func (links *linkCollector) result() ([]LinkHost, LinkStatus) {
 		if !row.long {
 			host.Caption = captionText(row.caption.String())
 		}
+		links.partial = links.partial || host.Caption == "" && row.caption.Len() > 0
 		hosts = append(hosts, host)
 	}
 	if links.partial {
@@ -235,7 +238,8 @@ func isAnchor(node *html.Node) bool {
 // it. It returns the lower-cased host of an absolute http or https URL whose
 // authority is an ASCII DNS name with at most a port. An anchor without href,
 // or whose href is relative or names another scheme, has no host and is not
-// ambiguous. An href with a control or backslash, no "//" after its scheme, a scheme-relative
+// ambiguous. An href with a C0 or C1 control or a backslash, no "//" after
+// its scheme, a scheme-relative
 // form, userinfo, a percent escape in its authority, a bad port or a host
 // that is not an ASCII DNS name, is ambiguous.
 func anchorHost(attributes []html.Attribute) (string, bool) {
@@ -248,13 +252,15 @@ func anchorHost(attributes []html.Attribute) (string, bool) {
 
 	href := strings.Trim(attributes[index].Val, " ")
 	if strings.ContainsFunc(href, func(character rune) bool {
-		return character < 0x20 || character == 0x7f || character == '\\'
+		return unicode.IsControl(character) || character == '\\'
 	}) || strings.HasPrefix(href, "//") {
 		return "", true
 	}
 
+	// The scheme is compared as ASCII: Unicode case folding would take
+	// U+017F for "s".
 	scheme, rest, found := strings.Cut(href, ":")
-	if !found || !strings.EqualFold(scheme, "http") && !strings.EqualFold(scheme, "https") {
+	if scheme = asciiLower(scheme); !found || scheme != "http" && scheme != "https" {
 		return "", false
 	}
 
@@ -285,6 +291,16 @@ func anchorHost(attributes []html.Attribute) (string, bool) {
 	}
 
 	return strings.ToLower(host), false
+}
+
+// asciiLower lower-cases only the ASCII letters of value.
+func asciiLower(value string) string {
+	return strings.Map(func(character rune) rune {
+		if 'A' <= character && character <= 'Z' {
+			return character + 'a' - 'A'
+		}
+		return character
+	}, value)
 }
 
 // dnsName reports whether host is an ASCII DNS name of letter, digit and

@@ -82,7 +82,7 @@ func normalizeMessage(reader io.Reader, limits NormalizeLimits) (NormalizedMessa
 	}
 
 	if normalized.TextSource == TextSourceHTML {
-		text, truncated, links, status := htmlText(normalized.Text, limits.MaxDecodedTextBytes, normalized.Truncation.Text)
+		text, truncated, links, status := htmlText(normalized.Text, limits.MaxDecodedTextBytes, collector.htmlCut)
 		normalized.Text, normalized.Links, normalized.LinkStatus = text, links, status
 		normalized.Truncation.Text = normalized.Truncation.Text || truncated
 	}
@@ -317,10 +317,14 @@ func messageIDs(value string) []string {
 	return identifiers
 }
 
+// mimeCollector walks one message's MIME tree. htmlCut records whether the
+// selected HTML leaf itself was cut, apart from the aggregate text
+// truncation every text leaf feeds.
 type mimeCollector struct {
-	limits NormalizeLimits
-	result *NormalizedMessage
-	parts  int
+	limits  NormalizeLimits
+	result  *NormalizedMessage
+	parts   int
+	htmlCut bool
 }
 
 func (collector *mimeCollector) parseEntity(header textproto.MIMEHeader, body io.Reader, depth int) error {
@@ -412,6 +416,7 @@ func (collector *mimeCollector) parseEntity(header textproto.MIMEHeader, body io
 	case contentType == "text/html" && collector.result.TextSource == TextSourceNone:
 		collector.result.Text = text
 		collector.result.TextSource = TextSourceHTML
+		collector.htmlCut = transferTruncated || charsetTruncated
 	}
 
 	return nil
