@@ -18,8 +18,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+        # os names the required checks. macOS runs on Intel while GitHub is short of arm64 runners.
+        include:
+          - os: ubuntu-latest
+            runner: ubuntu-latest
+          - os: macos-latest
+            runner: macos-26-intel
+    runs-on: ${{ matrix.runner }}
     env:
       GOBIN: ${{ github.workspace }}/.bin
     steps:
@@ -32,6 +37,13 @@ jobs:
       - name: Verify formatting
         run: test -z "$(gofmt -l $(git ls-files '*.go'))"
       - name: Build and vet
+        run: |
+          go build ./...
+          go vet ./...
+      - name: Build and vet for Apple silicon
+        if: runner.os == 'macOS'
+        env:
+          GOARCH: arm64
         run: |
           go build ./...
           go vet ./...
