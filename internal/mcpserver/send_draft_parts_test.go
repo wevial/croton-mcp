@@ -171,6 +171,15 @@ func TestSendDraftParts(t *testing.T) {
 		if p.connections.Load() != 1 || p.data.Load() != 1 || len(p.deliveries) != 0 {
 			t.Fatal("expected exactly one SMTP transaction")
 		}
+
+		// Until files travel beside HTML, format plain sends the same text
+		// and files as an omitted format.
+		plain := sendPartsArgs(id, files)
+		plain["format"] = "plain"
+		requireRemoteOutcome(t, callTool(t, session, sendDraftTool, plain), "accepted")
+		f.requireInspectionReads(t, "1", "2", "3")
+		sent = requireSentParts(t, <-p.deliveries, forwardTo)
+		requireFiles(t, sent, []sentFile{{"report.pdf", "application/pdf", report}, {"notes.txt", "text/plain", notes}})
 		const event = `{"event":"tool_call","tool":"send_draft","outcome":"accepted","client_id":"a","client_name":""}` + "\n"
 		if !strings.HasSuffix(audit.String(), event) || strings.Contains(audit.String(), ".pdf") {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
@@ -258,6 +267,13 @@ func TestSendDraftParts(t *testing.T) {
 			requireToolError(t, callTool(t, session, sendDraftTool, sendPartsArgs(id, tc.files)), tc.want)
 		}
 		f.requireNoBridge(t, "a malformed approval")
+
+		// An explicit normal format is refused rather than sent without the
+		// approved files.
+		normal := sendPartsArgs(id, files)
+		normal["format"] = "normal"
+		requireToolError(t, callTool(t, session, sendDraftTool, normal), errUnsupported)
+		f.requireNoBridge(t, "format normal with files")
 
 		// Any other list, or other To, subject or text, is refused after
 		// the whole draft is read, before SMTP and the quota.
@@ -407,8 +423,8 @@ func TestSendDraftParts(t *testing.T) {
 	})
 
 	t.Run("Outcome", func(t *testing.T) {
-		// Plain stdio input sends a plain draft as plain text and refuses a
-		// draft with files.
+		// Plain stdio input with format plain sends a plain draft as plain
+		// text, and input without files refuses a draft with files.
 		f, id := draftSendFixture(t, bridge.BoundsPatch{})
 		p := newSMTPPeer(t, "", "")
 		stdio := func(groups bridge.WriteGroups) *mcp.ClientSession {
@@ -417,7 +433,9 @@ func TestSendDraftParts(t *testing.T) {
 			return connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: true, WriteGroups: &groups})
 		}
 		local := stdio(bridge.WriteGroups{bridge.WriteGroupSend})
-		requireRemoteOutcome(t, callTool(t, local, sendDraftTool, sendDraftArgs(id, forwardTo, draftSubject, draftText)), "accepted")
+		plain := sendDraftArgs(id, forwardTo, draftSubject, draftText)
+		plain["format"] = "plain"
+		requireRemoteOutcome(t, callTool(t, local, sendDraftTool, plain), "accepted")
 		f.requireDraftReads(t, 1)
 		got := <-p.deliveries
 		msg, err := mail.ReadMessage(strings.NewReader(got.message))
