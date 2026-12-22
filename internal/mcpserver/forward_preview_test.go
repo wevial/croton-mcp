@@ -968,7 +968,7 @@ func TestForwardPreview(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(list.Tools) != 10 {
+		if len(list.Tools) != 11 {
 			t.Fatalf("unexpected catalog size %d", len(list.Tools))
 		}
 		for _, tool := range list.Tools {

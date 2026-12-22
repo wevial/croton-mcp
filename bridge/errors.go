@@ -21,6 +21,7 @@ const (
 	CodeAuthentication     = "authentication_failed"
 	CodeMailboxNotFound    = "mailbox_not_found"
 	CodeStaleMessageID     = "stale_message_id"
+	CodeLoginChanged       = "login_changed"
 	CodeMessageNotFound    = "message_not_found"
 	CodeInvalidRequest     = "invalid_request"
 	CodeUnsupported        = "unsupported"
@@ -33,6 +34,10 @@ const (
 type Error struct {
 	Code         string
 	EncodedBytes int // Set for a measured, oversized replacement draft.
+	// Gone marks a message ID whose message is gone: its unchanged
+	// generation no longer holds its UID, or its mailbox is no longer
+	// listed.
+	Gone bool
 }
 
 // Error returns only the stable code; it never includes credentials, commands, or peer material.
