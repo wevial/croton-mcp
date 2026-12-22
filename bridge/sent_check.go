@@ -225,12 +225,8 @@ func (check SentCheck) compare(raw []byte, limit int) (match, certain bool) {
 // that does not open one complete RFC 2047 word standing apart from other
 // text, or a lossy or control-bearing decode is unknown.
 func sentSubject(values []string) (string, bool) {
-	switch len(values) {
-	case 0:
-		return "", true
-	case 1:
-	default:
-		return "", false
+	if len(values) != 1 {
+		return "", len(values) == 0
 	}
 
 	value := strings.Trim(values[0], " \t")
@@ -258,14 +254,10 @@ func sentSubject(values []string) (string, bool) {
 // values, in order. An absent field holds none; a repeated or unparsable one
 // is unknown.
 func sentMailboxes(values []string) ([]string, bool) {
-	switch len(values) {
-	case 0:
-		return nil, true
-	case 1:
-		return replyAllMailboxes(values[0])
-	default:
-		return nil, false
+	if len(values) != 1 {
+		return nil, len(values) == 0
 	}
+	return replyAllMailboxes(values[0])
 }
 
 // sentDate is the one Date header of raw as RFC3339 UTC, or empty.
