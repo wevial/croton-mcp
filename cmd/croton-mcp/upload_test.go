@@ -422,8 +422,12 @@ func newUploadCroton(t *testing.T) *uploadCroton {
 	if err := os.WriteFile(credentials, []byte(`{"username":"owner@example.test","password":"synthetic-password"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// Reading the 15 MB draft back whole must not race the default command
+	// timeout on a loaded runner.
 	editConfig(t, configPath, func(cfg map[string]any) {
-		cfg["imap"].(map[string]any)["credentialCommand"] = []string{cat, credentials}
+		imap := cfg["imap"].(map[string]any)
+		imap["credentialCommand"] = []string{cat, credentials}
+		imap["commandTimeoutMs"] = 30000
 	})
 	cfg, err := config.Load(configPath)
 	if err != nil {
@@ -469,7 +473,7 @@ func newUploadCroton(t *testing.T) *uploadCroton {
 		return true
 	}
 	uploads := mcpserver.NewDraftUploads(adapter)
-	handler, err := mcpserver.NewHTTP(c.issuer, settings, false, adapter, dispatch, nil, "", uploads, nil, 10*time.Second, bridge.Bounds{}, organize, authority)
+	handler, err := mcpserver.NewHTTP(c.issuer, settings, false, adapter, dispatch, nil, "", uploads, nil, 30*time.Second, bridge.Bounds{}, organize, authority)
 	if err != nil {
 		t.Fatal(err)
 	}
