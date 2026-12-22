@@ -1,7 +1,9 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"mime"
 	"net/mail"
 	"slices"
@@ -227,10 +229,11 @@ func (check SentCheck) compare(raw []byte, limit int) (match, certain bool) {
 // sentSubject decodes the one Subject value whole, keeping any whitespace an
 // encoded word carries. An absent Subject is empty. A repeated one, a control
 // other than tab before or after decoding, a "=?" that does not open one
-// complete RFC 2047 word standing apart from other text, or a word that alone
-// decodes to invalid UTF-8 is unknown, so split characters never join. Only
-// UTF-8 words, which Go passes through unconverted, may carry U+FFFD: any
-// other charset decoder writes it for bytes it could not convert.
+// complete RFC 2047 word set apart by spaces or tabs, or a word that alone
+// decodes to invalid UTF-8 is unknown, so split characters never join. A word
+// decodes only losslessly: UTF-8 passes unconverted, US-ASCII may not hold
+// U+FFFD, which Go writes for its other bytes, and any other charset must
+// encode its text back to the same bytes, so a U+FFFD it holds was text.
 func sentSubject(values []string) (string, bool) {
 	if len(values) != 1 {
 		return "", len(values) == 0
@@ -240,14 +243,14 @@ func sentSubject(values []string) (string, bool) {
 	if !utf8.ValidString(value) || strings.ContainsFunc(value, sentControl) || !validSenderEncodedWords(value) {
 		return "", false
 	}
-	decoder := mime.WordDecoder{CharsetReader: charset.NewReaderLabel}
-	for _, word := range strings.Fields(value) {
+	decoder := mime.WordDecoder{CharsetReader: losslessCharset}
+	for _, word := range strings.FieldsFunc(value, func(r rune) bool { return r == ' ' || r == '\t' }) {
 		if !strings.Contains(word, "=?") {
 			continue
 		}
 		text, err := decoder.Decode(word)
 		charsetName, _, _ := strings.Cut(word[2:], "?")
-		if err != nil || !utf8.ValidString(text) || strings.ContainsRune(text, utf8.RuneError) && !strings.EqualFold(charsetName, "utf-8") {
+		if err != nil || !utf8.ValidString(text) || strings.ContainsRune(text, utf8.RuneError) && strings.EqualFold(charsetName, "us-ascii") {
 			return "", false
 		}
 	}
@@ -256,6 +259,27 @@ func sentSubject(values []string) (string, bool) {
 		return "", false
 	}
 	return decoded, true
+}
+
+// losslessCharset decodes input from the charset label names only when its
+// text encodes back to the same bytes.
+func losslessCharset(label string, input io.Reader) (io.Reader, error) {
+	encoding, _ := charset.Lookup(label)
+	if encoding == nil {
+		return nil, errorCode(CodeUnsupported)
+	}
+	raw, err := io.ReadAll(input)
+	if err != nil {
+		return nil, err
+	}
+	text, err := encoding.NewDecoder().Bytes(raw)
+	if err != nil {
+		return nil, err
+	}
+	if again, err := encoding.NewEncoder().Bytes(text); err != nil || !bytes.Equal(again, raw) {
+		return nil, errorCode(CodeUnsupported)
+	}
+	return bytes.NewReader(text), nil
 }
 
 func sentControl(r rune) bool {

@@ -161,6 +161,8 @@ func TestCheckSentMessage(t *testing.T) {
 			"Glued":        {to + "Subject: Weekly=?UTF-8?Q?_report_=E2=9C=93?=\r\n", true},
 			"SplitRune":    {to + "Subject: =?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte("Weekly report \xe2")) + "?= =?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte("\x9c\x93")) + "?=\r\n", true},
 			"BareCR":       {to + "Subject: =?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte("Weekly ")) + "?=\r=?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte("report ✓")) + "?=\r\n", true},
+			"NoBreakSpace": {to + "Subject: =?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte("Weekly")) + "?=\u00a0report ✓\r\n", true},
+			"GBLossy":      {to + "Subject: =?GB18030?B?" + base64.StdEncoding.EncodeToString([]byte("Weekly report \x81 ")) + "?=\r\n", true},
 			"AsciiLossy":   {to + "Subject: =?US-ASCII?Q?Weekly_report_=E2=9C=93?=\r\n", true},
 			"Lossy":        {to + "Subject: =?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte("Weekly report \xff")) + "?=\r\n", true},
 			"Control":      {to + "Subject: =?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte("Weekly report ✓\x00")) + "?=\r\n", true},
@@ -170,7 +172,11 @@ func TestCheckSentMessage(t *testing.T) {
 		} {
 			t.Run(name, func(t *testing.T) {
 				_, adapter := startReadPool(t, BoundsPatch{MaxHeaderBytes: Int(1024)}, sentNamespace(sentSeed(1, test.header)))
-				result, err := adapter.CheckSentMessage(ctx, weeklyCheck)
+				check := weeklyCheck
+				if name == "NoBreakSpace" {
+					check.Subject = "Weekly\u00a0report ✓"
+				}
+				result, err := adapter.CheckSentMessage(ctx, check)
 				if err != nil || result.Status != SentNotSeen || len(result.Matches) != 0 || result.Inspected != 1 || result.Truncated != test.truncated {
 					t.Fatalf("result = %+v, %v; want not_seen of 1, truncated %v", result, err, test.truncated)
 				}
@@ -239,10 +245,19 @@ func TestCheckSentMessage(t *testing.T) {
 	// other.
 	t.Run("Replacement", func(t *testing.T) {
 		check := SentCheck{Subject: "Weekly \uFFFD report", To: weeklyCheck.To}
-		_, adapter := startReadPool(t, BoundsPatch{}, sentNamespace(sentSeed(1, sentHeader(check.Subject, "alice@croton.test, bob@croton.test"))))
-		result, err := adapter.CheckSentMessage(ctx, check)
-		if err != nil || result.Status != SentMatched || !slices.Equal(sentUIDs(t, adapter, result), []uint32{1}) || result.Truncated {
-			t.Fatalf("result = %+v, %v; want UID 1 matched, not truncated", result, err)
+		to := "To: alice@croton.test, bob@croton.test\r\n"
+		for name, header := range map[string]string{
+			"UTF8": sentHeader(check.Subject, "alice@croton.test, bob@croton.test"),
+			// GB18030 encodes U+FFFD as 84 31 A4 37.
+			"GB18030": to + "Subject: =?GB18030?B?" + base64.StdEncoding.EncodeToString([]byte("Weekly \x84\x31\xa4\x37 report")) + "?=\r\n",
+		} {
+			t.Run(name, func(t *testing.T) {
+				_, adapter := startReadPool(t, BoundsPatch{}, sentNamespace(sentSeed(1, header)))
+				result, err := adapter.CheckSentMessage(ctx, check)
+				if err != nil || result.Status != SentMatched || !slices.Equal(sentUIDs(t, adapter, result), []uint32{1}) || result.Truncated {
+					t.Fatalf("result = %+v, %v; want UID 1 matched, not truncated", result, err)
+				}
+			})
 		}
 	})
 

@@ -2438,8 +2438,10 @@ display names, `Bcc` and other headers are ignored. A header longer than
 `bounds.maxHeaderBytes` or malformed cannot match: the message is skipped and
 the result is `truncated`. So is a message with a compared field that is
 repeated, does not parse, holds a control character other than tab, holds an
-encoded word that is malformed, joined to other text or not valid UTF-8 on
-its own, or decodes lossily (U+FFFD from any charset but UTF-8), or that differs only in the subject's outer
+encoded word that is malformed, set apart from other text by anything but
+spaces or tabs, or not valid UTF-8 on its own, or decodes lossily (a charset
+other than UTF-8 whose text does not encode back to the same bytes, or
+U+FFFD from US-ASCII), or that differs only in the subject's outer
 whitespace or a mailbox's case, as a rewritten copy might, unless another
 compared field certainly differs.
 
