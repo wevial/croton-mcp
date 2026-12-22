@@ -267,6 +267,38 @@ func TestSearchRoundTrips(t *testing.T) {
 	})
 }
 
+func TestSearchMailPageReadsAtMostLimit(t *testing.T) {
+	t.Parallel()
+
+	server, adapter := startStructureBatchAdapter(t, testkit.Options{Messages: structureBatchMessages(20, nil)}, bridge.BoundsPatch{MaxSearchResults: bridge.Int(8)})
+	all := expectedWalk(20, nil, nil)
+
+	// Each page of 3 reads only its 3 structures and resumes below its last
+	// result.
+	query := bridge.SearchQuery{Mailbox: "INBOX", Attachments: true, Limit: 3}
+	for index, fetched := range [][]string{{"120", "118:119"}, {"117", "115:116"}} {
+		before := len(server.Commands())
+		page, err := adapter.SearchMailPage(context.Background(), query)
+		if err != nil || !page.Truncated || page.NextCursor == "" {
+			t.Fatalf("page %d = truncated %v, cursor %q, %v; want a truncated page", index, page.Truncated, page.NextCursor, err)
+		}
+		requireStructureFlags(t, page.Messages, all[3*index:3*index+3], nil)
+		if fetches := structureFetches(server.Commands()[before:]); !slices.Equal(fetches, fetched) {
+			t.Fatalf("page %d structure FETCHes %v, want %v", index, fetches, fetched)
+		}
+		query.Cursor = page.NextCursor
+	}
+
+	// No limit, or one above the bound, keeps the bound.
+	for _, limit := range []int{0, 9} {
+		page, err := adapter.SearchMailPage(context.Background(), bridge.SearchQuery{Mailbox: "INBOX", Attachments: true, Limit: limit})
+		if err != nil || !page.Truncated {
+			t.Fatalf("limit %d page = truncated %v, %v; want a truncated page", limit, page.Truncated, err)
+		}
+		requireStructureFlags(t, page.Messages, all[:8], nil)
+	}
+}
+
 func TestSearchStructureBounds(t *testing.T) {
 	t.Parallel()
 

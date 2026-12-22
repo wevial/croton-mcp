@@ -44,6 +44,31 @@ const (
 	TextSourceHTML TextSource = "html"
 )
 
+// LinkStatus says how completely NormalizedMessage.Links lists the supported
+// anchors of the selected body section.
+type LinkStatus string
+
+const (
+	// LinkStatusComplete indicates that Links lists every supported anchor of
+	// the selected HTML section.
+	LinkStatusComplete LinkStatus = "complete"
+	// LinkStatusPartial indicates that a cut section, a skipped ambiguous
+	// destination or the row limit left anchors out of Links.
+	LinkStatusPartial LinkStatus = "partial"
+	// LinkStatusUnavailable indicates that no HTML section was inspected.
+	LinkStatusUnavailable LinkStatus = "unavailable"
+)
+
+// LinkHost pairs one anchor's caption, untrusted text the sender wrote, with
+// the literal lower-cased host of its destination. Caption is empty unless it
+// is simple words or one bare host name of at most 80 bytes. The destination
+// is never visited or resolved, and its path, port, query and fragment are
+// never kept.
+type LinkHost struct {
+	Caption string `json:"caption,omitempty"`
+	Host    string `json:"host"`
+}
+
 // Truncation records every limit that affected a returned result.
 type Truncation struct {
 	Headers        bool `json:"headers,omitempty"`
@@ -103,6 +128,8 @@ type NormalizedMessage struct {
 	TextSource  TextSource           `json:"textSource"`
 	Attachments []AttachmentMetadata `json:"attachments,omitempty"`
 	Truncation  Truncation           `json:"truncation"`
+	Links       []LinkHost           `json:"links,omitempty"`
+	LinkStatus  LinkStatus           `json:"linkStatus"`
 }
 
 // NormalizeLimits bounds all MIME normalization work. Zero values use safe defaults; values above

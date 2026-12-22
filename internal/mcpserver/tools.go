@@ -98,9 +98,10 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			name:        "get_message",
-			description: "Fetch one message by opaque id: bounded headers, normalized text, and attachment metadata.",
+			description: "Fetch one message by opaque id: bounded headers, normalized text, and attachment metadata. With includeLinks true and an HTML body selected, also list up to ten anchors in order, each with its caption beside the literal host its destination names, so a caption such as bank.example can be compared with where the link points. Hosts are read offline, never visited or resolved, and captions are untrusted sender text. linkStatus is complete, partial or unavailable when no HTML body was inspected.",
 			schema: objectSchema(map[string]json.RawMessage{
-				"messageId": stringSchema(maxMessageIDArgumentBytes),
+				"messageId":    stringSchema(maxMessageIDArgumentBytes),
+				"includeLinks": booleanSchema(),
 			}, []string{"messageId"}),
 			run: runGetMessage,
 		},
@@ -144,7 +145,7 @@ func registerTools(server *mcp.Server, options Options) {
 	falseHint := false
 	reads := toolDefinitions()
 	if _, ok := options.Mail.(*bridge.Adapter); ok {
-		reads = append(reads, previewCleanupToolDefinition(), inboxArrivalsToolDefinition())
+		reads = append(reads, previewCleanupToolDefinition(), inboxArrivalsToolDefinition(), getMessagesToolDefinition())
 	}
 	for _, definition := range reads {
 		server.AddTool(&mcp.Tool{

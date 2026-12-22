@@ -46,12 +46,19 @@ func searchableSeed(seed string) bool {
 }
 
 // ReadBudgetSpent reports whether the read budget ctx carries has no Bridge
-// work time left, so that a later link search would fail unattempted. It
-// reports false without a budget or before the budget's first lease, and
-// for any single command's own timeout.
+// work time left, so that a later read would fail unattempted: its queue
+// deadline passed before any lease admitted it, or its Bridge work time ran
+// out after. It reports false without a budget and for any single command's
+// own timeout.
 func ReadBudgetSpent(ctx context.Context) bool {
 	budget, ok := ctx.Value(readBudgetKey{}).(*readBudget)
-	return ok && !budget.execution.IsZero() && !time.Now().Before(budget.execution)
+	if !ok {
+		return false
+	}
+	if budget.execution.IsZero() {
+		return !time.Now().Before(budget.queue)
+	}
+	return !time.Now().Before(budget.execution)
 }
 
 // ThreadLinkQuery searches one mailbox for messages linked to Seeds.
@@ -107,22 +114,12 @@ func (adapter *Adapter) SearchThreadLinks(ctx context.Context, query ThreadLinkQ
 		snapshot, err := session.Examine(operationContext, query.Mailbox)
 		if CodeOf(mapIMAPError(operationContext, err)) == CodeIMAPCommand {
 			// A refused EXAMINE of a mailbox a fresh, bounded LIST no
-			// longer shows, as when it was renamed or removed after the
-			// caller found it, or shows only as a nonselectable entry such
-			// as a hierarchy root, names a missing mailbox.
-			// A LIST cut at its bounds does not show it either, and leaves
-			// the session unusable.
-			listing, listErr := session.ListMailboxes(operationContext, adapter.config.Bounds.MaxFolderResults)
-			if CodeOf(listErr) == CodeBoundsExceeded {
-				adapter.invalidate(session)
-				return errorCode(CodeMailboxNotFound)
-			}
+			// longer shows names a missing mailbox.
+			listed, listErr := adapter.mailboxListed(operationContext, session, query.Mailbox)
 			if listErr != nil {
 				return listErr
 			}
-			if !slices.ContainsFunc(listing, func(entry listedMailbox) bool {
-				return mailboxIdentityMatches(query.Mailbox, entry.Name) && !hasAttribute(entry.Attributes, []string{`\Noselect`, `\NonExistent`})
-			}) {
+			if !listed {
 				return errorCode(CodeMailboxNotFound)
 			}
 		}

@@ -107,7 +107,17 @@ type SelectedFiles struct {
 // at MaxDraftMIMEBytes, a replay's included. A transport retry starts again at
 // EXAMINE on the new authenticated session, so every section is read on the
 // one session whose login and lifetime it returns. It never writes.
-func (adapter *Adapter) ReadSelectedFiles(ctx context.Context, identifier string, partIDs []string, maxBytes int) (SelectedFiles, error) {
+//
+// approved is nil or holds, at each selected part's index, the name and bare
+// media type the caller approved for it, or no name for a part it did not.
+// Before any section is read, the fresh BODYSTRUCTURE must project whole,
+// with no part, depth or attachment metadata truncated, and list each
+// approved part exactly under its name and type, which its own
+// Content-Disposition filename and Content-Type name must give decoded, in
+// full and alike, each declared whole under draftFileParameter. Then each
+// approved part's complete MIME header, read by PEEK within the header bound
+// and the section budget, must declare it once under validDraftFileHeader.
+func (adapter *Adapter) ReadSelectedFiles(ctx context.Context, identifier string, partIDs []string, approved []AttachmentMetadata, maxBytes int) (SelectedFiles, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
 		return SelectedFiles{}, err
@@ -116,14 +126,14 @@ func (adapter *Adapter) ReadSelectedFiles(ctx context.Context, identifier string
 	if err != nil {
 		return SelectedFiles{}, err
 	}
-	if len(sections) == 0 {
+	if len(sections) == 0 || (approved != nil && len(approved) != len(sections)) {
 		return SelectedFiles{}, errorCode(CodeInvalidRequest)
 	}
 
 	budget := &sectionBudget{remaining: min(maxBytes, MaxDraftMIMEBytes)}
 	var selected SelectedFiles
 	err = adapter.execute(ctx, "read_selected_files", func(ctx context.Context, worker *bridgeWorker) error {
-		files, err := adapter.readSelectedFiles(ctx, worker, id, sections, budget)
+		files, err := adapter.readSelectedFiles(ctx, worker, id, sections, approved, budget)
 		if err != nil {
 			return err
 		}
@@ -162,7 +172,7 @@ func (adapter *Adapter) ReadParts(ctx context.Context, partIDs []string) ([][]by
 	err := adapter.execute(ctx, "read_parts", func(ctx context.Context, worker *bridgeWorker) error {
 		files := make([][]byte, 0, len(ids))
 		for _, id := range ids {
-			file, err := adapter.readSelectedFiles(ctx, worker, id, []string{id.Part}, budget)
+			file, err := adapter.readSelectedFiles(ctx, worker, id, []string{id.Part}, nil, budget)
 			if err != nil {
 				return err
 			}
@@ -176,9 +186,9 @@ func (adapter *Adapter) ReadParts(ctx context.Context, partIDs []string) ([][]by
 }
 
 // readSelectedFiles decodes, in order and on worker's session, the sections
-// of the message id names under the rules of ReadSelectedFiles, charging the
-// reads to budget.
-func (adapter *Adapter) readSelectedFiles(ctx context.Context, worker *bridgeWorker, id messageIDPayload, sections []string, budget *sectionBudget) ([][]byte, error) {
+// of the message id names under the rules of ReadSelectedFiles, checking any
+// approved names and types and charging the reads to budget.
+func (adapter *Adapter) readSelectedFiles(ctx context.Context, worker *bridgeWorker, id messageIDPayload, sections []string, approved []AttachmentMetadata, budget *sectionBudget) ([][]byte, error) {
 	if err := id.checkUID(ctx, worker); err != nil {
 		return nil, err
 	}
@@ -193,12 +203,31 @@ func (adapter *Adapter) readSelectedFiles(ctx context.Context, worker *bridgeWor
 		return nil, errorCode(CodeUnsupported)
 	}
 	leaves := make([]*attachmentLeaf, 0, len(sections))
-	for _, section := range sections {
+	for index, section := range sections {
 		leaf, err := projector.leaf(section, MaxDraftMIMEBytes, MaxDraftMIMEBytes)
 		if err != nil {
 			return nil, err
 		}
+		if approved != nil && approved[index].Filename != "" && (projector.truncation != (Truncation{}) ||
+			leaf.name != approved[index].Filename || leaf.mediaType != approved[index].ContentType) {
+			return nil, errorCode(CodeInvalidRequest)
+		}
 		leaves = append(leaves, leaf)
+	}
+	// Gluon can recover a clean BODYSTRUCTURE name from a malformed
+	// declaration, so each approved part's own MIME header must also declare
+	// it exactly so before any content is read.
+	for index, leaf := range leaves {
+		if approved == nil || approved[index].Filename == "" {
+			continue
+		}
+		raw, err := readDraftHeader(ctx, session, id.UID, leaf.part, adapter.config.Bounds.MaxHeaderBytes, budget)
+		if err != nil {
+			return nil, err
+		}
+		if !validDraftFileHeader(raw, approved[index], leaf.encoding) {
+			return nil, errorCode(CodeInvalidRequest)
+		}
 	}
 
 	files := make([][]byte, 0, len(leaves))

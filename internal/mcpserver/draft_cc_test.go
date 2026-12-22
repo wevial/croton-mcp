@@ -273,7 +273,7 @@ func TestDraftCcSend(t *testing.T) {
 		if got.from != "MAIL FROM:<"+draftAlias+">\r\n" || got.to != envelope || p.auth.Load() != 1 {
 			t.Fatalf("SMTP envelope %q, %q after %d logins", got.from, got.to, p.auth.Load())
 		}
-		requireFiles(t, requireComposedParts(t, requireCc(t, requireAlias(t, got.message), to, cc), to...), files)
+		requireFiles(t, requireNormalParts(t, requireCc(t, requireAlias(t, got.message), to, cc), to...), files)
 		x.requireNoWrite(t)
 	})
 
