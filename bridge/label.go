@@ -161,7 +161,8 @@ func (adapter *Adapter) ApplyLabel(ctx context.Context, identifiers []string, la
 // confirmCopiedSources settles each message whose UID copied names. A
 // COPYUID shows the label received a copy, not that the source still holds
 // the message, so it is OutcomeApplied only when one read-only EXAMINE of the
-// source shows the ID's generation and a UID search still finds the UID.
+// source shows the ID's generation, a UID search still finds the UID and
+// Settle shows the searches' replies were whole.
 func (adapter *Adapter) confirmCopiedSources(ctx context.Context, session bridgeSession, source messageIDPayload, messages labelMessages, copied []uint32) {
 	code := ""
 	var gone []uint32
@@ -185,6 +186,14 @@ func (adapter *Adapter) confirmCopiedSources(ctx context.Context, session bridge
 				adapter.invalidate(session)
 				code = CodeOf(mapIMAPError(ctx, err))
 				break
+			}
+		}
+		// go-imap returns a search before it reads its tagged line's end, so
+		// the searches count only once Settle shows that line was whole.
+		if code == "" {
+			if err := session.Settle(ctx); err != nil {
+				adapter.invalidate(session)
+				code = CodeOf(mapIMAPError(ctx, err))
 			}
 		}
 	}

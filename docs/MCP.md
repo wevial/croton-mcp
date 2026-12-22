@@ -2716,15 +2716,17 @@ checks settled. Once the COPY is sent, each copied message is:
   new label UID for each source UID it names, and the source still holds the
   message. Croton follows the OK with one `NOOP`, which completes only once
   that line has ended, then, on the same session, `EXAMINE`s the source,
-  which changes no flag, and checks each such UID with one `UID SEARCH`. The
-  COPY, its `NOOP` and this readback share the COPY's one
-  `imap.commandTimeoutMs`. The readback detects a source that changed by
+  which changes no flag, checks each such UID with one `UID SEARCH`, and
+  sends one more `NOOP`, which completes only once the last search's tagged
+  line has ended. The COPY, its `NOOP` and this readback share the COPY's
+  one `imap.commandTimeoutMs`. The readback detects a source that changed by
   then; it cannot prevent a later change.
 - `unknown`: anything else. A `COPYUID` proves the label received a copy,
   not that the source kept the message, so a UID the readback no longer
   finds, or a source that shows another UIDVALIDITY or is empty
   (`unavailable`), is `unknown` while the rest are `applied`. A readback
-  that fails, as when its connection drops (`unavailable`) or its deadline
+  that fails, as when its connection drops (`unavailable`), even inside a
+  search's tagged line before its final newline, or its deadline
   expires (`timed_out`), leaves every copied message `unknown`. Bridge
   applies the label through Proton before it updates its own state, so even
   a NO or BAD (`unavailable`) may follow an applied label, as may a dropped
