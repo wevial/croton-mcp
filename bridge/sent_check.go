@@ -168,16 +168,10 @@ func canonicalSentCheck(check SentCheck) (SentCheck, bool) {
 	if check.Subject == "" || len(check.To) == 0 || !ValidForwardRecipients(slices.Concat(check.To, check.Cc)) {
 		return SentCheck{}, false
 	}
-	want := SentCheck{Subject: check.Subject}
-	for _, address := range check.To {
-		mailbox, _ := CanonicalForwardMailbox(address)
-		want.To = append(want.To, mailbox)
-	}
-	if check.Cc != nil {
-		want.Cc = []string{}
-		for _, address := range check.Cc {
-			mailbox, _ := CanonicalForwardMailbox(address)
-			want.Cc = append(want.Cc, mailbox)
+	want := SentCheck{Subject: check.Subject, To: slices.Clone(check.To), Cc: slices.Clone(check.Cc)}
+	for _, mailboxes := range [][]string{want.To, want.Cc} {
+		for index, address := range mailboxes {
+			mailboxes[index], _ = CanonicalForwardMailbox(address)
 		}
 	}
 	if check.From != "" {

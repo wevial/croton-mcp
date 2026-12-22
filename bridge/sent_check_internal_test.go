@@ -42,13 +42,16 @@ func sentSeed(uid uint32, header string) testkit.MessageSeed {
 // localized Gesendet holding it with messages.
 func sentNamespace(messages ...testkit.MessageSeed) testkit.StatefulOptions {
 	return testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
-		{Name: "INBOX", Messages: []testkit.MessageSeed{sentSeed(1, sentHeader("Weekly report ✓", "alice@croton.test, bob@croton.test"))}},
-		{Name: "Sent", Messages: []testkit.MessageSeed{sentSeed(1, sentHeader("Weekly report ✓", "alice@croton.test, bob@croton.test"))}},
+		{Name: "INBOX", Messages: []testkit.MessageSeed{sentSeed(1, weeklyHeader)}},
+		{Name: "Sent", Messages: []testkit.MessageSeed{sentSeed(1, weeklyHeader)}},
 		{Name: "Gesendet", Attributes: []string{`\Sent`}, UIDValidity: sentCheckUIDValidity, Messages: messages},
 	}, RefuseEmptyUIDSearch: true}
 }
 
-var weeklyCheck = SentCheck{Subject: "Weekly report ✓", To: []string{"alice@croton.test", "bob@croton.test"}}
+var (
+	weeklyCheck  = SentCheck{Subject: "Weekly report ✓", To: []string{"alice@croton.test", "bob@croton.test"}}
+	weeklyHeader = sentHeader(weeklyCheck.Subject, "alice@croton.test, bob@croton.test")
+)
 
 func sentUIDs(t *testing.T, adapter *Adapter, result SentCheckResult) []uint32 {
 	t.Helper()
@@ -71,13 +74,12 @@ func TestCheckSentMessage(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("Outcomes", func(t *testing.T) {
-		weekly := sentHeader("Weekly report ✓", "alice@croton.test, bob@croton.test")
 		server, adapter := startReadPool(t, BoundsPatch{}, sentNamespace(
-			sentSeed(1, weekly),
-			sentSeed(2, weekly),
+			sentSeed(1, weeklyHeader),
+			sentSeed(2, weeklyHeader),
 			sentSeed(3, sentHeader("Single", "alice@croton.test, bob@croton.test")),
 			sentSeed(4, "From: Owner <owner@croton.test>\r\nTo: Alice <alice@CROTON.test>,\r\n \"Bob, B.\" <bob@croton.TEST>\r\nDate: Wed, 02 Dec 2026 10:00:00 +0000\r\nSubject: =?UTF-8?Q?Weekly_report_=E2=9C=93?=\r\n"),
-			sentSeed(5, weekly),
+			sentSeed(5, weeklyHeader),
 			sentSeed(6, sentHeader("Single copied", "alice@croton.test")+"Cc: bob@croton.test\r\n"),
 			sentSeed(7, sentHeader(" padded ", "alice@croton.test, bob@croton.test")),
 		))
@@ -187,8 +189,7 @@ func TestCheckSentMessage(t *testing.T) {
 			}
 		}
 
-		weekly := sentHeader(weeklyCheck.Subject, "alice@croton.test, bob@croton.test")
-		_, adapter = startReadPool(t, BoundsPatch{}, sentNamespace(sentSeed(1, weekly), sentSeed(2000, weekly)))
+		_, adapter = startReadPool(t, BoundsPatch{}, sentNamespace(sentSeed(1, weeklyHeader), sentSeed(2000, weeklyHeader)))
 		result, err := adapter.CheckSentMessage(ctx, weeklyCheck)
 		if err != nil || result.Status != SentMatched || !slices.Equal(sentUIDs(t, adapter, result), []uint32{2000}) || result.Inspected != 1 || !result.Truncated {
 			t.Fatalf("sparse = %+v, %v; want UID 2000 of 1, truncated", result, err)
@@ -210,7 +211,7 @@ func TestCheckSentMessage(t *testing.T) {
 	// Without exactly one selectable \Sent holder the check fails before
 	// any EXAMINE, never falling back to a name.
 	t.Run("Role", func(t *testing.T) {
-		weekly := sentSeed(1, sentHeader(weeklyCheck.Subject, "alice@croton.test, bob@croton.test"))
+		weekly := sentSeed(1, weeklyHeader)
 		for name, mailboxes := range map[string][]testkit.MailboxSeed{
 			"Missing":    {{Name: "INBOX"}, {Name: "Sent", Messages: []testkit.MessageSeed{weekly}}},
 			"Noselect":   {{Name: "INBOX"}, {Name: "Sent", Attributes: []string{`\Sent`, `\Noselect`}, Messages: []testkit.MessageSeed{weekly}}},
