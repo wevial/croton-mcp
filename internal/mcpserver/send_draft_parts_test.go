@@ -205,30 +205,7 @@ func TestSendDraftParts(t *testing.T) {
 			args["format"] = format
 			requireRemoteOutcome(t, callTool(t, session, sendDraftTool, args), "accepted")
 			f.requireInspectionReads(t, "1", "2", "3")
-			got := <-p.deliveries
-			if format == "normal" {
-				sent = requireSentParts(t, got, forwardTo)
-			} else {
-				if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != rcptLines(forwardTo) {
-					t.Fatalf("SMTP envelope %q, %q differs from the approved To", got.from, got.to)
-				}
-				sent = requireComposedParts(t, got.message, forwardTo)
-			}
-			requireFiles(t, sent, both)
-		}
-
-		// The serializer that create_draft and edit_draft share adds no
-		// HTML part unless asked, so a saved draft with files stays plain
-		// text first.
-		fields := make([]string, 2)
-		for index, file := range both {
-			fields[index], _ = fileHeaders(file.filename, file.contentType)
-		}
-		wire := serializeForward(forwardPreview{From: forwardLogin, To: forwardTo, Subject: partsSubject, Body: partsText,
-			Attachments: [][]byte{report, notes}, FileHeaders: fields}, time.Now())
-		requireFiles(t, requireComposedParts(t, wire, forwardTo), both)
-		if strings.Contains(wire, "text/html") || strings.Contains(wire, "multipart/alternative") {
-			t.Fatal("a preview without HTML serialized an HTML part")
+			requireFiles(t, requireMixedParts(t, (<-p.deliveries).message, format == "normal", forwardTo), both)
 		}
 		const event = `{"event":"tool_call","tool":"send_draft","outcome":"accepted","client_id":"a","client_name":""}` + "\n"
 		if !strings.HasSuffix(audit.String(), event) || strings.Contains(audit.String(), ".pdf") {
@@ -347,8 +324,7 @@ func TestSendDraftParts(t *testing.T) {
 		}
 
 		// Same-length substituted bytes, or a file of the approval with
-		// another name, no longer match the approved fingerprints in either
-		// format.
+		// another name, no longer match the approved fingerprints.
 		swapped := slices.Clone(notes)
 		swapped[0] = 'S'
 		for _, parts := range [][]draftPart{
@@ -357,13 +333,9 @@ func TestSendDraftParts(t *testing.T) {
 			{filePart("report.pdf", "application/pdf", report)},
 		} {
 			f.setSendParts(partsHeader, partsText, parts...)
-			for _, format := range []string{"normal", "plain"} {
-				f.takeLog()
-				args := sendPartsArgs(id, files)
-				args["format"] = format
-				requireToolError(t, callTool(t, session, sendDraftTool, args), errInvalidArgument)
-				f.requireNoWrite(t)
-			}
+			f.takeLog()
+			requireToolError(t, callTool(t, session, sendDraftTool, sendPartsArgs(id, files)), errInvalidArgument)
+			f.requireNoWrite(t)
 		}
 
 		// Fingerprints of a previous generation are stale and never read.

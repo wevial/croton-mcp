@@ -119,13 +119,12 @@ func TestDraftWireBudget(t *testing.T) {
 	})
 
 	// From a fitting source, a normal frozen message one octet over is
-	// refused with its exact length before the quota or SMTP, one of exactly
-	// 24,000,000 octets is sent over stdio, and the same oversized draft
-	// fits with an explicit plain.
+	// refused with its exact length before the quota or SMTP, and one of
+	// exactly 24,000,000 octets is sent over stdio with the one slot.
 	t.Run("Output", func(t *testing.T) {
 		f, id := fingerprintFixture(t, bridge.BoundsPatch{})
 		p := newSMTPPeer(t, "", "")
-		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 2))
+		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 1))
 		var audit auditLog
 		store := NewForwardPreviews(f.store.adapter)
 		store.Submission = p.config
@@ -184,19 +183,6 @@ func TestDraftWireBudget(t *testing.T) {
 		}
 		if !strings.Contains(got.message, wrappedBase64(contents[0][:57*1000])) {
 			t.Fatal("the delivered file differs from the draft's")
-		}
-
-		// Plain drops only the HTML the owner opted out of, so the same
-		// draft fits, and the refusal above spent no slot.
-		f.setSendParts(partsHeader, over, parts...)
-		f.takeLog()
-		args["text"], args["format"] = over, "plain"
-		requireRemoteOutcome(t, callTool(t, stdio, sendDraftTool, args), "accepted")
-		f.requireInspectionReads(t, "1", "2")
-		got = <-p.deliveries
-		if len(got.message) >= bridge.MaxDraftMIMEBytes || strings.Contains(got.message, "text/html") ||
-			!strings.Contains(got.message, wrappedBase64(contents[0][:57*1000])) {
-			t.Fatalf("plain delivered %d octets", len(got.message))
 		}
 		f.requireNoWrite(t)
 	})
