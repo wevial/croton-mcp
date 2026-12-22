@@ -296,6 +296,7 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 		AttachmentName:   attachmentName,
 		Attachments:      true,
 		Cursor:           input.Cursor,
+		Limit:            limit,
 		SkipEmptyMailbox: true,
 	})
 	if err != nil {
