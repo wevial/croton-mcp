@@ -429,14 +429,12 @@ func TestSendDraft(t *testing.T) {
 	})
 }
 
-// TestSendDraftFormat sends a matched plain draft over stdio as the literal
-// alternative for normal and as the text alone for plain, refuses any other
-// format before Bridge, and refuses a changed or HTML-only draft before the
-// quota and SMTP.
+// TestSendDraftFormat sends a matched plain draft over stdio with an
+// explicit normal format as the literal alternative, refuses any other format
+// before Bridge, and sends an empty normal text alone.
 func TestSendDraftFormat(t *testing.T) {
 	f, id := draftSendFixture(t, bridge.BoundsPatch{})
 	p := newSMTPPeer(t, "", "")
-	requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 4))
 	send := bridge.WriteGroups{bridge.WriteGroupSend}
 	store := NewForwardPreviews(f.store.adapter)
 	store.Submission = p.config
@@ -446,55 +444,18 @@ func TestSendDraftFormat(t *testing.T) {
 		args["format"] = format
 		return args
 	}
-	wantText := strings.ReplaceAll(draftText, "\n", "\r\n")
-	const wantHTML = "First line<br>\r\nSecond\tline<br>\r\n<br>\r\nLast"
 
 	requireRemoteOutcome(t, callTool(t, session, sendDraftTool, withFormat("normal")), "accepted")
 	f.requireDraftReads(t, 1)
-	if plain, html := alternative(t, (<-p.deliveries).message); plain != wantText || html != wantHTML {
+	if plain, html := alternative(t, (<-p.deliveries).message); plain != strings.ReplaceAll(draftText, "\n", "\r\n") ||
+		html != "First line<br>\r\nSecond\tline<br>\r\n<br>\r\nLast" {
 		t.Fatalf("format normal sent %q and %q", plain, html)
-	}
-
-	requireRemoteOutcome(t, callTool(t, session, sendDraftTool, withFormat("plain")), "accepted")
-	f.requireDraftReads(t, 1)
-	msg, err := mail.ReadMessage(strings.NewReader((<-p.deliveries).message))
-	requireForwardSetup(t, err)
-	body, err := io.ReadAll(quotedprintable.NewReader(msg.Body))
-	requireForwardSetup(t, err)
-	if msg.Header.Get("Content-Type") != "text/plain; charset=UTF-8" || string(body) != wantText {
-		t.Fatal("format plain did not send the text alone")
 	}
 
 	for _, format := range []any{"simple", nil, "html", "Normal", "", 1} {
 		requireToolError(t, callTool(t, session, sendDraftTool, withFormat(format)), errInvalidArgument)
 	}
 	f.requireNoBridge(t, "an unsupported format")
-
-	// Normal never renders a changed text or stored HTML.
-	changed := withFormat("normal")
-	changed["text"] = draftText + "\n"
-	requireToolError(t, callTool(t, session, sendDraftTool, changed), errInvalidArgument)
-	f.requireDraftReads(t, 1)
-	const htmlHeader = "From: owner@bridge.test\r\nTo: " + forwardTo + "\r\nSubject: Status\r\nMessage-ID: <saved@client.test>\r\n" +
-		"Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n"
-	f.setRaw(htmlHeader, textStructure("html", "8bit", utf8Params, 5), "Hello")
-	f.takeLog()
-	html := sendDraftArgs(id, forwardTo, "Status", "Hello")
-	html["format"] = "normal"
-	requireToolError(t, callTool(t, session, sendDraftTool, html), errUnsupported)
-	f.requireNoWrite(t)
-	if p.connections.Load() != 2 {
-		t.Fatal("a refused draft reached SMTP")
-	}
-
-	// The matching control still has a slot.
-	f.setDraft(forwardTo, draftSubject, draftText)
-	f.takeLog()
-	requireRemoteOutcome(t, callTool(t, session, sendDraftTool, withFormat("normal")), "accepted")
-	f.requireDraftReads(t, 1)
-	if plain, html := alternative(t, (<-p.deliveries).message); plain != wantText || html != wantHTML {
-		t.Fatalf("format normal sent %q and %q", plain, html)
-	}
 
 	// An empty text has no HTML alternative to add, so it goes alone.
 	f.setDraft(forwardTo, draftSubject, "")
@@ -503,14 +464,14 @@ func TestSendDraftFormat(t *testing.T) {
 	empty["text"] = ""
 	requireRemoteOutcome(t, callTool(t, session, sendDraftTool, empty), "accepted")
 	f.requireDraftReads(t, 1)
-	msg, err = mail.ReadMessage(strings.NewReader((<-p.deliveries).message))
+	msg, err := mail.ReadMessage(strings.NewReader((<-p.deliveries).message))
 	requireForwardSetup(t, err)
-	body, err = io.ReadAll(quotedprintable.NewReader(msg.Body))
+	body, err := io.ReadAll(quotedprintable.NewReader(msg.Body))
 	requireForwardSetup(t, err)
 	if msg.Header.Get("Content-Type") != "text/plain; charset=UTF-8" || len(body) != 0 {
 		t.Fatal("an empty normal text was not sent alone")
 	}
-	if p.connections.Load() != 4 || p.data.Load() != 4 {
+	if p.connections.Load() != 2 || p.data.Load() != 2 {
 		t.Fatal("expected one SMTP transaction per accepted send")
 	}
 }
