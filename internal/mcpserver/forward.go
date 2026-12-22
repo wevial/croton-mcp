@@ -51,8 +51,8 @@ type forwardPreview struct {
 	// send_draft set it.
 	AlsoTo []string `json:"-"`
 	// HTML is the text/html alternative of Body, rendered from it. Only
-	// send_mail sets it, for format normal or simple, and send_draft, for
-	// normal, never beside Attachments.
+	// send_mail sets it, for format normal or simple and never beside
+	// Attachments, and send_draft, for normal, with or without them.
 	HTML string `json:"-"`
 	// Cc and Bcc follow To in the envelope. send_mail and reply_mail set
 	// them; create_draft, edit_draft and send_draft set only Cc. The MIME
@@ -519,7 +519,7 @@ func (store *ForwardPreviews) reserve(ctx context.Context, cfg bridge.ForwardCon
 	return nil
 }
 
-// serializeForward freezes the variable headers, boundary and text once,
+// serializeForward freezes the variable headers, boundaries and text once,
 // then sizes the one final buffer before encoding each file into it, so a
 // write holds a single copy of the encoded files.
 func serializeForward(preview forwardPreview, now time.Time) string {
@@ -554,15 +554,16 @@ func serializeForward(preview forwardPreview, now time.Time) string {
 	}
 	head.WriteString("\r\nMIME-Version: 1.0\r\n")
 	// Quoted-printable never writes "=_" and base64 never writes "-", so no
-	// part can contain the delimiter.
-	var boundary string
-	switch {
-	case len(preview.Attachments) > 0:
+	// part can contain a delimiter. With files, the alternative is the first
+	// part of the mixed message under its own distinct boundary.
+	var boundary, alternative string
+	if len(preview.Attachments) > 0 {
 		boundary = "=_" + rand.Text()
 		fmt.Fprintf(&head, "Content-Type: multipart/mixed; boundary=\"%s\"\r\n\r\n--%s\r\n", boundary, boundary)
-	case preview.HTML != "":
-		boundary = "=_" + rand.Text()
-		fmt.Fprintf(&head, "Content-Type: multipart/alternative; boundary=\"%s\"\r\n\r\n--%s\r\n", boundary, boundary)
+	}
+	if preview.HTML != "" {
+		alternative = "=_" + rand.Text()
+		fmt.Fprintf(&head, "Content-Type: multipart/alternative; boundary=\"%s\"\r\n\r\n--%s\r\n", alternative, alternative)
 	}
 	head.WriteString("Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
 
@@ -570,12 +571,11 @@ func serializeForward(preview forwardPreview, now time.Time) string {
 	_, _ = qp.Write([]byte(preview.Body))
 	_ = qp.Close()
 	if preview.HTML != "" {
-		fmt.Fprintf(&head, "\r\n--%s\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n", boundary)
+		fmt.Fprintf(&head, "\r\n--%s\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n", alternative)
 		qp = quotedprintable.NewWriter(&head)
 		_, _ = qp.Write([]byte(preview.HTML))
 		_ = qp.Close()
-		fmt.Fprintf(&head, "\r\n--%s--\r\n", boundary)
-		return head.String()
+		fmt.Fprintf(&head, "\r\n--%s--\r\n", alternative)
 	}
 	if len(preview.Attachments) == 0 {
 		// End SMTP DATA on a line boundary without adding a decoded body newline.
