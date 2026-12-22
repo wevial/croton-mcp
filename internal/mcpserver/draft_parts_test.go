@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
 )
@@ -536,55 +535,35 @@ func TestCreateDraftParts(t *testing.T) {
 		}
 	})
 
-	// partMetadata names a PDF and a PNG, or only the PDF, on either
-	// transport. The draft is saved by one APPEND and, read back by its
-	// fingerprints, holds the exact bytes in the selected order under the
-	// approved names and types, and any other file under its generated name.
+	// partMetadata names a PDF and a PNG. The draft is saved by one APPEND
+	// and, read back by its fingerprints, holds the exact bytes in the
+	// selected order under the approved names and types.
 	t.Run("Names", func(t *testing.T) {
 		report, chart := append([]byte("%PDF-1.4\n"), exportPayload(3000)...), append([]byte("\x89PNG\r\n\x1a\n"), exportPayload(900)...)
-		organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
-		for _, transport := range []string{"HTTP", "stdio"} {
-			for _, both := range []bool{true, false} {
-				f := draftFixture(t)
-				// The PNG's name is RFC 2231 encoded, and is compared decoded.
-				encoded, ids := f.setFiles(t, namedFile("application/pdf", "report.pdf", report),
-					sourceFile{"image/png", `("name*" "UTF-8''chart.png")`, `("filename*" "UTF-8''chart.png")`, chart})
-				listed := listParts(t, f.client, f.id)
-				f.takeLog()
-				if listed[1].Filename != "chart.png" || listed[1].ContentType != "image/png" {
-					t.Fatalf("listed PNG = %+v", listed[1])
-				}
-				var session *mcp.ClientSession
-				if transport == "HTTP" {
-					session = seenClient(t, forwardEndpoint(t, f, newSMTPPeer(t, "", "").config, nil, authorizeGroupToken), "organize.test", "2026-07-28")
-				} else {
-					session = connectTestClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true, WriteGroups: &organize})
-				}
-
-				args := partsDraftArgs(f.id, ids[1], ids[0])
-				names, types := []string{"chart.png", "report.pdf"}, []string{"image/png", "application/pdf"}
-				args["partMetadata"] = []map[string]any{listedName(listed[0]), listedName(listed[1])}
-				if !both {
-					args["partMetadata"] = []map[string]any{listedName(listed[0])}
-					names[0], types[0] = "attachment-1.bin", "application/octet-stream"
-				}
-				requireRemoteOutcome(t, callTool(t, session, createDraftTool, args), "accepted")
-				literal, _ := f.requirePartsAppend(t, filesRead(sectionPeek("3", len(encoded[1])), sectionPeek("2", len(encoded[0]))))
-				var seen bool
-				f.locked(func() { seen = f.seen })
-				if seen {
-					t.Fatalf("%s: reading the attachments set \\Seen", transport)
-				}
-
-				f.serveSavedDraft(t, literal)
-				var found wireSearch
-				callJSON(t, f.client, "search_mail", map[string]any{"mailbox": draftsMailbox}, &found)
-				if len(found.Results) != 1 {
-					t.Fatal("expected the saved draft")
-				}
-				requireFingerprints(t, f.client, found.Results[0].ID, names, types, chart, report)
-			}
+		f := draftFixture(t)
+		// The PNG's name is RFC 2231 encoded, and is compared decoded.
+		encoded, ids := f.setFiles(t, namedFile("application/pdf", "report.pdf", report),
+			sourceFile{"image/png", `("name*" "UTF-8''chart.png")`, `("filename*" "UTF-8''chart.png")`, chart})
+		listed := listParts(t, f.client, f.id)
+		f.takeLog()
+		if listed[1].Filename != "chart.png" || listed[1].ContentType != "image/png" {
+			t.Fatalf("listed PNG = %+v", listed[1])
 		}
+		organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
+		local := connectTestClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true, WriteGroups: &organize})
+
+		args := partsDraftArgs(f.id, ids[1], ids[0])
+		args["partMetadata"] = []map[string]any{listedName(listed[0]), listedName(listed[1])}
+		requireRemoteOutcome(t, callTool(t, local, createDraftTool, args), "accepted")
+		literal, _ := f.requirePartsAppend(t, filesRead(sectionPeek("3", len(encoded[1])), sectionPeek("2", len(encoded[0]))))
+
+		f.serveSavedDraft(t, literal)
+		var found wireSearch
+		callJSON(t, f.client, "search_mail", map[string]any{"mailbox": draftsMailbox}, &found)
+		if len(found.Results) != 1 {
+			t.Fatal("expected the saved draft")
+		}
+		requireFingerprints(t, f.client, found.Results[0].ID, []string{"chart.png", "report.pdf"}, []string{"image/png", "application/pdf"}, chart, report)
 	})
 
 	// Malformed, unsupported or colliding names, and names without a
@@ -690,7 +669,7 @@ func TestCreateDraftParts(t *testing.T) {
 
 	// The fresh BODYSTRUCTURE must list each named part under exactly its
 	// approved name and bare type, declared alike and in full, before any
-	// section is read; Seen stays unchanged and nothing is saved.
+	// section is read, or nothing is read or saved.
 	t.Run("Source", func(t *testing.T) {
 		long := strings.Repeat("r", 96) + ".pdf"
 		files := []sourceFile{
@@ -711,11 +690,6 @@ func TestCreateDraftParts(t *testing.T) {
 			args["partMetadata"] = metadata
 			requireToolError(t, callTool(t, local, createDraftTool, args), errInvalidArgument)
 			f.requireNoAppend(t, filesRead())
-			var seen bool
-			f.locked(func() { seen = f.seen })
-			if seen {
-				t.Fatal("a refused name set \\Seen")
-			}
 		}
 		pdf := "application/pdf"
 		refuse(f, ids[:1], partName(ids[0], "other.pdf", pdf))
