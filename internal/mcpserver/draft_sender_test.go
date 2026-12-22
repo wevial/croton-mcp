@@ -415,15 +415,17 @@ func TestDraftSender(t *testing.T) {
 		literals, _ = e.requireEditWire(t, 1, e.editMoved()...)
 		requireDraftTo(t, requireAlias(t, literals[0]), []string{forwardTo})
 
-		// With the pair only for another login, the same original and from
-		// are refused before any Bridge command.
-		adapter, client := senderAdapter(t, e, bridge.DraftSender{Login: "other@bridge.test", Address: draftAlias})
-		restarted := connectTestClient(t, Options{Mail: adapter, Forward: NewForwardPreviews(adapter), Writes: true, WriteGroups: &organize})
-		e.setRaw(senderHeader(draftAlias), plainStructure("Hello"), "Hello")
-		aliasEdit["messageId"] = e.draftID(t, client)
-		requireToolError(t, callTool(t, restarted, editDraftTool, aliasEdit), errSenderNotApproved)
-		if lines := e.requireNoEditWrite(t); len(lines) != 0 {
-			t.Fatalf("an unapproved alternate edit reached %q", lines)
+		// Without the pair, or with it only for another login, the same
+		// original and from are refused before any Bridge command.
+		for _, senders := range [][]bridge.DraftSender{nil, {{Login: "other@bridge.test", Address: draftAlias}}} {
+			adapter, client := senderAdapter(t, e, senders...)
+			restarted := connectTestClient(t, Options{Mail: adapter, Forward: NewForwardPreviews(adapter), Writes: true, WriteGroups: &organize})
+			e.setRaw(senderHeader(draftAlias), plainStructure("Hello"), "Hello")
+			aliasEdit["messageId"] = e.draftID(t, client)
+			requireToolError(t, callTool(t, restarted, editDraftTool, aliasEdit), errSenderNotApproved)
+			if lines := e.requireNoEditWrite(t); len(lines) != 0 {
+				t.Fatalf("an unapproved alternate edit reached %q", lines)
+			}
 		}
 	})
 
