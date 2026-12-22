@@ -90,6 +90,10 @@ type Options struct {
 	// messageReadTimeout caps each message get_messages reads. Only tests
 	// set it; zero uses defaultMessageReadTimeout.
 	messageReadTimeout time.Duration
+	// messagesDeadline is a get_messages call's read deadline where the
+	// transport sets none. Only tests set it; zero uses
+	// defaultMessagesDeadline.
+	messagesDeadline time.Duration
 	// cleanupPlans registers apply_cleanup and lets preview_cleanup issue
 	// plan handles. New sets it for a stdio Triage over a Bridge adapter
 	// that the owner's groups grant mail.organize, and NewHTTP over a Bridge

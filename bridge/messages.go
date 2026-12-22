@@ -21,7 +21,7 @@ func (adapter *Adapter) GetMessageMetadata(ctx context.Context, identifier strin
 	var result MessageMetadata
 	err = adapter.execute(ctx, "get_message_metadata", func(operationContext context.Context, worker *bridgeWorker) error {
 		session := worker.session
-		if err := payload.checkUID(operationContext, worker); err != nil {
+		if err := adapter.checkMessage(operationContext, worker, payload); err != nil {
 			return err
 		}
 
@@ -62,7 +62,7 @@ func (adapter *Adapter) GetMessage(ctx context.Context, identifier string) (Norm
 	var raw []byte
 	err = adapter.execute(ctx, "get_message", func(operationContext context.Context, worker *bridgeWorker) error {
 		session := worker.session
-		if err := payload.checkUID(operationContext, worker); err != nil {
+		if err := adapter.checkMessage(operationContext, worker, payload); err != nil {
 			return err
 		}
 
@@ -261,6 +261,38 @@ func (adapter *Adapter) GetMessageHeaders(ctx context.Context, identifier string
 
 	result.Metadata.setIdentity(identifier, payload)
 	return result, nil
+}
+
+// mailboxListed reports whether a fresh, bounded LIST shows mailbox as
+// selectable. One renamed or removed since, or shown only as a nonselectable
+// entry such as a hierarchy root, is not. A LIST cut at its bounds does not
+// show it either, and leaves the session unusable.
+func (adapter *Adapter) mailboxListed(ctx context.Context, session bridgeSession, mailbox string) (bool, error) {
+	listing, err := session.ListMailboxes(ctx, adapter.config.Bounds.MaxFolderResults)
+	if CodeOf(err) == CodeBoundsExceeded {
+		adapter.invalidate(session)
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(listing, func(entry listedMailbox) bool {
+		return mailboxIdentityMatches(mailbox, entry.Name) && !hasAttribute(entry.Attributes, []string{`\Noselect`, `\NonExistent`})
+	}), nil
+}
+
+// checkMessage runs checkUID and marks a refused command Gone, its code
+// kept, when a fresh LIST no longer shows the ID's mailbox as selectable.
+func (adapter *Adapter) checkMessage(ctx context.Context, worker *bridgeWorker, payload messageIDPayload) error {
+	err := payload.checkUID(ctx, worker)
+	if CodeOf(mapIMAPError(ctx, err)) != CodeIMAPCommand {
+		return err
+	}
+	listed, listErr := adapter.mailboxListed(ctx, worker.session, payload.Mailbox)
+	if listErr != nil || listed {
+		return err
+	}
+	return &Error{Code: CodeIMAPCommand, Gone: true}
 }
 
 // checkUID refuses an ID issued before worker's session last changed login,

@@ -18,9 +18,13 @@ const (
 	maxSelectedMessages = 10
 )
 
-// defaultMessageReadTimeout caps each message get_messages reads, inside the
-// call's one read budget.
+// defaultMessageReadTimeout caps each message get_messages reads, from its
+// first lease, inside the call's one read deadline.
 const defaultMessageReadTimeout = 4 * time.Second
+
+// defaultMessagesDeadline is the one read deadline of a get_messages call
+// whose transport sets none, as stdio does not.
+const defaultMessagesDeadline = 10 * time.Second
 
 // Closed get_messages row statuses: the message was read, its read failed
 // with code alone, or the call's read budget ran out before it.
@@ -50,7 +54,7 @@ func getMessagesToolDefinition() toolDefinition {
 	maximum := itoa(maxMessageIDArgumentBytes)
 	return toolDefinition{
 		name:        getMessagesTool,
-		description: "Fetch 1 to 10 messages by distinct opaque id in one call, one after another, each as get_message returns it: bounded headers, normalized text and attachment metadata, never attachment bytes. results keeps the requested order with one row per id: status ok with message, error with code stale_id, not_found, bounds_exceeded or timed_out for that message alone, or skipped once the call's read budget ran out. truncated is set when a row was skipped or a message was cut. A login change, a lost grant, cancellation or a Bridge failure fails the whole call.",
+		description: "Fetch 1 to 10 messages by distinct opaque id in one call, one after another, each as get_message returns it: bounded headers, normalized text and attachment metadata, never attachment bytes. results keeps the requested order with one row per id: status ok with message, error with code stale_id, not_found, bounds_exceeded or timed_out for that message alone, or skipped once the call's read deadline ran out. truncated is set when a row was skipped or a message was cut. A login change, a lost grant, cancellation or a Bridge failure fails the whole call.",
 		schema: objectSchema(map[string]json.RawMessage{
 			"messageIds": json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(maxSelectedMessages) + `,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":` + maximum + `,"x-maxBytes":` + maximum + `}}`),
 		}, []string{"messageIds"}),
@@ -58,8 +62,9 @@ func getMessagesToolDefinition() toolDefinition {
 	}
 }
 
-// runGetMessages reads each selected message under its own time cap inside
-// the call's one read budget, all under the login of the first read. A
+// runGetMessages reads each selected message under its own time cap, from
+// its first lease, inside the call's one read deadline, all under the login
+// of the first read. A
 // message's stale, missing, oversized or timed-out read fails its row alone;
 // the call's read deadline or budget running out skips every later row. The
 // caller's cancellation, a changed login, a lost grant and any other failure
@@ -72,6 +77,11 @@ func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage
 		return nil, errInvalidArgument
 	}
 
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, cmp.Or(deps.messagesDeadline, defaultMessagesDeadline))
+		defer cancel()
+	}
 	ctx = bridge.WithSameLogin(ctx)
 	timeout := cmp.Or(deps.messageReadTimeout, defaultMessageReadTimeout)
 	result := &getMessagesResult{Results: make([]selectedMessageResult, 0, len(input.MessageIDs))}
@@ -82,9 +92,7 @@ func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage
 			continue
 		}
 
-		item, cancel := context.WithTimeout(ctx, timeout)
-		message, err := getMessage(item, deps, identifier)
-		cancel()
+		message, err := getMessage(bridge.WithReadCap(ctx, timeout), deps, identifier)
 		row := selectedMessageResult{ID: identifier, Status: selectedMessageError}
 		var failure *bridge.Error
 		switch code := bridge.CodeOf(err); {

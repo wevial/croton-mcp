@@ -41,7 +41,8 @@ func selectedBody(subject, text string, files ...string) string {
 }
 
 // selectedMailboxes holds INBOX UIDs 1 to 4, a message filed in Folders/Work
-// whose file is an attachment, one in Folders/Old and one in Folders/Slow.
+// whose file is an attachment, one each in Folders/Old and Folders/Gone and
+// three in Folders/Slow.
 func selectedMailboxes() []testkit.MailboxSeed {
 	seed := func(uid uint32, subject string) testkit.MessageSeed {
 		return testkit.MessageSeed{UID: uid, Body: selectedBody(subject, "Synthetic "+strings.ToLower(subject)+" body")}
@@ -51,7 +52,8 @@ func selectedMailboxes() []testkit.MailboxSeed {
 		{Name: "Folders", Attributes: []string{`\Noselect`}},
 		{Name: "Folders/Work", UIDValidity: 8102, Messages: []testkit.MessageSeed{{UID: 1, Body: selectedBody("Invoice", "Synthetic invoice body", "invoice.pdf")}}},
 		{Name: "Folders/Old", UIDValidity: 8103, Messages: []testkit.MessageSeed{seed(1, "Old one")}},
-		{Name: "Folders/Slow", UIDValidity: 8104, Messages: []testkit.MessageSeed{seed(1, "Slow one")}},
+		{Name: "Folders/Slow", UIDValidity: 8104, Messages: []testkit.MessageSeed{seed(1, "Slow one"), seed(2, "Slow two"), seed(3, "Slow three")}},
+		{Name: "Folders/Gone", UIDValidity: 8105, Messages: []testkit.MessageSeed{seed(1, "Gone one")}},
 	}
 }
 
@@ -60,7 +62,7 @@ func selectedIDs(t *testing.T, session *mcp.ClientSession) map[string]string {
 	t.Helper()
 	ids := map[string]string{}
 	call := func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }
-	for mailbox, uids := range threadSentIDs(t, call, "INBOX", "Folders/Work", "Folders/Old", "Folders/Slow") {
+	for mailbox, uids := range threadSentIDs(t, call, "INBOX", "Folders/Work", "Folders/Old", "Folders/Slow", "Folders/Gone") {
 		for uid, id := range uids {
 			ids[fmt.Sprintf("%s/%d", mailbox, uid)] = id
 		}
@@ -102,17 +104,18 @@ func rowStatuses(result getMessagesResult) string {
 }
 
 // holdSlow holds every UID FETCH in Folders/Slow while armed, until the
-// returned release runs; register it once the server has started, so it runs
-// before the server closes.
-func holdSlow(options *testkit.StatefulOptions, server **testkit.Server, armed *atomic.Bool) func() {
-	held := make(chan struct{})
+// returned release runs, and closes held once the first is held. Register
+// release once the server has started, so it runs before the server closes.
+func holdSlow(options *testkit.StatefulOptions, server **testkit.Server, armed *atomic.Bool) (release func(), held <-chan struct{}) {
+	gate, holding := make(chan struct{}), make(chan struct{})
+	var holdOnce, releaseOnce sync.Once
 	options.BeforeUIDFetch = func() {
 		if armed.Load() && lastExamined(*server) == "Folders/Slow" {
-			<-held
+			holdOnce.Do(func() { close(holding) })
+			<-gate
 		}
 	}
-	var once sync.Once
-	return func() { once.Do(func() { close(held) }) }
+	return func() { releaseOnce.Do(func() { close(gate) }) }, holding
 }
 
 // fetchedText reports whether the last command fetched a message's first
@@ -205,7 +208,7 @@ func TestGetMessages(t *testing.T) {
 		var armed atomic.Bool
 		var server *testkit.Server
 		options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
-		release := holdSlow(options, &server, &armed)
+		release, _ := holdSlow(options, &server, &armed)
 		f := newThreadSentFixture(t, options, bridge.BoundsPatch{}, 0)
 		server = f.server
 		t.Cleanup(release)
@@ -213,6 +216,9 @@ func TestGetMessages(t *testing.T) {
 		ids := selectedIDs(t, session)
 
 		if err := f.server.ReplaceUIDValidity("Folders/Old", 9103); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.server.RemoveMailbox("Folders/Gone"); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.server.RemoveMessage("INBOX", 2); err != nil {
@@ -226,17 +232,19 @@ func TestGetMessages(t *testing.T) {
 
 		before := len(f.server.Commands())
 		started := time.Now()
-		result := getSelected(t, session, ids["INBOX/1"], ids["Folders/Old/1"], ids["INBOX/2"], ids["INBOX/3"], ids["Folders/Slow/1"], ids["INBOX/4"])
+		result := getSelected(t, session, ids["INBOX/1"], ids["Folders/Old/1"], ids["Folders/Gone/1"], ids["INBOX/2"], ids["INBOX/3"], ids["Folders/Slow/1"], ids["INBOX/4"])
 		if elapsed := time.Since(started); elapsed > 4*time.Second {
 			t.Fatalf("get_messages took %v; the item cap did not end the held read", elapsed)
 		}
 		requireWire(t, f.server, before, true)
-		if got := rowStatuses(result); got != "ok error:stale_id error:not_found error:bounds_exceeded error:timed_out ok" || result.Truncated {
+		if got := rowStatuses(result); got != "ok error:stale_id error:not_found error:not_found error:bounds_exceeded error:timed_out ok" || result.Truncated {
 			t.Fatalf("rows = %s, truncated %v", got, result.Truncated)
 		}
-		if result.Results[0].Message.Headers.Subject != "Inbox one" || result.Results[5].Message.Headers.Subject != "Inbox four" {
-			t.Fatalf("neighbours = %+v and %+v", result.Results[0].Message, result.Results[5].Message)
+		if result.Results[0].Message.Headers.Subject != "Inbox one" || result.Results[6].Message.Headers.Subject != "Inbox four" {
+			t.Fatalf("neighbours = %+v and %+v", result.Results[0].Message, result.Results[6].Message)
 		}
+		// get_message still reports a removed mailbox as unavailable.
+		requireToolError(t, callTool(t, session, "get_message", map[string]any{"messageId": ids["Folders/Gone/1"]}), errUnavailable)
 	})
 
 	// Over a public listener, the call's read budget running out while a
@@ -248,7 +256,7 @@ func TestGetMessages(t *testing.T) {
 		var armed atomic.Bool
 		var server *testkit.Server
 		options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
-		release := holdSlow(options, &server, &armed)
+		release, _ := holdSlow(options, &server, &armed)
 		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: options})
 		if err != nil {
 			t.Fatal(err)
@@ -269,6 +277,116 @@ func TestGetMessages(t *testing.T) {
 		}
 		if got := fmt.Sprint(examined(server, before)); got != "[INBOX INBOX Folders/Slow]" {
 			t.Fatalf("examined %s; a skipped message was read", got)
+		}
+	})
+
+	// Over stdio, which sets no deadline, the call's own read deadline ends
+	// a run of held messages: later messages are skipped, not each given a
+	// fresh cap.
+	t.Run("Deadline", func(t *testing.T) {
+		t.Parallel()
+
+		var armed atomic.Bool
+		var server *testkit.Server
+		options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
+		release, _ := holdSlow(options, &server, &armed)
+		f := newThreadSentFixture(t, options, bridge.BoundsPatch{}, 0)
+		server = f.server
+		t.Cleanup(release)
+		session := connectTestClient(t, Options{Mail: f.adapter, messageReadTimeout: 300 * time.Millisecond, messagesDeadline: 800 * time.Millisecond})
+		ids := selectedIDs(t, session)
+		armed.Store(true)
+
+		before := len(f.server.Commands())
+		started := time.Now()
+		result := getSelected(t, session, ids["Folders/Slow/1"], ids["Folders/Slow/2"], ids["Folders/Slow/3"], ids["INBOX/1"], ids["INBOX/4"])
+		if elapsed := time.Since(started); elapsed > 2*time.Second {
+			t.Fatalf("get_messages took %v past its 800ms deadline", elapsed)
+		}
+		statuses := strings.Fields(rowStatuses(result))
+		if statuses[0] != "error:timed_out" || statuses[3] != "skipped" || statuses[4] != "skipped" || !result.Truncated {
+			t.Fatalf("rows = %v, truncated %v", statuses, result.Truncated)
+		}
+		for _, status := range statuses[1:3] {
+			if status != "error:timed_out" && status != "skipped" {
+				t.Fatalf("rows = %v", statuses)
+			}
+		}
+		if slices.Contains(examined(f.server, before), "INBOX") {
+			t.Fatal("a message after the deadline was read")
+		}
+	})
+
+	// The wait for a session is not charged to a message's cap: a read
+	// queued behind another for longer than the cap is still read.
+	t.Run("Admission", func(t *testing.T) {
+		t.Parallel()
+
+		var armed atomic.Bool
+		var server *testkit.Server
+		options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
+		release, held := holdSlow(options, &server, &armed)
+		f := newThreadSentFixture(t, options, bridge.BoundsPatch{}, 0)
+		server = f.server
+		t.Cleanup(release)
+		session := connectTestClient(t, Options{Mail: f.adapter, messageReadTimeout: 300 * time.Millisecond})
+		ids := selectedIDs(t, session)
+		armed.Store(true)
+
+		// The one read session is held by another call for 600ms.
+		occupant := connectTestClient(t, Options{Mail: f.adapter})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = occupant.CallTool(t.Context(), &mcp.CallToolParams{Name: "get_message", Arguments: map[string]any{"messageId": ids["Folders/Slow/1"]}})
+		}()
+		<-held
+		time.AfterFunc(600*time.Millisecond, release)
+		result := getSelected(t, session, ids["INBOX/1"])
+		<-done
+		if rowStatuses(result) != "ok" || result.Truncated {
+			t.Fatalf("rows = %s, truncated %v", rowStatuses(result), result.Truncated)
+		}
+	})
+
+	// Over a public listener, a queue that never admits the first message
+	// times it out and skips the rest, unread.
+	t.Run("Queue", func(t *testing.T) {
+		t.Parallel()
+
+		var armed atomic.Bool
+		var server *testkit.Server
+		options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
+		release, held := holdSlow(options, &server, &armed)
+		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: options})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = server.Close() })
+		t.Cleanup(release)
+		queue := 800
+		_, endpoint := serveReads(t, server, true, bridge.BoundsPatch{QueueTimeoutMs: &queue}, nil, 0, threadReadAccess)
+		session := seenClient(t, endpoint, "reader.test", "2026-07-28")
+		ids := selectedIDs(t, session)
+		armed.Store(true)
+
+		occupant := seenClient(t, endpoint, "reader.test", "2026-07-28")
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = occupant.CallTool(t.Context(), &mcp.CallToolParams{Name: "get_message", Arguments: map[string]any{"messageId": ids["Folders/Slow/1"]}})
+		}()
+		<-held
+		before := len(server.Commands())
+		result := getSelected(t, session, ids["INBOX/1"], ids["INBOX/4"])
+		read := examined(server, before)
+		release()
+		<-done
+		if got := rowStatuses(result); got != "error:timed_out skipped" || !result.Truncated {
+			t.Fatalf("rows = %s, truncated %v", got, result.Truncated)
+		}
+		if len(read) != 0 {
+			t.Fatalf("examined %v while the queue was full", read)
 		}
 	})
 
@@ -460,7 +578,7 @@ func TestGetMessages(t *testing.T) {
 		var armed, drop atomic.Bool
 		var server *testkit.Server
 		options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
-		release := holdSlow(options, &server, &armed)
+		release, _ := holdSlow(options, &server, &armed)
 		// Once the first message's text is read, the next EXAMINE and its
 		// replay drop.
 		slow := options.BeforeUIDFetch

@@ -34,8 +34,9 @@ const (
 type Error struct {
 	Code         string
 	EncodedBytes int // Set for a measured, oversized replacement draft.
-	// Gone marks a stale message ID whose current generation no longer
-	// holds its UID.
+	// Gone marks a message ID whose message is gone: its unchanged
+	// generation no longer holds its UID, or its mailbox is no longer
+	// listed.
 	Gone bool
 }
 

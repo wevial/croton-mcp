@@ -659,22 +659,29 @@ The result is `{"results": [...], "truncated"}`; `truncated` is always
 present. `results` holds one row per requested ID, in request order, each
 `{"id", "status"}`. `status` is `ok` with `message`, the object `get_message`
 returns; `error` with `code` for that message alone: `stale_id`, `not_found`
-when the message's mailbox generation no longer holds its UID,
-`bounds_exceeded` or `timed_out`; or `skipped`.
+when the message's mailbox generation no longer holds its UID or a refused
+`EXAMINE` is followed by a fresh, bounded `LIST` that no longer shows its
+mailbox as selectable, as after a rename or removal, `bounds_exceeded` or
+`timed_out`; or `skipped`. `get_message` still returns `unavailable` for a
+missing mailbox.
 
-Each message's read is capped at 4 seconds inside the call's one read
-deadline, over a public listener its read budget. A cap or one IMAP command
-timing out gives that row `timed_out` and moves on to the next ID. Once the
-call's deadline or read budget has run out, every later row is `skipped`.
-`truncated` is set when a row was skipped or a returned message is
-truncated; an error row alone does not set it.
+The call has one read deadline: over HTTP, its request deadline or, behind
+the public listener, its read queue and budget; over stdio, which sets none,
+10 seconds from the call's start. Each message's Bridge work is capped at 4
+seconds from when a session admits its first read, so time spent waiting
+for a session is charged only to the call's deadline or queue. A cap or one
+IMAP command timing out gives that row `timed_out` and moves on to the next
+ID. Once the call's deadline has passed, or the public queue deadline passed
+before any session admitted it, or its read budget has run out, every later
+row is `skipped`. `truncated` is set when a row was skipped or a returned
+message is truncated; an error row alone does not set it.
 
 The caller's cancellation (`canceled`), a grant revoked over HTTP
 (`access_denied`), a Bridge session that reopened as another login than the
 first read's (`stale_id`, so results from two logins are never combined), a
 message read lacking a positive identity (`unavailable`), and any other
-Bridge failure, such as a refused `EXAMINE` of a missing mailbox or a
-transport failure, fail the whole call with no partial results.
+Bridge failure, such as a transport failure, fail the whole call with no
+partial results.
 
 When the result exceeds 100 000 bytes, output shrinking halves the longest
 `text` first, then, once no text is left, the longest attachment list, each
