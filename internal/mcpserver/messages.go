@@ -108,9 +108,6 @@ func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage
 	return result, ""
 }
 
-// validMessageSelection checks get_messages' messageIds before any IMAP: 1
-// to maxSelectedMessages distinct IDs, none blank or longer than
-// maxMessageIDArgumentBytes.
 func validMessageSelection(identifiers []string) bool {
 	if len(identifiers) == 0 || len(identifiers) > maxSelectedMessages {
 		return false
