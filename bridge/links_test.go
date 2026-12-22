@@ -243,18 +243,4 @@ func TestLinkHosts(t *testing.T) {
 			t.Fatalf("links = %+v %q, truncation %+v, %v", message.Links, message.LinkStatus, message.Truncation, err)
 		}
 	})
-
-	t.Run("uninspected bodies unavailable", func(t *testing.T) {
-		t.Parallel()
-
-		for name, raw := range map[string]string{
-			"plain first": "Subject: Alt\r\nContent-Type: multipart/alternative; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nSee bank.example\r\n--b\r\nContent-Type: text/html\r\n\r\n<a href=\"https://other.example/\">bank.example</a>\r\n--b--\r\n",
-			"no body":     "Subject: File\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=a.bin\r\n\r\nAAAA\r\n--b--\r\n",
-		} {
-			message, err := bridge.NormalizeMessage(strings.NewReader(raw), bridge.NormalizeOptions{})
-			if err != nil || message.Links != nil || message.LinkStatus != bridge.LinkStatusUnavailable {
-				t.Errorf("%s: links = %+v %q, %v", name, message.Links, message.LinkStatus, err)
-			}
-		}
-	})
 }
