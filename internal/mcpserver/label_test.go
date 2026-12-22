@@ -2219,3 +2219,34 @@ func TestRemoveMailLabel(t *testing.T) {
 		})
 	})
 }
+
+// TestLabelSourceConfirmation checks that a COPY with a valid COPYUID is
+// applied only while its source still holds the message. Here Folders/Work
+// 601 is copied into Labels/Blue and then leaves its source before Bridge
+// answers, so a readback of the source must report it unknown, not applied.
+func TestLabelSourceConfirmation(t *testing.T) {
+	var server *testkit.Server
+	seeds := labelSeeds()
+	for index := range seeds.Mailboxes {
+		if seeds.Mailboxes[index].Name == "Folders/Work" {
+			seeds.Mailboxes[index].Messages[0].Body = "X-Pm-Internal-Id: synthetic-601==\r\n" + seeds.Mailboxes[index].Messages[0].Body
+		}
+	}
+	seeds.Mailboxes = append(seeds.Mailboxes, testkit.MailboxSeed{Name: "Labels/Blue", UIDValidity: 9020})
+	seeds.AfterUIDCopy = func() {
+		if err := server.RemoveMessage("Folders/Work", 601); err != nil {
+			t.Error(err)
+		}
+	}
+	server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+	session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+	id := labelIDs(t, adapter, "Folders/Work")[601]
+	mark := len(server.Commands())
+
+	var got labelResult
+	decodeResult(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Blue")), &got)
+	if got.Outcome != "unknown" {
+		t.Fatalf("result = %+v, want unknown", got)
+	}
+	requireCopies(t, server, mark, `UID COPY 601 "Labels/Blue"`)
+}
