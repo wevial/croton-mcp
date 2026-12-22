@@ -96,7 +96,7 @@ func (adapter *Adapter) GetMessage(ctx context.Context, identifier string) (Norm
 		return NormalizedMessage{}, err
 	}
 
-	message := NormalizedMessage{Headers: headers.Headers, TextSource: TextSourceNone, Truncation: truncation}
+	message := NormalizedMessage{Headers: headers.Headers, TextSource: TextSourceNone, Truncation: truncation, LinkStatus: LinkStatusUnavailable}
 	message.Truncation.Headers = headers.Truncation.Headers || headers.ccTruncated
 	message.Truncation.HeaderCount = headers.Truncation.HeaderCount
 	message.Truncation.References = headers.Truncation.References
@@ -224,14 +224,15 @@ func (section *textSection) decode(message *NormalizedMessage, raw []byte, fetch
 		return err
 	}
 
+	inputCut := cut || transferTruncated || charsetTruncated
 	htmlTruncated := false
 	if section.source == TextSourceHTML {
-		text, htmlTruncated = htmlText(text, textLimit)
+		text, htmlTruncated, message.Links, message.LinkStatus = htmlText(text, textLimit, inputCut)
 	}
 
 	message.Text = text
 	message.TextSource = section.source
-	message.Truncation.Text = cut || transferTruncated || charsetTruncated || htmlTruncated
+	message.Truncation.Text = inputCut || htmlTruncated
 	return nil
 }
 

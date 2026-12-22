@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"unicode/utf8"
+
+	"github.com/wevial/croton-mcp/bridge"
 )
 
 // maxToolResultBytes caps every serialized tool result. It matches the bridge
@@ -111,12 +113,17 @@ func (result *inboxArrivalsResult) shrinkForOutput() bool {
 	return true
 }
 
+// Message shrinking halves the text, then drops whole attachments, then
+// whole link rows, marking linkStatus partial, so no host is ever cut.
 func (result *getMessageResult) shrinkForOutput() bool {
 	switch {
 	case result.Text != "":
 		result.Text = halveRunes(result.Text)
 	case len(result.Attachments) > 0:
 		result.Attachments = result.Attachments[:len(result.Attachments)/2]
+	case len(result.Links) > 0:
+		result.Links = result.Links[:len(result.Links)/2]
+		result.LinkStatus = string(bridge.LinkStatusPartial)
 	default:
 		return false
 	}
