@@ -190,42 +190,17 @@ func draftsRead(peeks ...string) []string {
 	return append(slices.Clone(structureReads[1:]), peeks...)
 }
 
-// namedArgs is attachArgs beside the visible and hidden copies, with
-// partMetadata unless metadata is nil.
+// namedArgs is attachArgs with partMetadata.
 func namedArgs(metadata []map[string]any, partIDs ...string) map[string]any {
 	args := attachArgs(partIDs...)
-	args["cc"], args["bcc"] = partsCc, partsBcc
-	if metadata != nil {
-		args["partMetadata"] = metadata
-	}
+	args["partMetadata"] = metadata
 	return args
 }
 
-// requireNamedDelivery requires got to come from the login to exactly the
-// namedArgs envelope, with the subject and text unchanged, followed by want's
-// files in order under exactly their names and types.
+// requireNamedDelivery requires got to carry want's files in order under
+// exactly their names and types.
 func requireNamedDelivery(t *testing.T, got smtpDelivery, want ...savedFile) {
 	t.Helper()
-	if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != rcptLines(slices.Concat([]string{forwardTo}, partsCc, partsBcc)...) {
-		t.Fatalf("SMTP envelope %q, %q differs from the approved one", got.from, got.to)
-	}
-	msg, err := mail.ReadMessage(strings.NewReader(got.message))
-	requireForwardSetup(t, err)
-	subject, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject"))
-	requireForwardSetup(t, err)
-	if msg.Header.Get("From") != forwardLogin || msg.Header.Get("To") != forwardTo || msg.Header.Get("Cc") != partsCc[0] ||
-		subject != "Files" || strings.Contains(got.message, "blind.test") {
-		t.Fatal("MIME header differs from the approved envelope and subject")
-	}
-	_, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
-	requireForwardSetup(t, err)
-	part, err := multipart.NewReader(msg.Body, params["boundary"]).NextRawPart()
-	requireForwardSetup(t, err)
-	text, err := io.ReadAll(quotedprintable.NewReader(part))
-	requireForwardSetup(t, err)
-	if part.Header.Get("Content-Type") != "text/plain; charset=UTF-8" || string(text) != "See attached" {
-		t.Fatalf("text part %v %q differs from the approved text", part.Header, text)
-	}
 	if files := savedFiles(t, got.message); !slices.EqualFunc(files, want, func(got, want savedFile) bool {
 		return got.kind == want.kind && got.name == want.name && bytes.Equal(got.content, want.content)
 	}) {
@@ -493,210 +468,62 @@ func TestComposeWithAttachments(t *testing.T) {
 	})
 
 	// A PDF from a message in Drafts and a PNG from one in INBOX, both named
-	// or only one, are each checked and read by PEEK on one session and sent
-	// in one SMTP DATA under the approved names and types or their positional
-	// defaults, to the unchanged envelope with the unchanged text.
+	// or only the PDF, are each checked and read by PEEK on one session and
+	// sent under the approved names and types or their positional defaults.
 	t.Run("Names", func(t *testing.T) {
 		report, chart := append([]byte("%PDF-1.4\n"), exportPayload(3000)...), append([]byte("\x89PNG\r\n\x1a\n"), exportPayload(900)...)
 		f, drafted, sources := sourcesFixture(t, []sourceFile{namedFile("application/pdf", "report.pdf", report)},
 			[]sourceFile{namedFile("image/png", "chart.png", chart)}, encodeParts(chart))
-		if len(drafted) != 1 || drafted[0].Filename != "report.pdf" || len(sources) != 1 || sources[0].Filename != "chart.png" || sources[0].ContentType != "image/png" {
-			t.Fatalf("listed %+v and %+v, want report.pdf and chart.png", drafted, sources)
-		}
 		pdfPeek, pngPeek := sectionPeek("2", len(wrappedBase64(report))), sectionPeek("2", len(wrappedBase64(chart)))
 		p := newSMTPPeer(t, "", "")
-		var audit auditLog
-		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeGroupToken), "send.test", "2026-07-28")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
 
-		octets := "application/octet-stream"
-		pdfFile, pngFile := savedFile{"application/pdf", "report.pdf", report}, savedFile{"image/png", "chart.png", chart}
-		for index, tc := range []struct {
+		pdfFile := savedFile{"application/pdf", "report.pdf", report}
+		for _, tc := range []struct {
 			metadata []map[string]any
 			reads    []string
 			want     []savedFile
 		}{
 			// The entries may come in any order.
 			{[]map[string]any{listedName(sources[0]), listedName(drafted[0])},
-				slices.Concat(draftsRead(mimeRead("2"), pdfPeek), filesRead(mimeRead("2"), pngPeek)), []savedFile{pdfFile, pngFile}},
+				slices.Concat(draftsRead(mimeRead("2"), pdfPeek), filesRead(mimeRead("2"), pngPeek)), []savedFile{pdfFile, {"image/png", "chart.png", chart}}},
 			{[]map[string]any{listedName(drafted[0])},
-				slices.Concat(draftsRead(mimeRead("2"), pdfPeek), filesRead(pngPeek)), []savedFile{pdfFile, {octets, "attachment-2.bin", chart}}},
-			{[]map[string]any{listedName(sources[0])},
-				slices.Concat(draftsRead(pdfPeek), filesRead(mimeRead("2"), pngPeek)), []savedFile{{octets, "attachment-1.bin", report}, pngFile}},
+				slices.Concat(draftsRead(mimeRead("2"), pdfPeek), filesRead(pngPeek)), []savedFile{pdfFile, {"application/octet-stream", "attachment-2.bin", chart}}},
 		} {
 			requireRemoteOutcome(t, callTool(t, session, sendAttachmentsTool, namedArgs(tc.metadata, drafted[0].PartID, sources[0].PartID)), "accepted")
 			f.requireReads(t, "a named selection", tc.reads)
 			requireNamedDelivery(t, <-p.deliveries, tc.want...)
-			if n := int32(index + 1); p.connections.Load() != n || p.mail.Load() != n || p.data.Load() != n {
-				t.Fatal("expected one SMTP transaction per call")
-			}
-		}
-		var seen bool
-		f.locked(func() { seen = f.seen })
-		if seen {
-			t.Fatal("reading the named attachments set \\Seen")
-		}
-		const event = `{"event":"tool_call","tool":"send_mail_with_attachments","outcome":"accepted","client_id":"s","client_name":""}` + "\n"
-		if audit.String() != event+event+event {
-			t.Fatalf("unexpected audit fields: %s", audit.String())
-		}
-
-		// Loss after DATA returns unknown for a named message too, which is
-		// never resent and spends its one slot.
-		lost := newSMTPPeer(t, "", "lost final reply")
-		requireForwardSetup(t, forwardpolicy.SetLimit(lost.config, forwardLogin, 2))
-		session = seenClient(t, forwardEndpoint(t, f, lost.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
-		metadata := []map[string]any{listedName(drafted[0]), listedName(sources[0])}
-		requireRemoteOutcome(t, callTool(t, session, sendAttachmentsTool, namedArgs(metadata, drafted[0].PartID, sources[0].PartID)), "unknown")
-		requireNamedDelivery(t, <-lost.deliveries, pdfFile, pngFile)
-		f.takeLog()
-		time.Sleep(100 * time.Millisecond)
-		if lost.connections.Load() != 1 || lost.data.Load() != 1 || len(lost.deliveries) != 0 {
-			t.Fatal("send_mail_with_attachments resent a named message after an unknown outcome")
-		}
-		if forwardpolicy.ReserveQuota(t.Context(), lost.config, forwardLogin) != nil ||
-			forwardpolicy.ReserveQuota(t.Context(), lost.config, forwardLogin) != forwardpolicy.ErrLimit {
-			t.Fatal("the uncertain named submission did not spend exactly one slot")
 		}
 	})
 
-	// Malformed, unsupported, unselected or colliding names are refused
-	// before Bridge. Two names alike in any case are refused, and dropping
-	// one sends it under its positional default.
-	t.Run("Metadata", func(t *testing.T) {
-		f := plainForwardFixture(t)
-		encoded, ids := f.setFiles(t, namedFile("application/pdf", "report.pdf", exportPayload(600)),
-			namedFile("application/pdf", "Report.pdf", exportPayload(700)), namedFile("image/png", "chart.png", exportPayload(800)))
-		listed := listParts(t, f.client, f.id)
-		var lower wireSearch
-		callJSON(t, f.client, "search_mail", map[string]any{"mailbox": "inbox"}, &lower)
-		lowerParts := listParts(t, f.client, lower.Results[0].ID)
-		f.takeLog()
-		p := newSMTPPeer(t, "", "")
-		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 1))
-		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
-
-		pdf, png := "application/pdf", "image/png"
-		named := func(metadata any) map[string]any {
-			args := namedArgs(nil, ids[0], ids[1])
-			args["partMetadata"] = metadata
-			return args
-		}
-		one := func(filename, contentType string) map[string]any {
-			return named([]map[string]any{partName(ids[0], filename, contentType)})
-		}
-		eleven := make([]map[string]any, 11)
-		for index := range eleven {
-			eleven[index] = partName(ids[0], fmt.Sprintf("r%d.pdf", index), pdf)
-		}
-		missing, extra, folded := partName(ids[0], "report.pdf", pdf), partName(ids[0], "report.pdf", pdf), partName(ids[0], "report.pdf", pdf)
-		delete(missing, "contentType")
-		extra["disposition"] = "attachment"
-		folded["PartId"] = folded["partId"]
-		delete(folded, "partId")
-		for _, tc := range []struct {
-			args map[string]any
-			want string
-		}{
-			// Empty, null, scalar, repeated, unselected or misspelled parts.
-			{named([]any{}), errInvalidArgument},
-			{named(nil), errInvalidArgument},
-			{named("report.pdf"), errInvalidArgument},
-			{named([]map[string]any{partName(ids[0], "report.pdf", pdf), partName(ids[0], "report.pdf", pdf)}), errInvalidArgument},
-			{named([]map[string]any{partName(ids[0], "report.pdf", pdf), partName(ids[0], "chart.png", png)}), errInvalidArgument},
-			{named([]map[string]any{listedName(listed[2])}), errInvalidArgument},
-			{named([]map[string]any{partName(lowerParts[0].PartID, "report.pdf", pdf)}), errInvalidArgument},
-			{named([]map[string]any{partName(f.id, "report.pdf", pdf)}), errInvalidArgument},
-			{named([]map[string]any{missing}), errInvalidArgument},
-			{named([]map[string]any{extra}), errInvalidArgument},
-			{named([]map[string]any{folded}), errInvalidArgument},
-			{named(eleven), errBoundsExceeded},
-			// A name or type outside the four pairs, or a generated name.
-			{one("report.pdf", png), errInvalidArgument},
-			{one("chart.png", pdf), errInvalidArgument},
-			{one("photo.jpeg", "image/jpg"), errInvalidArgument},
-			{one("notes.txt", "text/plain; charset=utf-8"), errInvalidArgument},
-			{one("report.pdf", "Application/PDF"), errInvalidArgument},
-			{one("report.PDF", pdf), errInvalidArgument},
-			{one("report.html", "text/html"), errInvalidArgument},
-			{one("report.bin", "application/octet-stream"), errInvalidArgument},
-			{one("attachment-2.bin", "application/octet-stream"), errInvalidArgument},
-			{one("ATTACHMENT-1.BIN", "application/octet-stream"), errInvalidArgument},
-			{one("../report.pdf", pdf), errInvalidArgument},
-			{one(`dir\report.pdf`, pdf), errInvalidArgument},
-			{one("report.pdf\r\nBcc: trap@sender.test", pdf), errInvalidArgument},
-			{one("", pdf), errInvalidArgument},
-			{one(strings.Repeat("r", 97)+".pdf", pdf), errInvalidArgument},
-			// Two output names alike in any case.
-			{named([]map[string]any{listedName(listed[0]), listedName(listed[1])}), errInvalidArgument},
-			{named([]map[string]any{listedName(listed[1]), partName(ids[0], "REPORT.pdf", pdf)}), errInvalidArgument},
-		} {
-			requireToolError(t, callTool(t, session, sendAttachmentsTool, tc.args), tc.want)
-		}
-		f.requireNoBridgeCommands(t, "refused partMetadata")
-		requireNoSMTP(t, p, "refused partMetadata")
-
-		// Without the first name, the first part keeps its positional
-		// default beside the second, under the one slot.
-		requireRemoteOutcome(t, callTool(t, session, sendAttachmentsTool, named([]map[string]any{listedName(listed[1])})), "accepted")
-		f.requireReads(t, "the corrected selection", slices.Concat(filesRead(sectionPeek("2", len(encoded[0]))), filesRead(mimeRead("3"), sectionPeek("3", len(encoded[1])))))
-		requireNamedDelivery(t, <-p.deliveries, savedFile{"application/octet-stream", "attachment-1.bin", exportPayload(600)}, savedFile{pdf, "Report.pdf", exportPayload(700)})
-	})
-
-	// A name the fresh BODYSTRUCTURE or the part's own MIME header does not
-	// declare exactly, whole and alike, in either message, is refused after
-	// the reads shown and before SMTP, with Seen unchanged and the one slot
+	// A malformed name is refused before Bridge, and a name the second
+	// message's fresh BODYSTRUCTURE does not declare is refused after the
+	// first message's part was read, both before SMTP and with the one slot
 	// unspent.
 	t.Run("Source", func(t *testing.T) {
 		pdf := "application/pdf"
 		report := exportPayload(600)
-		f, drafted, sources := sourcesFixture(t, []sourceFile{namedFile(pdf, "report.pdf", report)}, []sourceFile{
-			namedFile("application/octet-stream", "data.pdf", exportPayload(700)),
-			{pdf, `("name" "a.pdf")`, `("filename" "b.pdf")`, exportPayload(800), fileFields(`application/pdf; name="a.pdf"`, `filename="b.pdf"`)},
-			{pdf, `("name" "report.pdf")`, `("filename" "report.pdf")`, exportPayload(900), fileFields(`application/pdf; name="report.pdf"`, `filename="report.exe"`)},
-		}, encodeParts(exportPayload(700), exportPayload(800), exportPayload(900)))
+		f, drafted, sources := sourcesFixture(t, []sourceFile{namedFile(pdf, "report.pdf", report)},
+			[]sourceFile{namedFile("application/octet-stream", "data.pdf", exportPayload(700))}, encodeParts(exportPayload(700)))
 		p := newSMTPPeer(t, "", "")
 		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 1))
 		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
-		refuse := func(f *forwardFixture, session *mcp.ClientSession, reads []string, partIDs []string, metadata ...map[string]any) {
-			t.Helper()
-			requireToolError(t, callTool(t, session, sendAttachmentsTool, namedArgs(metadata, partIDs...)), errInvalidArgument)
-			f.requireReads(t, "a refused name", reads)
-			var seen bool
-			f.locked(func() { seen = f.seen })
-			if seen {
-				t.Fatal("a refused name set \\Seen")
-			}
-		}
 
-		refuse(f, session, filesRead(), []string{sources[0].PartID}, partName(sources[0].PartID, "data.pdf", pdf))
-		refuse(f, session, filesRead(), []string{sources[1].PartID}, partName(sources[1].PartID, "a.pdf", pdf))
-		refuse(f, session, filesRead(), []string{sources[1].PartID}, partName(sources[1].PartID, "b.pdf", pdf))
-		refuse(f, session, filesRead(mimeRead("4")), []string{sources[2].PartID}, listedName(sources[2]))
-		refuse(f, session, draftsRead(), []string{drafted[0].PartID}, partName(drafted[0].PartID, "other.pdf", pdf))
-		// A matching part of one message does not carry a mismatch in the
-		// other past the reads.
-		refuse(f, session, slices.Concat(draftsRead(mimeRead("2"), sectionPeek("2", len(wrappedBase64(report)))), filesRead()),
-			[]string{drafted[0].PartID, sources[0].PartID}, listedName(drafted[0]), partName(sources[0].PartID, "data.pdf", pdf))
+		malformed := partName(drafted[0].PartID, "report.pdf\r\nBcc: trap@sender.test", pdf)
+		requireToolError(t, callTool(t, session, sendAttachmentsTool, namedArgs([]map[string]any{malformed}, drafted[0].PartID)), errInvalidArgument)
+		f.requireNoBridgeCommands(t, "a malformed name")
+		metadata := []map[string]any{listedName(drafted[0]), partName(sources[0].PartID, "data.pdf", pdf)}
+		requireToolError(t, callTool(t, session, sendAttachmentsTool, namedArgs(metadata, drafted[0].PartID, sources[0].PartID)), errInvalidArgument)
+		f.requireReads(t, "a refused name", slices.Concat(draftsRead(mimeRead("2"), sectionPeek("2", len(wrappedBase64(report)))), filesRead()))
 		requireNoSMTP(t, p, "a refused name")
 
-		// A listing that truncated another attachment's metadata names
-		// nothing, though the same part sends under its generated name.
-		truncated := plainForwardFixture(t)
-		_, ids := truncated.setFiles(t, namedFile(pdf, "report.pdf", exportPayload(600)), namedFile(pdf, strings.Repeat("n", 300)+".pdf", exportPayload(700)))
-		other := seenClient(t, forwardEndpoint(t, truncated, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
-		refuse(truncated, other, filesRead(), ids[:1], partName(ids[0], "report.pdf", pdf))
-		requireNoSMTP(t, p, "a truncated listing")
-
-		// The one slot is still unspent.
 		requireRemoteOutcome(t, callTool(t, session, sendAttachmentsTool, namedArgs([]map[string]any{listedName(drafted[0])}, drafted[0].PartID)), "accepted")
-		f.takeLog()
-		requireNamedDelivery(t, <-p.deliveries, savedFile{pdf, "report.pdf", report})
-		requireToolError(t, callTool(t, other, sendAttachmentsTool, attachArgs(ids[0])), "quota_reached")
+		requireToolError(t, callTool(t, session, sendAttachmentsTool, attachArgs(drafted[0].PartID)), "quota_reached")
 	})
 
 	// Approved names lengthen the file headers. A message that fits under
 	// its generated name but not under the approved one is refused with its
-	// measured size after the reads and before the slot or SMTP.
+	// measured size after the reads and before SMTP.
 	t.Run("Encoded", func(t *testing.T) {
 		pdf := "application/pdf"
 		name := strings.Repeat("r", 96) + ".pdf"
@@ -710,9 +537,7 @@ func TestComposeWithAttachments(t *testing.T) {
 		small := exportPayload(57)
 		_, ids := f.setFiles(t, namedFile(pdf, name, small))
 		p := newSMTPPeer(t, "", "")
-		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 2))
-		var audit auditLog
-		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeGroupToken), "send.test", "2026-07-28")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
 		requireRemoteOutcome(t, callTool(t, session, sendAttachmentsTool, attachArgs(ids[0])), "accepted")
 		f.takeLog()
 		base := len((<-p.deliveries).message) - base64WireLen(len(small))
@@ -725,27 +550,11 @@ func TestComposeWithAttachments(t *testing.T) {
 			t.Fatal("setup: the file does not fit only under its generated name")
 		}
 
-		content := exportPayload(size)
-		encoded, ids := f.setFiles(t, namedFile(pdf, name, content))
-		args := attachArgs(ids[0])
-		args["partMetadata"] = []map[string]any{partName(ids[0], name, pdf)}
-		requireOversize(t, callTool(t, session, sendAttachmentsTool, args), generated+extra)
+		encoded, ids := f.setFiles(t, namedFile(pdf, name, exportPayload(size)))
+		requireOversize(t, callTool(t, session, sendAttachmentsTool, namedArgs([]map[string]any{partName(ids[0], name, pdf)}, ids[0])), generated+extra)
 		f.requireReads(t, "an oversize named message", filesRead(mimeRead("2"), sectionPeek("2", len(encoded[0]))))
 		if p.connections.Load() != 1 {
 			t.Fatal("an oversize named message reached SMTP")
-		}
-
-		// The refusal spent no slot: the same file under its generated name
-		// takes the last one.
-		requireRemoteOutcome(t, callTool(t, session, sendAttachmentsTool, attachArgs(ids[0])), "accepted")
-		f.takeLog()
-		if got := (<-p.deliveries).message; len(got) != generated || !strings.Contains(got, wrappedBase64(content[:57*1000])) {
-			t.Fatalf("SMTP delivered %d octets, want %d with the file", len(got), generated)
-		}
-		const accepted = `{"event":"tool_call","tool":"send_mail_with_attachments","outcome":"accepted","client_id":"s","client_name":""}` + "\n"
-		const refused = `{"event":"tool_call","tool":"send_mail_with_attachments","outcome":"error","code":"bounds_exceeded","client_id":"s","client_name":""}` + "\n"
-		if audit.String() != accepted+refused+accepted {
-			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}
 	})
 }

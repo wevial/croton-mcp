@@ -299,7 +299,7 @@ func TestMailPartsBudget(t *testing.T) {
 		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
 		reportReads := draftsRead(sectionPeek("2", len(reportWire)))
 
-		requireRemoteOutcome(t, callTool(t, session, sendAttachmentsTool, namedArgs(nil, drafted[0].PartID, sources[0].PartID)), "accepted")
+		requireRemoteOutcome(t, callTool(t, session, sendAttachmentsTool, attachArgs(drafted[0].PartID, sources[0].PartID)), "accepted")
 		f.requireReads(t, "the generated names", slices.Concat(reportReads, filesRead(sectionPeek("2", len(chartWire)))))
 		if got := decodeAttached(t, (<-p.deliveries).message); !slices.EqualFunc(got.attachments, [][]byte{report, chart}, bytes.Equal) {
 			t.Fatal("the files filling the budget were not sent whole")
