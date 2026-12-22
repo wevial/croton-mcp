@@ -205,7 +205,8 @@ func (adapter *Adapter) readSelectedFiles(ctx context.Context, worker *bridgeWor
 		if err != nil {
 			return nil, err
 		}
-		if approved != nil && approved[index].Filename != "" && !projector.lists(leaf, approved[index]) {
+		if approved != nil && approved[index].Filename != "" && (projector.truncation.Attachments ||
+			leaf.name != approved[index].Filename || leaf.mediaType != approved[index].ContentType) {
 			return nil, errorCode(CodeInvalidRequest)
 		}
 		leaves = append(leaves, leaf)

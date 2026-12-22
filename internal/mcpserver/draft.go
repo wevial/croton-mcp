@@ -287,21 +287,12 @@ func approvedParts(args json.RawMessage, partIDs []string, metadata []draftPartM
 	return approved, ""
 }
 
-// draftFile is the name and type the file at index is saved under: those
-// approved for it, or its generated name as application/octet-stream.
-func draftFile(approved []bridge.AttachmentMetadata, index int) bridge.AttachmentMetadata {
-	if approved[index].Filename != "" {
-		return approved[index]
-	}
-	return bridge.AttachmentMetadata{Filename: "attachment-" + itoa(index+1) + ".bin", ContentType: "application/octet-stream"}
-}
-
 // composeDraft addresses message from the login authenticated on the current
 // Bridge session, or the from it approves, and fixes its MIME. With partIDs,
 // that is the session that read, in order, the files they select from
 // messageID, which the MIME then carries. With approved names and types, the
 // reader first checks them against the message, and every file then carries
-// fileHeaders for its draftFile. It returns that login and the session's
+// fileHeaders for its approved or generated name. It returns that login and the session's
 // lifetime.
 func composeDraft(ctx context.Context, mail *bridge.Adapter, message *forwardPreview, messageID string, partIDs []string, approved []bridge.AttachmentMetadata, from *string) (string, string, <-chan struct{}, string) {
 	var files bridge.SelectedFiles
@@ -326,8 +317,10 @@ func composeDraft(ctx context.Context, mail *bridge.Adapter, message *forwardPre
 	message.From, message.Attachments = sender, files.Files
 	if approved != nil {
 		message.FileHeaders = make([]string, len(approved))
-		for index := range approved {
-			file := draftFile(approved, index)
+		for index, file := range approved {
+			if file.Filename == "" {
+				file = bridge.AttachmentMetadata{Filename: "attachment-" + itoa(index+1) + ".bin", ContentType: "application/octet-stream"}
+			}
 			var ok bool
 			if message.FileHeaders[index], ok = fileHeaders(file.Filename, file.ContentType); !ok {
 				return "", "", nil, errUnsupported
