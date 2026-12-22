@@ -64,7 +64,6 @@ type linkRow struct {
 	node    *html.Node
 	host    string
 	caption strings.Builder
-	space   bool
 	long    bool
 }
 
@@ -102,18 +101,18 @@ func (links *linkCollector) leave(node *html.Node) {
 // one host name.
 func (links *linkCollector) text(data string) {
 	for _, row := range links.active {
-		row.space = row.caption.Len() > 0
+		space := row.caption.Len() > 0
 		for _, character := range data {
 			if row.long {
 				break
 			}
 			if unicode.IsSpace(character) {
-				row.space = row.caption.Len() > 0
+				space = row.caption.Len() > 0
 				continue
 			}
-			if row.space {
+			if space {
 				row.caption.WriteByte(' ')
-				row.space = false
+				space = false
 			}
 			row.caption.WriteRune(character)
 			row.long = row.caption.Len() > maxCaptionBytes
@@ -255,10 +254,7 @@ func anchorHost(attributes []html.Attribute) (string, bool) {
 	}
 
 	scheme, rest, found := strings.Cut(href, ":")
-	if !found || !validScheme(scheme) {
-		return "", false
-	}
-	if !strings.EqualFold(scheme, "http") && !strings.EqualFold(scheme, "https") {
+	if !found || !strings.EqualFold(scheme, "http") && !strings.EqualFold(scheme, "https") {
 		return "", false
 	}
 
@@ -291,25 +287,11 @@ func anchorHost(attributes []html.Attribute) (string, bool) {
 	return strings.ToLower(host), false
 }
 
-func validScheme(scheme string) bool {
-	if scheme == "" || !isASCIILetter(scheme[0]) {
-		return false
-	}
-	for index := 1; index < len(scheme); index++ {
-		character := scheme[index]
-		if !isASCIILetter(character) && !isASCIIDigit(character) && character != '+' && character != '-' && character != '.' {
-			return false
-		}
-	}
-
-	return true
-}
-
 // dnsName reports whether host is an ASCII DNS name of letter, digit and
 // hyphen labels, in any case, whose last label is not a number a URL parser
 // would read as part of an IPv4 address.
 func dnsName(host string) bool {
-	if host == "" || len(host) > maxHostBytes {
+	if len(host) > maxHostBytes {
 		return false
 	}
 
@@ -332,12 +314,9 @@ func dnsName(host string) bool {
 }
 
 // captionText returns caption when it is one bare host name or simple words
-// of letters, marks, digits, hyphens and apostrophes, of at most
-// maxCaptionBytes; any other caption, such as a URL, is "".
+// of letters, marks, digits, hyphens and apostrophes; any other caption, such
+// as a URL, is "".
 func captionText(caption string) string {
-	if len(caption) > maxCaptionBytes {
-		return ""
-	}
 	if strings.Contains(caption, ".") && dnsName(caption) {
 		return caption
 	}
