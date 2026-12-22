@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf8"
 
@@ -100,8 +101,8 @@ func TestCheckSentMessage(t *testing.T) {
 			t.Fatalf("dates = %v", dates)
 		}
 		verbs := verbsSince(server, mark)
-		if len(verbs) != 4 || verbs["LIST"] != 1 || verbs["EXAMINE"] != 1 || verbs["UID SEARCH"] != 1 || verbs["UID FETCH"] != 7 {
-			t.Fatalf("commands = %v, want one LIST, EXAMINE and UID SEARCH and seven UID FETCH", verbs)
+		if len(verbs) != 5 || verbs["LIST"] != 1 || verbs["EXAMINE"] != 1 || verbs["UID SEARCH"] != 1 || verbs["UID FETCH"] != 7 || verbs["NOOP"] != 1 {
+			t.Fatalf("commands = %v, want one LIST, EXAMINE and UID SEARCH, seven UID FETCH and a closing NOOP", verbs)
 		}
 		for _, command := range server.Commands()[mark:] {
 			if raw := strings.ToUpper(command.Raw); strings.Contains(raw, "FETCH") && !strings.Contains(raw, "BODY.PEEK[HEADER]<0.") || strings.Contains(raw, "INBOX") || strings.Contains(raw, `"SENT"`) {
@@ -159,6 +160,8 @@ func TestCheckSentMessage(t *testing.T) {
 			"Unterminated": {to + "Subject: =?UTF-8?B?V2Vla2x5 report\r\n", true},
 			"Glued":        {to + "Subject: Weekly=?UTF-8?Q?_report_=E2=9C=93?=\r\n", true},
 			"SplitRune":    {to + "Subject: =?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte("Weekly report \xe2")) + "?= =?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte("\x9c\x93")) + "?=\r\n", true},
+			"BareCR":       {to + "Subject: =?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte("Weekly ")) + "?=\r=?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte("report ✓")) + "?=\r\n", true},
+			"AsciiLossy":   {to + "Subject: =?US-ASCII?Q?Weekly_report_=E2=9C=93?=\r\n", true},
 			"Lossy":        {to + "Subject: =?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte("Weekly report \xff")) + "?=\r\n", true},
 			"Control":      {to + "Subject: =?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte("Weekly report ✓\x00")) + "?=\r\n", true},
 			"Fields":       {to + "not a field\r\n" + subject, true},
@@ -229,6 +232,41 @@ func TestCheckSentMessage(t *testing.T) {
 					t.Fatalf("commands = %v, want a LIST and no EXAMINE", verbs)
 				}
 			})
+		}
+	})
+
+	// A literal U+FFFD that a UTF-8 word carries intact is text like any
+	// other.
+	t.Run("Replacement", func(t *testing.T) {
+		check := SentCheck{Subject: "Weekly \uFFFD report", To: weeklyCheck.To}
+		_, adapter := startReadPool(t, BoundsPatch{}, sentNamespace(sentSeed(1, sentHeader(check.Subject, "alice@croton.test, bob@croton.test"))))
+		result, err := adapter.CheckSentMessage(ctx, check)
+		if err != nil || result.Status != SentMatched || !slices.Equal(sentUIDs(t, adapter, result), []uint32{1}) || result.Truncated {
+			t.Fatalf("result = %+v, %v; want UID 1 matched, not truncated", result, err)
+		}
+	})
+
+	// A last reply cut before its tagged line feed fails the check: here the
+	// one message leaves after EXAMINE, so an empty UID SEARCH is the last
+	// lookup command.
+	t.Run("CutLastReply", func(t *testing.T) {
+		var server *testkit.Server
+		var remove sync.Once
+		seeds := sentNamespace(sentSeed(1, sentHeader("Other", "alice@croton.test")))
+		seeds.RefuseEmptyUIDSearch = false
+		seeds.BeforeUIDSearch = func() {
+			remove.Do(func() {
+				if err := server.RemoveMessage("Gesendet", 1); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		server, adapter := startReadPool(t, BoundsPatch{}, seeds)
+		if _, err := server.InjectFault(testkit.MutationFault{Command: "UID SEARCH", Truncate: true}); err != nil {
+			t.Fatal(err)
+		}
+		if result, err := adapter.CheckSentMessage(ctx, weeklyCheck); err == nil {
+			t.Fatalf("result = %+v, want an error", result)
 		}
 	})
 

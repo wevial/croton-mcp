@@ -2424,8 +2424,9 @@ marked `\Sent`, whatever its name, is Sent. None or several fail with
 unless Sent is empty, finds its newest UIDs with at most 8 descending
 `UID SEARCH` windows of 100 UIDs, then reads the headers of at most the 20
 newest, newest first, each with one `BODY.PEEK[HEADER]` partial that stops
-one octet past `bounds.maxHeaderBytes`. It never selects Sent read-write,
-stores a flag, reads a body or connects to SMTP.
+one octet past `bounds.maxHeaderBytes`. A closing `NOOP` must then be
+answered whole, so a cut last reply fails the check. It never selects Sent
+read-write, stores a flag, reads a body or connects to SMTP.
 
 Headers are compared in Croton, not by IMAP `SEARCH`. A message matches when
 its RFC 2047-decoded `Subject` equals `subject` exactly and its `To` names
@@ -2436,8 +2437,9 @@ Mailboxes compare with the domain in any case and the local part exactly;
 display names, `Bcc` and other headers are ignored. A header longer than
 `bounds.maxHeaderBytes` or malformed cannot match: the message is skipped and
 the result is `truncated`. So is a message with a compared field that is
-repeated, does not parse, holds an encoded word that is malformed, joined
-to other text or not valid UTF-8 on its own, or decodes lossily, or that differs only in the subject's outer
+repeated, does not parse, holds a control character other than tab, holds an
+encoded word that is malformed, joined to other text or not valid UTF-8 on
+its own, or decodes lossily (U+FFFD from any charset but UTF-8), or that differs only in the subject's outer
 whitespace or a mailbox's case, as a rewritten copy might, unless another
 compared field certainly differs.
 

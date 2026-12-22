@@ -68,8 +68,8 @@ type SentCheckResult struct {
 // descending UID SEARCH windows, none when Sent is empty, for the newest
 // maxSentInspected UIDs; then one BODY.PEEK[HEADER] partial of at most
 // MaxHeaderBytes plus one octet per UID, newest first. Headers are compared
-// locally, never by IMAP SEARCH. A transport failure fails the check and is
-// never replayed on a second login. A header that is cut or malformed cannot
+// locally, never by IMAP SEARCH. A closing NOOP must be answered whole. A
+// transport failure fails the check and is never replayed on a second login. A header that is cut or malformed cannot
 // match and is skipped, marking the result truncated. So is one that repeats
 // a compared field, holds one that does not decode cleanly, or differs only
 // in outer subject whitespace or address case, as a rewritten copy might,
@@ -153,7 +153,10 @@ func (adapter *Adapter) CheckSentMessage(ctx context.Context, check SentCheck) (
 		case matched > 1:
 			result.Status = SentAmbiguous
 		}
-		return nil
+		// go-imap completes a command before it reads the tagged line's line
+		// feed, so a last reply cut there would pass; a NOOP read to its own
+		// line feed shows every earlier reply was whole.
+		return session.Settle(operationContext)
 	})
 	if err != nil {
 		return SentCheckResult{}, err
@@ -222,17 +225,19 @@ func (check SentCheck) compare(raw []byte, limit int) (match, certain bool) {
 }
 
 // sentSubject decodes the one Subject value whole, keeping any whitespace an
-// encoded word carries. An absent Subject is empty. A repeated one, a "=?"
-// that does not open one complete RFC 2047 word standing apart from other
-// text, a word that alone decodes to invalid UTF-8, or a lossy or
-// control-bearing decode is unknown, so split characters never join.
+// encoded word carries. An absent Subject is empty. A repeated one, a control
+// other than tab before or after decoding, a "=?" that does not open one
+// complete RFC 2047 word standing apart from other text, or a word that alone
+// decodes to invalid UTF-8 is unknown, so split characters never join. Only
+// UTF-8 words, which Go passes through unconverted, may carry U+FFFD: any
+// other charset decoder writes it for bytes it could not convert.
 func sentSubject(values []string) (string, bool) {
 	if len(values) != 1 {
 		return "", len(values) == 0
 	}
 
 	value := strings.Trim(values[0], " \t")
-	if !utf8.ValidString(value) || !validSenderEncodedWords(value) {
+	if !utf8.ValidString(value) || strings.ContainsFunc(value, sentControl) || !validSenderEncodedWords(value) {
 		return "", false
 	}
 	decoder := mime.WordDecoder{CharsetReader: charset.NewReaderLabel}
@@ -241,16 +246,20 @@ func sentSubject(values []string) (string, bool) {
 			continue
 		}
 		text, err := decoder.Decode(word)
-		if err != nil || !utf8.ValidString(text) || strings.ContainsRune(text, utf8.RuneError) {
+		charsetName, _, _ := strings.Cut(word[2:], "?")
+		if err != nil || !utf8.ValidString(text) || strings.ContainsRune(text, utf8.RuneError) && !strings.EqualFold(charsetName, "utf-8") {
 			return "", false
 		}
 	}
 	decoded, err := decoder.DecodeHeader(value)
-	if err != nil || !utf8.ValidString(decoded) || strings.ContainsRune(decoded, utf8.RuneError) ||
-		strings.ContainsFunc(decoded, func(r rune) bool { return unicode.IsControl(r) && r != '\t' }) {
+	if err != nil || !utf8.ValidString(decoded) || strings.ContainsFunc(decoded, sentControl) {
 		return "", false
 	}
 	return decoded, true
+}
+
+func sentControl(r rune) bool {
+	return unicode.IsControl(r) && r != '\t'
 }
 
 // sentMailboxes returns the canonical mailboxes of the one address list in
