@@ -159,7 +159,7 @@ func listedTool(t *testing.T, session *mcp.ClientSession, name string) *mcp.Tool
 }
 
 var (
-	readTools      = []string{"get_message", "get_thread", "list_attachments", "list_folders", "search_mail", "select_digest_candidates", serverStatusTool, previewCleanupTool, checkInboxArrivalsTool}
+	readTools      = []string{"get_message", "get_thread", "list_attachments", "list_folders", "search_mail", "select_digest_candidates", serverStatusTool, previewCleanupTool, checkInboxArrivalsTool, checkSentMessageTool}
 	starTools      = []string{"star_mail", "unstar_mail"}
 	triageTools    = slices.Concat([]string{"apply_label", "archive_mail", "mark_read", "mark_spam", "mark_unread", "move_mail", "remove_label", "restore_from_trash", "trash_mail", "unmark_spam", createMailboxTool, renameMailboxTool, deleteMailboxTool}, starTools)
 	organizeTools  = slices.Concat(triageTools, []string{createDraftTool, editDraftTool, discardDraftTool})

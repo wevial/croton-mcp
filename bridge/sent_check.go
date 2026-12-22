@@ -1,0 +1,285 @@
+package bridge
+
+import (
+	"context"
+	"mime"
+	"net/mail"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"golang.org/x/net/html/charset"
+)
+
+const (
+	// maxSentInspected caps the newest Sent UIDs one check reads headers of.
+	maxSentInspected = 20
+	// maxSentMatches caps the matching IDs one check returns.
+	maxSentMatches = 3
+)
+
+// SentStatus says how many inspected Sent messages matched a SentCheck.
+type SentStatus string
+
+const (
+	// SentNotSeen reports that no inspected message matched.
+	SentNotSeen SentStatus = "not_seen"
+	// SentMatched reports that exactly one inspected message matched.
+	SentMatched SentStatus = "matched"
+	// SentAmbiguous reports that several inspected messages matched.
+	SentAmbiguous SentStatus = "ambiguous"
+)
+
+// SentCheck names the message a caller looks for in Sent. Subject is
+// compared whole with the decoded Subject header and To, in order, with the
+// To header's mailboxes. A nil Cc is not compared, while an empty one
+// requires no Cc mailbox; an empty From is not compared. Bcc is never read.
+type SentCheck struct {
+	Subject string
+	To      []string
+	Cc      []string
+	From    string
+}
+
+// SentMatch is one matching Sent message: its opaque ID and its header Date
+// as RFC3339 UTC, empty when unknown.
+type SentMatch struct {
+	ID   string
+	Date string
+}
+
+// SentCheckResult holds the newest matches, highest UID first, at most
+// maxSentMatches. Status counts every match among the Inspected messages and
+// says nothing of any other. Truncated reports an older UID range left
+// unexamined, a header that could not be compared with certainty, or matches
+// left out.
+type SentCheckResult struct {
+	Status    SentStatus
+	Matches   []SentMatch
+	Inspected int
+	Truncated bool
+}
+
+// CheckSentMessage looks for check among the newest Sent messages under one
+// login with read-only commands: a fresh LIST, which must mark exactly one
+// selectable mailbox \Sent, whatever its name, or the check fails as
+// CodeMailboxNotFound without guessing; one EXAMINE; at most maxSearchWindows
+// descending UID SEARCH windows, none when Sent is empty, for the newest
+// maxSentInspected UIDs; then one BODY.PEEK[HEADER] partial of at most
+// MaxHeaderBytes plus one octet per UID, newest first. Headers are compared
+// locally, never by IMAP SEARCH. A header that is cut or malformed cannot
+// match and is skipped, marking the result truncated. So is one that repeats
+// a compared field, holds one that does not decode cleanly, or differs only
+// in outer subject whitespace or address case, as a rewritten copy might,
+// unless another compared field certainly differs. Matching is no proof of
+// delivery.
+func (adapter *Adapter) CheckSentMessage(ctx context.Context, check SentCheck) (SentCheckResult, error) {
+	want, ok := canonicalSentCheck(check)
+	if !ok {
+		return SentCheckResult{}, errorCode(CodeInvalidRequest)
+	}
+
+	limit := adapter.config.Bounds.MaxHeaderBytes
+	var result SentCheckResult
+	err := adapter.execute(ctx, "check_sent_message", func(operationContext context.Context, worker *bridgeWorker) error {
+		session := worker.session
+		listing, err := session.ListMailboxes(operationContext, adapter.config.Bounds.MaxFolderResults)
+		if err != nil {
+			return err
+		}
+		holder := selectableRoleHolder(listing, `\Sent`)
+		if holder == nil {
+			return errorCode(CodeMailboxNotFound)
+		}
+		snapshot, err := session.Examine(operationContext, holder.Name)
+		if err != nil {
+			return err
+		}
+
+		remaining := snapshot.UIDNext
+		if snapshot.Messages == 0 {
+			remaining = 1
+		}
+		var uids []uint32
+		for windows := 0; remaining > 1 && windows < maxSearchWindows && len(uids) < maxSentInspected; windows++ {
+			start := uint32(1)
+			if remaining > searchWindowWidth {
+				start = remaining - searchWindowWidth
+			}
+			window := uidWindow{Start: start, End: remaining - 1}
+			found, err := session.UIDSearchWindow(operationContext, SearchQuery{}, window, window.width())
+			if err != nil {
+				return err
+			}
+			selected, err := selectHighestUIDs(found, window, maxSentInspected-len(uids))
+			if err != nil {
+				return err
+			}
+			if len(selected) < len(found) {
+				start = selected[len(selected)-1]
+			}
+			uids = append(uids, selected...)
+			remaining = start
+		}
+
+		result = SentCheckResult{Status: SentNotSeen, Inspected: len(uids), Truncated: remaining > 1}
+		matched := 0
+		for _, uid := range uids {
+			raw, err := session.fetchHeaderPrefix(operationContext, uid, limit)
+			if err != nil {
+				return err
+			}
+			match, certain := want.compare(raw, limit)
+			result.Truncated = result.Truncated || !certain
+			if !match {
+				continue
+			}
+			matched++
+			if len(result.Matches) == maxSentMatches {
+				result.Truncated = true
+				continue
+			}
+			identifier, err := adapter.encodeMessageID(messageIDPayload{Mailbox: holder.Name, UIDValidity: snapshot.UIDValidity, UID: uid, Account: worker.account})
+			if err != nil {
+				return err
+			}
+			result.Matches = append(result.Matches, SentMatch{ID: identifier, Date: sentDate(raw)})
+		}
+		switch {
+		case matched == 1:
+			result.Status = SentMatched
+		case matched > 1:
+			result.Status = SentAmbiguous
+		}
+		return nil
+	})
+	if err != nil {
+		return SentCheckResult{}, err
+	}
+
+	return result, nil
+}
+
+// canonicalSentCheck returns check with every mailbox in canonical form. It
+// refuses an empty subject or To, and a To and Cc that together are not
+// distinct valid mailboxes within one envelope.
+func canonicalSentCheck(check SentCheck) (SentCheck, bool) {
+	if check.Subject == "" || len(check.To) == 0 || !ValidForwardRecipients(slices.Concat(check.To, check.Cc)) {
+		return SentCheck{}, false
+	}
+	want := SentCheck{Subject: check.Subject}
+	for _, address := range check.To {
+		mailbox, _ := CanonicalForwardMailbox(address)
+		want.To = append(want.To, mailbox)
+	}
+	if check.Cc != nil {
+		want.Cc = []string{}
+		for _, address := range check.Cc {
+			mailbox, _ := CanonicalForwardMailbox(address)
+			want.Cc = append(want.Cc, mailbox)
+		}
+	}
+	if check.From != "" {
+		mailbox, ok := CanonicalForwardMailbox(check.From)
+		if !ok {
+			return SentCheck{}, false
+		}
+		want.From = mailbox
+	}
+	return want, true
+}
+
+// compare reports whether a fetched header prefix of at most limit octets
+// matches check, already canonical, and whether that answer is certain. A cut
+// or malformed header is uncertain. Otherwise a compared field that certainly
+// differs decides a certain mismatch, and one that is repeated, does not
+// decode cleanly or is only similar leaves the header uncertain and
+// unmatched.
+func (check SentCheck) compare(raw []byte, limit int) (match, certain bool) {
+	if len(raw) > limit || headerTerminatorEnd(raw) != len(raw) || !wellFormedFields(raw) {
+		return false, false
+	}
+	if _, cut := boundedHeaderCount(raw, defaultMaxHeaderCount); cut {
+		return false, false
+	}
+
+	differs, doubt := false, false
+	field := func(equal, similar, known bool) {
+		differs = differs || known && !equal && !similar
+		doubt = doubt || !known || !equal && similar
+	}
+	mailboxes := func(name string, want []string) {
+		got, known := sentMailboxes(rawHeaderFields(raw, name))
+		field(slices.Equal(got, want), slices.EqualFunc(got, want, strings.EqualFold), known)
+	}
+	subject, known := sentSubject(rawHeaderFields(raw, "Subject"))
+	field(subject == check.Subject, strings.TrimSpace(subject) == strings.TrimSpace(check.Subject), known)
+	mailboxes("To", check.To)
+	if check.Cc != nil {
+		mailboxes("Cc", check.Cc)
+	}
+	if check.From != "" {
+		mailboxes("From", []string{check.From})
+	}
+
+	return !differs && !doubt, differs || !doubt
+}
+
+// sentSubject decodes the one Subject value whole, keeping any whitespace an
+// encoded word carries. An absent Subject is empty. A repeated one, a "=?"
+// that does not open one complete RFC 2047 word standing apart from other
+// text, or a lossy or control-bearing decode is unknown.
+func sentSubject(values []string) (string, bool) {
+	switch len(values) {
+	case 0:
+		return "", true
+	case 1:
+	default:
+		return "", false
+	}
+
+	value := strings.Trim(values[0], " \t")
+	if !utf8.ValidString(value) || !validSenderEncodedWords(value) {
+		return "", false
+	}
+	decoder := mime.WordDecoder{CharsetReader: charset.NewReaderLabel}
+	for _, word := range strings.Fields(value) {
+		if !strings.Contains(word, "=?") {
+			continue
+		}
+		if _, err := decoder.Decode(word); err != nil {
+			return "", false
+		}
+	}
+	decoded, err := decoder.DecodeHeader(value)
+	if err != nil || !utf8.ValidString(decoded) || strings.ContainsRune(decoded, utf8.RuneError) ||
+		strings.ContainsFunc(decoded, func(r rune) bool { return unicode.IsControl(r) && r != '\t' }) {
+		return "", false
+	}
+	return decoded, true
+}
+
+// sentMailboxes returns the canonical mailboxes of the one address list in
+// values, in order. An absent field holds none; a repeated or unparsable one
+// is unknown.
+func sentMailboxes(values []string) ([]string, bool) {
+	switch len(values) {
+	case 0:
+		return nil, true
+	case 1:
+		return replyAllMailboxes(values[0])
+	default:
+		return nil, false
+	}
+}
+
+// sentDate is the one Date header of raw as RFC3339 UTC, or empty.
+func sentDate(raw []byte) string {
+	values := rawHeaderFields(raw, "Date")
+	for index := range values {
+		values[index] = strings.TrimSpace(values[index])
+	}
+	date, _ := headerDate(mail.Header{"Date": values})
+	return date
+}
