@@ -440,8 +440,11 @@ func TestSendDraftParts(t *testing.T) {
 		got := <-p.deliveries
 		msg, err := mail.ReadMessage(strings.NewReader(got.message))
 		requireForwardSetup(t, err)
-		if msg.Header.Get("Content-Type") != "text/plain; charset=UTF-8" || got.to != rcptLines(forwardTo) {
-			t.Fatal("a plain draft was not sent as plain text")
+		body, err := io.ReadAll(quotedprintable.NewReader(msg.Body))
+		requireForwardSetup(t, err)
+		if msg.Header.Get("Content-Type") != "text/plain; charset=UTF-8" || string(body) != strings.ReplaceAll(draftText, "\n", "\r\n") ||
+			got.to != rcptLines(forwardTo) {
+			t.Fatal("a plain draft was not sent as its original text alone")
 		}
 		f.setSendParts(partsHeader, partsText, two()...)
 		f.takeLog()

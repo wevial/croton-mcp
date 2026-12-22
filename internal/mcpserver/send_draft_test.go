@@ -431,10 +431,12 @@ func TestSendDraft(t *testing.T) {
 
 // TestSendDraftFormat sends a matched plain draft over stdio with an
 // explicit normal format as the literal alternative, refuses any other format
-// before Bridge, and sends an empty normal text alone.
+// before Bridge, sends an empty normal text alone, and refuses a changed or
+// HTML-only draft before the quota and SMTP.
 func TestSendDraftFormat(t *testing.T) {
 	f, id := draftSendFixture(t, bridge.BoundsPatch{})
 	p := newSMTPPeer(t, "", "")
+	requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 3))
 	send := bridge.WriteGroups{bridge.WriteGroupSend}
 	store := NewForwardPreviews(f.store.adapter)
 	store.Submission = p.config
@@ -445,10 +447,12 @@ func TestSendDraftFormat(t *testing.T) {
 		return args
 	}
 
+	wantText := strings.ReplaceAll(draftText, "\n", "\r\n")
+	const wantHTML = "First line<br>\r\nSecond\tline<br>\r\n<br>\r\nLast"
+
 	requireRemoteOutcome(t, callTool(t, session, sendDraftTool, withFormat("normal")), "accepted")
 	f.requireDraftReads(t, 1)
-	if plain, html := alternative(t, (<-p.deliveries).message); plain != strings.ReplaceAll(draftText, "\n", "\r\n") ||
-		html != "First line<br>\r\nSecond\tline<br>\r\n<br>\r\nLast" {
+	if plain, html := alternative(t, (<-p.deliveries).message); plain != wantText || html != wantHTML {
 		t.Fatalf("format normal sent %q and %q", plain, html)
 	}
 
@@ -472,6 +476,38 @@ func TestSendDraftFormat(t *testing.T) {
 		t.Fatal("an empty normal text was not sent alone")
 	}
 	if p.connections.Load() != 2 || p.data.Load() != 2 {
+		t.Fatal("expected one SMTP transaction per accepted send")
+	}
+
+	// Normal never renders a changed text or stored HTML.
+	f.setDraft(forwardTo, draftSubject, draftText)
+	f.takeLog()
+	changed := withFormat("normal")
+	changed["text"] = draftText + "\n"
+	requireToolError(t, callTool(t, session, sendDraftTool, changed), errInvalidArgument)
+	f.requireDraftReads(t, 1)
+	const htmlHeader = "From: owner@bridge.test\r\nTo: " + forwardTo + "\r\nSubject: Status\r\nMessage-ID: <saved@client.test>\r\n" +
+		"Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n"
+	f.setRaw(htmlHeader, textStructure("html", "8bit", utf8Params, 5), "Hello")
+	f.takeLog()
+	html := sendDraftArgs(id, forwardTo, "Status", "Hello")
+	html["format"] = "normal"
+	requireToolError(t, callTool(t, session, sendDraftTool, html), errUnsupported)
+	f.requireNoWrite(t)
+	if p.connections.Load() != 2 {
+		t.Fatal("a refused draft reached SMTP")
+	}
+
+	// Neither refusal spent a slot, so the matching control has the last one.
+	f.setDraft(forwardTo, draftSubject, draftText)
+	f.takeLog()
+	requireRemoteOutcome(t, callTool(t, session, sendDraftTool, withFormat("normal")), "accepted")
+	f.requireDraftReads(t, 1)
+	if plain, html := alternative(t, (<-p.deliveries).message); plain != wantText || html != wantHTML {
+		t.Fatalf("format normal sent %q and %q", plain, html)
+	}
+	requireToolError(t, callTool(t, session, sendDraftTool, withFormat("normal")), "quota_reached")
+	if p.connections.Load() != 3 || p.data.Load() != 3 {
 		t.Fatal("expected one SMTP transaction per accepted send")
 	}
 }
