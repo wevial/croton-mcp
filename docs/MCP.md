@@ -421,7 +421,7 @@ set `\Seen`; [`server_status`](#server_status) reads no mail.
 | --- | --- |
 | `list_folders` | `countsFor` |
 | `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny` (2–4 terms of 1–255 bytes), `excludeSubject` (1–255 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
-| `get_message` | `messageId` (required) |
+| `get_message` | `messageId` (required), `includeLinks` (default false) |
 | `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each) |
 | `list_attachments` | `messageId` (required), `draftFingerprints` (default false) |
@@ -644,6 +644,43 @@ returned. Bcc is never shown, and `get_thread` returns no Cc.
 `headerCount`, `text`, `mimeParts`, `mimeDepth`, `attachments`, `references`
 and `output`. `truncated` is true whenever any key is.
 
+With `includeLinks` true, the result also has `links` and `linkStatus`; when
+it is omitted or false neither appears and the result is unchanged. The
+reads, the `BODY.PEEK` commands and flags are the same either way, and a null
+or non-boolean `includeLinks` fails with `invalid_argument` before any IMAP
+command. Croton reads the destinations offline from the same bounded decoded
+section that supplies `text`: it never visits, resolves or classifies them,
+and never logs them.
+
+`linkStatus` is `unavailable` when `textSource` is not `html`, so a
+`text/plain` body that was chosen first or a message without a text body is
+not inspected and no other MIME leaf is fetched. For an HTML section,
+`links` lists at most 10 `a` elements with an `href`, in document order,
+each as `{"caption", "host"}`; it is omitted when there are none. Anchors
+inside `script`, `style`, `head`, `template` or `noscript` are skipped.
+`host` is the literal destination host, lower-cased, of an absolute `http`
+or `https` URL whose authority is an ASCII DNS name of letter, digit and
+hyphen labels, at most 253 bytes, with at most a port; it is never cut, and
+the scheme, port, path, query and fragment are never returned. Anchors with
+a relative `href` or another scheme, such as `mailto`, are not listed. Only
+the first `href` of an anchor counts, as in a browser. The scheme is matched in
+ASCII letters of either case. An `href` that holds a C0 or C1 control
+character or backslash, is scheme-relative, lacks `//` after `http:` or `https:`, has userinfo, a
+percent escape in its authority or an invalid port, or names an IP address
+or a host that is not an ASCII DNS name is skipped as ambiguous. `caption` is
+the anchor's text, its text nodes joined by spaces as in `text` and
+whitespace collapsed, kept only when it is at most 80
+bytes of words of letters, marks, digits, hyphens and apostrophes, or one
+bare host name such as `bank.example`; any other caption, such as a URL, is
+omitted. Captions are untrusted sender text, not verified visual labels.
+
+`linkStatus` is `complete` when `links` lists every such anchor in the
+section, which may not be every link in the message. It is `partial` when
+an ambiguous destination was skipped, more than 10 anchors qualified, a
+nonempty caption was omitted, output shrinking cut any part of the result,
+or the section was cut by `N` or by decoding: an anchor still open where the
+section was cut is then never listed.
+
 ### `get_messages`
 
 `get_messages` reads several selected messages in one call. It takes
@@ -661,8 +698,8 @@ session, and over a public listener one active read, at a time.
 The result is `{"results": [...], "truncated"}`; `truncated` is always
 present. `results` holds one row per requested ID, in request order, each
 `{"id", "status"}`. `status` is `ok` with `message`, the object `get_message`
-returns; `error` with `code` for that message alone: `stale_id`, `not_found`
-when the message's mailbox generation no longer holds its UID or a refused
+returns without `includeLinks`; `error` with `code` for that message alone:
+`stale_id`, `not_found` when the message's mailbox generation no longer holds its UID or a refused
 `EXAMINE` is followed by a fresh, bounded `LIST` that no longer shows its
 mailbox as selectable, as after a rename or removal, `bounds_exceeded` or
 `timed_out`; or `skipped`. `get_message` still returns `unavailable` for a
