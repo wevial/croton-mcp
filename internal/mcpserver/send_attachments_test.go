@@ -187,7 +187,7 @@ func sourcesFixture(t *testing.T, drafted, sources []sourceFile, encoded []strin
 // draftsRead is the Bridge transcript of one part of the message in Drafts:
 // a fresh EXAMINE, UID check and BODYSTRUCTURE, then the PEEKs given.
 func draftsRead(peeks ...string) []string {
-	return append([]string{`EXAMINE "Entw&APw-rfe"`, "UID SEARCH UID 1", "UID FETCH 1 (UID BODYSTRUCTURE)"}, peeks...)
+	return append(slices.Clone(structureReads[1:]), peeks...)
 }
 
 // namedArgs is attachArgs beside the visible and hidden copies, with
