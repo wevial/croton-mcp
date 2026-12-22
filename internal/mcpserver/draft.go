@@ -258,9 +258,9 @@ func draftSelection(args json.RawMessage, in createDraftCall) ([]bridge.Attachme
 // returns nil. Otherwise it is one to ten objects, each spelling exactly
 // partMetadataKeys, naming distinct selected parts by their exact partIds,
 // each with an approvedName of at most maxApprovedNameBytes and the type its
-// suffix allows. It returns, at each selected part's index, its approved
-// name and type, or none, and refuses any two names of the draft, generated
-// ones included, alike under strings.ToLower.
+// suffix allows, no two alike in any case. No generated name matches
+// approvedName. It returns, at each selected part's index, its approved name
+// and type, or none.
 func approvedParts(args json.RawMessage, partIDs []string, metadata []draftPartMetadata) ([]bridge.AttachmentMetadata, string) {
 	var spelled struct {
 		PartMetadata []map[string]json.RawMessage `json:"partMetadata"`
@@ -278,18 +278,11 @@ func approvedParts(args json.RawMessage, partIDs []string, metadata []draftPartM
 		slot := slices.Index(partIDs, entry.PartID)
 		suffix := approvedName.FindStringSubmatch(entry.Filename)
 		if !slices.Equal(slices.Sorted(maps.Keys(spelled.PartMetadata[index])), partMetadataKeys) || slot < 0 || approved[slot].Filename != "" ||
-			len(entry.Filename) > maxApprovedNameBytes || suffix == nil || approvedTypes[suffix[1]] != entry.ContentType {
+			len(entry.Filename) > maxApprovedNameBytes || suffix == nil || approvedTypes[suffix[1]] != entry.ContentType ||
+			slices.ContainsFunc(approved, func(file bridge.AttachmentMetadata) bool { return strings.EqualFold(file.Filename, entry.Filename) }) {
 			return nil, errInvalidArgument
 		}
 		approved[slot] = bridge.AttachmentMetadata{Filename: entry.Filename, ContentType: entry.ContentType}
-	}
-	names := make([]string, len(approved))
-	for index := range approved {
-		names[index] = strings.ToLower(draftFile(approved, index).Filename)
-	}
-	slices.Sort(names)
-	if len(slices.Compact(names)) != len(approved) {
-		return nil, errInvalidArgument
 	}
 	return approved, ""
 }
