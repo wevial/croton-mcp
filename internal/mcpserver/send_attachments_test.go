@@ -496,6 +496,32 @@ func TestComposeWithAttachments(t *testing.T) {
 		}
 	})
 
+	// Listed names alike in any case are refused before Bridge when both are
+	// approved. Omitting one approval sends that part under its positional
+	// default beside the other's approved name.
+	t.Run("Collision", func(t *testing.T) {
+		pdf := "application/pdf"
+		lower, upper := exportPayload(600), exportPayload(700)
+		f := plainForwardFixture(t)
+		encoded, ids := f.setFiles(t, namedFile(pdf, "report.pdf", lower), namedFile(pdf, "Report.pdf", upper))
+		listed := listParts(t, f.client, f.id)
+		f.takeLog()
+		if len(listed) != 2 || listed[0].Filename != "report.pdf" || listed[1].Filename != "Report.pdf" {
+			t.Fatalf("listed %+v, want report.pdf and Report.pdf", listed)
+		}
+		p := newSMTPPeer(t, "", "")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+
+		both := []map[string]any{listedName(listed[0]), listedName(listed[1])}
+		requireToolError(t, callTool(t, session, sendAttachmentsTool, namedArgs(both, ids...)), errInvalidArgument)
+		f.requireNoBridgeCommands(t, "names alike in case")
+		requireNoSMTP(t, p, "names alike in case")
+
+		requireRemoteOutcome(t, callTool(t, session, sendAttachmentsTool, namedArgs(both[1:], ids...)), "accepted")
+		f.requireReads(t, "the corrected selection", slices.Concat(filesRead(sectionPeek("2", len(encoded[0]))), filesRead(mimeRead("3"), sectionPeek("3", len(encoded[1])))))
+		requireNamedDelivery(t, <-p.deliveries, savedFile{"application/octet-stream", "attachment-1.bin", lower}, savedFile{pdf, "Report.pdf", upper})
+	})
+
 	// A malformed name is refused before Bridge, and a name the second
 	// message's fresh BODYSTRUCTURE does not declare is refused after the
 	// first message's part was read, both before SMTP and with the one slot
