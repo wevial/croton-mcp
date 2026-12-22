@@ -2307,18 +2307,7 @@ func TestLabelSourceConfirmation(t *testing.T) {
 		requireLabelOutcome(t, callTool(t, session, applyLabelTool, labelArgs(id, "Labels/Blue")), "applied")
 		requireCopies(t, server, mark, `UID COPY 601 "Labels/Blue"`)
 		requireReadback(t, server, mark, `"Folders/Work"`, 601)
-		want := wantLabeled(before, "Folders/Work", "Labels/Blue", 601)
-		requireState(t, server, want)
-		for _, mailbox := range []string{"Folders/Work", "Labels/Green", "Labels/Blue"} {
-			state, _ := server.MailboxSnapshot(mailbox)
-			if len(state.Messages) != 1 || !strings.Contains(state.Messages[0].Body, "synthetic-601") ||
-				!slices.Equal(slices.Sorted(slices.Values(state.Messages[0].Flags)), []string{`\Answered`, `\Flagged`, `\Seen`}) {
-				t.Fatalf("%s = %+v, want 601 with its flags", mailbox, state.Messages)
-			}
-			if mailbox == "Folders/Work" && state.Messages[0].UID != 601 {
-				t.Fatalf("source UID = %d, want 601", state.Messages[0].UID)
-			}
-		}
+		requireState(t, server, wantLabeled(before, "Folders/Work", "Labels/Blue", 601))
 	})
 
 	// INBOX 102 and 103 are copied into Labels/Travel, which already holds
