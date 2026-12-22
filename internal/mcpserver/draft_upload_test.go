@@ -628,6 +628,25 @@ func TestDraftUploadBatch(t *testing.T) {
 		x.requireNoWrite(t)
 	})
 
+	// partMetadata names only mail parts: beside an uploadId it is refused
+	// before the batch is taken, which then saves as before.
+	t.Run("Metadata", func(t *testing.T) {
+		x := newUploadFixture(t)
+		files := uploadBatch(2)
+		id := x.shareBatch(t, files)
+		session := seenClient(t, x.public, "organize.test", "2026-07-28")
+		args := uploadArgs(id)
+		args["partMetadata"] = []map[string]any{{"partId": id, "filename": "report.pdf", "contentType": "application/pdf"}}
+		requireToolError(t, callTool(t, session, createDraftTool, args), errInvalidArgument)
+		x.requireHeld(t, id, "partMetadata beside an uploadId")
+		x.requireNoBridge(t, "partMetadata beside an uploadId")
+
+		requireRemoteOutcome(t, callTool(t, session, createDraftTool, uploadArgs(id)), "accepted")
+		literal, _ := x.requireOneAppend(t)
+		requireFiles(t, requireComposedParts(t, literal, uploadTo...), files)
+		x.requireEmpty(t, "a saved batch")
+	})
+
 	// A bad later name or another field keeps no file, and the next
 	// upload still succeeds.
 	t.Run("Bounds", func(t *testing.T) {
