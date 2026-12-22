@@ -282,6 +282,14 @@ func TestGetMessages(t *testing.T) {
 		if got := rowStatuses(result); got != "ok error:timed_out ok" || result.Truncated {
 			t.Fatalf("rows = %s, truncated %v", got, result.Truncated)
 		}
+
+		// get_message sends no LIST, so the held one cannot change its
+		// unavailable.
+		before := len(f.server.Commands())
+		requireToolError(t, callTool(t, session, "get_message", map[string]any{"messageId": ids["Folders/Gone/1"]}), errUnavailable)
+		if listed(f.server, before) {
+			t.Fatal("get_message listed mailboxes")
+		}
 	})
 
 	// Over a public listener, the call's read budget running out while a

@@ -211,20 +211,23 @@ func WithReadAdmission(ctx context.Context, admit func() bool) context.Context {
 	return context.WithValue(ctx, readAdmissionKey{}, admit)
 }
 
-type sameLoginKey struct{}
+type selectionKey struct{}
 
-// sameLogin is the login generation the first session of a call held.
-type sameLogin struct {
+// selection is the login generation the first session of a selection read
+// held.
+type selection struct {
 	held    bool
 	account uint64
 }
 
-// WithSameLogin binds the reads of one call, run one at a time, to one Bridge
-// login: the first read to hold a session records its login, and any later
-// session, a replay's included, under another login fails with
-// CodeLoginChanged before any command.
-func WithSameLogin(ctx context.Context) context.Context {
-	return context.WithValue(ctx, sameLoginKey{}, &sameLogin{})
+// WithSelection marks the reads of one call that reads a selection of
+// messages, one at a time. They run under one Bridge login: the first read to
+// hold a session records its login, and any later session, a replay's
+// included, under another login fails with CodeLoginChanged before any
+// command. A message read whose mailbox is refused is told apart from other
+// failures with a LIST; see checkMessage.
+func WithSelection(ctx context.Context) context.Context {
+	return context.WithValue(ctx, selectionKey{}, &selection{})
 }
 
 type readCapKey struct{}
@@ -268,7 +271,7 @@ func (adapter *Adapter) execute(ctx context.Context, name string, operation func
 	}
 	operationContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
-	login, _ := ctx.Value(sameLoginKey{}).(*sameLogin)
+	login, _ := ctx.Value(selectionKey{}).(*selection)
 
 	for attempt := 0; ; attempt++ {
 		if _, err = adapter.connect(operationContext, worker); err != nil {

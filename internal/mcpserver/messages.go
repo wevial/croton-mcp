@@ -82,7 +82,7 @@ func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage
 		ctx, cancel = context.WithTimeout(ctx, cmp.Or(deps.messagesDeadline, defaultMessagesDeadline))
 		defer cancel()
 	}
-	ctx = bridge.WithSameLogin(ctx)
+	ctx = bridge.WithSelection(ctx)
 	timeout := cmp.Or(deps.messageReadTimeout, defaultMessageReadTimeout)
 	result := &getMessagesResult{Results: make([]selectedMessageResult, 0, len(input.MessageIDs))}
 	for _, identifier := range input.MessageIDs {

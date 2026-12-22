@@ -281,12 +281,13 @@ func (adapter *Adapter) mailboxListed(ctx context.Context, session bridgeSession
 	}), nil
 }
 
-// checkMessage runs checkUID and marks a refused command Gone, its code
-// kept, when a fresh LIST no longer shows the ID's mailbox as selectable. A
-// LIST that fails, such as by timing out, returns its own error.
+// checkMessage runs checkUID. Under WithSelection, it marks a refused
+// command Gone, its code kept, when a fresh LIST no longer shows the ID's
+// mailbox as selectable, and a LIST that fails, such as by timing out,
+// returns its own error. Any other read sends no LIST.
 func (adapter *Adapter) checkMessage(ctx context.Context, worker *bridgeWorker, payload messageIDPayload) error {
 	err := payload.checkUID(ctx, worker)
-	if CodeOf(mapIMAPError(ctx, err)) != CodeIMAPCommand {
+	if _, selected := ctx.Value(selectionKey{}).(*selection); !selected || CodeOf(mapIMAPError(ctx, err)) != CodeIMAPCommand {
 		return err
 	}
 	listed, listErr := adapter.mailboxListed(ctx, worker.session, payload.Mailbox)
