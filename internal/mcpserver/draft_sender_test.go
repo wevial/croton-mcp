@@ -3,6 +3,7 @@
 package mcpserver
 
 import (
+	"maps"
 	"net/mail"
 	"slices"
 	"strings"
@@ -244,7 +245,9 @@ func TestDraftSender(t *testing.T) {
 
 	// The stored From must be one mailbox and exactly the sender the owner
 	// approves for the current login; otherwise nothing reaches the quota or
-	// SMTP. Edits of a draft from anyone but the login write nothing.
+	// SMTP. An edit writes nothing unless every From of the original names
+	// only the login, without from, or its one From is the approved
+	// alternate from names.
 	t.Run("Guard", func(t *testing.T) {
 		f, _ := draftSendFixture(t, bridge.BoundsPatch{})
 		f.useDraftSenders(t, aliasSender)
@@ -382,6 +385,51 @@ func TestDraftSender(t *testing.T) {
 		requireEdit(t, callTool(t, editor, editDraftTool, editDraftArgs(original, "Status", "Hello")), "accepted", "applied", "")
 		literals, _ := e.requireEditWire(t, 1, e.editMoved()...)
 		requireLoginFrom(t, literals[0])
+
+		// Naming the approved alternate keeps it over stdio, so each refusal
+		// below is its own: an original from any other sender or with a
+		// repeated From is read, then refused before APPEND or MOVE.
+		organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
+		stdio := connectTestClient(t, Options{Mail: e.store.adapter, Forward: e.store, Writes: true, WriteGroups: &organize})
+		aliasEdit := editDraftArgs(original, "Status", "Hello")
+		aliasEdit["to"], aliasEdit["from"] = forwardTo, draftAlias
+		for _, tc := range []struct {
+			stored []string
+			want   string
+		}{
+			{[]string{forwardLogin}, errInvalidArgument},
+			{[]string{"Other <other@example.test>"}, errInvalidArgument},
+			{[]string{"alias@example.test"}, errInvalidArgument},
+			{[]string{draftAlias, draftAlias}, errUnsupported},
+			{[]string{draftAlias + ", " + forwardLogin}, errUnsupported},
+			{[]string{"Team: " + draftAlias + ";"}, errUnsupported},
+		} {
+			e.setRaw(senderHeader(tc.stored...), plainStructure("Hello"), "Hello")
+			e.takeLog()
+			requireToolError(t, callTool(t, stdio, editDraftTool, aliasEdit), tc.want)
+			if lines := e.requireNoEditWrite(t); !slices.Equal(lines, e.editReads()[:7]) {
+				t.Fatalf("an edit of %q from the alternate reached %q", tc.stored, lines)
+			}
+		}
+		e.setRaw(senderHeader(draftAlias), plainStructure("Hello"), "Hello")
+		e.takeLog()
+		requireEdit(t, callTool(t, stdio, editDraftTool, aliasEdit), "accepted", "applied", "")
+		literals, _ = e.requireEditWire(t, 1, e.editMoved()...)
+		requireDraftTo(t, requireAlias(t, literals[0]), []string{forwardTo})
+
+		// Without the pair, or with it only for another login, the same
+		// original and from are refused before any Bridge command.
+		for _, senders := range [][]bridge.DraftSender{nil, {{Login: "other@bridge.test", Address: draftAlias}}} {
+			adapter, client := senderAdapter(t, e, senders...)
+			restarted := connectTestClient(t, Options{Mail: adapter, Forward: NewForwardPreviews(adapter), Writes: true, WriteGroups: &organize})
+			e.setRaw(senderHeader(draftAlias), plainStructure("Hello"), "Hello")
+			args := maps.Clone(aliasEdit)
+			args["messageId"] = e.draftID(t, client)
+			requireToolError(t, callTool(t, restarted, editDraftTool, args), errSenderNotApproved)
+			if lines := e.requireNoEditWrite(t); len(lines) != 0 {
+				t.Fatalf("an unapproved alternate edit reached %q", lines)
+			}
+		}
 	})
 
 	// Neither a Bridge refusal nor an uncertain completion is ever retried,

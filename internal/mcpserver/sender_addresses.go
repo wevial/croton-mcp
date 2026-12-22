@@ -10,8 +10,9 @@ import (
 
 const listSenderAddressesTool = "list_sender_addresses"
 
-// senderAddressesResult is the From create_draft uses without from, then
-// the other addresses the owner approved for the same login, in order.
+// senderAddressesResult is the From create_draft and edit_draft use without
+// from, then the other addresses the owner approved for the same login, in
+// order.
 type senderAddressesResult struct {
 	DefaultFrom string   `json:"defaultFrom"`
 	Alternates  []string `json:"alternates"`
@@ -23,7 +24,7 @@ type senderAddressesResult struct {
 func registerListSenderAddresses(server *mcp.Server, options Options, mail *bridge.Adapter) {
 	server.AddTool(&mcp.Tool{
 		Name:        listSenderAddressesTool,
-		Description: "List the From addresses create_draft accepts while the current Bridge login is authenticated: defaultFrom, used when from is omitted, then the other addresses the owner approved for that login, in the owner's order. It takes no arguments and reads no mail. The list is a snapshot: create_draft and send_draft still check from when they run.",
+		Description: "List the From addresses create_draft and edit_draft accept while the current Bridge login is authenticated: defaultFrom, used when from is omitted, then the other addresses the owner approved for that login, in the owner's order. It takes no arguments and reads no mail. The list is a snapshot: create_draft, edit_draft and send_draft still check from when they run.",
 		InputSchema: objectSchema(nil, nil),
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(false)},
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {

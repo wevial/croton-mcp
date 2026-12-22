@@ -1727,8 +1727,8 @@ ends the call first, and a confirmation that misses either is `unknown`.
 ### `list_sender_addresses`
 
 `list_sender_addresses` lists the From choices [`create_draft`](#create_draft)
-accepts for the login authenticated on the current Bridge session, so a
-client can offer them before it stages files. It is offered only where
+and [`edit_draft`](#edit_draft) accept for the login authenticated on the
+current Bridge session, so a client can offer them before it stages files. It is offered only where
 `create_draft` is, needing writes on and `mail.organize` granted by the stdio
 `writes.groups` list or the HTTP grant, and only once the owner sets
 `writes.exposeDraftSenders` to true (see
@@ -1755,9 +1755,9 @@ spelled and the domain in lowercase, and is empty when there is none.
 Entries for any other login never appear. Croton never infers an address from
 mail or Sent.
 
-The list is a snapshot, not an approval: `create_draft` and `send_draft`
-check `from` against the login authenticated when they run. The tool is
-annotated read-only, and audit lines carry only its name, outcome and code,
+The list is a snapshot, not an approval: `create_draft`, `edit_draft` and
+`send_draft` check `from` against the login authenticated when they run.
+The tool is annotated read-only, and audit lines carry only its name, outcome and code,
 never an address. Over HTTP the call takes the shared write slot, so it
 returns `busy` while another write holds it and holds off other writes
 while it runs, and the bearer is checked at dispatch and again once the call holds its Bridge
@@ -1783,6 +1783,7 @@ before Bridge: stdio returns an unknown tool error and HTTP returns
 | `to` (optional) | the replacement's recipients, one address or an ordered array, under the `create_draft` rules; omit it for an unaddressed draft, which an original naming more than one To address refuses |
 | `cc` (optional) | the replacement's Cc addresses, under the `create_draft` rules; `[]` saves no Cc; required when the original has any Cc field |
 | `attachments` (optional) | the replacement's files in order: zero to ten entries, each exactly `{"keep": partId}` or `{"add": {"messageId": messageId, "partId": partId}}`; required when the original is multipart |
+| `from` (optional) | one bare mailbox address, under the `create_draft` `from` rules; omit it, or name the login, for the Bridge login, or name the original's From when the owner approved that address for the login in `writes.draftSenders` |
 
 Malformed arguments, including a `to` or `cc` that `create_draft` refuses
 and any other field such as `bcc`, `mailbox` or `MessageId`, return
@@ -1807,9 +1808,13 @@ returns `invalid_argument`. So does a `keep` of another message's part or an
 ID used as a part ID, returns `stale_id`. These checks are local, so each of
 these refusals happens before any mailbox is selected or read.
 
-From is the login on the current Bridge session, and everything else
-happens on that one session. If the server does not advertise `MOVE`, the
-call returns `unsupported` before any command. An ID issued before the
+From is the login on the current Bridge session, or with `from` the address
+`writes.draftSenders` approves for that login, chosen exactly as
+`create_draft` chooses it: a valid explicit `from` outside the login and its
+approved addresses, including an address approved only for another login,
+returns `sender_not_approved` once the login is known, before any mailbox is
+selected. Everything else happens on that one session. If the server does
+not advertise `MOVE`, the call returns `unsupported` before any command. An ID issued before the
 session reopened as another login returns `stale_id` before any command.
 Croton first reads each added file, in order, as `create_draft` reads a
 selected part: a fresh `EXAMINE` of its message, the UID check and
@@ -1843,10 +1848,19 @@ field, even a repeated, folded or empty one, returns `invalid_argument`:
 give its addresses again in `cc` to keep them, or `[]` to drop them. An
 original with any Bcc field returns `unsupported`, with or without `cc`,
 since the replacement never carries or silently drops a Bcc. The
-replacement is always from the login,
-so an original with a From field that does not parse, uses group syntax,
-names no mailbox or names any other mailbox, such as an address approved in `writes.draftSenders`, returns
-`unsupported` rather than being replaced from the login.
+replacement is from the sender above and never switches senders. Without
+`from`, or with `from` naming the login, an original with a From field that
+does not parse, uses group syntax, names no mailbox or names any other
+mailbox, such as an address approved in `writes.draftSenders`, returns
+`unsupported` rather than being replaced from the login. With `from` naming
+an approved alternate, the original must hold exactly one From field naming
+one mailbox outside any group, as [`send_draft`](#send_draft) requires;
+otherwise, including for a repeated From, the call returns `unsupported`.
+That mailbox must be exactly the approved address, comparing addresses as
+for `to`, so an original from the login or any other address returns
+`invalid_argument`. The stored From only has to match: it never approves a
+sender, and the replacement's From is the owner's spelling of the approved
+address.
 
 Gluon, Bridge's IMAP layer, drops a message's existing Trash membership
 before it moves that message to Trash, and Bridge can then delete the
@@ -3023,7 +3037,8 @@ otherwise before its final byte logs `not_saved`.
 
 `edit_draft` logs `error` with its code for arguments refused before any
 Bridge command, malformed or over a bound, such as an oversize `subject` or
-`text` or more than ten `attachments`, and for a failed login lookup. It
+`text` or more than ten `attachments`, for a failed login lookup and for an
+unapproved `from`. It
 logs `refused` with its code for every other refusal before the `APPEND`
 starts, including a foreign, mismatched or repeated file choice, a file or
 original that cannot be read, a selection over its section budget and an

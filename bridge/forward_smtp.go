@@ -33,10 +33,10 @@ func (adapter *Adapter) Sender(ctx context.Context) (string, <-chan struct{}, er
 	return login, closed, err
 }
 
-// DraftSender returns the From that create_draft and send_draft use while
-// login is authenticated: login itself when from is empty or names login,
-// otherwise the address of login's writes.draftSenders entry that from
-// names, matching local parts exactly and domains in any case. Only the
+// DraftSender returns the From that create_draft, edit_draft and send_draft
+// use while login is authenticated: login itself when from is empty or names
+// login, otherwise the address of login's writes.draftSenders entry that
+// from names, matching local parts exactly and domains in any case. Only the
 // owner's configuration approves an address; mail never does.
 func (adapter *Adapter) DraftSender(login, from string) (string, bool) {
 	owner, ok := CanonicalForwardMailbox(login)
