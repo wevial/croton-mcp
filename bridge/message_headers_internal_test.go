@@ -121,7 +121,7 @@ type headerTestSession struct {
 
 func (session *headerTestSession) Examine(context.Context, string) (mailboxSnapshot, error) {
 	session.examines++
-	return mailboxSnapshot{UIDValidity: session.uidValidity, UIDNext: headerTestUID + 1}, nil
+	return mailboxSnapshot{UIDValidity: session.uidValidity, UIDNext: headerTestUID + 1, Messages: 1}, nil
 }
 
 func (session *headerTestSession) UIDSearchWindow(_ context.Context, _ SearchQuery, window uidWindow, _ int) ([]uint32, error) {
