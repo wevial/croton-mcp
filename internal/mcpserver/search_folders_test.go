@@ -198,14 +198,14 @@ func TestSearchFolders(t *testing.T) {
 	t.Run("Shrink", func(t *testing.T) {
 		t.Parallel()
 
-		mailbox := func(name string, uidValidity uint32) testkit.MailboxSeed {
-			messages := make([]testkit.MessageSeed, 8)
+		mailbox := func(name string, uidValidity uint32, count int) testkit.MailboxSeed {
+			messages := make([]testkit.MessageSeed, count)
 			for index := range messages {
 				messages[index] = testkit.MessageSeed{UID: uint32(index + 1), Body: selectedBody(fmt.Sprintf("%d %s", index+1, strings.Repeat("s", 7000)), "Synthetic")}
 			}
 			return testkit.MailboxSeed{Name: name, UIDValidity: uidValidity, Messages: messages}
 		}
-		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{mailbox("INBOX", 8401), mailbox("Archive", 8402)}}, bridge.BoundsPatch{}, 0)
+		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{mailbox("INBOX", 8401, 8), mailbox("Archive", 8402, 8), mailbox("Large", 8403, 15)}}, bridge.BoundsPatch{}, 0)
 		session := connectTestClient(t, Options{Mail: f.adapter})
 
 		shrunk := searchFolders(t, session, map[string]any{"mailboxes": []string{"Archive", "INBOX"}, "limitPerFolder": 8})
@@ -217,6 +217,28 @@ func TestSearchFolders(t *testing.T) {
 		rest := searchFolders(t, session, map[string]any{"mailboxes": []string{"Archive"}, "limitPerFolder": 8, "cursors": []map[string]string{folderCursor("Archive", archive.NextCursor)}})
 		if fmt.Sprint(folderUIDs(rest.Folders[0])) != "[4 3 2 1]" || rest.Folders[0].Truncated {
 			t.Fatalf("rest = %+v", rest)
+		}
+
+		// Fifteen such results pass the Bridge output budget: search_mail
+		// still refuses the page, while a named folder keeps the prefix that
+		// fits, and its cursors reach every message once, in order.
+		requireToolError(t, callTool(t, session, "search_mail", map[string]any{"mailbox": "Large", "limit": 15}), errBoundsExceeded)
+		large := searchFolders(t, session, map[string]any{"mailboxes": []string{"Large", "INBOX"}, "limitPerFolder": 15})
+		if row := large.Folders[0]; folderStatuses(large) != "searched searched" || large.Incomplete || len(row.Results) == 0 || len(row.Results) >= 15 || !row.Truncated || row.NextCursor == "" ||
+			len(large.Folders[1].Results) == 0 {
+			t.Fatalf("large = %+v", large)
+		}
+		seen := folderUIDs(large.Folders[0])
+		for cursor := large.Folders[0].NextCursor; cursor != ""; {
+			if len(seen) > 15 {
+				t.Fatalf("Large UIDs %v repeat", seen)
+			}
+			page := searchFolders(t, session, map[string]any{"mailboxes": []string{"Large"}, "limitPerFolder": 15, "cursors": []map[string]string{folderCursor("Large", cursor)}})
+			seen = append(seen, folderUIDs(page.Folders[0])...)
+			cursor = page.Folders[0].NextCursor
+		}
+		if fmt.Sprint(seen) != "[15 14 13 12 11 10 9 8 7 6 5 4 3 2 1]" {
+			t.Fatalf("Large UIDs = %v, want each once, newest first", seen)
 		}
 	})
 
@@ -295,6 +317,25 @@ func TestSearchFolders(t *testing.T) {
 		missing := searchFolders(t, session, map[string]any{"mailboxes": []string{"INBOX", "Folders"}, "limitPerFolder": 1})
 		if got := folderStatuses(missing); got != "searched unavailable" || !missing.Incomplete {
 			t.Fatalf("statuses = %s, incomplete %v", got, missing.Incomplete)
+		}
+
+		// A folder that stops being selectable keeps its cursor, so once it
+		// is restored under the same generation it resumes below what was
+		// already returned.
+		work := searchPage(t, session, map[string]any{"mailbox": "Folders/Work", "limit": 1}).NextCursor
+		if err := f.server.SetMailboxAttributes("Folders/Work", `\Noselect`); err != nil {
+			t.Fatal(err)
+		}
+		hidden := searchFolders(t, session, map[string]any{"mailboxes": []string{"Folders/Work"}, "cursors": []map[string]string{folderCursor("Folders/Work", work)}})
+		if folderStatuses(hidden) != "unavailable" || !hidden.Incomplete || hidden.Folders[0].NextCursor != work {
+			t.Fatalf("hidden = %+v", hidden)
+		}
+		if err := f.server.SetMailboxAttributes("Folders/Work"); err != nil {
+			t.Fatal(err)
+		}
+		restored := searchFolders(t, session, map[string]any{"mailboxes": []string{"Folders/Work"}, "cursors": []map[string]string{folderCursor("Folders/Work", hidden.Folders[0].NextCursor)}})
+		if folderStatuses(restored) != "searched" || fmt.Sprint(folderUIDs(restored.Folders[0])) != "[2 1]" || restored.Incomplete {
+			t.Fatalf("restored = %+v", restored)
 		}
 	})
 

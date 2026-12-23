@@ -29,8 +29,9 @@ const defaultFoldersDeadline = 10 * time.Second
 
 // folderSearchResult is one requested folder's row, by its requested name.
 // Only a searched row carries results and its own truncated, nextCursor and
-// attachmentNamesIncomplete, as search_mail returns them. A skipped or
-// timed_out row returns the cursor it was given as nextCursor, unchanged.
+// attachmentNamesIncomplete, as search_mail returns them. An unavailable,
+// skipped or timed_out row returns the cursor it was given as nextCursor,
+// unchanged.
 type folderSearchResult struct {
 	Mailbox string `json:"mailbox"`
 	Status  string `json:"status"`
@@ -50,7 +51,7 @@ func searchFoldersToolDefinition() toolDefinition {
 	cursor := itoa(maxMessageIDArgumentBytes)
 	return toolDefinition{
 		name:        searchFoldersTool,
-		description: "Search 1 to 5 named mailboxes, exact names from list_folders, one after another with the search_mail filters, and return one row per mailbox in request order. No other mailbox is searched. Each row has status searched, with up to limitPerFolder results, newest UID first, and its own truncated, nextCursor and attachmentNamesIncomplete as search_mail returns them; unavailable when the mailbox is missing or not selectable; stale_id when its cursor's mailbox generation or login has changed, so start that mailbox again without cursor; timed_out when its time ran out before its page made progress; or skipped once the call's read deadline ran out. incomplete is set when any row is not searched. To continue, pass each nextCursor back in cursors as {mailbox, cursor} with the same filters; naming only some mailboxes continues those alone. A timed_out or skipped row returns the cursor it was given as nextCursor. A login change, a lost grant, cancellation or a Bridge failure fails the whole call.",
+		description: "Search 1 to 5 named mailboxes, exact names from list_folders, one after another with the search_mail filters, and return one row per mailbox in request order. No other mailbox is searched. Each row has status searched, with up to limitPerFolder results, newest UID first, and its own truncated, nextCursor and attachmentNamesIncomplete as search_mail returns them; unavailable when the mailbox is missing or not selectable; stale_id when its cursor's mailbox generation or login has changed, so start that mailbox again without cursor; timed_out when its time ran out before its page made progress; or skipped once the call's read deadline ran out. incomplete is set when any row is not searched. To continue, pass each nextCursor back in cursors as {mailbox, cursor} with the same filters; naming only some mailboxes continues those alone. An unavailable, timed_out or skipped row returns the cursor it was given as nextCursor. A login change, a lost grant, cancellation or a Bridge failure fails the whole call.",
 		schema: objectSchema(searchFilterSchemas(map[string]json.RawMessage{
 			"mailboxes":      mailboxListSchema(maxSearchFolders),
 			"limitPerFolder": integerSchema(1, maxFolderSearchLimit),
@@ -99,7 +100,7 @@ func runSearchFolders(ctx context.Context, deps Options, arguments json.RawMessa
 	queries := make([]bridge.SearchQuery, 0, len(input.Mailboxes))
 	for _, mailbox := range input.Mailboxes {
 		folder := query
-		folder.Mailbox, folder.Cursor, folder.Limit, folder.SkipEmptyMailbox = mailbox, cursors[mailbox], limit, true
+		folder.Mailbox, folder.Cursor, folder.Limit, folder.SkipEmptyMailbox, folder.EndBeforeOverflow = mailbox, cursors[mailbox], limit, true, true
 		// A forged cursor, or one issued for another mailbox or other
 		// filters, is refused before any folder is searched.
 		if mail.CheckSearch(folder) != nil {
@@ -114,11 +115,14 @@ func runSearchFolders(ctx context.Context, deps Options, arguments json.RawMessa
 		defer cancel()
 	}
 	ctx = bridge.WithSelection(ctx)
+	// The transport deadline can expire before the context's timer
+	// updates Err, so the deadline itself decides a skip.
+	deadline, _ := ctx.Deadline()
 	timeout := cmp.Or(deps.folderSearchTimeout, defaultFolderSearchCap)
 	result := &searchFoldersResult{Folders: make([]folderSearchResult, 0, len(queries))}
 	for _, folder := range queries {
 		row := folderSearchResult{Mailbox: folder.Mailbox, searchMailResult: searchMailResult{Results: []messageResult{}}}
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) || bridge.ReadBudgetSpent(ctx) {
+		if !time.Now().Before(deadline) || bridge.ReadBudgetSpent(ctx) {
 			row.Status, row.NextCursor = threadFolderSkipped, folder.Cursor
 			result.Folders, result.Incomplete = append(result.Folders, row), true
 			continue
@@ -135,7 +139,7 @@ func runSearchFolders(ctx context.Context, deps Options, arguments json.RawMessa
 		case errors.Is(ctx.Err(), context.Canceled):
 			return nil, errCanceled
 		case code == bridge.CodeMailboxNotFound:
-			row.Status = threadFolderUnavailable
+			row.Status, row.NextCursor = threadFolderUnavailable, folder.Cursor
 		case code == bridge.CodeStaleMessageID:
 			row.Status = errStaleID
 		case code == bridge.CodeCommandTimedOut:

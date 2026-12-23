@@ -128,6 +128,10 @@ type SearchQuery struct {
 	// generation that issued it, so get_thread never mixes another login's
 	// messages into a thread rooted in one.
 	SameLoginAs string
+	// EndBeforeOverflow ends a page that holds a result, with a cursor just
+	// below it, where the next result would pass Bounds.MaxOutputBytes,
+	// rather than failing the page. Only search_folders sets it.
+	EndBeforeOverflow bool
 	// SkipEmptyMailbox returns an empty page, sending no UID SEARCH, when
 	// EXAMINE reports no messages, since Bridge refuses a UID SEARCH in an
 	// empty mailbox. Only search_mail sets it.
@@ -441,6 +445,7 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 			}
 
 			for _, item := range metadata {
+				incomplete := namesIncomplete
 				if query.AttachmentName != "" {
 					namesIncomplete = namesIncomplete || !item.attachmentNamesComplete
 					if !item.attachmentNamed {
@@ -465,7 +470,13 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 					bytesLeft-- // Comma between items.
 				}
 				if len(encodedItem) > bytesLeft {
-					return errorCode(CodeBoundsExceeded)
+					if !query.EndBeforeOverflow || len(attemptResults) == 0 {
+						return errorCode(CodeBoundsExceeded)
+					}
+					// The page resumes just below its last result, so this
+					// one stays eligible and only what it shows counts.
+					namesIncomplete, start, ended = incomplete, attemptResults[len(attemptResults)-1].uid, true
+					break
 				}
 				bytesLeft -= len(encodedItem)
 				attemptResults = append(attemptResults, item)

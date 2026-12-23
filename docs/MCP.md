@@ -762,7 +762,10 @@ per requested mailbox, in request order, each `{"mailbox", "status",
   results, in descending UID order, and that mailbox's own `truncated`,
   `nextCursor` and `attachmentNamesIncomplete` with the meaning they have in
   `search_mail`. A mailbox that `EXAMINE` reports as empty is `searched`
-  with no results and no `nextCursor`.
+  with no results and no `nextCursor`. Unlike `search_mail`, a page whose
+  next result would pass the configured `bounds.maxOutputBytes` ends just
+  below its last result, `truncated` with a `nextCursor`, rather than failing
+  the call; only a first result that alone passes it does.
 - `unavailable` when `EXAMINE` is refused and a fresh, bounded `LIST` no
   longer shows the mailbox as selectable, as when it is missing, renamed or
   `\Noselect`.
@@ -776,9 +779,11 @@ per requested mailbox, in request order, each `{"mailbox", "status",
 - `skipped` once the call's read deadline has passed or its read budget has
   run out.
 
-A row other than `searched` has empty `results`. A `timed_out` or `skipped`
-row returns the cursor it was given, if any, as `nextCursor`, unchanged, so
-passing it back retries from the same place.
+A row other than `searched` has empty `results`. An `unavailable`,
+`timed_out` or `skipped` row returns the cursor it was given, if any, as
+`nextCursor`, unchanged, so passing it back once the mailbox is selectable
+again, under the same UIDVALIDITY, or once time allows, retries from the same
+place.
 
 The call has one read deadline: over HTTP, its request deadline or, behind
 the public listener, its read queue and budget; over stdio, which sets none,
