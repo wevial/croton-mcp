@@ -621,7 +621,7 @@ func TestNormalSendFiles(t *testing.T) {
 			"&lt;img src=&#34;https://remote.test/x.png&#34; onerror=alert(1)&gt;<br>\r\nLast &amp; final"
 		wantText := strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\n", "\r\n")
 		// Neither recipient list is sorted, so each keeps the caller's order.
-		to, cc, bcc := []string{"zed@recipient.test", forwardTo}, []string{"copy@copy.test"}, []string{"hidden@blind.test"}
+		to, cc, bcc := []string{"zed@recipient.test", forwardTo}, []string{"yolanda@copy.test", "abe@copy.test"}, []string{"hidden@blind.test"}
 
 		// The INBOX PNG is selected before the Drafts PDF, and the names
 		// come in the other order.
@@ -655,14 +655,14 @@ func TestNormalSendFiles(t *testing.T) {
 				t.Fatalf("format %v did not send one SMTP transaction", tc.format)
 			}
 
-			if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != rcptLines(to[0], to[1], cc[0], bcc[0]) {
+			if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != rcptLines(slices.Concat(to, cc, bcc)...) {
 				t.Fatalf("format %v SMTP envelope = %q, %q, want the login and To, Cc then Bcc in order", tc.format, got.from, got.to)
 			}
 			msg, err := mail.ReadMessage(strings.NewReader(got.message))
 			requireForwardSetup(t, err)
 			subject, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject"))
 			requireForwardSetup(t, err)
-			if msg.Header.Get("From") != forwardLogin || msg.Header.Get("To") != strings.Join(to, ", ") || msg.Header.Get("Cc") != cc[0] ||
+			if msg.Header.Get("From") != forwardLogin || msg.Header.Get("To") != strings.Join(to, ", ") || msg.Header.Get("Cc") != strings.Join(cc, ", ") ||
 				subject != "Files ✓" || len(msg.Header["Bcc"]) != 0 || strings.Contains(got.message, "blind.test") {
 				t.Fatalf("format %v MIME header differs from the approved sender, ordered To, Cc and subject, or reveals the Bcc", tc.format)
 			}
