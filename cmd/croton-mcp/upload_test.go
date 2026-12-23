@@ -604,6 +604,20 @@ type draftFile struct {
 	content []byte
 }
 
+func writeDraftFiles(t *testing.T, files []draftFile) []string {
+	t.Helper()
+	dir := t.TempDir()
+	var paths []string
+	for _, file := range files {
+		path := filepath.Join(dir, file.name)
+		if err := os.WriteFile(path, file.content, 0600); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, path)
+	}
+	return paths
+}
+
 type listedFile struct {
 	Filename    string `json:"filename"`
 	DecodedSize int    `json:"decodedSize"`
@@ -676,11 +690,7 @@ func TestUploadCLI(t *testing.T) {
 		c := newUploadCroton(t)
 		store := &memoryKeychain{items: map[string][]byte{}}
 		c.pair(t, store)
-		args := []string{"--destination", c.destination}
-		dir := t.TempDir()
-		for _, file := range files {
-			args = append(args, write(t, dir, file.name, file.content))
-		}
+		args := append([]string{"--destination", c.destination}, writeDraftFiles(t, files)...)
 		open := func() (keychain, error) { return store, nil }
 
 		var stdout bytes.Buffer

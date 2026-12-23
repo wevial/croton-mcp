@@ -371,14 +371,11 @@ func runLocalUpload(ctx context.Context, args []string, out io.Writer) error {
 	// A transport of its own takes no proxy from the environment. It must not
 	// send Connection: close: on a refusal the server would then close at
 	// once, and the unsent body would fail before the reply is read.
-	client := &http.Client{
-		Transport: &http.Transport{
-			DialContext: func(context.Context, string, string) (net.Conn, error) { return conn, nil },
-		},
-		Timeout:       uploadClient.Timeout,
-		CheckRedirect: uploadClient.CheckRedirect,
+	client := *uploadClient
+	client.Transport = &http.Transport{
+		DialContext: func(context.Context, string, string) (net.Conn, error) { return conn, nil },
 	}
-	return sendUpload(out, client, request)
+	return sendUpload(out, &client, request)
 }
 
 // uploadRequest frames the files, in order, as one form for destination.

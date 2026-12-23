@@ -61,20 +61,6 @@ func stageLocal(t *testing.T, dir string, paths ...string) string {
 	return strings.TrimSuffix(stdout, "\n")
 }
 
-func writeDraftFiles(t *testing.T, files []draftFile) []string {
-	t.Helper()
-	dir := t.TempDir()
-	var paths []string
-	for _, file := range files {
-		path := filepath.Join(dir, file.name)
-		if err := os.WriteFile(path, file.content, 0600); err != nil {
-			t.Fatal(err)
-		}
-		paths = append(paths, path)
-	}
-	return paths
-}
-
 func uploadForm(t *testing.T, field string, files ...draftFile) (string, []byte) {
 	t.Helper()
 	var body bytes.Buffer
