@@ -33,6 +33,36 @@ func TestOversizeResultsShrinkToValidBoundedJSON(t *testing.T) {
 			t.Fatalf("audit event lacks truncation metadata: %v", event)
 		}
 	}
+
+	// Link rows go last and whole, so every kept host is intact.
+	host := strings.Repeat("h", 63) + ".example"
+	linked := &getMessageResult{ID: "opaque-links", Mailbox: strings.Repeat("m", maxToolResultBytes-800), UIDValidity: 3001, UID: 7, Text: "text",
+		Attachments: []attachmentResult{{Filename: "a.bin"}}, LinkStatus: string(bridge.LinkStatusComplete)}
+	for range 10 {
+		linked.Links = append(linked.Links, bridge.LinkHost{Caption: "bank.example", Host: host})
+	}
+	encoded, truncated, err := encodeBounded(linked)
+	var kept getMessageResult
+	if err != nil || !truncated || len(encoded) > maxToolResultBytes || json.Unmarshal(encoded, &kept) != nil {
+		t.Fatalf("link shrink = %d bytes, %v, %v", len(encoded), truncated, err)
+	}
+	if len(kept.Links) == 0 || len(kept.Links) >= 10 || kept.LinkStatus != "partial" || kept.Text != "" || kept.Attachments != nil || kept.Truncation != (messageTruncation{Output: true}) {
+		t.Fatalf("link shrink kept %+v", kept)
+	}
+	for _, link := range kept.Links {
+		if link.Host != host || link.Caption != "bank.example" {
+			t.Fatalf("link shrink cut a row: %+v", link)
+		}
+	}
+
+	// Shrinking only the text still marks complete links partial.
+	texted := &getMessageResult{ID: "opaque-text", Mailbox: "INBOX", UIDValidity: 3001, UID: 8, Text: strings.Repeat("t", maxToolResultBytes),
+		Links: []bridge.LinkHost{{Caption: "bank.example", Host: "other.example"}}, LinkStatus: string(bridge.LinkStatusComplete)}
+	encoded, truncated, err = encodeBounded(texted)
+	kept = getMessageResult{}
+	if err != nil || !truncated || json.Unmarshal(encoded, &kept) != nil || len(kept.Links) != 1 || kept.Links[0].Host != "other.example" || kept.LinkStatus != "partial" || kept.Truncation != (messageTruncation{Output: true}) {
+		t.Fatalf("text shrink = %.200s, %v, %v", encoded, truncated, err)
+	}
 }
 
 func TestUnshrinkableOversizeResultIsBoundsExceeded(t *testing.T) {

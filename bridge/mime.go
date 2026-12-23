@@ -68,7 +68,7 @@ func normalizeMessage(reader io.Reader, limits NormalizeLimits) (NormalizedMessa
 		return NormalizedMessage{}, &NormalizeError{Code: errorCodeMalformedHeader}
 	}
 
-	normalized := NormalizedMessage{TextSource: TextSourceNone}
+	normalized := NormalizedMessage{TextSource: TextSourceNone, LinkStatus: LinkStatusUnavailable}
 	normalized.Headers, normalized.Truncation, err = canonicalHeaders(message.Header, headerBytes, limits)
 	if err != nil {
 		return NormalizedMessage{}, err
@@ -82,8 +82,8 @@ func normalizeMessage(reader io.Reader, limits NormalizeLimits) (NormalizedMessa
 	}
 
 	if normalized.TextSource == TextSourceHTML {
-		text, truncated := htmlText(normalized.Text, limits.MaxDecodedTextBytes)
-		normalized.Text = text
+		text, truncated, links, status := htmlText(normalized.Text, limits.MaxDecodedTextBytes, collector.htmlCut)
+		normalized.Text, normalized.Links, normalized.LinkStatus = text, links, status
 		normalized.Truncation.Text = normalized.Truncation.Text || truncated
 	}
 
@@ -317,10 +317,14 @@ func messageIDs(value string) []string {
 	return identifiers
 }
 
+// mimeCollector walks one message's MIME tree. htmlCut records whether the
+// selected HTML leaf itself was cut, apart from the aggregate text
+// truncation every text leaf feeds.
 type mimeCollector struct {
-	limits NormalizeLimits
-	result *NormalizedMessage
-	parts  int
+	limits  NormalizeLimits
+	result  *NormalizedMessage
+	parts   int
+	htmlCut bool
 }
 
 func (collector *mimeCollector) parseEntity(header textproto.MIMEHeader, body io.Reader, depth int) error {
@@ -412,6 +416,7 @@ func (collector *mimeCollector) parseEntity(header textproto.MIMEHeader, body io
 	case contentType == "text/html" && collector.result.TextSource == TextSourceNone:
 		collector.result.Text = text
 		collector.result.TextSource = TextSourceHTML
+		collector.htmlCut = transferTruncated || charsetTruncated
 	}
 
 	return nil
@@ -491,32 +496,28 @@ func decodeCharset(content []byte, label string, limit int) (string, bool, error
 	return strings.TrimRight(result, "\r\n"), truncated, nil
 }
 
-func htmlText(source string, limit int) (string, bool) {
+// htmlText flattens source, one decoded HTML section, to at most limit bytes
+// of text in the same walk that lists its anchors' destination hosts. cut
+// reports that source is only a prefix of its section, so its anchors are
+// listed by collectCut instead.
+func htmlText(source string, limit int, cut bool) (string, bool, []LinkHost, LinkStatus) {
 	document, err := html.Parse(strings.NewReader(source))
 	if err != nil {
-		return "", false
+		return "", false, nil, LinkStatusUnavailable
 	}
 
 	var fragments []string
-	var collect func(*html.Node)
-	collect = func(node *html.Node) {
-		switch node.Type {
-		case html.TextNode:
-			fragments = append(fragments, node.Data)
-		case html.ElementNode:
-			switch strings.ToLower(node.Data) {
-			case "script", "style", "head", "template", "noscript":
-				return
-			}
-		}
-
-		for child := range node.ChildNodes() {
-			collect(child)
-		}
+	var links linkCollector
+	if cut {
+		walkHTML(document, &fragments, nil)
+		links.collectCut(source)
+	} else {
+		walkHTML(document, &fragments, &links)
 	}
-	collect(document)
 
-	return truncateUTF8(strings.Join(strings.Fields(strings.Join(fragments, " ")), " "), limit)
+	text, truncated := truncateUTF8(strings.Join(strings.Fields(strings.Join(fragments, " ")), " "), limit)
+	hosts, status := links.result()
+	return text, truncated, hosts, status
 }
 
 func truncateUTF8(value string, limit int) (string, bool) {

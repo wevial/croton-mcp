@@ -25,7 +25,7 @@ tool, and the [tool list](#tool-list) at the end names them by group.
 
 | Group | What the assistant can do | What it cannot do |
 | --- | --- | --- |
-| `mail.read` | list folders, search, read messages and threads, list attachment metadata, preview a local forward, preview what a read or star change would do, check INBOX for new entries, check the send setup | change or send anything |
+| `mail.read` | list folders, search, read messages and threads, read several selected messages together, list attachment metadata, preview a local forward, preview what a read or star change would do, check INBOX for new entries, check the send setup | change or send anything |
 | `mail.organize` | mark read or starred, apply a previewed read or star change once, move, archive, trash and restore, mark spam, label, manage folders and labels, save, edit and discard drafts, save an attachment on the Croton host | send, even a draft it saved |
 | `mail.send` | send new mail, reply, forward, send a saved draft, leave a mailing list | — |
 
@@ -222,6 +222,7 @@ Croton is licensed under the [Apache License 2.0](LICENSE).
 ### `mail.read`
 
 - `list_folders`, `search_mail`, `get_message`, `get_thread`
+- `get_messages` (up to ten selected messages in one call, one result per ID)
 - `list_attachments` (metadata only), `select_digest_candidates`
 - `prepare_forward` (local stdio only; previews, sends nothing)
 - `preview_cleanup` (shows which messages a read or star change would alter;
@@ -238,7 +239,7 @@ Croton is licensed under the [Apache License 2.0](LICENSE).
 - `mark_spam`, `unmark_spam`, `apply_label`, `remove_label`
 - `create_mailbox`, `rename_mailbox`, `delete_mailbox` (exact `Folders/` or
   `Labels/` names; only an empty folder can be deleted)
-- `create_draft`, `edit_draft`, `discard_draft`
+- `create_draft`, `create_forward_draft`, `edit_draft`, `discard_draft`
 - `list_sender_addresses` (read-only, with `writes.exposeDraftSenders` set)
 - `save_attachment` (with `attachments.exportDir` set)
 

@@ -44,6 +44,9 @@ func registerForwardAttachments(server *mcp.Server, options Options, mail *bridg
 		if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) {
 			code = selectParts(args, in.PartIDs, maxDraftFiles, "messageId", "to", "text", "omitUnselected")
 		}
+		if code == "" && !bridge.ValidForwardMailbox(in.To) {
+			code = errInvalidArgument
+		}
 		if code == "" && mail == nil {
 			code = errUnavailable
 		}
