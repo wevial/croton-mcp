@@ -18,11 +18,7 @@ import (
 // draftTakesUploads reports whether session's create_draft offers uploadId.
 func draftTakesUploads(t *testing.T, session *mcp.ClientSession) bool {
 	t.Helper()
-	schema, ok := listedTool(t, session, createDraftTool).InputSchema.(map[string]any)
-	if !ok {
-		t.Fatal("create_draft has no input schema")
-	}
-	_, offered := schema["properties"].(map[string]any)["uploadId"]
+	_, offered := listedTool(t, session, createDraftTool).InputSchema.(map[string]any)["properties"].(map[string]any)["uploadId"]
 	return offered
 }
 
