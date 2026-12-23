@@ -354,10 +354,11 @@ type DraftChoice struct {
 // decoded files in order. It runs inside this operation, so it must not call
 // the adapter.
 //
-// login and closed are those that Sender returned for the From of compose,
-// and the IDs must have been issued for the same account, which must still be
-// current and unchanged since the edit queued. The server must
-// advertise native MOVE. On that one session, each added file is first read
+// login and closed are those that Sender returned when compose was
+// prepared, and sender is the From of compose: login itself or an address
+// DraftSender approves for it. The IDs must have been issued for the same
+// account, which must still be current and unchanged since the edit queued.
+// The server must advertise native MOVE. On that one session, each added file is first read
 // in order under the rules of ReadSelectedFiles, with no replay. Then a fresh
 // LIST must show a unique selectable \Drafts holder holding the ID's mailbox
 // and a different unique \Trash holder, under the rules of
@@ -367,7 +368,8 @@ type DraftChoice struct {
 // section budget, with at most maxFiles files and one well-formed Message-ID, after
 // BODYSTRUCTURE shows it is not multipart when files is nil, no Bcc field,
 // at most one To mailbox unless addressed, no Cc field unless copied, and
-// no From mailbox but login, since the replacement is always from login.
+// a From that editSender matches to sender, since the replacement is from
+// sender and never switches one.
 // checkTrashCopy must then find no copy of it in Trash. Reads of the kept and
 // added files share one section budget of maxBytes, capped at MaxDraftMIMEBytes,
 // and the composed message must fit MaxDraftMIMEBytes. Any failure so far
@@ -380,8 +382,8 @@ type DraftChoice struct {
 // COPYUID does not name the original as moved, is OutcomeUnknown, not a
 // refusal. Neither command is ever repeated, and a
 // lost APPEND completion leaves the original untouched.
-func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login string, closed <-chan struct{}, addressed, copied bool, files []DraftChoice, maxFiles, maxBytes int, compose func([][]byte) string) (DraftEdit, error) {
-	if closed == nil || !ValidForwardMailbox(login) || compose == nil || len(files) > maxFiles {
+func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, sender string, closed <-chan struct{}, addressed, copied bool, files []DraftChoice, maxFiles, maxBytes int, compose func([][]byte) string) (DraftEdit, error) {
+	if closed == nil || !ValidForwardMailbox(login) || !adapter.sendsAs(login, sender) || compose == nil || len(files) > maxFiles {
 		return DraftEdit{}, errorCode(CodeInvalidRequest)
 	}
 	id, err := adapter.decodeMessageID(identifier)
@@ -455,9 +457,9 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login string,
 			if err == nil && ((!addressed && !singleDraftTo(whole.raw)) || (!copied && len(rawHeaderFields(whole.raw, "Cc")) != 0)) {
 				return nil, errorCode(CodeInvalidRequest)
 			}
-			// The replacement never silently drops another sender.
-			if err == nil && !loginDraft(whole.raw, login) {
-				return nil, errorCode(CodeUnsupported)
+			// The replacement never silently drops or switches a sender.
+			if err == nil {
+				err = editSender(whole.raw, login, sender)
 			}
 			return whole.raw, err
 		})
@@ -529,6 +531,31 @@ func singleDraftTo(raw []byte) bool {
 	}
 	mailboxes, ok := replyAllMailboxes(to[0])
 	return len(to) == 1 && ok && len(mailboxes) <= 1
+}
+
+// editSender checks the From of a draft's complete root header raw against
+// sender, the From of its replacement: under loginDraft for login, otherwise
+// as the one From mailbox ReadDraft requires. A malformed or repeated From is
+// unsupported, and any other sender is an invalid request.
+func editSender(raw []byte, login, sender string) error {
+	if sender == login {
+		if !loginDraft(raw, login) {
+			return errorCode(CodeUnsupported)
+		}
+		return nil
+	}
+	from := rawHeaderFields(raw, "From")
+	if len(from) != 1 {
+		return errorCode(CodeUnsupported)
+	}
+	mailboxes, ok := fromMailboxes(from[0])
+	if !ok || len(mailboxes) != 1 {
+		return errorCode(CodeUnsupported)
+	}
+	if approved, _ := CanonicalForwardMailbox(sender); mailboxes[0] != approved {
+		return errorCode(CodeInvalidRequest)
+	}
+	return nil
 }
 
 // loginDraft reports whether every From field of a draft's complete root

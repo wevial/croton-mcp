@@ -121,7 +121,7 @@ JSON: unknown, null, duplicate and case-folded-alias fields fail.
 | `bounds.readTimeoutMs` | 10000 | how long a public HTTP read's Bridge work may run once admitted, with `imap.commandTimeoutMs` still bounding each operation within it; 1 to 10000, other values fail |
 | `audit.enabled` | false | tool-call, OAuth lifecycle and Bridge gate timing audit lines on stderr |
 | `writes.enabled` | true | mail writes over stdio and HTTP; see [Mail writes](#7-mail-writes) |
-| `writes.draftSenders` | `[]` | up to 32 login and address pairs that `create_draft`, `create_forward_draft` and `send_draft` may use as From; see [Send drafts from another address](#send-drafts-from-another-address) |
+| `writes.draftSenders` | `[]` | up to 32 login and address pairs that `create_draft`, `edit_draft`, `create_forward_draft` and `send_draft` may use as From; see [Send drafts from another address](#send-drafts-from-another-address) |
 | `writes.exposeDraftSenders` | false | with true, offer `list_sender_addresses` wherever `create_draft` is offered; see [Send drafts from another address](#send-drafts-from-another-address) |
 | `forward.enabled` | false | with writes on, expose `send_forward` in local stdio |
 | `forward.smtpPort` | none | Bridge SMTP port on `imap.host`; required for stdio forwarding, and with writes on, naming it with a valid `stateDir` offers `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail`, `send_draft` and `unsubscribe` over stdio, and naming it offers `mail.send` over HTTP |
@@ -600,9 +600,10 @@ files from pre-release builds that lack this checksum also block sending.
 
 ### Send drafts from another address
 
-`create_draft`, `create_forward_draft` and `send_draft` save and send from
-the Bridge login unless a call names `from`. To let them use another address of the same Proton
-account, pair it with the login in the same section:
+`create_draft`, `edit_draft`, `create_forward_draft` and `send_draft` save
+and send from the Bridge login unless a call names `from`. To let them use
+another address of the same Proton account, pair it with the login in the
+same section:
 
 ```json
 "writes": {"draftSenders": [{"login": "user@example.test", "address": "Alias@example.test"}]}
@@ -622,10 +623,12 @@ login, a display name or any other key stops startup. Local parts match
 exactly and domains in any case. An entry approves its address only while
 its login is authenticated: it adds no tool, grant, quota or login, and
 Croton never infers an address from mail. Credentials, the session checks,
-upload binding and the daily send limit stay with the login. `edit_draft`
-refuses a draft from any other address rather than replace it from the
-login. Croton reads the list only at startup, so restart each stdio
-session and the HTTP listener after changing it. See
+upload binding and the daily send limit stay with the login. Without
+`from`, `edit_draft` refuses a draft from any other address rather than
+replace it from the login; with `from` it keeps an approved address only
+when it is the draft's one From, and never switches senders. Croton reads
+the list only at startup, so restart each stdio session and the HTTP
+listener after changing it. See
 [MCP.md](MCP.md#create_draft).
 
 To let a client show these choices before it stages files, opt in:
