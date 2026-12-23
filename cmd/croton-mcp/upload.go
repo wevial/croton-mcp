@@ -19,6 +19,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -39,6 +40,8 @@ var (
 	errUploadRecord        = errors.New("stored upload pairing invalid")
 	errUploadStore         = errors.New("cannot store the upload pairing in the Keychain")
 	errUploadToken         = errors.New("upload token request failed")
+	errUploadRequest       = errors.New("upload request failed")
+	errLocalUploadOS       = errors.New("local upload requires Linux")
 	errUploadFiles         = errors.New("choose one to ten regular files of up to 18,000,000 bytes together, each named only with letters, digits, dots, hyphens and underscores")
 
 	uploadClientID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
@@ -331,9 +334,55 @@ func readUploadFile(name string, buffer []byte) ([]byte, error) {
 	return buffer[:n:n], nil
 }
 
-// stageUpload sends the files, in order, as one form to the paired
-// destination and writes only the returned handle to out.
-func stageUpload(ctx context.Context, out io.Writer, client *http.Client, store keychain, destination string, names []string, contents [][]byte) error {
+// runLocalUpload stages the named files with the server that runs with
+// --local-upload on the same state directory, over its upload socket. Only
+// their names and bytes leave this process, on one connection.
+func runLocalUpload(ctx context.Context, args []string, out io.Writer) error {
+	if runtime.GOOS != "linux" {
+		return errLocalUploadOS
+	}
+	flags := flag.NewFlagSet("upload-local", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	dir := flags.String("state-dir", "", "private owner state directory")
+	if flags.Parse(args) != nil {
+		return errors.New("invalid arguments")
+	}
+	if *dir == "" {
+		var err error
+		*dir, err = owneroauth.DefaultDir()
+		if err != nil {
+			return err
+		}
+	}
+
+	names, contents, err := readUploadFiles(flags.Args())
+	if err != nil {
+		return err
+	}
+	request, err := uploadRequest(ctx, "http://localhost/upload", names, contents)
+	if err != nil {
+		return err
+	}
+	conn, err := owneroauth.DialUpload(ctx, *dir)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	// A transport of its own takes no proxy from the environment. It must not
+	// send Connection: close: on a refusal the server would then close at
+	// once, and the unsent body would fail before the reply is read.
+	client := &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(context.Context, string, string) (net.Conn, error) { return conn, nil },
+		},
+		Timeout:       uploadClient.Timeout,
+		CheckRedirect: uploadClient.CheckRedirect,
+	}
+	return sendUpload(out, client, request)
+}
+
+// uploadRequest frames the files, in order, as one form for destination.
+func uploadRequest(ctx context.Context, destination string, names []string, contents [][]byte) (*http.Request, error) {
 	// Frame the form separately so posting reuses the original file buffers.
 	var framing bytes.Buffer
 	form := multipart.NewWriter(&framing)
@@ -341,35 +390,49 @@ func stageUpload(ctx context.Context, out io.Writer, client *http.Client, store 
 	size := 0
 	for i, name := range names {
 		if _, err := form.CreateFormFile("file", name); err != nil {
-			return errUploadFiles
+			return nil, errUploadFiles
 		}
 		readers = append(readers, bytes.NewReader(bytes.Clone(framing.Bytes())), bytes.NewReader(contents[i]))
 		size += framing.Len() + len(contents[i])
 		framing.Reset()
 	}
 	if form.Close() != nil {
-		return errUploadFiles
+		return nil, errUploadFiles
 	}
 	readers = append(readers, bytes.NewReader(framing.Bytes()))
 	size += framing.Len()
 	if size > owneroauth.MaxUploadRequestBytes {
-		return errUploadFiles
+		return nil, errUploadFiles
 	}
 
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, destination, io.MultiReader(readers...))
+	if err != nil {
+		return nil, errUploadRequest
+	}
+	request.ContentLength = int64(size)
+	request.Header.Set("Content-Type", form.FormDataContentType())
+	return request, nil
+}
+
+// stageUpload sends the files to the paired destination.
+func stageUpload(ctx context.Context, out io.Writer, client *http.Client, store keychain, destination string, names []string, contents [][]byte) error {
+	request, err := uploadRequest(ctx, destination, names, contents)
+	if err != nil {
+		return err
+	}
 	access, err := rotateUpload(ctx, client, store, destination)
 	if err != nil {
 		return err
 	}
-	var response *http.Response
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, destination, io.MultiReader(readers...))
-	if err == nil {
-		request.ContentLength = int64(size)
-		request.Header.Set("Content-Type", form.FormDataContentType())
-		request.Header.Set("Authorization", "Bearer "+access)
-		response, err = client.Do(request)
-	}
+	request.Header.Set("Authorization", "Bearer "+access)
+	return sendUpload(out, client, request)
+}
+
+// sendUpload sends request once and writes only the returned handle to out.
+func sendUpload(out io.Writer, client *http.Client, request *http.Request) error {
+	response, err := client.Do(request)
 	if err != nil {
-		return errors.New("upload request failed")
+		return errUploadRequest
 	}
 	defer response.Body.Close()
 
