@@ -54,14 +54,15 @@ func registerSendMail(server *mcp.Server, options Options, mail *bridge.Adapter,
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		message, code := composeMail(toolArguments(req))
-		return sendComposed(ctx, sendMailTool, mail, cfg, message, nil, code, options.Audit), nil
+		return sendComposed(ctx, sendMailTool, mail, cfg, message, nil, nil, code, options.Audit), nil
 	})
 }
 
 // sendComposed addresses message from the current Bridge login, reads the
-// selected attachments, if any, and submits once on that login's session,
-// unless code already refused the call.
-func sendComposed(ctx context.Context, tool string, mail *bridge.Adapter, cfg bridge.ForwardConfig, message forwardPreview, partIDs []string, code string, audit *Auditor) *mcp.CallToolResult {
+// selected attachments, if any, checking any approved names and types
+// against their sources, and submits once on that login's session, unless
+// code already refused the call.
+func sendComposed(ctx context.Context, tool string, mail *bridge.Adapter, cfg bridge.ForwardConfig, message forwardPreview, partIDs []string, approved []bridge.AttachmentMetadata, code string, audit *Auditor) *mcp.CallToolResult {
 	var closed <-chan struct{}
 	if code == "" && mail == nil {
 		code = errUnavailable
@@ -82,7 +83,7 @@ func sendComposed(ctx context.Context, tool string, mail *bridge.Adapter, cfg br
 	// A read that reopens the session changes closed, so SubmitForward then
 	// refuses the message.
 	if code == "" {
-		message.Attachments, code = readAttachments(ctx, mail, partIDs)
+		message.Attachments, code = readAttachments(ctx, mail, partIDs, approved)
 	}
 	return submitOnce(ctx, tool, mail, cfg, message, closed, code, nil, audit)
 }

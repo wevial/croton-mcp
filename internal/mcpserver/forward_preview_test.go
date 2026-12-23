@@ -107,9 +107,11 @@ type forwardFixture struct {
 
 	// sourceStructure and sourceBodies, when set, answer BODYSTRUCTURE and
 	// numbered PEEKs in place of the message while INBOX is the mailbox
-	// last examined or selected, as for another message there.
+	// last examined or selected, as for another message there, and
+	// sourceMIME its sections' MIME header PEEKs.
 	sourceStructure string
 	sourceBodies    map[string]string
+	sourceMIME      map[string]string
 	selected        string
 
 	// seen is the message's \Seen flag, reported in its FLAGS. A FETCH of
@@ -518,6 +520,9 @@ func (f *forwardFixture) reply(command string) string {
 	if section, ok := strings.CutPrefix(command, "UID FETCH 1 (UID BODY.PEEK["); ok {
 		if section, ok = strings.CutSuffix(section, "])"); ok {
 			fields, exists := f.mimeFields[section]
+			if source && strings.HasSuffix(section, ".MIME") {
+				fields, exists = f.sourceMIME[section]
+			}
 			if !exists {
 				return "BAD"
 			}

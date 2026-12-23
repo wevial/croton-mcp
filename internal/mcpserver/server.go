@@ -61,19 +61,19 @@ type Options struct {
 	// oneClickDial opens unsubscribe's one-click connection. Only tests set
 	// it; nil refuses every host that is not public.
 	oneClickDial oneClickDialer
-	// drafts registers the remote create_draft, edit_draft and
-	// discard_draft, and list_sender_addresses when it exposes draft
-	// senders. Only NewHTTP sets it.
+	// drafts registers the remote create_draft, create_forward_draft,
+	// edit_draft and discard_draft, and list_sender_addresses when it
+	// exposes draft senders. Only NewHTTP sets it.
 	drafts *bridge.Adapter
 	// uploads lets the remote create_draft take the owner's uploaded files
 	// by uploadId. Only NewHTTP sets it.
 	uploads *DraftUploads
 	Audit   *Auditor
 	// Writes is the owner's writes.enabled switch. Without it, neither Triage,
-	// create_draft, edit_draft, discard_draft nor a configured send_forward,
-	// send_mail, send_mail_with_attachments, reply_mail,
-	// reply_mail_with_attachments, forward_with_attachments, reply_all_mail,
-	// send_draft or unsubscribe is listed or callable.
+	// create_draft, create_forward_draft, edit_draft, discard_draft nor a
+	// configured send_forward, send_mail, send_mail_with_attachments,
+	// reply_mail, reply_mail_with_attachments, forward_with_attachments,
+	// reply_all_mail, send_draft or unsubscribe is listed or callable.
 	Writes bool
 	// WriteGroups is the owner's writes.groups list, loaded at startup. It
 	// narrows the stdio writers that Writes allows; nil allows all of them.
@@ -135,6 +135,7 @@ var mailGroups = map[string]string{
 	renameMailboxTool:       bridge.WriteGroupOrganize,
 	deleteMailboxTool:       bridge.WriteGroupOrganize,
 	createDraftTool:         bridge.WriteGroupOrganize,
+	createForwardDraftTool:  bridge.WriteGroupOrganize,
 	editDraftTool:           bridge.WriteGroupOrganize,
 	discardDraftTool:        bridge.WriteGroupOrganize,
 	listSenderAddressesTool: bridge.WriteGroupOrganize,
@@ -202,6 +203,9 @@ func New(options Options) *Server {
 			registerCreateDraft(sdkServer, options, options.Forward.adapter)
 			listed[createDraftTool] = true
 		}
+		if options.localWrite(createForwardDraftTool) {
+			registerCreateForwardDraft(sdkServer, options, options.Forward.adapter)
+		}
 		if options.localWrite(listSenderAddressesTool) && options.Forward.adapter.ExposesDraftSenders() {
 			registerListSenderAddresses(sdkServer, options, options.Forward.adapter)
 		}
@@ -257,6 +261,7 @@ func New(options Options) *Server {
 	}
 	if options.drafts != nil {
 		registerCreateDraft(sdkServer, options, options.drafts)
+		registerCreateForwardDraft(sdkServer, options, options.drafts)
 		registerEditDraft(sdkServer, options, options.drafts)
 		registerDiscardDraft(sdkServer, options, options.drafts)
 		if options.drafts.ExposesDraftSenders() {

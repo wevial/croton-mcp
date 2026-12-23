@@ -281,6 +281,37 @@ func TestMailPartsBudget(t *testing.T) {
 		}
 	})
 
+	// A named part's MIME header read is charged to the one section budget
+	// shared across messages. Sections of two messages that exactly fill it
+	// are read and sent whole under generated names; naming the second
+	// refuses its section read before SMTP.
+	t.Run("Names", func(t *testing.T) {
+		report, chart := exportPayload(12_000_000), exportPayload(57_000)
+		reportWire := wrappedBase64(report)
+		chartWire := wrappedBase64(chart)
+		chartWire += strings.Repeat("\r\n", (bridge.MaxDraftMIMEBytes-len(reportWire)-len(chartWire))/2)
+		if len(reportWire)+len(chartWire) != bridge.MaxDraftMIMEBytes {
+			t.Fatal("setup: the sections do not fill the budget")
+		}
+		f, drafted, sources := sourcesFixture(t, []sourceFile{namedFile("application/pdf", "report.pdf", report)},
+			[]sourceFile{namedFile("image/png", "chart.png", chart)}, []string{chartWire})
+		p := newSMTPPeer(t, "", "")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+		reportReads := draftsRead(sectionPeek("2", len(reportWire)))
+
+		requireRemoteOutcome(t, callTool(t, session, sendAttachmentsTool, attachArgs(drafted[0].PartID, sources[0].PartID)), "accepted")
+		f.requireReads(t, "the generated names", slices.Concat(reportReads, filesRead(sectionPeek("2", len(chartWire)))))
+		if got := decodeAttached(t, (<-p.deliveries).message); !slices.EqualFunc(got.attachments, [][]byte{report, chart}, bytes.Equal) {
+			t.Fatal("the files filling the budget were not sent whole")
+		}
+
+		requireToolError(t, callTool(t, session, sendAttachmentsTool, namedArgs([]map[string]any{listedName(sources[0])}, drafted[0].PartID, sources[0].PartID)), errBoundsExceeded)
+		f.requireReads(t, "the named selection", slices.Concat(reportReads, filesRead(mimeRead("2"))))
+		if p.connections.Load() != 1 || p.data.Load() != 1 {
+			t.Fatal("a selection over the section budget reached SMTP")
+		}
+	})
+
 	// A part over the export limits is still refused by save_attachment
 	// before its section is read, though it can be sent.
 	t.Run("Export", func(t *testing.T) {
