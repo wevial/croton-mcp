@@ -51,9 +51,8 @@ type Bounds struct {
 	WaitingReads   int
 	QueueTimeoutMs int
 	ReadTimeoutMs  int
-	// DraftTimeoutMs bounds one draft APPEND, one SMTP submission, and an
-	// HTTP call that saves a draft or submits mail from request start. It is
-	// the explicit
+	// DraftTimeoutMs bounds a draft APPEND, an SMTP submission and an HTTP call
+	// that saves a draft or submits mail from request start. It is the explicit
 	// imap.commandTimeoutMs, or defaultDraftTimeout when that is omitted or 0.
 	DraftTimeoutMs int
 }
