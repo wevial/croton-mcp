@@ -29,6 +29,9 @@ var approvedName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*\.(pdf|png|jpg|
 
 var approvedTypes = map[string]string{"pdf": "application/pdf", "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "txt": "text/plain"}
 
+// approvedTypeSchema is one of the media types approvedTypes allows.
+var approvedTypeSchema = json.RawMessage(`{"type":"string","enum":["application/pdf","image/png","image/jpeg","text/plain"]}`)
+
 // Absent keys stay nil; an explicit empty subject or text is a valid draft.
 // To is one mailbox or an array of them, checked by draftRecipients. Cc
 // is absent, empty or a list beside a To.
@@ -226,7 +229,7 @@ func partMetadataSchema() json.RawMessage {
 	entry := objectSchema(map[string]json.RawMessage{
 		"partId":      stringSchema(maxMessageIDArgumentBytes),
 		"filename":    stringSchema(maxApprovedNameBytes),
-		"contentType": json.RawMessage(`{"type":"string","enum":["application/pdf","image/png","image/jpeg","text/plain"]}`),
+		"contentType": approvedTypeSchema,
 	}, partMetadataKeys)
 	return json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(maxDraftFiles) + `,"items":` + string(entry) + `}`)
 }

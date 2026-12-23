@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"net/mail"
 	"slices"
@@ -333,10 +334,11 @@ type DraftEdit struct {
 
 // DraftChoice is one file of a replacement draft: Keep, a part ID of the
 // selected original, or Part, a part ID of the message Source names.
-// Filename, only beside Keep, is the name the caller approved for the kept
-// file.
+// Filename is the name the caller approved for the file and ContentType,
+// only beside a Filename, its approved bare media type. A kept file may be
+// named alone, as application/octet-stream; an added file only with both.
 type DraftChoice struct {
-	Keep, Source, Part, Filename string
+	Keep, Source, Part, Filename, ContentType string
 }
 
 // EditDraft saves a complete replacement of one selected draft, then moves
@@ -349,8 +351,11 @@ type DraftChoice struct {
 // Before any Bridge command, each kept part must be of the selected original
 // and each added part of its Source, and no part may be chosen twice under
 // any spelling. A kept part with a Filename must, in the original's whole
-// read, be listed under exactly that decoded name as
-// application/octet-stream; compose names it so. Unless addressed, the
+// read, be listed under exactly that decoded name, declared whole in its
+// BODYSTRUCTURE, and as its ContentType, or application/octet-stream
+// without one. An added part with a Filename is read under the approval
+// rules of ReadSelectedFiles for that name and ContentType. compose names
+// each so. Unless addressed, the
 // replacement has no To, so an original naming more than one To mailbox is
 // refused: its recipients must be given again explicitly. Unless copied, the replacement has no Cc, so an original
 // with any Cc field is refused the same way. An original with any Bcc field
@@ -427,7 +432,11 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, sender
 				keptSections = append(keptSections, part.Part)
 				continue
 			}
-			added, err := adapter.readSelectedFiles(ctx, worker, part, []string{part.Part}, nil, selectionBudget)
+			var approved []AttachmentMetadata
+			if files[index].Filename != "" {
+				approved = []AttachmentMetadata{{Filename: files[index].Filename, ContentType: files[index].ContentType}}
+			}
+			added, err := adapter.readSelectedFiles(ctx, worker, part, []string{part.Part}, approved, selectionBudget)
 			if err != nil {
 				return err
 			}
@@ -479,7 +488,8 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, sender
 				return errorCode(CodeUnsupported)
 			}
 			file := whole.files[kept]
-			if named := files[index].Filename; named != "" && (file.Filename != named || file.ContentType != "application/octet-stream") {
+			if named := files[index].Filename; named != "" && (whole.names[kept] != named ||
+				file.ContentType != cmp.Or(files[index].ContentType, "application/octet-stream")) {
 				return errorCode(CodeInvalidRequest)
 			}
 			contents[index] = file.Content
@@ -617,7 +627,8 @@ func (adapter *Adapter) draftChoices(id messageIDPayload, files []DraftChoice) (
 	for _, file := range files {
 		message, partID := id, file.Keep
 		switch {
-		case (file.Keep == "") == (file.Source == "" && file.Part == ""), file.Keep == "" && file.Filename != "":
+		case (file.Keep == "") == (file.Source == "" && file.Part == ""), file.Filename == "" && file.ContentType != "",
+			file.Keep == "" && file.Filename != "" && file.ContentType == "":
 			return nil, errorCode(CodeInvalidRequest)
 		case file.Keep == "":
 			source, err := adapter.decodeMessageID(file.Source)

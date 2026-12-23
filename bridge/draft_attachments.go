@@ -293,7 +293,8 @@ func (adapter *Adapter) ReadDraftFiles(ctx context.Context, identifier string, m
 
 // wholeDraft is one selected draft read whole: its complete root header, as
 // read and as parsed, the header budget it was read under, its decoded text
-// and, in wire order, its files and their sections.
+// and, in wire order, its files, their sections and the names their
+// BODYSTRUCTURE declares whole, as attachmentLeaf names them.
 type wholeDraft struct {
 	raw      []byte
 	root     *mail.Message
@@ -301,6 +302,7 @@ type wholeDraft struct {
 	text     string
 	files    []DraftFile
 	sections []string
+	names    []string
 }
 
 // readDraftFiles selects and reads, on worker's session, the draft id names
@@ -432,6 +434,7 @@ func (adapter *Adapter) readWholeDraft(ctx context.Context, session bridgeSessio
 		whole.files = append(whole.files, DraftFile{Content: content, DraftAttachment: DraftAttachment{PartID: partIDs[index],
 			Filename: metadata[index].Filename, ContentType: metadata[index].ContentType, DecodedSize: len(content), SHA256: hex.EncodeToString(sum[:])}})
 		whole.sections = append(whole.sections, leaf.section())
+		whole.names = append(whole.names, leaf.name)
 	}
 	return whole, nil
 }
