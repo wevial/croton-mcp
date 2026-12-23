@@ -120,7 +120,9 @@ func sessionOpen(closed <-chan struct{}) bool {
 // SubmitForward spends the reservation while holding the source Bridge
 // session, then submits the frozen envelope and MIME in one SMTP transaction.
 // Both forwards and composed messages use it. reserve receives the Bridge
-// operation context, so its lock wait ends by the command deadline.
+// operation context, so its lock wait ends by the command deadline. The SMTP
+// transaction, from connect to the final reply, has DraftTimeout and never
+// outlasts an earlier deadline of ctx.
 // recipients is the ordered envelope; every one must be accepted before DATA.
 // login authenticates and must still hold the session; sender is the
 // envelope sender, login itself or an address DraftSender approves for it.
@@ -149,6 +151,7 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 		return "", err
 	}
 
+	call := ctx
 	ctx, cancel := adapter.operationContext(ctx)
 	defer cancel()
 	worker, release, err := adapter.lease(ctx, "submit_forward", true, closed)
@@ -192,6 +195,10 @@ func (adapter *Adapter) SubmitForward(ctx context.Context, cfg ForwardConfig, lo
 		return "", errorCode(CodeAuthentication)
 	}
 
+	// Bridge can take as long to confirm a large message as a large draft
+	// save, so the transaction takes the draft allowance from here.
+	ctx, cancel = context.WithTimeout(call, adapter.DraftTimeout())
+	defer cancel()
 	dial := net.Dialer{Timeout: time.Duration(imap.ConnectTimeoutMs) * time.Millisecond}
 	raw, err := dial.DialContext(ctx, "tcp", endpoint.String())
 	if err != nil {

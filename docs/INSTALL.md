@@ -109,7 +109,7 @@ JSON: unknown, null, duplicate and case-folded-alias fields fail.
 | `imap.host` | `127.0.0.1` | loopback IP literal, not a hostname |
 | `imap.port` | `1143` | Bridge's IMAP port |
 | `imap.tlsMode` | `starttls` | `starttls` or `implicit` |
-| `imap.connectTimeoutMs`, `imap.commandTimeoutMs` | `5000` | at most `60000`; a draft `APPEND`, and an HTTP `create_draft`, `create_forward_draft` or `edit_draft` call from request start, take `20000` when `imap.commandTimeoutMs` is omitted or `0`, and an explicit `imap.commandTimeoutMs` otherwise |
+| `imap.connectTimeoutMs`, `imap.commandTimeoutMs` | `5000` | at most `60000`; a draft `APPEND`, one SMTP submission from connect to its final reply, and an HTTP call of `create_draft`, `create_forward_draft`, `edit_draft` or a tool that submits mail from request start, take `20000` when `imap.commandTimeoutMs` is omitted or `0`, and an explicit `imap.commandTimeoutMs` otherwise |
 | `bounds.maxSearchResults` | 50 | clamped to 250 |
 | `bounds.maxFolderResults` | 200 | clamped to 1000 |
 | `bounds.maxBodyBytes` | 262144 | clamped to 1048576 |
