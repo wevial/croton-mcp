@@ -52,8 +52,10 @@ type forwardPreview struct {
 	AlsoTo []string `json:"-"`
 	// HTML is the text/html alternative of Body, rendered from it. Only
 	// send_mail sets it, for format normal or simple and never beside
-	// Attachments, send_mail_with_attachments, for normal beside them, and
-	// send_draft, for normal, with or without them.
+	// Attachments, send_mail_with_attachments and
+	// reply_mail_with_attachments, for normal beside them, reply_mail, for
+	// normal without them, and reply_all_mail and send_draft, for normal,
+	// with or without them.
 	HTML string `json:"-"`
 	// Cc and Bcc follow To in the envelope. send_mail and reply_mail set
 	// them; create_draft, create_forward_draft, edit_draft and send_draft

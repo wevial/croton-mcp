@@ -163,6 +163,12 @@ func TestReplyAllParts(t *testing.T) {
 		}
 	})
 
+	// A reply that fits as plain is refused as normal, which only its HTML
+	// alternative pushes over the encoded limit.
+	t.Run("Encoded", func(t *testing.T) {
+		requireNormalOversize(t, replyAllMailTool, replyAllPartsArgs)
+	})
+
 	t.Run("Refuse", func(t *testing.T) {
 		f, _, ids := replyAllPartsFixture(t, exportPayload(100))
 		p := newSMTPPeer(t, "", "")
@@ -220,8 +226,8 @@ func TestReplyAllParts(t *testing.T) {
 		p := newSMTPPeer(t, "", "")
 		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
 
-		// Only an omitted partIds keeps the plain-text MIME; the header is
-		// otherwise the same.
+		// Only an omitted partIds sends no files; the header is otherwise
+		// the same.
 		plain := replyAllArgs(f.id, replyAllTo, replyAllCc, "See attached")
 		requireRemoteOutcome(t, callTool(t, session, replyAllMailTool, plain), "accepted")
 		plainSent := (<-p.deliveries).message
