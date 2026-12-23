@@ -213,31 +213,18 @@ func (adapter *Adapter) readSelectedFiles(ctx context.Context, worker *bridgeWor
 		return nil, errorCode(CodeUnsupported)
 	}
 	leaves := make([]*attachmentLeaf, 0, len(sections))
-	for index, section := range sections {
+	for _, section := range sections {
 		leaf, err := projector.leaf(section, MaxDraftMIMEBytes, MaxDraftMIMEBytes)
 		if err != nil {
 			return nil, err
 		}
-		if approved != nil && approved[index].Filename != "" && (projector.truncation != (Truncation{}) ||
-			leaf.name != approved[index].Filename || leaf.mediaType != approved[index].ContentType) {
-			return nil, errorCode(CodeInvalidRequest)
-		}
 		leaves = append(leaves, leaf)
 	}
-	// Gluon can recover a clean BODYSTRUCTURE name from a malformed
-	// declaration, so each approved part's own MIME header must also declare
-	// it exactly so before any content is read.
-	for index, leaf := range leaves {
-		if approved == nil || approved[index].Filename == "" {
-			continue
-		}
-		raw, err := readDraftHeader(ctx, session, id.UID, leaf.part, adapter.config.Bounds.MaxHeaderBytes, budget)
-		if err != nil {
-			return nil, err
-		}
-		if !validDraftFileHeader(raw, approved[index], leaf.encoding) {
-			return nil, errorCode(CodeInvalidRequest)
-		}
+	if err := projector.approves(leaves, approved); err != nil {
+		return nil, err
+	}
+	if err := approvedHeaders(ctx, session, id.UID, leaves, approved, adapter.config.Bounds.MaxHeaderBytes, budget); err != nil {
+		return nil, err
 	}
 
 	files := make([][]byte, 0, len(leaves))
@@ -249,6 +236,41 @@ func (adapter *Adapter) readSelectedFiles(ctx context.Context, worker *bridgeWor
 		files = append(files, content)
 	}
 	return files, nil
+}
+
+// approves refuses, before any section is read, any of leaves, which
+// projector projected, that approved names at its index but projector does
+// not list whole, with no part, depth or attachment metadata truncated,
+// exactly under that name and bare media type.
+func (projector *attachmentProjector) approves(leaves []*attachmentLeaf, approved []AttachmentMetadata) error {
+	for index, leaf := range leaves {
+		if approved != nil && approved[index].Filename != "" && (projector.truncation != (Truncation{}) ||
+			leaf.name != approved[index].Filename || leaf.mediaType != approved[index].ContentType) {
+			return errorCode(CodeInvalidRequest)
+		}
+	}
+	return nil
+}
+
+// approvedHeaders reads by PEEK, on session and within headerLimit and
+// budget, the complete MIME header of each of leaves that approved names at
+// its index, and refuses one that does not declare it once that way under
+// validDraftFileHeader. Gluon can recover a clean BODYSTRUCTURE name from a
+// malformed declaration, so this runs before any content is read.
+func approvedHeaders(ctx context.Context, session bridgeSession, uid uint32, leaves []*attachmentLeaf, approved []AttachmentMetadata, headerLimit int, budget *sectionBudget) error {
+	for index, leaf := range leaves {
+		if approved == nil || approved[index].Filename == "" {
+			continue
+		}
+		raw, err := readDraftHeader(ctx, session, uid, leaf.part, headerLimit, budget)
+		if err != nil {
+			return err
+		}
+		if !validDraftFileHeader(raw, approved[index], leaf.encoding) {
+			return errorCode(CodeInvalidRequest)
+		}
+	}
+	return nil
 }
 
 // DraftFile is one file of a draft read for sending: its fingerprint and

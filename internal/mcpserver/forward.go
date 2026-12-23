@@ -62,7 +62,7 @@ type forwardPreview struct {
 	// reply_mail_with_attachments, forward_with_attachments, create_draft,
 	// create_forward_draft and send_draft set. Each follows the text as an
 	// inert part under a generated name, or under the matching FileHeaders
-	// entry when send_draft, create_draft or edit_draft sets them.
+	// entry when the tool sets them for approved or kept names.
 	Attachments [][]byte `json:"-"`
 	// FileHeaders are the Content-Type and Content-Disposition fields, each
 	// line ending in CRLF, that fileHeaders encoded for each attachment.
@@ -163,13 +163,15 @@ func renderForward(ctx context.Context, mail *bridge.Adapter, args json.RawMessa
 	if !strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) || !bridge.ValidForwardMailbox(in.To) {
 		return forwardPreview{}, nil, errInvalidArgument
 	}
-	return renderForwardParts(ctx, mail, args, in, nil)
+	return renderForwardParts(ctx, mail, args, in, nil, nil)
 }
 
 // renderForwardParts renders the forward in, already strictly decoded from
-// args, with the attachments partIDs select from the same message. Its
-// callers check in.To: only create_forward_draft leaves it empty.
-func renderForwardParts(ctx context.Context, mail *bridge.Adapter, args json.RawMessage, in forwardInput, partIDs []string) (forwardPreview, <-chan struct{}, string) {
+// args, with the attachments partIDs select from the same message, each
+// checked against any name and type approved for it, as approvedParts
+// returns them. Its callers check in.To: only create_forward_draft leaves it
+// empty.
+func renderForwardParts(ctx context.Context, mail *bridge.Adapter, args json.RawMessage, in forwardInput, partIDs []string, approved []bridge.AttachmentMetadata) (forwardPreview, <-chan struct{}, string) {
 	if !validMessageIdentifier(in.MessageID) {
 		return forwardPreview{}, nil, errInvalidArgument
 	}
@@ -185,7 +187,7 @@ func renderForwardParts(ctx context.Context, mail *bridge.Adapter, args json.Raw
 		return forwardPreview{}, nil, errInvalidArgument
 	}
 
-	source, err := mail.ReadForwardSource(ctx, in.MessageID, in.TextOnly, partIDs)
+	source, err := mail.ReadForwardSource(ctx, in.MessageID, in.TextOnly, partIDs, approved)
 	if err != nil {
 		return forwardPreview{}, nil, mapAdapterError(err)
 	}

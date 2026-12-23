@@ -312,6 +312,61 @@ func TestMailPartsBudget(t *testing.T) {
 		}
 	})
 
+	// Approved names lengthen a forward's file headers. A forward that fits
+	// under its generated name but not under the approved one is refused
+	// with its measured size after the reads and before the quota or SMTP.
+	// Without partMetadata the same forward keeps its generated name and
+	// sends with the one slot.
+	t.Run("ForwardNames", func(t *testing.T) {
+		pdf := "application/pdf"
+		name := strings.Repeat("r", 96) + ".pdf"
+		approvedFields, ok := fileHeaders(name, pdf)
+		if !ok {
+			t.Fatal("fileHeaders refused the approved name")
+		}
+		extra := len(approvedFields) - len("Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"attachment-1.bin\"\r\n")
+
+		f := plainForwardFixture(t)
+		small := exportPayload(57)
+		_, ids := f.setForwardFiles(t, namedFile(pdf, name, small))
+		measure := newSMTPPeer(t, "", "")
+		measured := seenClient(t, forwardEndpoint(t, f, measure.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+		requireForwardOutcome(t, callTool(t, measured, forwardAttachmentsTool, forwardAttachArgs(f.id, ids[0])), "accepted", 0, 0)
+		base := len((<-measure.deliveries).message) - base64WireLen(len(small))
+		size := (bridge.MaxDraftMIMEBytes - base) / 78 * 57
+		for base+base64WireLen(size+1) <= bridge.MaxDraftMIMEBytes {
+			size++
+		}
+		generated := base + base64WireLen(size)
+		if generated > bridge.MaxDraftMIMEBytes || generated+extra <= bridge.MaxDraftMIMEBytes {
+			t.Fatal("setup: the forward does not fit only under its generated name")
+		}
+
+		content := exportPayload(size)
+		encoded, ids := f.setForwardFiles(t, namedFile(pdf, name, content))
+		p := newSMTPPeer(t, "", "")
+		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 1))
+		var audit auditLog
+		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeGroupToken), "send.test", "2026-07-28")
+		args := forwardAttachArgs(f.id, ids[0])
+		args["partMetadata"] = []map[string]any{partName(ids[0], name, pdf)}
+		requireOversize(t, callTool(t, session, forwardAttachmentsTool, args), generated+extra)
+		f.requireReads(t, "an oversize named forward", slices.Concat(sourceRead, []string{mimeRead("2"), sectionPeek("2", len(encoded[0]))}))
+		requireNoSMTP(t, p, "an oversize named forward")
+		const refused = `{"event":"tool_call","tool":"forward_with_attachments","outcome":"error","code":"bounds_exceeded","client_id":"s","client_name":""}` + "\n"
+		if audit.String() != refused {
+			t.Fatalf("unexpected audit fields: %s", audit.String())
+		}
+
+		requireForwardOutcome(t, callTool(t, session, forwardAttachmentsTool, forwardAttachArgs(f.id, ids[0])), "accepted", 0, 0)
+		f.requireReads(t, "the unnamed forward", slices.Concat(sourceRead, []string{sectionPeek("2", len(encoded[0]))}))
+		got := <-p.deliveries
+		if len(got.message) != generated {
+			t.Fatalf("SMTP delivered %d octets, want %d", len(got.message), generated)
+		}
+		requireNamedDelivery(t, got, savedFile{"application/octet-stream", "attachment-1.bin", content})
+	})
+
 	// A part over the export limits is still refused by save_attachment
 	// before its section is read, though it can be sent.
 	t.Run("Export", func(t *testing.T) {
