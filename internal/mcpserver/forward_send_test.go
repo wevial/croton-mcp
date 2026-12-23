@@ -52,10 +52,14 @@ type smtpDelivery struct {
 
 const (
 	holdFinalReply = "hold final reply"
-	holdGreeting   = "hold greeting"
-	holdRcpt       = "hold rcpt"
-	refuseRcpt2    = "second rcpt refused"
-	refuseMail     = "mail refused"
+	// slowFinalReply sends the final 250 six seconds after the message.
+	slowFinalReply = "slow final reply"
+	// stallFinalReply sends the final 250 two seconds after the message.
+	stallFinalReply = "stall final reply"
+	holdGreeting    = "hold greeting"
+	holdRcpt        = "hold rcpt"
+	refuseRcpt2     = "second rcpt refused"
+	refuseMail      = "mail refused"
 	// fullBudget spends the whole SMTP reply line budget by authentication.
 	fullBudget = "full budget"
 )
@@ -249,6 +253,12 @@ func (p *smtpPeer) serve(conn net.Conn, policy *tls.Config, mode, fault string) 
 				case <-time.After(3 * time.Second):
 					return
 				}
+			}
+			switch fault {
+			case slowFinalReply:
+				time.Sleep(6 * time.Second)
+			case stallFinalReply:
+				time.Sleep(2 * time.Second)
 			}
 			switch fault {
 			case "lost final reply":

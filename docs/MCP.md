@@ -288,10 +288,11 @@ remembered recipients. For a login without stored policy, it uses the
 listener's `forward.dailyLimit` (default 10) and stores nothing but the
 reservation. A full quota returns
 `quota_reached` and missing or damaged quota state returns `unavailable`,
-both before SMTP. The whole call shares the request's IMAP command timeout.
+both before SMTP. The whole call shares the draft save allowance from
+request start, under the time limits of [`send_mail`](#send_mail).
 Waiting for the quota directory and database locks ends with `unavailable`
-at whichever comes first: five seconds, that deadline or cancellation of
-the call. That call reserves no slot. Once the slot is reserved, expiry or
+at whichever comes first: five seconds, `imap.commandTimeoutMs`, that
+deadline or cancellation of the call. That call reserves no slot. Once the slot is reserved, expiry or
 cancellation does not release it, even if Croton never connects to SMTP.
 A Bridge session that closes while the call waits for the quota returns
 `unavailable` before SMTP, and its slot stays spent.
@@ -405,7 +406,8 @@ Tool calls share the configured IMAP command timeout across queuing and executio
 except an `apply_label` call with `messageIds`, which shares more; see
 [`apply_label`](#apply_label), a `create_draft`, `create_forward_draft` or
 `edit_draft` call, which shares the draft save allowance from request start; see
-[`create_draft`](#create_draft), and a read behind the public listener, which
+[`create_draft`](#create_draft), a call of a tool that submits mail, which
+shares the same allowance; see [`send_mail`](#send_mail), and a read behind the public listener, which
 has two budgets of its own; see [Public read queue](#public-read-queue).
 On shutdown, the listener
 cancels tool calls and allows one second for HTTP connections to drain
@@ -1010,6 +1012,19 @@ full quota returns `quota_reached` before SMTP. The result's `outcome` is
 After `unknown`, the slot stays spent and Croton never resends; check Sent
 yourself.
 
+The Bridge session lease, the credential helper and the quota lock wait
+before SMTP end at `imap.commandTimeoutMs`. The SMTP transaction, from
+connect to the final reply, runs under the draft save allowance, since
+Bridge can take as long to confirm a large message as a large draft: 20
+seconds when `imap.commandTimeoutMs` is omitted or zero, otherwise
+`imap.commandTimeoutMs`. Over HTTP the whole call shares that allowance from
+request start. An earlier deadline or cancellation of the caller still ends
+the call first, and a final reply that misses either is `unknown`. These
+limits apply to every tool that submits mail: `send_mail`,
+`send_mail_with_attachments`, `reply_mail`, `reply_all_mail`,
+`reply_mail_with_attachments`, both `send_forward` tools,
+`forward_with_attachments`, `send_draft` and a `mailto` `unsubscribe`.
+
 ### `send_mail_with_attachments`
 
 `send_mail_with_attachments` sends one new message with the caller's plain
@@ -1587,7 +1602,8 @@ separator, returns `unsupported`
 before SMTP, even when it matches. The login, session, quota, outcome and
 no-resend rules are those of a plain draft, so a lost final
 reply is `unknown`, spends the slot and is never resent. Reading a large
-draft and submitting it each run within `imap.commandTimeoutMs`.
+draft runs within `imap.commandTimeoutMs`, and submitting it within the time
+limits of [`send_mail`](#send_mail).
 
 #### Example: send a draft from an approved address
 
@@ -1728,8 +1744,9 @@ only when it is chosen, as below. Croton then chooses exactly one method:
    and `Content-Type: application/x-www-form-urlencoded`. It follows no
    redirect, sends and keeps no cookie, sends no credential, uses no proxy
    and gives up after 10 seconds, or sooner when the call's own deadline
-   ends first: over HTTP, the header read and the `POST` together get
-   `imap.commandTimeoutMs`. That limit covers the host lookup, the TCP and
+   ends first: over HTTP, the header read and the `POST` together get the
+   draft save allowance of [`send_mail`](#send_mail) from request start,
+   since the call may submit mail. That limit covers the host lookup, the TCP and
    TLS setup, the request and reading the reply. It is set as the socket's
    own read and write deadline, and when it ends Croton closes the socket
    without waiting to send a TLS close alert. It reads at most 16 KiB of
@@ -3556,7 +3573,10 @@ Every Bridge operation takes the adapter's operation gate. Each read leases
 one of `bounds.readSessions` Bridge connections (default 1), so up to that
 many reads run at once, each with its own selected mailbox. A write waits
 for every read to finish and then runs alone, and once a write is queued,
-later reads queue behind it. A write that does not continue a preview's
+later reads queue behind it. A submission holds the Bridge session from its
+lease to its final SMTP reply: up to `imap.commandTimeoutMs` before SMTP,
+then up to the draft save allowance of [`send_mail`](#send_mail), so
+operations queued behind it may wait that long. A write that does not continue a preview's
 session runs under the Bridge login that was current when it queued: if a
 connection has since logged in as another login, or the write's own session
 reopens as one, it fails with `stale_id` before any mailbox command under
