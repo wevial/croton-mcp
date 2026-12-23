@@ -29,10 +29,9 @@ const (
 type normalReply struct {
 	tool string
 	// args returns the approved arguments for the parent id and parts.
-	args      func(id string, partIDs ...string) map[string]any
-	to        string
-	cc, bcc   []string
-	withFiles bool
+	args    func(id string, partIDs ...string) map[string]any
+	to      string
+	cc, bcc []string
 }
 
 var (
@@ -40,16 +39,16 @@ var (
 	normalReplies     = []normalReply{
 		{replyMailTool, func(id string, _ ...string) map[string]any {
 			return map[string]any{"messageId": id, "to": forwardTo, "cc": replyCc, "bcc": replyBcc, "text": normalReplyText}
-		}, forwardTo, replyCc, replyBcc, false},
+		}, forwardTo, replyCc, replyBcc},
 		{replyAllMailTool, func(id string, _ ...string) map[string]any {
 			return map[string]any{"messageId": id, "to": replyAllTo, "cc": replyAllCc, "text": normalReplyText}
-		}, replyAllTo, replyAllCc, nil, false},
+		}, replyAllTo, replyAllCc, nil},
 		{replyAttachmentsTool, func(id string, partIDs ...string) map[string]any {
 			return map[string]any{"messageId": id, "to": forwardTo, "cc": replyCc, "bcc": replyBcc, "text": normalReplyText, "partIds": partIDs}
-		}, forwardTo, replyCc, replyBcc, true},
+		}, forwardTo, replyCc, replyBcc},
 		{replyAllMailTool, func(id string, partIDs ...string) map[string]any {
 			return map[string]any{"messageId": id, "to": replyAllTo, "cc": replyAllCc, "text": normalReplyText, "partIds": partIDs}
-		}, replyAllTo, replyAllCc, nil, true},
+		}, replyAllTo, replyAllCc, nil},
 	}
 )
 
@@ -233,9 +232,6 @@ func TestNormalReplies(t *testing.T) {
 		for _, reply := range normalReplies {
 			with := func(change func(map[string]any)) map[string]any {
 				args := reply.args(f.id, ids[0])
-				if !reply.withFiles {
-					delete(args, "partIds")
-				}
 				change(args)
 				return args
 			}
