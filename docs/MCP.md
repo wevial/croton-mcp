@@ -1146,7 +1146,8 @@ yourself.
 
 ### `reply_mail`
 
-`reply_mail` sends one plain-text reply to one selected message in a single
+`reply_mail` sends one reply to one selected message, with the caller's
+text and, by default, an HTML alternative of the same text, in a single
 call over stdio or HTTP. It needs writes on, `mail.send` granted by the
 stdio `writes.groups` list or the HTTP grant, and the Bridge SMTP settings
 that [`send_mail`](#send_mail) needs. It is listed, omitted and refused by
@@ -1159,14 +1160,17 @@ name under the same rules as `send_mail`.
 | `cc` (optional) | a list of bare mailbox addresses, as for `send_mail` |
 | `bcc` (optional) | a list of bare mailbox addresses, as for `send_mail` |
 | `text` (required) | the reply, under the `send_mail` `text` rules |
+| `format` (optional) | `normal`, the default, or `plain` |
 
 Malformed arguments, including any other field such as `subject`,
 `inReplyTo` or `references`, return `invalid_argument` or `bounds_exceeded`
-before any Bridge connection. Recipients follow the `send_mail` rules,
+before any Bridge connection. Field names are case-sensitive. Any other
+`format`, including `simple`, `null` or a different letter case such as
+`Plain`, returns `invalid_argument`. Recipients follow the `send_mail` rules,
 including at most ten in total and no address named twice. The caller always
 names every recipient. Croton never takes one from the selected message's
-From, To, Cc, Reply-To or content. There is no quoting, HTML or attachment
-input; to attach selected parts, see
+From, To, Cc, Reply-To or content. There is no quoting, raw HTML or
+attachment input; to attach selected parts, see
 [`reply_mail_with_attachments`](#reply_mail_with_attachments), and to reply
 to all, see [`reply_all_mail`](#reply_all_mail).
 
@@ -1191,7 +1195,14 @@ boundary to at most 512 bytes. `In-Reply-To` and `References` each carry
 only the selected `Message-ID`. Croton writes no other thread headers.
 Other clients may use these headers to group the reply, but they do not
 prove that a thread exists. From, the envelope, the fresh `Message-ID`, the
-plain-text MIME and the handling of a refused recipient are those of `send_mail`. The login and session
+MIME and the handling of a refused recipient are those of `send_mail` with
+the same `format`: with `format` omitted or `normal`, one
+`multipart/alternative` of the text and its HTML, every line literal text,
+including `- ` and `**` markers and any HTML, which is escaped, on its own
+line, with no links, images, styles, fonts or scripts, and with `plain`, the
+text alone as quoted-printable `text/plain; charset=UTF-8`. This changes the
+default: the tool used to send plain text only. To keep that, set `plain`.
+The selected message's text is never quoted. The login and session
 are the ones that read the selected message. If the login changes, or the
 session closes before the final dot, the call returns `unavailable` and
 Bridge receives no complete message.
@@ -1203,16 +1214,16 @@ composed messages and forwards count together.
 ### `reply_mail_with_attachments`
 
 `reply_mail_with_attachments` sends one reply to one selected message with
-the caller's plain text and one to ten attachments already in this
-mailbox, in a single call over stdio or HTTP. It needs writes on,
+the caller's text, by default with an HTML alternative, and one to ten
+attachments already in this mailbox, in a single call over stdio or HTTP. It needs writes on,
 `mail.send` granted by the stdio `writes.groups` list or the HTTP grant, and
 the Bridge SMTP settings that [`send_mail`](#send_mail) needs. It is listed, omitted, refused by name and withdrawn on restart under the rules of
 [`send_mail_with_attachments`](#send_mail_with_attachments). `reply_mail`
-itself still sends text only.
+itself takes no attachment.
 
-It takes the `reply_mail` arguments, `messageId`, `to`, `cc`, `bcc` and
-`text`, under the same rules, plus `partIds` (required) and `partMetadata`
-(optional) under the
+It takes the `reply_mail` arguments, `messageId`, `to`, `cc`, `bcc`, `text`
+and `format`, under the same rules, plus `partIds` (required) and
+`partMetadata` (optional) under the
 [`send_mail_with_attachments`](#send_mail_with_attachments) rules: one to
 ten distinct `partId` values from [`list_attachments`](#list_attachments),
 with case-sensitive field names and no other field, and optionally one to
@@ -1255,12 +1266,16 @@ A slot already reserved stays spent.
 
 The header is that of `reply_mail`: From, the envelope, the subject,
 `In-Reply-To` and `References`. The body is the
-`send_mail_with_attachments` `plain` `multipart/mixed` MIME, with each attachment
+`send_mail_with_attachments` `multipart/mixed` MIME of the same `format`:
+with `format` omitted or `normal`, the text and its HTML alternative under
+their own boundary first, and with `plain`, the text alone, as the tool
+sent every reply before. The files follow, unchanged and in order, each
 under a generated file name, or a part named in `partMetadata` under its
 approved name and type, every file's headers then encoded as
 `send_mail_with_attachments` encodes them, under its inclusive
 24,000,000-byte encoded limit and `bounds_exceeded` refusal with exact
-`encodedBytes`, measured with those headers before the quota or SMTP. As
+`encodedBytes`, measured with those headers and any HTML before the quota or
+SMTP. Croton never sends `plain` instead to make a `normal` reply fit. As
 for `send_mail_with_attachments`, there is no preview or form for names:
 the client's approval prompt for the whole call is the approval, so show
 the user the final ordered selection, each part with the name and type
@@ -1378,7 +1393,7 @@ none, and after `unknown` Croton never resends; check Sent yourself.
 ### `reply_all_mail`
 
 `reply_all_mail` sends one reply to everyone on one selected message, with
-the caller's plain text and, optionally, one to ten attachments already in
+the caller's text, by default with an HTML alternative, and, optionally, one to ten attachments already in
 this mailbox, in a single call over stdio or HTTP. It needs writes on,
 `mail.send` granted by the stdio `writes.groups` list or the HTTP grant, and
 the Bridge SMTP settings that [`send_mail`](#send_mail) needs. It is listed,
@@ -1390,6 +1405,7 @@ omitted and refused by name under the same rules as `send_mail`.
 | `to` (required) | one bare mailbox address, as for `prepare_forward`; a list returns `invalid_argument` |
 | `cc` (required) | a list of bare mailbox addresses, as for `send_mail`; it may be empty |
 | `text` (required) | the reply, under the `send_mail` `text` rules |
+| `format` (optional) | `normal`, the default, or `plain`, under the [`reply_mail`](#reply_mail) rules |
 | `partIds` (optional) | one to ten distinct `partId` values from [`list_attachments`](#list_attachments), under the [`reply_mail_with_attachments`](#reply_mail_with_attachments) rules |
 | `partMetadata` (optional) | only beside `partIds`: one to ten `{partId, filename, contentType}` entries naming selected parts, under the [`send_mail_with_attachments`](#send_mail_with_attachments) rules |
 
@@ -1397,9 +1413,9 @@ Malformed arguments, including a missing `cc` and any other field such as
 `bcc`, `subject`, `path`, `url` or `filename`, return `invalid_argument` or
 `bounds_exceeded` before any Bridge connection. `to` and `cc` follow the
 `send_mail` rules, including at most ten in total and no address named
-twice. There is no Bcc, quoting, HTML, upload, path or URL input.
+twice. There is no Bcc, quoting, raw HTML, upload, path or URL input.
 
-Only an omitted `partIds` sends the plain-text reply. A `partIds` that is
+Only an omitted `partIds` sends a reply without files. A `partIds` that is
 present must select one to ten parts: `null`, an empty list or a wrongly
 cased field name returns `invalid_argument`, and eleven parts return
 `bounds_exceeded`. A `partMetadata` without `partIds` returns
@@ -1468,16 +1484,21 @@ the session that read the selected message changed. Unselected parts of the
 selected message are neither fetched nor attached. Each of these refusals
 happens before SMTP and spends no slot.
 
-The envelope and plain-text MIME are those of `send_mail` with the caller's `to` and
-`cc`. Subject, `In-Reply-To`, `References`, the login, the session and their
-failures are those of [`reply_mail`](#reply_mail). With `partIds`, the
-header is the same, but the body is instead the
-`send_mail_with_attachments` `plain` `multipart/mixed` MIME, with each attachment
+The envelope and MIME are those of [`reply_mail`](#reply_mail) with the
+caller's `to`, `cc` and `format`: with `format` omitted or `normal`, the
+text and its literal HTML alternative, and with `plain`, the text alone, as
+the tool sent every reply before. Subject, `In-Reply-To`, `References`, the
+login, the session and their failures are those of `reply_mail`. With
+`partIds`, the header is the same, but the body is instead the
+[`reply_mail_with_attachments`](#reply_mail_with_attachments)
+`multipart/mixed` MIME of the same `format`, the text, or its alternative,
+first, then each attachment
 under a generated file name, `attachment-1.bin` to `attachment-10.bin`, or
-a part named in `partMetadata` under its approved name and type, as for
-`reply_mail_with_attachments`, under its inclusive 24,000,000-byte encoded
-limit and `bounds_exceeded` refusal with exact `encodedBytes`, measured with
-those file headers, before the quota or SMTP. Annotations,
+a part named in `partMetadata` under its approved name and type, under its
+inclusive 24,000,000-byte encoded limit and `bounds_exceeded` refusal with
+exact `encodedBytes`, measured with those file headers and any HTML, before
+the quota or SMTP. Croton never sends `plain` instead to make a `normal`
+reply fit. Annotations,
 approval, the HTTP bearer checks, the shared quota, outcomes and the
 no-resend rule are those of [`send_mail`](#send_mail). Each call spends one
 slot. The client's approval of `reply_all_mail`, including an existing
@@ -1837,7 +1858,8 @@ only when it is chosen, as below. Croton then chooses exactly one method:
    character other than a tab, or a CRLF or LF line end in the text;
    otherwise the call returns `unsupported`. These come from mail, so call
    the tool only for a message the user chose. From, the envelope, the MIME, the shared quota, outcomes and
-   the no-resend rule are those of [`reply_mail`](#reply_mail): the login
+   the no-resend rule are those of [`reply_mail`](#reply_mail) with `format`
+   `plain`, so the message is plain text only: the login
    and session are the ones that read the header.
 3. **No one-click.** A message whose only targets are web links, without a
    valid `List-Unsubscribe-Post`, returns `no_one_click`. Croton never

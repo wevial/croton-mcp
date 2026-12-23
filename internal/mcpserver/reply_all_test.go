@@ -34,8 +34,9 @@ const (
 // another address, since aliases are not inferred.
 var replyAllCc = []string{"first@copy.test", "second@copy.test", "third@copy.test", "owner+tag@bridge.test", "fourth@copy.test"}
 
+// replyAllArgs replies to all with text in format plain.
 func replyAllArgs(id, to string, cc []string, text string) map[string]any {
-	return map[string]any{"messageId": id, "to": to, "cc": cc, "text": text}
+	return map[string]any{"messageId": id, "to": to, "cc": cc, "text": text, "format": "plain"}
 }
 
 func TestReplyAllMail(t *testing.T) {

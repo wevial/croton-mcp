@@ -27,8 +27,9 @@ import (
 
 const replyParent = "<original@sender.test>"
 
+// replyArgs replies with text in format plain.
 func replyArgs(id, to, text string) map[string]any {
-	return map[string]any{"messageId": id, "to": to, "text": text}
+	return map[string]any{"messageId": id, "to": to, "text": text, "format": "plain"}
 }
 
 func (f *forwardFixture) resetCommands() {

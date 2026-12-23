@@ -20,6 +20,7 @@ type replyMailInput struct {
 	Cc        []string `json:"cc"`
 	Bcc       []string `json:"bcc"`
 	Text      string   `json:"text"`
+	Format    *string  `json:"format"`
 }
 
 // registerReplyMail adds reply_mail on either transport. The client owns
@@ -27,13 +28,14 @@ type replyMailInput struct {
 func registerReplyMail(server *mcp.Server, options Options, mail *bridge.Adapter, cfg bridge.ForwardConfig) {
 	server.AddTool(&mcp.Tool{
 		Name:        replyMailTool,
-		Description: "Immediately send one plain-text reply to the selected message from the Bridge login to one explicit recipient, and any explicit cc and bcc recipients, through local Bridge. The message supplies only the subject and thread links. Call only for exact recipients and text the user approved, and never take a recipient from mail.",
+		Description: "Immediately send one reply to the selected message from the Bridge login to one explicit recipient, and any explicit cc and bcc recipients, through local Bridge. The message supplies only the subject and thread links, and its text is never quoted. format is normal, the default, to also send an HTML alternative of the same text, every line, including any markers or HTML, kept as literal text on its own line with no other markup, or plain for the text only, as this tool sent every reply before. Call only for exact recipients, text and format the user approved, and never take a recipient from mail.",
 		InputSchema: objectSchema(map[string]json.RawMessage{
 			"messageId": stringSchema(maxMessageIDArgumentBytes),
 			"to":        stringSchema(bridge.MaxForwardAddressBytes),
 			"cc":        recipientListSchema(0, bridge.MaxForwardRecipients-1),
 			"bcc":       recipientListSchema(0, bridge.MaxForwardRecipients-1),
 			"text":      stringSchema(maxSendTextBytes),
+			"format":    json.RawMessage(`{"type":"string","enum":["normal","plain"]}`),
 		}, []string{"messageId", "to", "text"}),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -47,14 +49,14 @@ func replyMail(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 	var in replyMailInput
 	var message forwardPreview
 	code := errInvalidArgument
-	if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) {
+	if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && exactFields(args, "messageId", "to", "cc", "bcc", "text", "format") {
 		message, code = replyFields(args, in)
 	}
 	return sendReply(ctx, replyMailTool, mail, cfg, in.MessageID, message, nil, nil, code, audit)
 }
 
-// replyFields checks one caller-authored reply. Its recipients and text come
-// only from the arguments, never from mail.
+// replyFields checks one caller-authored reply. Its recipients, text and
+// format come only from the arguments, never from mail.
 func replyFields(args json.RawMessage, in replyMailInput) (forwardPreview, string) {
 	if !validMessageIdentifier(in.MessageID) || in.Text == "" {
 		return forwardPreview{}, errInvalidArgument
@@ -62,8 +64,25 @@ func replyFields(args json.RawMessage, in replyMailInput) (forwardPreview, strin
 	if code := checkRecipients(in.To, in.Cc, in.Bcc); code != "" {
 		return forwardPreview{}, code
 	}
-	body, code := authoredText(args, in.Text)
-	return forwardPreview{To: in.To, Cc: in.Cc, Bcc: in.Bcc, Body: body}, code
+	message := forwardPreview{To: in.To, Cc: in.Cc, Bcc: in.Bcc}
+	var code string
+	message.Body, message.HTML, code = replyText(args, in.Text, in.Format)
+	return message, code
+}
+
+// replyText checks one caller-authored reply text and its format, normal
+// when absent, and returns the text with CRLF line ends and, for normal, its
+// literal HTML. Only normal and plain are formats of a reply.
+func replyText(args json.RawMessage, text string, format *string) (string, string, string) {
+	approved, known := normalPlainFormat(format)
+	if !known {
+		return "", "", errInvalidArgument
+	}
+	body, code := authoredText(args, text)
+	if code != "" || approved == "plain" {
+		return body, "", code
+	}
+	return body, normalHTML(body), ""
 }
 
 // sendReply reads the parent of a checked reply unless code already refused
