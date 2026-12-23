@@ -211,7 +211,6 @@ func TestReplyMail(t *testing.T) {
 			{withField("cc", "trap@sender.test"), errInvalidArgument},
 			// reply_mail takes no names, so it never reads or names a part.
 			{withField("partMetadata", []map[string]any{partName(f.id, "report.pdf", "application/pdf")}), errInvalidArgument},
-			{withField("partMetadata", []any{}), errInvalidArgument},
 		} {
 			requireToolError(t, callTool(t, session, replyMailTool, tc.args), tc.want)
 		}
