@@ -211,6 +211,17 @@ func WithReadAdmission(ctx context.Context, admit func() bool) context.Context {
 	return context.WithValue(ctx, readAdmissionKey{}, admit)
 }
 
+// ReadAdmitted runs the admit ctx carries under WithReadBudget or
+// WithReadAdmission without a lease, so a read call can recheck its grant
+// before it returns. It reports true when ctx carries neither.
+func ReadAdmitted(ctx context.Context) bool {
+	admit, _ := ctx.Value(readAdmissionKey{}).(func() bool)
+	if budget, ok := ctx.Value(readBudgetKey{}).(*readBudget); ok {
+		admit = budget.admit
+	}
+	return admit == nil || admit()
+}
+
 type selectionKey struct{}
 
 // selection is the login generation the first session of a selection read

@@ -546,9 +546,10 @@ func TestSearchFolders(t *testing.T) {
 		}
 	})
 
-	// Over HTTP, a bearer without mail.read cannot call it, and a grant
+	// Over HTTP, a bearer without mail.read cannot call it, a grant
 	// revoked between two folders fails the call before the second is
-	// examined.
+	// examined, and one revoked during the last folder, with no later lease
+	// to recheck it, fails the call without its rows.
 	t.Run("Grants", func(t *testing.T) {
 		t.Parallel()
 
@@ -583,6 +584,9 @@ func TestSearchFolders(t *testing.T) {
 		if got := fmt.Sprint(examined(server, before)); got != "[INBOX]" {
 			t.Fatalf("examined %s after the grant was revoked", got)
 		}
+
+		revoked.Store(false)
+		requireToolError(t, callTool(t, reader, searchFoldersTool, map[string]any{"mailboxes": []string{"INBOX"}}), errAccessDenied)
 	})
 
 	// A session that reopens as another login between two folders fails

@@ -68,8 +68,8 @@ func searchFoldersToolDefinition() toolDefinition {
 // cursor is checked before any IMAP. A missing folder, a stale cursor, a
 // search that timed out before any result or one past its bounds fails its
 // row alone; the call's read deadline or budget running out skips every
-// later row. The caller's cancellation, a changed login, a lost grant and
-// any other failure fail the call.
+// later row. The caller's cancellation, a changed login, a grant lost
+// before the call returns and any other failure fail the call.
 func runSearchFolders(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input struct {
 		Mailboxes []string `json:"mailboxes"`
@@ -160,6 +160,11 @@ func runSearchFolders(ctx context.Context, deps Options, arguments json.RawMessa
 		result.Folders = append(result.Folders, row)
 	}
 
+	// A grant lost after the last lease, even one a skipped folder never
+	// rechecked, fails the call without the rows read under it.
+	if !bridge.ReadAdmitted(ctx) {
+		return nil, errAccessDenied
+	}
 	return result, ""
 }
 
