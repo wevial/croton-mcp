@@ -50,7 +50,7 @@ func replyMail(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 	if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) {
 		message, code = replyFields(args, in)
 	}
-	return sendReply(ctx, replyMailTool, mail, cfg, in.MessageID, message, nil, code, audit)
+	return sendReply(ctx, replyMailTool, mail, cfg, in.MessageID, message, nil, nil, code, audit)
 }
 
 // replyFields checks one caller-authored reply. Its recipients and text come
@@ -67,11 +67,15 @@ func replyFields(args json.RawMessage, in replyMailInput) (forwardPreview, strin
 }
 
 // sendReply reads the parent of a checked reply unless code already refused
-// it, then the selected attachments, if any, threads the reply under that
-// parent and submits it from the login on the session that read the parent.
-// A reply to all must name exactly the envelope that the parent and login
-// project.
-func sendReply(ctx context.Context, tool string, mail *bridge.Adapter, cfg bridge.ForwardConfig, id string, message forwardPreview, partIDs []string, code string, audit *Auditor) *mcp.CallToolResult {
+// it, then the selected attachments, if any, checking any approved names and
+// types against their sources, threads the reply under that parent and
+// submits it from the login on the session that read the parent. A reply to
+// all must name exactly the envelope that the parent and login project.
+func sendReply(ctx context.Context, tool string, mail *bridge.Adapter, cfg bridge.ForwardConfig, id string, message forwardPreview, partIDs []string, approved []bridge.AttachmentMetadata, code string, audit *Auditor) *mcp.CallToolResult {
+	var ok bool
+	if message.FileHeaders, ok = approvedFileHeaders(approved); !ok && code == "" {
+		code = errUnsupported
+	}
 	if code == "" && mail == nil {
 		code = errUnavailable
 	}
@@ -101,7 +105,7 @@ func sendReply(ctx context.Context, tool string, mail *bridge.Adapter, cfg bridg
 	// A part read that reopens the session changes closed, so SubmitForward
 	// then refuses the message.
 	if code == "" {
-		message.Attachments, code = readAttachments(ctx, mail, partIDs, nil)
+		message.Attachments, code = readAttachments(ctx, mail, partIDs, approved)
 	}
 	return submitOnce(ctx, tool, mail, cfg, message, closed, code, nil, audit)
 }
