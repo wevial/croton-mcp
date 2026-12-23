@@ -101,14 +101,14 @@ The protected resource metadata and the `401` challenge list every scope the
 configuration enables, the same `scopes_supported` list as the authorization
 server metadata, so a client that requests the advertised scopes asks for
 every enabled group. Scopes name mail groups, not tools: `mail.read` covers
-the ten read tools, `mail.organize` the writers that change mailbox state, and
+the eleven read tools, `mail.organize` the writers that change mailbox state, and
 `mail.send` the writers that send mail. With writes off, the lists name only
 `mail.read`. Remote writes follow the owner’s `writes.enabled` setting, which
 is on unless the private config sets it to false (see
 [INSTALL.md](INSTALL.md#7-mail-writes)). With writes on, they add
 `mail.organize`, and they add `mail.send` only when the configuration also
 names `forward.smtpPort`. An omitted authorization scope or a grant from
-before scope support allows the ten read tools. No list names `draft.upload`,
+before scope support allows the eleven read tools. No list names `draft.upload`,
 and a public registration or authorization that names it is refused: only a
 Mac paired with `croton-mcp upload-pair` holds it, alone and never with a mail
 scope (see [INSTALL.md](INSTALL.md)).
@@ -414,7 +414,7 @@ IPC and OAuth database cleanup and up to one second for Bridge logout.
 
 ## Read tools
 
-Ten tools are always registered, with `readOnlyHint: true` and
+Eleven tools are always registered, with `readOnlyHint: true` and
 `openWorldHint: false`. Reads use `EXAMINE` and `BODY.PEEK`, so they never
 set `\Seen`; [`server_status`](#server_status) reads no mail.
 
@@ -430,6 +430,7 @@ set `\Seen`; [`server_status`](#server_status) reads no mail.
 | `server_status` | none |
 | `preview_cleanup` | `mailbox`, `uidvalidity`, `uids` and `action` (all required) |
 | `check_inbox_arrivals` | `cursor`, `limit` (1–50, default 20) |
+| `check_sent_message` | `subject` (required, 1–512 bytes), `to` (required, 1–10 mailboxes), `cc` (0–9 mailboxes), `from` |
 
 Mailbox arguments are 1 to 512 bytes. `limit` is further clamped by the
 configured `bounds.maxSearchResults`.
@@ -2687,6 +2688,61 @@ below the cursor fails with `unavailable`. None of these starts a new
 baseline; call again without `cursor` for one. The cursor proves integrity,
 not freshness: passing the same cursor again can report the same messages
 again.
+
+### `check_sent_message`
+
+`check_sent_message` looks in Sent for possible copies of one message, for
+example after a send returned `unknown`. It is a read, listed wherever the
+reads are: on stdio always, even with writes off, and over HTTP to a grant
+with `mail.read`. It sends no mail and changes nothing, and no result is a
+reason to send again: a match is not proof of delivery, and `not_seen` is not
+proof that nothing was sent.
+
+It takes `subject` and `to`, both required, and optionally `cc` and `from`.
+`subject` is 1 to 512 bytes with no line break. `to` is an ordered array of 1
+to 10 mailboxes and `cc` an array of up to 9, all distinct and at most 10 in
+all, under the address rules of [`send_mail`](#send_mail); `from` is one
+mailbox. `bcc`, any other argument, an argument spelled in another case, or
+an invalid mailbox fails with `invalid_argument`, and too many recipients or
+too long a `subject` with `bounds_exceeded`, before any IMAP command.
+
+On one Bridge login it sends a fresh `LIST`; the one selectable mailbox
+marked `\Sent`, whatever its name, is Sent. None or several fail with
+`not_found`, and no other name is tried. It opens Sent with `EXAMINE` and,
+unless Sent is empty, finds its newest UIDs with at most 8 descending
+`UID SEARCH` windows of 100 UIDs, then reads the headers of at most the 20
+newest, newest first, each with one `BODY.PEEK[HEADER]` partial that stops
+one octet past `bounds.maxHeaderBytes`. A closing `NOOP` must then be
+answered whole, so a cut last reply fails the check. It never selects Sent
+read-write, stores a flag, reads a body or connects to SMTP.
+
+Headers are compared in Croton, not by IMAP `SEARCH`. A message matches when
+its RFC 2047-decoded `Subject` equals `subject` exactly and its `To` names
+exactly the mailboxes of `to`, in order. With `cc`, its `Cc` must name
+exactly those mailboxes, in order, and `"cc": []` requires no `Cc`; without
+`cc`, `Cc` is not compared. With `from`, its `From` must be that one mailbox.
+Mailboxes compare with the domain in any case and the local part exactly;
+display names, `Bcc` and other headers are ignored. A header longer than
+`bounds.maxHeaderBytes` or malformed cannot match: the message is skipped and
+the result is `truncated`. So is a message with a compared field that is
+repeated, does not parse, holds a control character other than tab, holds an
+encoded word that is malformed, longer than 75 characters, set apart from
+other text by anything but spaces or tabs, or not valid UTF-8 on its own, or
+decodes lossily (a charset name IANA does not list for MIME, non-ASCII bytes
+under an ASCII name, or U+FFFD where the charset could not encode it
+literally), or that differs only in the subject's outer
+whitespace or a mailbox's case, as a rewritten copy might, unless another
+compared field certainly differs.
+
+The result is `{"status", "matches": [...], "inspected", "truncated"}`.
+`status` counts matches among the `inspected` messages only: `not_seen` for
+none, `matched` for one and `ambiguous` for more. `matches` holds up to three
+of them, newest UID first, each with its opaque `id` and, when its single
+`Date` header parses, `date` in RFC 3339 UTC. `truncated` is true when older
+Sent mail may not have been inspected, a message was skipped, or more than
+three messages matched; even when it is false, `matched` says nothing of mail
+outside the inspected messages. A transport or protocol failure returns an
+error, never `not_seen`, and the check is not retried on a new login.
 
 ### `apply_cleanup`
 

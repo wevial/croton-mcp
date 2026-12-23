@@ -263,7 +263,7 @@ func TestSetupGuided(t *testing.T) {
 			names = append(names, tool.Name)
 		}
 		slices.Sort(names)
-		if catalog := []string{"check_inbox_arrivals", "get_message", "get_messages", "get_thread", "list_attachments", "list_folders", "prepare_forward", "preview_cleanup", "search_mail", "select_digest_candidates", "server_status"}; !slices.Equal(names, catalog) {
+		if catalog := []string{"check_inbox_arrivals", "check_sent_message", "get_message", "get_messages", "get_thread", "list_attachments", "list_folders", "prepare_forward", "preview_cleanup", "search_mail", "select_digest_candidates", "server_status"}; !slices.Equal(names, catalog) {
 			t.Fatalf("catalog = %v, want %v", names, catalog)
 		}
 		if err := session.Close(); err != nil {

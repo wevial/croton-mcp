@@ -498,7 +498,7 @@ func TestHTTPTransportPairedReads(t *testing.T) {
 		names = append(names, tool.Name)
 	}
 	slices.Sort(names)
-	if !slices.Equal(names, []string{"check_inbox_arrivals", "get_message", "get_messages", "get_thread", "list_attachments", "list_folders", "preview_cleanup", "search_mail", "select_digest_candidates", "server_status"}) {
+	if !slices.Equal(names, []string{"check_inbox_arrivals", "check_sent_message", "get_message", "get_messages", "get_thread", "list_attachments", "list_folders", "preview_cleanup", "search_mail", "select_digest_candidates", "server_status"}) {
 		t.Fatal("wrong HTTP catalog")
 	}
 	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "list_folders", Arguments: map[string]any{}})
@@ -779,13 +779,13 @@ func TestWritesConfig(t *testing.T) {
 	editConfig(t, path, func(cfg map[string]any) { delete(cfg, "forward") })
 
 	p := startHTTP(t, path, nil)
-	checkCatalog(p.session(t, p.pair(t), "2026-07-28"), 10)
+	checkCatalog(p.session(t, p.pair(t), "2026-07-28"), 11)
 	// Without an explicit writes.enabled, Archive and Trash stay off.
 	organize := []string{"apply_label", "create_draft", "create_forward_draft", "create_mailbox", "delete_mailbox", "discard_draft", "edit_draft", "mark_read", "mark_spam", "mark_unread", "move_mail", "remove_label", "rename_mailbox", "restore_from_trash", "star_mail", "unmark_spam", "unstar_mail"}
 	paired := approveClient(t, p, "mail.read", "mail.organize")
 	paired.tokens(t, p, paired.exchangeForm(t, p))
 	// Reading plus organizing also lists apply_cleanup; organizing alone does not.
-	checkCatalog(p.session(t, paired.Access, "2026-07-28"), 11+len(organize), append([]string{"apply_cleanup"}, organize...)...)
+	checkCatalog(p.session(t, paired.Access, "2026-07-28"), 12+len(organize), append([]string{"apply_cleanup"}, organize...)...)
 
 	revoked := approveClient(t, p, "mail.organize")
 	revoked.tokens(t, p, revoked.exchangeForm(t, p))
@@ -818,11 +818,11 @@ func TestWritesConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stdio.Close()
-	checkCatalog(stdio, 11)
+	checkCatalog(stdio, 12)
 	restartClientsServer(t, p)
-	checkCatalog(p.session(t, paired.Access, "2026-07-28"), 10)
+	checkCatalog(p.session(t, paired.Access, "2026-07-28"), 11)
 	paired.tokens(t, p, paired.refreshForm())
-	checkCatalog(p.session(t, paired.Access, "2026-07-28"), 10)
+	checkCatalog(p.session(t, paired.Access, "2026-07-28"), 11)
 	if len(bridge.Commands()) != 0 {
 		t.Fatal("catalog or revoked call reached Bridge")
 	}

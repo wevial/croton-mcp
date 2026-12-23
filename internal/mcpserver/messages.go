@@ -82,11 +82,14 @@ func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage
 		ctx, cancel = context.WithTimeout(ctx, cmp.Or(deps.messagesDeadline, defaultMessagesDeadline))
 		defer cancel()
 	}
+	// A read cut at the deadline can return before ctx reports it, so the
+	// clock, not ctx.Err, says whether the deadline has passed.
+	deadline, _ := ctx.Deadline()
 	ctx = bridge.WithSelection(ctx)
 	timeout := cmp.Or(deps.messageReadTimeout, defaultMessageReadTimeout)
 	result := &getMessagesResult{Results: make([]selectedMessageResult, 0, len(input.MessageIDs))}
 	for _, identifier := range input.MessageIDs {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) || bridge.ReadBudgetSpent(ctx) {
+		if !time.Now().Before(deadline) || bridge.ReadBudgetSpent(ctx) {
 			result.Results = append(result.Results, selectedMessageResult{ID: identifier, Status: selectedMessageSkipped})
 			result.Truncated = true
 			continue
