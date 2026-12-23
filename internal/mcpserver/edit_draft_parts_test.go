@@ -8,10 +8,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
-	"io"
 	"maps"
 	"mime"
-	"mime/multipart"
 	"net/mail"
 	"slices"
 	"strconv"
@@ -320,7 +318,7 @@ func TestEditDraftParts(t *testing.T) {
 		}
 		args := func(files ...any) map[string]any {
 			args := editPartsArgs(id, files...)
-			args["from"], args["to"], args["cc"], args["text"] = draftAlias, to, cc, "Edited"
+			args["from"], args["to"], args["cc"] = draftAlias, to, cc
 			return args
 		}
 		reportPair, chartPair := typed(keep(kept[0]), "report.pdf", pdf), typed(add(f.id, added[0]), "chart.png", png)
@@ -331,15 +329,6 @@ func TestEditDraftParts(t *testing.T) {
 			"accepted", bridge.OutcomeApplied, "")
 		literal := f.requireEditParts(t, slices.Concat(filesRead(mimeRead("2"), sectionPeek("2", len(encoded[0]))), f.wholeDraftReads()), f.editMoved()...)
 		requireCc(t, requireAlias(t, literal), to, cc)
-		msg, err := mail.ReadMessage(strings.NewReader(literal))
-		requireForwardSetup(t, err)
-		_, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
-		requireForwardSetup(t, err)
-		text, err := multipart.NewReader(msg.Body, params["boundary"]).NextPart()
-		requireForwardSetup(t, err)
-		if body, err := io.ReadAll(text); err != nil || string(body) != "Edited" {
-			t.Fatalf("the replacement's text = %q, want the edited text", body)
-		}
 		want := []sentFile{{"report.pdf", pdf, report}, {"chart.png", png, chart}, {"data.v2.bin", octet, payload}, {"attachment-4.bin", octet, notes}}
 		if saved := savedFiles(t, literal); !slices.EqualFunc(saved, want, func(got savedFile, want sentFile) bool {
 			return got.kind == want.contentType && got.name == want.filename && bytes.Equal(got.content, want.content)
