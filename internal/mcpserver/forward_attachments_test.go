@@ -6,7 +6,11 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"mime"
+	"mime/multipart"
+	"mime/quotedprintable"
+	"net/mail"
 	"slices"
 	"strings"
 	"testing"
@@ -43,6 +47,41 @@ func (f *forwardFixture) setForwardEncoded(encoded ...string) {
 	f.body = forwardText
 	f.sections = append(f.sections, "1")
 	f.mimeFields = map[string]string{"HEADER": "Content-Type: multipart/mixed; boundary=mixed\r\n", "1.MIME": plainMIME}
+}
+
+// setForwardFiles serves forwardText as setForward does, before each file
+// as its own attachment section from 2 under its own MIME header, as
+// setFiles serves them. It returns the encoded sections and their part IDs.
+func (f *forwardFixture) setForwardFiles(t *testing.T, files ...sourceFile) ([]string, []string) {
+	t.Helper()
+	encoded, ids := f.setFiles(t, files...)
+	f.locked(func() {
+		f.structure = strings.Replace(f.structure, plainStructure("Hello"), plainStructure(forwardText), 1)
+		f.body = forwardText
+		f.sections = append(f.sections, "1")
+		f.mimeFields["HEADER"], f.mimeFields["1.MIME"] = "Content-Type: multipart/mixed; boundary=mixed\r\n", plainMIME
+	})
+	return encoded, ids
+}
+
+// forwardedText decodes the text part that opens one multipart/mixed
+// message.
+func forwardedText(t *testing.T, message string) string {
+	t.Helper()
+	msg, err := mail.ReadMessage(strings.NewReader(message))
+	requireForwardSetup(t, err)
+	kind, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
+	if err != nil || kind != "multipart/mixed" {
+		t.Fatalf("Content-Type = %q, want multipart/mixed", msg.Header.Get("Content-Type"))
+	}
+	part, err := multipart.NewReader(msg.Body, params["boundary"]).NextRawPart()
+	requireForwardSetup(t, err)
+	if part.Header.Get("Content-Type") != "text/plain; charset=UTF-8" || part.Header.Get("Content-Transfer-Encoding") != "quoted-printable" {
+		t.Fatalf("text part header = %v", part.Header)
+	}
+	text, err := io.ReadAll(quotedprintable.NewReader(part))
+	requireForwardSetup(t, err)
+	return string(text)
 }
 
 // sourceRead is the Bridge transcript of the forwarded source: EXAMINE, the
@@ -454,6 +493,165 @@ func TestForwardWithAttachments(t *testing.T) {
 			if strings.Contains(audit.String(), leak) || strings.Contains(lostAudit.String(), leak) {
 				t.Fatalf("audit carried mail content: %s", audit.String())
 			}
+		}
+	})
+
+	// A PDF and a PNG beside an omitted file, both named in any order, only
+	// the PNG named or neither, are each checked from the fresh
+	// BODYSTRUCTURE and then their own MIME headers, all by PEEK on the
+	// source's session, and sent in one mixed message under the approved
+	// names and types or their positional defaults, in order and byte for
+	// byte, with the plain quote and the omission count unchanged.
+	t.Run("Names", func(t *testing.T) {
+		report, chart := append([]byte("%PDF-1.4\n"), exportPayload(3000)...), append([]byte("\x89PNG\r\n\x1a\n"), exportPayload(900)...)
+		omitted := []byte("not selected")
+		f := plainForwardFixture(t)
+		encoded, ids := f.setForwardFiles(t, namedFile("application/pdf", "report.pdf", report), namedFile("image/png", "chart.png", chart),
+			namedFile("application/octet-stream", "omitted.bin", omitted))
+		listed := listParts(t, f.client, f.id)
+		f.takeLog()
+		if len(listed) != 3 || listed[0].Filename != "report.pdf" || listed[1].ContentType != "image/png" {
+			t.Fatalf("listed %+v, want report.pdf, chart.png and omitted.bin", listed)
+		}
+		p := newSMTPPeer(t, "", "")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+
+		quoted := "See attached\r\n\r\n---------- Forwarded message ----------\r\nFrom: " + forwardFrom + "\r\nDate: " + declaredDate +
+			"\r\nSubject: Original  subject\r\n\r\n" + forwardText
+		pdfFile, pngFile := savedFile{"application/pdf", "report.pdf", report}, savedFile{"image/png", "chart.png", chart}
+		octets := "application/octet-stream"
+		for index, tc := range []struct {
+			metadata []map[string]any
+			headers  []string
+			want     []savedFile
+		}{
+			{[]map[string]any{listedName(listed[1]), listedName(listed[0])}, []string{mimeRead("2"), mimeRead("3")}, []savedFile{pdfFile, pngFile}},
+			{[]map[string]any{listedName(listed[1])}, []string{mimeRead("3")}, []savedFile{{octets, "attachment-1.bin", report}, pngFile}},
+			{nil, nil, []savedFile{{octets, "attachment-1.bin", report}, {octets, "attachment-2.bin", chart}}},
+		} {
+			args := forwardAttachArgs(f.id, ids[0], ids[1])
+			if tc.metadata != nil {
+				args["partMetadata"] = tc.metadata
+			}
+			requireForwardOutcome(t, callTool(t, session, forwardAttachmentsTool, args), "accepted", 1, 0)
+			log, _ := f.takeLog()
+			if got, want := commandLines(log), slices.Concat(sourceRead, tc.headers, []string{sectionPeek("2", len(encoded[0])), sectionPeek("3", len(encoded[1]))}); !slices.Equal(got, want) {
+				t.Fatalf("Bridge commands = %q, want %q", got, want)
+			}
+			if slices.ContainsFunc(log, func(c sessionCommand) bool { return c.session != log[0].session }) {
+				t.Fatal("the source and its parts were read on different sessions")
+			}
+			f.locked(func() {
+				if f.seen {
+					t.Fatal("a named forward set \\Seen")
+				}
+			})
+
+			got := <-p.deliveries
+			if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != rcptLines(forwardTo) {
+				t.Fatal("SMTP envelope differs from the login and the one explicit recipient")
+			}
+			if text := forwardedText(t, got.message); text != quoted {
+				t.Fatalf("text = %q, want %q", text, quoted)
+			}
+			requireNamedDelivery(t, got, tc.want...)
+			if strings.Contains(got.message, "omitted.bin") || strings.Contains(got.message, base64.StdEncoding.EncodeToString(omitted)) {
+				t.Fatal("the omitted file was sent")
+			}
+			if p.connections.Load() != int32(index+1) || p.data.Load() != int32(index+1) {
+				t.Fatal("expected one SMTP transaction per forward")
+			}
+		}
+	})
+
+	// A malformed approval is refused before Bridge. A name the fresh
+	// BODYSTRUCTURE does not list exactly, including a .pdf stored as
+	// application/octet-stream, or beside metadata the listing truncated, is
+	// refused after BODYSTRUCTURE, and one its own MIME header declares
+	// otherwise after that header, before any selected section is read. A
+	// subset without omission consent is refused after BODYSTRUCTURE. None
+	// reaches SMTP or spends the one slot.
+	t.Run("NameRefuse", func(t *testing.T) {
+		pdf, png := "application/pdf", "image/png"
+		f := plainForwardFixture(t)
+		_, ids := f.setForwardFiles(t, namedFile(pdf, "report.pdf", exportPayload(600)), namedFile(png, "chart.png", exportPayload(700)),
+			namedFile("application/octet-stream", "data.pdf", exportPayload(800)))
+		p := newSMTPPeer(t, "", "")
+		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 1))
+		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+		named := func(metadata any, partIDs ...string) map[string]any {
+			args := forwardAttachArgs(f.id, partIDs...)
+			args["partMetadata"] = metadata
+			return args
+		}
+
+		report := partName(ids[0], "report.pdf", pdf)
+		for _, args := range []map[string]any{
+			named([]map[string]any{}, ids[0]),
+			named(nil, ids[0]),
+			named([]map[string]any{report, report}, ids[0], ids[1]),
+			named([]map[string]any{report, partName(ids[1], "Report.pdf", pdf)}, ids[0], ids[1]),
+			named([]map[string]any{partName(ids[1], "chart.png", png)}, ids[0]),
+			named([]map[string]any{partName(f.id, "report.pdf", pdf)}, ids[0]),
+			named([]map[string]any{partName(ids[0], "report.pdf", png)}, ids[0]),
+			named([]map[string]any{partName(ids[0], "report.exe", "application/octet-stream")}, ids[0]),
+			named([]map[string]any{partName(ids[0], "../report.pdf", pdf)}, ids[0]),
+			named([]map[string]any{{"partId": ids[0], "filename": "report.pdf"}}, ids[0]),
+			named([]map[string]any{{"partId": ids[0], "filename": "report.pdf", "contentType": pdf, "path": "/tmp/report.pdf"}}, ids[0]),
+			named([]map[string]any{{"partId": ids[0], "Filename": "report.pdf", "contentType": pdf}}, ids[0]),
+		} {
+			requireToolError(t, callTool(t, session, forwardAttachmentsTool, args), errInvalidArgument)
+		}
+		f.requireNoBridgeCommands(t, "a malformed approval")
+		requireNoSMTP(t, p, "a malformed approval")
+
+		conflicting := sourceFile{pdf, `("name" "report.pdf")`, `("filename" "report.pdf")`, exportPayload(600), fileFields(`application/pdf; name="report.pdf"`, `filename="report.exe"`)}
+		for _, tc := range []struct {
+			label string
+			files []sourceFile
+			name  map[string]any
+			reads []string
+		}{
+			{"a mismatched name", []sourceFile{namedFile(pdf, "report.pdf", exportPayload(600))}, partName("", "other.pdf", pdf), structureRead},
+			{"a mismatched type", []sourceFile{namedFile("application/octet-stream", "data.pdf", exportPayload(600))}, partName("", "data.pdf", pdf), structureRead},
+			{"a truncated listing", []sourceFile{namedFile(pdf, "report.pdf", exportPayload(600)), namedFile(pdf, strings.Repeat("n", 300)+".pdf", exportPayload(700))},
+				partName("", "report.pdf", pdf), structureRead},
+			{"a conflicting MIME header", []sourceFile{conflicting, namedFile(png, "chart.png", exportPayload(700))}, partName("", "report.pdf", pdf),
+				slices.Concat(sourceRead, []string{mimeRead("2")})},
+		} {
+			_, ids = f.setForwardFiles(t, tc.files...)
+			tc.name["partId"] = ids[0]
+			requireToolError(t, callTool(t, session, forwardAttachmentsTool, named([]map[string]any{tc.name}, ids[0])), errInvalidArgument)
+			f.requireReads(t, tc.label, tc.reads)
+			f.locked(func() {
+				if f.seen {
+					t.Fatalf("%s set \\Seen", tc.label)
+				}
+			})
+			requireNoSMTP(t, p, tc.label)
+		}
+
+		// Approved names do not stand in for omission consent.
+		_, ids = f.setForwardFiles(t, namedFile(pdf, "report.pdf", exportPayload(600)), namedFile(png, "chart.png", exportPayload(700)))
+		for _, consent := range []any{false, nil} {
+			args := named([]map[string]any{partName(ids[0], "report.pdf", pdf)}, ids[0])
+			args["omitUnselected"] = consent
+			if consent == nil {
+				delete(args, "omitUnselected")
+			}
+			requireToolError(t, callTool(t, session, forwardAttachmentsTool, args), errUnsupported)
+			f.requireReads(t, "an unapproved omission", structureRead)
+		}
+		requireNoSMTP(t, p, "an unapproved omission")
+
+		// No refusal spent the one slot.
+		requireForwardOutcome(t, callTool(t, session, forwardAttachmentsTool, named([]map[string]any{partName(ids[0], "report.pdf", pdf)}, ids[0])), "accepted", 1, 0)
+		if got := savedFiles(t, (<-p.deliveries).message); len(got) != 1 || got[0].name != "report.pdf" {
+			t.Fatal("the corrected forward lost its approved name")
+		}
+		requireToolError(t, callTool(t, session, forwardAttachmentsTool, forwardAttachArgs(f.id, ids[0])), "quota_reached")
+		if p.connections.Load() != 1 || p.data.Load() != 1 {
+			t.Fatal("expected exactly one submission under the one slot")
 		}
 	})
 }

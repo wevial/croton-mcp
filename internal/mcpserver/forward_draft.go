@@ -83,7 +83,7 @@ func createForwardDraft(ctx context.Context, mail *bridge.Adapter, args json.Raw
 		// The source read checks that every part is a distinct section of
 		// this message before any Bridge command.
 		var rendered forwardPreview
-		rendered, closed, code = renderForwardParts(ctx, mail, args, forwardInput{MessageID: in.MessageID, Text: in.Text, TextOnly: in.OmitUnselected}, in.PartIDs)
+		rendered, closed, code = renderForwardParts(ctx, mail, args, forwardInput{MessageID: in.MessageID, Text: in.Text, TextOnly: in.OmitUnselected}, in.PartIDs, nil)
 		switch {
 		case code != "":
 		case len(rendered.Subject) > maxSendSubjectBytes || len(strings.ReplaceAll(rendered.Body, "\r\n", "\n")) > maxSendTextBytes:

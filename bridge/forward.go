@@ -55,7 +55,14 @@ type ForwardOmissions struct {
 // selected parts, ConnectionClosed is the lifetime of the session the first
 // attempt read on, so after a replay it is already closed and SubmitForward
 // refuses the message.
-func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string, textOnly bool, partIDs []string) (ForwardSource, error) {
+//
+// approved is nil or holds, at each selected part's index, the name and bare
+// media type the caller approved for it, or no name for a part it did not.
+// Each approved part is checked under the rules of ReadSelectedFiles: from
+// the fresh BODYSTRUCTURE before any header is read, then by its own
+// complete MIME header, charged to the section budget, before any selected
+// section is read.
+func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string, textOnly bool, partIDs []string, approved []AttachmentMetadata) (ForwardSource, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
 		return ForwardSource{}, err
@@ -63,6 +70,9 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 	sections, err := adapter.selectedSections(id, partIDs)
 	if err != nil {
 		return ForwardSource{}, err
+	}
+	if approved != nil && len(approved) != len(sections) {
+		return ForwardSource{}, errorCode(CodeInvalidRequest)
 	}
 
 	bounds := adapter.config.Bounds
@@ -87,7 +97,7 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 		if err := plan.visit(structure, nil, ""); err != nil {
 			return err
 		}
-		leaves, err := plan.selectFiles(structure, bounds, sections)
+		leaves, err := plan.selectFiles(structure, bounds, sections, approved)
 		if err != nil {
 			return err
 		}
@@ -123,6 +133,9 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 			return errorCode(CodeUnsupported)
 		}
 
+		if err := approvedHeaders(ctx, session, id.UID, leaves, approved, bounds.MaxHeaderBytes, budget); err != nil {
+			return err
+		}
 		var attachments [][]byte
 		for _, leaf := range leaves {
 			content, err := leaf.read(ctx, session, id.UID, budget, MaxDraftMIMEBytes)
@@ -167,8 +180,8 @@ func (adapter *Adapter) selectedSections(id messageIDPayload, partIDs []string) 
 // selectFiles returns, in order, the savable leaves at sections, each one
 // the plan counted as a file, and stops counting them as omitted. Before any
 // body read, it refuses a section that is not such a leaf or cannot be read
-// within MaxDraftMIMEBytes.
-func (plan *forwardSelection) selectFiles(structure bodyStructure, bounds Bounds, sections []string) ([]*attachmentLeaf, error) {
+// within MaxDraftMIMEBytes, or that the projection does not list as approved.
+func (plan *forwardSelection) selectFiles(structure bodyStructure, bounds Bounds, sections []string, approved []AttachmentMetadata) ([]*attachmentLeaf, error) {
 	if len(sections) == 0 {
 		return nil, nil
 	}
@@ -188,7 +201,7 @@ func (plan *forwardSelection) selectFiles(structure bodyStructure, bounds Bounds
 		leaves = append(leaves, leaf)
 		plan.omissions.Files--
 	}
-	return leaves, nil
+	return leaves, projector.approves(leaves, approved)
 }
 
 type inlineEntity struct {

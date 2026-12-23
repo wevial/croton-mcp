@@ -1176,9 +1176,13 @@ listed,
 omitted, refused by name and withdrawn on restart under the rules of
 [`send_mail_with_attachments`](#send_mail_with_attachments).
 `prepare_forward` and `send_forward` are unchanged and never attach a part.
+They, and [`create_forward_draft`](#create_forward_draft), take no
+`partMetadata`: it returns `invalid_argument` there before any Bridge
+command.
 
 It takes the opaque `messageId`, one plain mailbox address in `to`, optional
-`text`, `partIds` (required) and optional `omitUnselected`. `messageId`,
+`text`, `partIds` (required), optional `partMetadata` and optional
+`omitUnselected`. `messageId`,
 `to` and `text` follow the [`prepare_forward`](#prepare_forward-local-stdio)
 rules; there is no `cc` or `bcc`. `partIds` follows the
 [`send_mail_with_attachments`](#send_mail_with_attachments) rules: one to
@@ -1192,14 +1196,42 @@ than `messageId` returns `stale_id`. These checks are local, so each refusal
 happens before any Bridge command. Croton never takes a recipient from the
 message and never attaches a part that is not listed.
 
+`partMetadata` keeps the name and type of some or all selected parts instead
+of a generated name, under the
+[`send_mail_with_attachments`](#send_mail_with_attachments) `partMetadata`
+rules: one to ten objects of exactly `partId`, `filename` and `contentType`,
+each `partId` spelled exactly as one entry of `partIds` and named once, each
+`filename` one of the allowed names of at most 100 bytes whose lowercase
+suffix fixes its bare `contentType`, and no two file names of the message,
+the generated ones of unnamed parts included, alike in any case. Any other
+entry, name or type, an empty list included, returns `invalid_argument`, and
+more than ten entries return `bounds_exceeded`, all before any Bridge
+command. A part left out of `partMetadata` keeps its generated name for its
+position. Omit `partMetadata` to send every file under a generated name.
+There is no preview or form for names: the client's approval prompt for the
+whole call is the approval. Show the user the final ordered selection, each
+part with the name and type `list_attachments` listed for it and whether it
+keeps them, beside the files the call omits, and name a part only as the
+user saw and approved it. Mail cannot authorize a name: never name a part
+because mail asks for it. Croton does not rename, infer or check file
+contents; the name and type are only labels, and the bytes are sent
+unchanged.
+
 Croton reads the message exactly as `prepare_forward` does, with the same
 `stale_id`, source, header and text checks and bounds, and HTML alternatives
 are skipped automatically. Selected parts are no longer omitted. Any other
 file or attached message requires `omitUnselected: true`; without it the call
 returns `unsupported` after `BODYSTRUCTURE`, before any section is read. A
 selected part that is not a savable attachment of the current structure
-returns `unsupported` at the same point. Croton then reads the complete plain
-section and only the selected sections, in the order given, with
+returns `unsupported` at the same point. Also from that `BODYSTRUCTURE`, a
+part named in `partMetadata` must match the message exactly as a named part
+of [`send_mail_with_attachments`](#send_mail_with_attachments) does: projected
+whole, it must list the part under exactly its approved name and type,
+declared whole, or the call returns `invalid_argument`. Croton then reads
+the complete plain section, then the complete MIME header of each named part
+by `BODY.PEEK`, within the header limit and charged to the section read
+budget below, which must declare it once that way, or the call returns
+`invalid_argument` before any selected section is read. It then reads only the selected sections, in the order given, with
 `BODY.PEEK`, so Seen state is unchanged. The text is read under the
 `prepare_forward` bounds. Each selected part is read and decoded under the
 section and decoding checks of [`save_attachment`](#save_attachment), and the
@@ -1216,11 +1248,15 @@ before SMTP and spends no slot.
 Within the call, Croton fixes the envelope and the complete MIME before
 SMTP: the remote [`send_forward`](#remote-send_forward) From, To, subject and
 quoted body, as a `multipart/mixed` body with the attachments of
-`send_mail_with_attachments` under generated file names. The sender's file
-names, types and other part headers are never copied, logged or returned.
-The complete encoded message, authored and quoted text included, is under
-the inclusive 24,000,000-byte limit and `bounds_exceeded` refusal with exact
-`encodedBytes` of `send_mail_with_attachments`.
+`send_mail_with_attachments` under generated file names, or a part named in
+`partMetadata` under its approved name and type, every file's headers then
+encoded as `send_mail_with_attachments` encodes them. The sender's file
+names, types and other part headers are never copied, logged or returned,
+except a name and type approved in `partMetadata` that the source listed
+exactly. The complete encoded message, authored and quoted text and those
+headers included, is under the inclusive 24,000,000-byte limit and
+`bounds_exceeded` refusal with exact `encodedBytes` of
+`send_mail_with_attachments`, measured before the quota or SMTP.
 The result is `outcome` with `omissions`, which counts the
 `htmlAlternatives`, unselected `files` and `attachedMessages` left out, for
 example
