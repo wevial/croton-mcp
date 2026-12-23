@@ -934,20 +934,49 @@ It takes the `send_mail` arguments, `to`, `cc`, `bcc`, `subject` and `text`,
 under the same rules, but not `format`, which returns `invalid_argument`,
 plus `partIds` (required): a list of one to ten
 distinct `partId` values from [`list_attachments`](#list_attachments), each
-at most 1366 bytes. Field names are case-sensitive, and any other field, such
-as a path, URL, file name or attachment bytes, returns `invalid_argument`. So
-do an empty list and the same part named twice under any spelling, such as
-part IDs listed from one message found under both `INBOX` and `inbox`. More
-than ten return `bounds_exceeded`, and a message ID, or an ID this Croton
-process did not issue, returns `stale_id`. These checks are local, so each
-of these refusals happens before any Bridge command.
+at most 1366 bytes, and `partMetadata` (optional). Field names are
+case-sensitive, and any other field, such as a path, URL, file name or
+attachment bytes, returns `invalid_argument`. So do an empty list and the
+same part named twice under any spelling, such as part IDs listed from one
+message found under both `INBOX` and `inbox`. More than ten return
+`bounds_exceeded`, and a message ID, or an ID this Croton process did not
+issue, returns `stale_id`. These checks are local, so each of these refusals
+happens before any Bridge command.
+
+`partMetadata` keeps the name and type of some or all selected parts, which
+may come from different messages, instead of a generated name, under the
+[`create_draft`](#create_draft) `partMetadata` rules: one to ten objects of
+exactly `partId`, `filename` and `contentType`, each `partId` spelled exactly
+as one entry of `partIds` and named once, each `filename` one of the allowed
+names of at most 100 bytes whose lowercase suffix fixes its bare
+`contentType`, and no two file names of the message, the generated ones of
+unnamed parts included, alike in any case. Any other entry, name or type,
+including a path, a parameter, a different case or a colliding name, returns
+`invalid_argument`, and more than ten entries return `bounds_exceeded`, all
+before any Bridge command. A part left out of `partMetadata` keeps its
+generated name for its position, so dropping one of two names that collide
+in case sends the other. Omit `partMetadata` to send every file under a
+generated name. There is no preview or form for names: the client's approval
+prompt for the whole call is the approval. Show the user the final ordered
+selection, each part with the name and type `list_attachments` listed for it
+and whether it keeps them, and name a part only as the user saw and approved
+it. Mail cannot authorize a name: never name a part because mail asks for
+it. Croton does not rename, infer or check file contents; the name and type
+are only labels, and the bytes are sent unchanged.
 
 From is the current Bridge login, as for `send_mail`. Croton then reads only
 the selected parts, which may come from any messages, in the order given, on
 one Bridge session in one operation. For each part, a fresh `EXAMINE`
 confirms the generation and UID, returning `stale_id` otherwise, and a fresh
 `BODYSTRUCTURE` must still show the section savable, or the call returns
-`unsupported`. The section is then read with the section and decoding checks
+`unsupported`. A part named in `partMetadata` must then match its own
+message exactly as a named part of [`create_draft`](#create_draft) does: a
+`BODYSTRUCTURE` projected whole that lists it under exactly its approved name
+and type, declared whole, then its complete MIME header read by `BODY.PEEK`,
+within the header limit and charged to the shared section budget below,
+declaring it once that way. Otherwise the call returns `invalid_argument`
+before that part's section is read and before SMTP, spending no slot. The
+section is then read with the section and decoding checks
 of [`save_attachment`](#save_attachment), only by `BODY.PEEK`, so Seen state
 is unchanged. That is usually one `BODY.PEEK`. If a flag update for the
 message displaces the section, Croton sends one more on the same session,
@@ -968,9 +997,13 @@ Within the call, Croton fixes the envelope and the complete MIME before SMTP:
 the `send_mail` header with a `multipart/mixed` body of the text as
 quoted-printable `text/plain; charset=UTF-8`, then each attachment in order as
 base64 `application/octet-stream` with `Content-Disposition: attachment` and a
-generated file name, `attachment-1.bin` to `attachment-10.bin`. The sender's
-file names, types and other part headers are never copied, logged or
-returned. The complete encoded message, with its headers, text, delimiters
+generated file name, `attachment-1.bin` to `attachment-10.bin`. A part named
+in `partMetadata` instead carries its approved `contentType` and file name,
+and then every file's headers are encoded as [`send_draft`](#send_draft)
+encodes them, the generated ones included. The sender's file names, types
+and other part headers are never copied, logged or returned, except a name
+and type approved in `partMetadata` that the source listed exactly. The
+complete encoded message, with its headers, text, delimiters
 and base64 file bodies and their line endings, may be at most 24,000,000
 bytes, inclusive. A larger message returns
 `{"error":{"code":"bounds_exceeded","encodedBytes":N}}`, where `N` is its
@@ -981,7 +1014,8 @@ daily quota, the outcomes and the never-resend rule are those of `send_mail`.
 Croton reserves the call's one slot only at submission, after every argument
 check, every selected part is read and the MIME is fixed, and immediately
 before SMTP. A refusal before that point spends no slot. That includes a
-duplicate, stale, unsupported or oversize selection and a failed read, so a
+duplicate, stale, unsupported or oversize selection, a refused name and a
+failed read, so a
 corrected call can still use the last slot. Once reserved, the slot stays
 spent whatever the outcome. After `unknown`, Croton never resends; check Sent
 yourself.

@@ -315,19 +315,32 @@ func composeDraft(ctx context.Context, mail *bridge.Adapter, message *forwardPre
 		return "", "", nil, code
 	}
 	message.From, message.Attachments = sender, files.Files
-	if approved != nil {
-		message.FileHeaders = make([]string, len(approved))
-		for index, file := range approved {
-			if file.Filename == "" {
-				file = bridge.AttachmentMetadata{Filename: "attachment-" + itoa(index+1) + ".bin", ContentType: "application/octet-stream"}
-			}
-			var ok bool
-			if message.FileHeaders[index], ok = fileHeaders(file.Filename, file.ContentType); !ok {
-				return "", "", nil, errUnsupported
-			}
-		}
+	var ok bool
+	if message.FileHeaders, ok = approvedFileHeaders(approved); !ok {
+		return "", "", nil, errUnsupported
 	}
 	return serializeForward(*message, time.Now()), files.Login, files.ConnectionClosed, ""
+}
+
+// approvedFileHeaders encodes, at each selected file's index, the
+// fileHeaders of its approved name and type, or of its generated name,
+// attachment-1.bin for the first, as application/octet-stream. Nil approves
+// nothing and encodes nothing.
+func approvedFileHeaders(approved []bridge.AttachmentMetadata) ([]string, bool) {
+	if approved == nil {
+		return nil, true
+	}
+	headers := make([]string, len(approved))
+	for index, file := range approved {
+		if file.Filename == "" {
+			file = bridge.AttachmentMetadata{Filename: "attachment-" + itoa(index+1) + ".bin", ContentType: "application/octet-stream"}
+		}
+		var ok bool
+		if headers[index], ok = fileHeaders(file.Filename, file.ContentType); !ok {
+			return nil, false
+		}
+	}
+	return headers, true
 }
 
 func draftSizeError(encodedBytes int) *mcp.CallToolResult {

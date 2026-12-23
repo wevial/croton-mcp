@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -149,12 +150,28 @@ func mimeRead(section string) string {
 // part IDs.
 func (f *forwardFixture) setFiles(t *testing.T, files ...sourceFile) ([]string, []string) {
 	t.Helper()
-	children := []string{plainStructure("Hello")}
-	var sections []string
 	encoded := make([]string, len(files))
-	bodies := map[string]string{}
 	for index, file := range files {
 		encoded[index] = wrappedBase64(file.content)
+	}
+	structure, sections, bodies, fields := filesStructure(files, encoded)
+	f.set(structure, sections[0], "", sections[1:]...)
+	f.locked(func() {
+		f.bodies = bodies
+		maps.Copy(f.mimeFields, fields)
+	})
+	f.takeLog()
+	return encoded, f.partIDs(t)
+}
+
+// filesStructure is the BODYSTRUCTURE of a plain text section 1 followed by
+// each file as its own attachment section from 2, its body encoded as given:
+// with its sections, their bodies and each file's MIME header by section.
+func filesStructure(files []sourceFile, encoded []string) (string, []string, map[string]string, map[string]string) {
+	children := []string{plainStructure("Hello")}
+	var sections []string
+	bodies, fields := map[string]string{}, map[string]string{}
+	for index, file := range files {
 		major, minor, _ := strings.Cut(file.kind, "/")
 		size := strconv.Itoa(len(encoded[index]))
 		if major == "text" {
@@ -164,17 +181,9 @@ func (f *forwardFixture) setFiles(t *testing.T, files ...sourceFile) ([]string, 
 		children = append(children, fmt.Sprintf(`(%q %q %s NIL NIL "base64" %s NIL ("attachment" %s) NIL NIL)`, major, minor, file.params, size, file.disposition))
 		section := strconv.Itoa(index + 2)
 		sections = append(sections, section)
-		bodies[section] = encoded[index]
+		bodies[section], fields[section+".MIME"] = encoded[index], file.header
 	}
-	f.set(multiStructure("mixed", children...), sections[0], "", sections[1:]...)
-	f.locked(func() {
-		f.bodies = bodies
-		for index, file := range files {
-			f.mimeFields[sections[index]+".MIME"] = file.header
-		}
-	})
-	f.takeLog()
-	return encoded, f.partIDs(t)
+	return multiStructure("mixed", children...), sections, bodies, fields
 }
 
 // partName is one partMetadata entry.

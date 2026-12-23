@@ -101,7 +101,7 @@ func sendReply(ctx context.Context, tool string, mail *bridge.Adapter, cfg bridg
 	// A part read that reopens the session changes closed, so SubmitForward
 	// then refuses the message.
 	if code == "" {
-		message.Attachments, code = readAttachments(ctx, mail, partIDs)
+		message.Attachments, code = readAttachments(ctx, mail, partIDs, nil)
 	}
 	return submitOnce(ctx, tool, mail, cfg, message, closed, code, nil, audit)
 }
