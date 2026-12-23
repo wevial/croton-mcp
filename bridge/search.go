@@ -128,6 +128,12 @@ type SearchQuery struct {
 	// generation that issued it, so get_thread never mixes another login's
 	// messages into a thread rooted in one.
 	SameLoginAs string
+	// EndBeforeOverflow ends a page that holds a result, with a cursor just
+	// below it, where the next result would pass Bounds.MaxOutputBytes,
+	// rather than failing the page. A first result that alone would pass it
+	// is kept with its subject, then its sender, halved until it fits and
+	// MetadataTruncated set. Only search_folders sets it.
+	EndBeforeOverflow bool
 	// SkipEmptyMailbox returns an empty page, sending no UID SEARCH, when
 	// EXAMINE reports no messages, since Bridge refuses a UID SEARCH in an
 	// empty mailbox. Only search_mail sets it.
@@ -214,23 +220,33 @@ type SearchPage struct {
 	AttachmentNamesIncomplete bool
 }
 
+// examineSearched runs EXAMINE of mailbox. Under WithSelection, a refused
+// EXAMINE of a mailbox a complete, fresh LIST does not show as selectable
+// names a missing mailbox. A LIST cut at its bounds establishes neither, so
+// it returns CodeBoundsExceeded.
+func (adapter *Adapter) examineSearched(ctx context.Context, session bridgeSession, mailbox string) (mailboxSnapshot, error) {
+	snapshot, err := session.Examine(ctx, mailbox)
+	if _, selected := ctx.Value(selectionKey{}).(*selection); selected && CodeOf(mapIMAPError(ctx, err)) == CodeIMAPCommand {
+		listed, listErr := adapter.mailboxListed(ctx, session, mailbox)
+		if listErr != nil {
+			return mailboxSnapshot{}, listErr
+		}
+		if !listed {
+			return mailboxSnapshot{}, errorCode(CodeMailboxNotFound)
+		}
+	}
+	return snapshot, err
+}
+
 // SearchMailPage searches a finite sequence of descending UID windows and
 // returns the highest matching UIDs that fit the result budget, newest UID
 // first. UID order is not header-Date or delivery-date order. Truncated reports
 // matches omitted from an examined window or an older range left unexamined.
 // It never issues an unbounded whole-mailbox SEARCH.
 func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (SearchPage, error) {
-	if query.Mailbox == "" {
-		return SearchPage{}, errorCode(CodeMailboxNotFound)
-	}
-	if len(query.Mailbox) > maxMailboxNameBytes || max(len(query.Sender), len(query.Subject), len(query.Text), len(query.To), len(query.Cc)) > maxSearchTermBytes || len(query.AttachmentName) > maxAttachmentNameBytes ||
-		len(query.SenderAny) > maxSenderAlternatives || slices.ContainsFunc(query.SenderAny, func(term string) bool { return len(term) > maxAlternativeTermBytes }) || len(query.ExcludeSubject) > maxAlternativeTermBytes ||
-		adapter.config.Bounds.MaxOutputBytes < 2 {
-		return SearchPage{}, errorCode(CodeBoundsExceeded)
-	}
-	// An empty alternative would match every sender.
-	if slices.Contains(query.SenderAny, "") {
-		return SearchPage{}, errorCode(CodeInvalidRequest)
+	filters, cursor, err := adapter.checkSearch(query)
+	if err != nil {
+		return SearchPage{}, err
 	}
 
 	budget := adapter.config.Bounds.MaxSearchResults
@@ -239,20 +255,6 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 	}
 	structure := query.Attachments || query.HasAttachments != nil || query.AttachmentName != ""
 	name := strings.ToLower(query.AttachmentName)
-
-	filters, err := searchFilterHash(query)
-	if err != nil {
-		return SearchPage{}, err
-	}
-
-	var cursor messageIDPayload
-	if query.Cursor != "" {
-		var ok bool
-		cursor, ok = adapter.openPayload(filters, query.Cursor)
-		if !ok || cursor.Mailbox != query.Mailbox {
-			return SearchPage{}, errorCode(CodeInvalidRequest)
-		}
-	}
 
 	var root messageIDPayload
 	if query.SameLoginAs != "" {
@@ -274,7 +276,8 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 		if query.Cursor != "" && cursor.Account != worker.account || query.SameLoginAs != "" && root.Account != worker.account {
 			return errorCode(CodeStaleMessageID)
 		}
-		snapshot, err := session.Examine(operationContext, query.Mailbox)
+		_, selected := operationContext.Value(selectionKey{}).(*selection)
+		snapshot, err := adapter.examineSearched(operationContext, session, query.Mailbox)
 		if err != nil {
 			return err
 		}
@@ -321,7 +324,8 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 		}
 		// reopen replaces the session a failed structure batch left unusable
 		// and confirms the login and mailbox generation the page began
-		// under.
+		// under. Under WithSelection, another login fails the whole
+		// selection.
 		account := worker.account
 		reopen := func() error {
 			fresh, err := adapter.connect(work, worker)
@@ -329,10 +333,12 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 				return mapIMAPError(work, err)
 			}
 			session = fresh
-			if worker.account != account {
+			if worker.account != account && selected {
+				return errorCode(CodeLoginChanged)
+			} else if worker.account != account {
 				return errorCode(CodeStaleMessageID)
 			}
-			again, err := session.Examine(work, query.Mailbox)
+			again, err := adapter.examineSearched(work, session, query.Mailbox)
 			if err != nil {
 				return err
 			}
@@ -451,6 +457,7 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 			}
 
 			for _, item := range metadata {
+				incomplete := namesIncomplete
 				if query.AttachmentName != "" {
 					namesIncomplete = namesIncomplete || !item.attachmentNamesComplete
 					if !item.attachmentNamed {
@@ -474,10 +481,33 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 				if len(attemptResults) > 0 {
 					bytesLeft-- // Comma between items.
 				}
-				if len(encodedItem) > bytesLeft {
-					return errorCode(CodeBoundsExceeded)
+				size := len(encodedItem)
+				if size > bytesLeft && query.EndBeforeOverflow && len(attemptResults) > 0 {
+					// The page resumes just below its last result, so this
+					// one stays eligible and only what it shows counts.
+					namesIncomplete, start, ended = incomplete, attemptResults[len(attemptResults)-1].uid, true
+					break
 				}
-				bytesLeft -= len(encodedItem)
+				// A first result keeps its identity with its subject, then
+				// its sender, halved until it fits, so its metadata cannot
+				// hold the cursor in place.
+				for size > bytesLeft {
+					switch {
+					case !query.EndBeforeOverflow:
+						return errorCode(CodeBoundsExceeded)
+					case item.Subject != "":
+						item.Subject, _ = truncateUTF8(item.Subject, len(item.Subject)/2)
+					case item.From != "":
+						item.From, _ = truncateUTF8(item.From, len(item.From)/2)
+					default:
+						return errorCode(CodeBoundsExceeded)
+					}
+					item.MetadataTruncated = true
+					if size, err = encodedSize(item, false); err != nil {
+						return err
+					}
+				}
+				bytesLeft -= size
 				attemptResults = append(attemptResults, item)
 
 				next, err := adapter.sealPayload(filters, payload)
@@ -502,6 +532,47 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 	}
 
 	return page, nil
+}
+
+// CheckSearch refuses, without any IMAP command, a query SearchMailPage
+// would refuse before its first: a missing mailbox, an oversized term, an
+// empty sender alternative, or a cursor that is forged or was issued for
+// another mailbox or other filters. A cursor's login and generation are
+// checked only once a session holds the mailbox.
+func (adapter *Adapter) CheckSearch(query SearchQuery) error {
+	_, _, err := adapter.checkSearch(query)
+	return err
+}
+
+// checkSearch returns the query's filter hash and its opened cursor, the
+// zero payload without one.
+func (adapter *Adapter) checkSearch(query SearchQuery) ([]byte, messageIDPayload, error) {
+	if query.Mailbox == "" {
+		return nil, messageIDPayload{}, errorCode(CodeMailboxNotFound)
+	}
+	if len(query.Mailbox) > maxMailboxNameBytes || max(len(query.Sender), len(query.Subject), len(query.Text), len(query.To), len(query.Cc)) > maxSearchTermBytes || len(query.AttachmentName) > maxAttachmentNameBytes ||
+		len(query.SenderAny) > maxSenderAlternatives || slices.ContainsFunc(query.SenderAny, func(term string) bool { return len(term) > maxAlternativeTermBytes }) || len(query.ExcludeSubject) > maxAlternativeTermBytes ||
+		adapter.config.Bounds.MaxOutputBytes < 2 {
+		return nil, messageIDPayload{}, errorCode(CodeBoundsExceeded)
+	}
+	// An empty alternative would match every sender.
+	if slices.Contains(query.SenderAny, "") {
+		return nil, messageIDPayload{}, errorCode(CodeInvalidRequest)
+	}
+
+	filters, err := searchFilterHash(query)
+	if err != nil {
+		return nil, messageIDPayload{}, err
+	}
+	var cursor messageIDPayload
+	if query.Cursor != "" {
+		var ok bool
+		cursor, ok = adapter.openPayload(filters, query.Cursor)
+		if !ok || cursor.Mailbox != query.Mailbox {
+			return nil, messageIDPayload{}, errorCode(CodeInvalidRequest)
+		}
+	}
+	return filters, cursor, nil
 }
 
 // selectHighestUIDs validates one decoded window and returns at most budget of

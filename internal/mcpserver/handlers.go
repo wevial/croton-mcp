@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -203,39 +204,37 @@ type searchMailResult struct {
 	resume []string
 }
 
-func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
-	var input struct {
-		Mailbox          string   `json:"mailbox"`
-		Since            string   `json:"since"`
-		Before           string   `json:"before"`
-		Sender           *string  `json:"sender"`
-		SenderAny        []string `json:"senderAny"`
-		Subject          string   `json:"subject"`
-		ExcludeSubject   *string  `json:"excludeSubject"`
-		Text             *string  `json:"text"`
-		To               *string  `json:"to"`
-		Cc               *string  `json:"cc"`
-		UnreadOnly       bool     `json:"unreadOnly"`
-		Starred          *bool    `json:"starred"`
-		LargerThanBytes  *int64   `json:"largerThanBytes"`
-		SmallerThanBytes *int64   `json:"smallerThanBytes"`
-		HasAttachments   *bool    `json:"hasAttachments"`
-		AttachmentName   *string  `json:"attachmentName"`
-		Limit            *int     `json:"limit"`
-		Cursor           string   `json:"cursor"`
-	}
-	if !decodeArguments(arguments, &input) {
-		return nil, errInvalidArgument
-	}
-	if !validMailboxArgument(input.Mailbox) {
-		return nil, errInvalidArgument
-	}
+// searchFilterArguments are the search_mail filters search_folders shares.
+type searchFilterArguments struct {
+	Since            string   `json:"since"`
+	Before           string   `json:"before"`
+	Sender           *string  `json:"sender"`
+	SenderAny        []string `json:"senderAny"`
+	Subject          string   `json:"subject"`
+	ExcludeSubject   *string  `json:"excludeSubject"`
+	Text             *string  `json:"text"`
+	To               *string  `json:"to"`
+	Cc               *string  `json:"cc"`
+	UnreadOnly       bool     `json:"unreadOnly"`
+	Starred          *bool    `json:"starred"`
+	LargerThanBytes  *int64   `json:"largerThanBytes"`
+	SmallerThanBytes *int64   `json:"smallerThanBytes"`
+	HasAttachments   *bool    `json:"hasAttachments"`
+	AttachmentName   *string  `json:"attachmentName"`
+}
+
+// searchFilterFields names the searchFilterArguments fields.
+var searchFilterFields = slices.Collect(maps.Keys(searchFilterSchemas(map[string]json.RawMessage{})))
+
+// query validates the filters and returns them as a query that reads each
+// result's attachment structure, with no mailbox, cursor or limit.
+func (input searchFilterArguments) query() (bridge.SearchQuery, bool) {
 	var sender string
 	if input.Sender != nil {
 		sender = *input.Sender
 	}
-	if len(sender) > maxSearchTermBytes || len(input.Subject) > maxSearchTermBytes || len(input.Cursor) > maxMessageIDArgumentBytes {
-		return nil, errInvalidArgument
+	if len(sender) > maxSearchTermBytes || len(input.Subject) > maxSearchTermBytes {
+		return bridge.SearchQuery{}, false
 	}
 	text, textOK := searchTerm(input.Text, maxSearchTermBytes)
 	to, toOK := searchTerm(input.To, maxSearchTermBytes)
@@ -243,33 +242,71 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 	attachmentName, nameOK := searchTerm(input.AttachmentName, maxAttachmentNameBytes)
 	excludeSubject, excludeOK := searchTerm(input.ExcludeSubject, maxSearchAlternativeBytes)
 	if !textOK || !toOK || !ccOK || !nameOK || !excludeOK {
-		return nil, errInvalidArgument
+		return bridge.SearchQuery{}, false
 	}
 	// senderAny replaces sender rather than narrowing it, even an empty one.
 	if input.SenderAny != nil && (input.Sender != nil || len(input.SenderAny) < minSenderAlternatives || len(input.SenderAny) > maxSenderAlternatives) {
-		return nil, errInvalidArgument
+		return bridge.SearchQuery{}, false
 	}
 	for _, sender := range input.SenderAny {
 		if _, ok := searchTerm(&sender, maxSearchAlternativeBytes); !ok {
-			return nil, errInvalidArgument
+			return bridge.SearchQuery{}, false
 		}
 	}
 	// A name match needs an attachment, so hasAttachments false excludes it.
 	if attachmentName != "" && input.HasAttachments != nil && !*input.HasAttachments {
-		return nil, errInvalidArgument
+		return bridge.SearchQuery{}, false
 	}
 	since, ok := parseTimestamp(input.Since)
 	if !ok {
-		return nil, errInvalidArgument
+		return bridge.SearchQuery{}, false
 	}
 	before, ok := parseTimestamp(input.Before)
 	if !ok {
-		return nil, errInvalidArgument
+		return bridge.SearchQuery{}, false
 	}
 	larger, largerOK := searchSize(input.LargerThanBytes)
 	smaller, smallerOK := searchSize(input.SmallerThanBytes)
 	// The bounds are exclusive, so a size must lie strictly between them.
 	if !largerOK || !smallerOK || larger > 0 && smaller > 0 && smaller-larger < 2 {
+		return bridge.SearchQuery{}, false
+	}
+
+	return bridge.SearchQuery{
+		Since:          since,
+		Before:         before,
+		Sender:         sender,
+		SenderAny:      input.SenderAny,
+		Subject:        input.Subject,
+		ExcludeSubject: excludeSubject,
+		Text:           text,
+		To:             to,
+		Cc:             cc,
+		Unread:         input.UnreadOnly,
+		Starred:        input.Starred,
+		LargerThan:     larger,
+		SmallerThan:    smaller,
+		HasAttachments: input.HasAttachments,
+		AttachmentName: attachmentName,
+		Attachments:    true,
+	}, true
+}
+
+func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
+	var input struct {
+		Mailbox string `json:"mailbox"`
+		searchFilterArguments
+		Limit  *int   `json:"limit"`
+		Cursor string `json:"cursor"`
+	}
+	if !decodeArguments(arguments, &input) {
+		return nil, errInvalidArgument
+	}
+	if !validMailboxArgument(input.Mailbox) || len(input.Cursor) > maxMessageIDArgumentBytes {
+		return nil, errInvalidArgument
+	}
+	query, ok := input.query()
+	if !ok {
 		return nil, errInvalidArgument
 	}
 	limit, ok := clampLimit(input.Limit, defaultSearchLimit, maxSearchLimit)
@@ -277,38 +314,29 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 		return nil, errInvalidArgument
 	}
 
-	page, err := deps.Mail.SearchMailPage(ctx, bridge.SearchQuery{
-		Mailbox:          input.Mailbox,
-		Since:            since,
-		Before:           before,
-		Sender:           sender,
-		SenderAny:        input.SenderAny,
-		Subject:          input.Subject,
-		ExcludeSubject:   excludeSubject,
-		Text:             text,
-		To:               to,
-		Cc:               cc,
-		Unread:           input.UnreadOnly,
-		Starred:          input.Starred,
-		LargerThan:       larger,
-		SmallerThan:      smaller,
-		HasAttachments:   input.HasAttachments,
-		AttachmentName:   attachmentName,
-		Attachments:      true,
-		Cursor:           input.Cursor,
-		Limit:            limit,
-		SkipEmptyMailbox: true,
-	})
+	query.Mailbox, query.Cursor, query.Limit, query.SkipEmptyMailbox = input.Mailbox, input.Cursor, limit, true
+	page, err := deps.Mail.SearchMailPage(ctx, query)
 	if err != nil {
 		return nil, mapAdapterError(err)
 	}
 
-	results, limited, errCode := flatMessageResults(page.Messages, limit)
+	result, errCode := newSearchMailResult(page, limit)
 	if errCode != "" {
 		return nil, errCode
 	}
 
-	result := &searchMailResult{Results: results, Truncated: page.Truncated || limited, NextCursor: page.NextCursor, AttachmentNamesIncomplete: page.AttachmentNamesIncomplete, resume: page.Resume}
+	return &result, ""
+}
+
+// newSearchMailResult keeps at most limit results of page, resuming just
+// below the last kept one when limit cut it.
+func newSearchMailResult(page bridge.SearchPage, limit int) (searchMailResult, string) {
+	results, limited, errCode := flatMessageResults(page.Messages, limit)
+	if errCode != "" {
+		return searchMailResult{}, errCode
+	}
+
+	result := searchMailResult{Results: results, Truncated: page.Truncated || limited, NextCursor: page.NextCursor, AttachmentNamesIncomplete: page.AttachmentNamesIncomplete, resume: page.Resume}
 	if limited && len(results) <= len(page.Resume) {
 		result.NextCursor = page.Resume[len(results)-1]
 	}
@@ -626,7 +654,7 @@ func runGetThread(ctx context.Context, deps Options, arguments json.RawMessage) 
 		ExtraFolders []string `json:"extraFolders"`
 	}
 	if !decodeArguments(arguments, &input) || !validMessageIdentifier(input.MessageID) ||
-		input.ExtraFolders != nil && !validExtraFolders(arguments, input.ExtraFolders) {
+		input.ExtraFolders != nil && !validFolderNames(arguments, input.ExtraFolders, maxThreadExtraFolders) {
 		return nil, errInvalidArgument
 	}
 	limit, ok := clampLimit(input.MaxMessages, defaultThreadMessages, maxThreadMessages)
@@ -918,12 +946,12 @@ func (members *threadMembers) appendLinked(ctx context.Context, deps Options, ta
 	return sentStatus, statuses, ""
 }
 
-// validExtraFolders checks get_thread's extraFolders before any IMAP: 1 to
-// maxThreadExtraFolders exact mailbox names of 1 to maxMailboxArgumentBytes
-// bytes, none blank, holding a control character or repaired UTF-8, and no
-// two naming one mailbox.
-func validExtraFolders(arguments json.RawMessage, folders []string) bool {
-	if len(folders) == 0 || len(folders) > maxThreadExtraFolders || repaired(arguments, folders...) {
+// validFolderNames checks named folders, such as get_thread's extraFolders,
+// before any IMAP: 1 to maximum exact mailbox names of 1 to
+// maxMailboxArgumentBytes bytes, none blank, holding a control character or
+// repaired UTF-8, and no two naming one mailbox.
+func validFolderNames(arguments json.RawMessage, folders []string, maximum int) bool {
+	if len(folders) == 0 || len(folders) > maximum || repaired(arguments, folders...) {
 		return false
 	}
 	for index, folder := range folders {

@@ -211,6 +211,17 @@ func WithReadAdmission(ctx context.Context, admit func() bool) context.Context {
 	return context.WithValue(ctx, readAdmissionKey{}, admit)
 }
 
+// ReadAdmitted runs the admit ctx carries under WithReadBudget or
+// WithReadAdmission without a lease, so a read call can recheck its grant
+// before it returns. It reports true when ctx carries neither.
+func ReadAdmitted(ctx context.Context) bool {
+	admit, _ := ctx.Value(readAdmissionKey{}).(func() bool)
+	if budget, ok := ctx.Value(readBudgetKey{}).(*readBudget); ok {
+		admit = budget.admit
+	}
+	return admit == nil || admit()
+}
+
 type selectionKey struct{}
 
 // selection is the login generation the first session of a selection read
@@ -221,12 +232,14 @@ type selection struct {
 }
 
 // WithSelection marks the reads of one call that reads a selection of
-// messages, one at a time. They run under one Bridge login: the first read to
-// hold a session records its login, and any later session, a replay's
-// included, under another login fails with CodeLoginChanged before any
-// command. A message read whose mailbox is refused is told apart from other
-// failures with a LIST, and one whose mailbox is empty fails as gone without
-// a UID SEARCH; see checkMessage and checkUID.
+// messages or mailboxes, one at a time. They run under one Bridge login: the
+// first read to hold a session records its login, and any later session, a
+// replay's included, under another login fails with CodeLoginChanged before
+// any command. A message read whose mailbox is refused is told apart from
+// other failures with a LIST, and one whose mailbox is empty fails as gone
+// without a UID SEARCH; see checkMessage and checkUID. A SearchMailPage whose
+// EXAMINE is refused and that a fresh LIST does not show as selectable fails
+// as CodeMailboxNotFound.
 func WithSelection(ctx context.Context) context.Context {
 	return context.WithValue(ctx, selectionKey{}, &selection{})
 }

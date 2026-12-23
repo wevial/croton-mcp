@@ -179,7 +179,7 @@ func TestIndependentStdioCatalog(t *testing.T) {
 			if err := json.Unmarshal(catalog, &listed); err != nil {
 				t.Fatal(err)
 			}
-			want := []string{"check_inbox_arrivals", "check_sent_message", "get_message", "get_messages", "get_thread", "list_attachments", "list_folders", "prepare_forward", "preview_cleanup", "search_mail", "select_digest_candidates", "server_status"}
+			want := []string{"check_inbox_arrivals", "check_sent_message", "get_message", "get_messages", "get_thread", "list_attachments", "list_folders", "prepare_forward", "preview_cleanup", "search_folders", "search_mail", "select_digest_candidates", "server_status"}
 			var names []string
 			for _, tool := range listed.Tools {
 				names = append(names, tool.Name)
