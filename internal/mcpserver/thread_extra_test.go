@@ -55,6 +55,55 @@ func lastExamined(server *testkit.Server) string {
 	return ""
 }
 
+// lateDeadline reports its deadline while its error stays nil, as a call's
+// context can just after that deadline passes.
+type lateDeadline struct {
+	context.Context
+	deadline time.Time
+}
+
+func (ctx lateDeadline) Deadline() (time.Time, bool) { return ctx.deadline, true }
+
+func TestThreadDeadlineSpent(t *testing.T) {
+	t.Parallel()
+
+	var f *threadSentFixture
+	options := &testkit.StatefulOptions{Mailboxes: threadExtraMailboxes()}
+	hold := make(chan struct{})
+	options.BeforeUIDSearch = func() {
+		if lastExamined(f.server) == "Stalled" {
+			<-hold
+		}
+	}
+	f = newThreadSentFixture(t, options, bridge.BoundsPatch{}, 0)
+	t.Cleanup(func() { close(hold) })
+	deps := Options{Mail: f.adapter, threadFolderTimeout: 10 * time.Second}
+	session := connectTestClient(t, deps)
+	call := func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }
+	anchor := threadSentIDs(t, call, "INBOX")["INBOX"][7]
+
+	// Stalled is held past the call's deadline, whose context has not yet
+	// reported an error: Archive is skipped and not searched.
+	arguments, err := json.Marshal(map[string]any{"messageId": anchor, "extraFolders": []string{"Stalled", "Archive"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := len(f.server.Commands())
+	ctx := lateDeadline{Context: t.Context(), deadline: time.Now().Add(time.Second)}
+	result, code := runGetThread(ctx, deps, arguments)
+	if code != "" {
+		t.Fatalf("get_thread returned %q", code)
+	}
+	thread := result.(*getThreadResult)
+	want := []threadFolderStatus{{"Stalled", threadFolderTimedOut}, {"Archive", threadFolderSkipped}}
+	if !slices.Equal(thread.ExtraFolderStatuses, want) || !thread.Truncated || len(thread.Nodes) != 1 {
+		t.Fatalf("thread after the deadline passed = %+v, want statuses %v", thread, want)
+	}
+	if searched := linkSearches(f.server, before); fmt.Sprint(searched) != "[INBOX Stalled]" {
+		t.Fatalf("link searches ran in %v after the deadline passed", searched)
+	}
+}
+
 func TestThreadExtraFolders(t *testing.T) {
 	t.Parallel()
 
