@@ -109,8 +109,8 @@ func TestReplyAllParts(t *testing.T) {
 	})
 
 	// A reply of exactly 24,000,000 encoded octets is sent with the one
-	// slot; one octet more is refused with its exact length before the
-	// quota or SMTP.
+	// slot; one octet more, or the approved name's longer file headers, is
+	// refused with its exact length before the quota or SMTP.
 	t.Run("Boundary", func(t *testing.T) {
 		small := exportPayload(57)
 		f, _, ids := replyAllPartsFixture(t, small)
@@ -135,8 +135,14 @@ func TestReplyAllParts(t *testing.T) {
 			t.Fatalf("setup: boundary needs %d text octets", len(fit))
 		}
 
-		encoded := f.setParts(exportPayload(size))
-		partID := f.partIDs(t)[0]
+		pdf, name := "application/pdf", strings.Repeat("r", 96)+".pdf"
+		approvedFields, ok := fileHeaders(name, pdf)
+		if !ok {
+			t.Fatal("fileHeaders refused the approved name")
+		}
+		extra := len(approvedFields) - len("Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"attachment-1.bin\"\r\n")
+		encoded, ids := f.setFiles(t, namedFile(pdf, name, exportPayload(size)))
+		partID := ids[0]
 		p := newSMTPPeer(t, "", "")
 		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 1))
 		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
@@ -144,6 +150,12 @@ func TestReplyAllParts(t *testing.T) {
 		requireOversize(t, callTool(t, session, replyAllMailTool, args(partID, fit+"a")), bridge.MaxDraftMIMEBytes+1)
 		f.requireReads(t, "an oversize reply", slices.Concat(parentRead, partRead("2", len(encoded[0]))))
 		requireNoSMTP(t, p, "an oversize reply")
+
+		named := args(partID, fit)
+		named["partMetadata"] = []map[string]any{partName(partID, name, pdf)}
+		requireOversize(t, callTool(t, session, replyAllMailTool, named), bridge.MaxDraftMIMEBytes+extra)
+		f.requireReads(t, "an oversize named reply", slices.Concat(parentRead, filesRead(mimeRead("2"), sectionPeek("2", len(encoded[0])))))
+		requireNoSMTP(t, p, "an oversize named reply")
 
 		requireRemoteOutcome(t, callTool(t, session, replyAllMailTool, args(partID, fit)), "accepted")
 		if got := <-p.deliveries; len(got.message) != bridge.MaxDraftMIMEBytes {

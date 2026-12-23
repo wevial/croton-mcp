@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"mime"
+	"net/mail"
 	"slices"
 	"strings"
 	"testing"
@@ -303,10 +304,11 @@ func TestReplyWithAttachments(t *testing.T) {
 		}
 	})
 
-	// A PDF and a PNG of the parent, selected PNG first with only the PDF
-	// named, are each read by PEEK after the parent, the named one checked
-	// first, and sent by either reply tool with unchanged bytes under the
-	// approved name and type or the positional default.
+	// A PDF and a PNG of the parent, selected PNG first with both named or
+	// only the PDF, are each read by PEEK after the parent, a named one
+	// checked first, and sent by either reply tool in one SMTP transaction
+	// to its approved recipients, threaded under the parent, with unchanged
+	// bytes under the approved names and types or the positional default.
 	t.Run("Names", func(t *testing.T) {
 		report, chart := append([]byte("%PDF-1.4\n"), exportPayload(3000)...), append([]byte("\x89PNG\r\n\x1a\n"), exportPayload(900)...)
 		f := plainForwardFixture(t)
@@ -315,15 +317,91 @@ func TestReplyWithAttachments(t *testing.T) {
 		p := newSMTPPeer(t, "", "")
 		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
 
+		pdf, png := partName(ids[0], "report.pdf", "application/pdf"), partName(ids[1], "chart.png", "image/png")
+		pdfRead := filesRead(mimeRead("2"), sectionPeek("2", len(encoded[0])))
+		pdfFile := savedFile{"application/pdf", "report.pdf", report}
+		sent := int32(0)
 		for _, tool := range []struct {
-			name string
-			args func(id string, partIDs ...string) map[string]any
-		}{{replyAttachmentsTool, replyAttachArgs}, {replyAllMailTool, replyAllPartsArgs}} {
-			args := tool.args(f.id, ids[1], ids[0])
-			args["partMetadata"] = []map[string]any{partName(ids[0], "report.pdf", "application/pdf")}
-			requireRemoteOutcome(t, callTool(t, session, tool.name, args), "accepted")
-			f.requireReads(t, tool.name, slices.Concat(parentRead, filesRead(sectionPeek("3", len(encoded[1]))), filesRead(mimeRead("2"), sectionPeek("2", len(encoded[0])))))
-			requireNamedDelivery(t, <-p.deliveries, savedFile{"application/octet-stream", "attachment-1.bin", chart}, savedFile{"application/pdf", "report.pdf", report})
+			name       string
+			args       func(id string, partIDs ...string) map[string]any
+			recipients []string
+		}{
+			{replyAttachmentsTool, replyAttachArgs, []string{forwardTo}},
+			{replyAllMailTool, replyAllPartsArgs, slices.Concat([]string{replyAllTo}, replyAllCc)},
+		} {
+			for _, tc := range []struct {
+				metadata []map[string]any
+				pngRead  []string
+				png      savedFile
+			}{
+				{[]map[string]any{pdf, png}, filesRead(mimeRead("3"), sectionPeek("3", len(encoded[1]))), savedFile{"image/png", "chart.png", chart}},
+				{[]map[string]any{pdf}, filesRead(sectionPeek("3", len(encoded[1]))), savedFile{"application/octet-stream", "attachment-1.bin", chart}},
+			} {
+				args := tool.args(f.id, ids[1], ids[0])
+				args["partMetadata"] = tc.metadata
+				requireRemoteOutcome(t, callTool(t, session, tool.name, args), "accepted")
+				f.requireReads(t, tool.name, slices.Concat(parentRead, tc.pngRead, pdfRead))
+				sent++
+				got := <-p.deliveries
+				if p.connections.Load() != sent || p.data.Load() != sent || got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != rcptLines(tool.recipients...) {
+					t.Fatalf("%s: SMTP envelope %q, %q or transaction count differs", tool.name, got.from, got.to)
+				}
+				msg, err := mail.ReadMessage(strings.NewReader(got.message))
+				requireForwardSetup(t, err)
+				subject, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject"))
+				requireForwardSetup(t, err)
+				if subject != "Re: Status" || len(msg.Header["In-Reply-To"]) != 1 || msg.Header.Get("In-Reply-To") != replyParent ||
+					len(msg.Header["References"]) != 1 || msg.Header.Get("References") != replyParent {
+					t.Fatalf("%s: subject or thread links differ from the parent", tool.name)
+				}
+				requireNamedDelivery(t, got, tc.png, pdfFile)
+			}
+		}
+	})
+
+	// A name the fresh BODYSTRUCTURE does not list exactly, one the part's
+	// own MIME header declares otherwise, or one beside a file whose
+	// metadata the listing truncated, is refused after the parent and
+	// before that section is read, with \Seen unset and the one slot unspent.
+	t.Run("Source", func(t *testing.T) {
+		pdf := "application/pdf"
+		f := plainForwardFixture(t)
+		p := newSMTPPeer(t, "", "")
+		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 1))
+		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+		conflicting := sourceFile{pdf, `("name" "report.pdf")`, `("filename" "report.pdf")`, exportPayload(700), fileFields(`application/pdf; name="report.pdf"`, `filename="report.exe"`)}
+		var ids []string
+		for _, tc := range []struct {
+			label string
+			files []sourceFile
+			name  string
+			reads []string
+		}{
+			{"a mismatched name", []sourceFile{namedFile(pdf, "report.pdf", exportPayload(600))}, "other.pdf", structureRead},
+			{"a conflicting MIME header", []sourceFile{conflicting}, "report.pdf", filesRead(mimeRead("2"))},
+			{"a truncated listing", []sourceFile{namedFile(pdf, "report.pdf", exportPayload(600)), namedFile(pdf, strings.Repeat("n", 300)+".pdf", exportPayload(700))}, "report.pdf", structureRead},
+		} {
+			_, ids = f.setFiles(t, tc.files...)
+			args := replyAttachArgs(f.id, ids...)
+			args["partMetadata"] = []map[string]any{partName(ids[0], tc.name, pdf)}
+			requireToolError(t, callTool(t, session, replyAttachmentsTool, args), errInvalidArgument)
+			f.requireReads(t, tc.label, slices.Concat(parentRead, tc.reads))
+			f.locked(func() {
+				if f.seen {
+					t.Fatalf("%s set \\Seen", tc.label)
+				}
+			})
+			requireNoSMTP(t, p, tc.label)
+		}
+
+		// The same selection under generated names spends the one slot.
+		requireRemoteOutcome(t, callTool(t, session, replyAttachmentsTool, replyAttachArgs(f.id, ids...)), "accepted")
+		if got := decodeAttached(t, (<-p.deliveries).message); len(got.attachments) != 2 {
+			t.Fatal("the unnamed selection was not sent")
+		}
+		requireToolError(t, callTool(t, session, replyAttachmentsTool, replyAttachArgs(f.id, ids[0])), "quota_reached")
+		if p.connections.Load() != 1 || p.data.Load() != 1 {
+			t.Fatal("expected exactly one submission under the one slot")
 		}
 	})
 }
