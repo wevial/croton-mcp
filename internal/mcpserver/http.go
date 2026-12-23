@@ -274,8 +274,9 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 				// its response outlives the listener's write timeout to match.
 				work = timeout * time.Duration(bridge.LabelBatchTimeouts(messages))
 				_ = http.NewResponseController(w).SetWriteDeadline(started.Add(work + responseGrace))
-			} else if drafts != nil && draftSaveCall(body) {
-				// A draft save takes its APPEND's allowance instead.
+			} else if drafts != nil && draftAllowanceCall(body) {
+				// A draft save or submission takes its APPEND's or SMTP
+				// transaction's allowance instead.
 				work = drafts.DraftTimeout()
 			}
 		}
@@ -309,17 +310,21 @@ func labelBatchSize(body []byte) int {
 	return min(len(input.MessageIDs), bridge.MaxTriageUIDs)
 }
 
-// draftSaveCall reports whether body is a tools/call of create_draft,
-// create_forward_draft or edit_draft. The SDK matches the envelope's keys
+// draftAllowanceCall reports whether body is a tools/call of a tool that
+// saves a draft or submits mail. The SDK matches the envelope's keys
 // exactly, so this does too.
-func draftSaveCall(body []byte) bool {
+func draftAllowanceCall(body []byte) bool {
 	var call struct {
 		Method string `json:"method"`
 		Params struct {
 			Name string `json:"name"`
 		} `json:"params"`
 	}
-	return json.Unmarshal(body, &call) == nil && call.Method == "tools/call" && slices.Contains([]string{createDraftTool, createForwardDraftTool, editDraftTool}, call.Params.Name)
+	return json.Unmarshal(body, &call) == nil && call.Method == "tools/call" && slices.Contains([]string{
+		createDraftTool, createForwardDraftTool, editDraftTool,
+		sendMailTool, sendAttachmentsTool, replyMailTool, replyAllMailTool, replyAttachmentsTool,
+		sendForwardTool, forwardAttachmentsTool, sendDraftTool, unsubscribeTool,
+	}, call.Params.Name)
 }
 
 // auditLimited records a registration, authorization or token request that

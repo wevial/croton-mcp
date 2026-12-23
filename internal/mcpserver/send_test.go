@@ -1,6 +1,8 @@
 package mcpserver
 
 import (
+	"context"
+	"encoding/json"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -263,41 +265,6 @@ func TestSendMail(t *testing.T) {
 		if p.connections.Load() != 1 {
 			t.Fatal("an exhausted quota opened SMTP for send_mail")
 		}
-
-		// A stdio call has no request deadline, so the quota lock wait ends at
-		// the Bridge command timeout and spends no slot.
-		timed := f.config
-		timed.IMAP.CommandTimeoutMs = 1000
-		adapter, err := bridge.NewAdapter(timed)
-		requireForwardSetup(t, err)
-		t.Cleanup(func() { _ = adapter.Close() })
-		free := newSMTPPeer(t, "", "")
-		requireForwardSetup(t, forwardpolicy.SetLimit(free.config, forwardLogin, 1))
-		store := NewForwardPreviews(adapter)
-		store.Submission = free.config
-		local := connectTestClient(t, Options{Mail: adapter, Forward: store, Writes: true, WriteGroups: &bridge.WriteGroups{bridge.WriteGroupSend}})
-		lock, err := os.Open(free.config.StateDir)
-		requireForwardSetup(t, err)
-		requireForwardSetup(t, unix.Flock(int(lock.Fd()), unix.LOCK_EX))
-		unlocked := make(chan struct{})
-		time.AfterFunc(2*time.Second, func() {
-			_ = unix.Flock(int(lock.Fd()), unix.LOCK_UN)
-			close(unlocked)
-		})
-		t.Cleanup(func() {
-			<-unlocked
-			_ = lock.Close()
-		})
-		start := time.Now()
-		requireToolError(t, callTool(t, local, sendMailTool, args), errUnavailable)
-		if waited := time.Since(start); waited > 1900*time.Millisecond {
-			t.Fatalf("stdio send_mail waited %v for the quota lock", waited)
-		}
-		<-unlocked
-		if free.connections.Load() != 0 {
-			t.Fatal("an expired reservation opened SMTP")
-		}
-		requireForwardSetup(t, forwardpolicy.ReserveQuota(t.Context(), free.config, forwardLogin))
 
 		lost := newSMTPPeer(t, "", "lost final reply")
 		requireForwardSetup(t, forwardpolicy.SetLimit(lost.config, forwardLogin, 1))
@@ -704,5 +671,151 @@ func TestSubmitDeadline(t *testing.T) {
 			t.Fatal("expected one complete SMTP submission")
 		}
 		requireRemoteOutcome(t, result, "accepted")
+
+		// The same send over HTTP, with the listener's default command timeout.
+		validated, err := bridge.ValidateConfig(f.config)
+		requireForwardSetup(t, err)
+		remote := newSMTPPeer(t, "", slowFinalReply)
+		cfg := remote.config
+		cfg.Enabled = false
+		endpoint := timedEndpoint(t, f.store.adapter, true, &cfg, nil, authorizeGroupToken, time.Duration(validated.IMAP.CommandTimeoutMs)*time.Millisecond)
+		result = callTool(t, seenClient(t, endpoint, "send.test", "2026-07-28"), sendMailTool, sendArgs(forwardTo, "Hello", "Plain text"))
+		if got := <-remote.deliveries; !strings.Contains(got.message, "Plain text") || remote.connections.Load() != 1 || remote.data.Load() != 1 {
+			t.Fatal("expected one complete remote SMTP submission")
+		}
+		requireRemoteOutcome(t, result, "accepted")
+	})
+
+	t.Run("Explicit", func(t *testing.T) {
+		// An explicit command timeout is the whole submission's allowance,
+		// so a final reply two seconds late is never seen.
+		f := plainForwardFixture(t)
+		timed := f.config
+		timed.IMAP.CommandTimeoutMs = 1000
+		adapter, err := bridge.NewAdapter(timed)
+		requireForwardSetup(t, err)
+		t.Cleanup(func() { _ = adapter.Close() })
+		p := newSMTPPeer(t, "", stallFinalReply)
+		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 1))
+		store := NewForwardPreviews(adapter)
+		store.Submission = p.config
+		session := connectTestClient(t, Options{Mail: adapter, Forward: store, Writes: true, WriteGroups: &bridge.WriteGroups{bridge.WriteGroupSend}})
+
+		args := sendArgs(forwardTo, "Hello", "Plain text")
+		requireRemoteOutcome(t, callTool(t, session, sendMailTool, args), "unknown")
+		if len(p.deliveries) != 1 || p.connections.Load() != 1 || p.data.Load() != 1 {
+			t.Fatal("expected one complete SMTP submission")
+		}
+		// The uncertain send keeps its slot, so Croton cannot resend it.
+		requireToolError(t, callTool(t, session, sendMailTool, args), "quota_reached")
+		if p.connections.Load() != 1 {
+			t.Fatal("send_mail resent after an unknown outcome")
+		}
+	})
+
+	t.Run("Scope", func(t *testing.T) {
+		// Every HTTP tool that submits mail is the open world one, and only
+		// those take the draft allowance.
+		f := plainForwardFixture(t)
+		p := newSMTPPeer(t, "", "")
+		list, err := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "all.test", "2026-07-28").ListTools(t.Context(), nil)
+		requireForwardSetup(t, err)
+		var submitting []string
+		for _, tool := range list.Tools {
+			if tool.Annotations != nil && tool.Annotations.OpenWorldHint != nil && *tool.Annotations.OpenWorldHint {
+				submitting = append(submitting, tool.Name)
+			}
+		}
+		slices.Sort(submitting)
+		want := []string{forwardAttachmentsTool, replyAllMailTool, replyMailTool, replyAttachmentsTool, sendDraftTool, sendForwardTool, sendMailTool, sendAttachmentsTool, unsubscribeTool}
+		if !slices.Equal(submitting, slices.Sorted(slices.Values(want))) {
+			t.Fatalf("submitting tools = %v", submitting)
+		}
+		call := func(name string) []byte {
+			return []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + name + `","arguments":{}}}`)
+		}
+		for _, name := range submitting {
+			if !draftAllowanceCall(call(name)) {
+				t.Fatalf("%s keeps the command timeout", name)
+			}
+		}
+		if draftAllowanceCall(call("search_mail")) {
+			t.Fatal("search_mail takes the draft allowance")
+		}
+	})
+
+	t.Run("Quota", func(t *testing.T) {
+		// A stdio call has no request deadline, so the quota lock wait ends at
+		// the Bridge command timeout and spends no slot.
+		f := plainForwardFixture(t)
+		timed := f.config
+		timed.IMAP.CommandTimeoutMs = 1000
+		adapter, err := bridge.NewAdapter(timed)
+		requireForwardSetup(t, err)
+		t.Cleanup(func() { _ = adapter.Close() })
+		free := newSMTPPeer(t, "", "")
+		requireForwardSetup(t, forwardpolicy.SetLimit(free.config, forwardLogin, 1))
+		store := NewForwardPreviews(adapter)
+		store.Submission = free.config
+		local := connectTestClient(t, Options{Mail: adapter, Forward: store, Writes: true, WriteGroups: &bridge.WriteGroups{bridge.WriteGroupSend}})
+		lock, err := os.Open(free.config.StateDir)
+		requireForwardSetup(t, err)
+		requireForwardSetup(t, unix.Flock(int(lock.Fd()), unix.LOCK_EX))
+		unlocked := make(chan struct{})
+		time.AfterFunc(2*time.Second, func() {
+			_ = unix.Flock(int(lock.Fd()), unix.LOCK_UN)
+			close(unlocked)
+		})
+		t.Cleanup(func() {
+			<-unlocked
+			_ = lock.Close()
+		})
+		start := time.Now()
+		requireToolError(t, callTool(t, local, sendMailTool, sendArgs(forwardTo, "Hello", "Plain text")), errUnavailable)
+		if waited := time.Since(start); waited > 1900*time.Millisecond {
+			t.Fatalf("stdio send_mail waited %v for the quota lock", waited)
+		}
+		<-unlocked
+		if free.connections.Load() != 0 {
+			t.Fatal("an expired reservation opened SMTP")
+		}
+		requireForwardSetup(t, forwardpolicy.ReserveQuota(t.Context(), free.config, forwardLogin))
+	})
+
+	t.Run("Cancel", func(t *testing.T) {
+		// A caller deadline a second away, or a cancellation once the message
+		// is sent, ends the wait for the final reply long before it comes.
+		f := plainForwardFixture(t)
+		message, code := composeMail(json.RawMessage(`{"to":"` + forwardTo + `","subject":"Hello","text":"Plain text"}`))
+		for _, cancelled := range []bool{false, true} {
+			p := newSMTPPeer(t, "", slowFinalReply)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			if cancelled {
+				ctx, cancel = context.WithCancel(t.Context())
+			}
+			delivered := make(chan smtpDelivery, 1)
+			go func() {
+				got := <-p.deliveries
+				delivered <- got
+				if cancelled {
+					cancel()
+				}
+			}()
+			start := time.Now()
+			result := sendComposed(ctx, sendMailTool, f.store.adapter, p.config, message, nil, nil, code, nil)
+			waited := time.Since(start)
+			cancel()
+			requireRemoteOutcome(t, result, "unknown")
+			if waited > 3*time.Second {
+				t.Fatalf("send_mail waited %v past the caller's end", waited)
+			}
+			if got := waitFor(t, delivered, "the message"); !strings.Contains(got.message, "Plain text") {
+				t.Fatal("expected the complete message")
+			}
+			time.Sleep(100 * time.Millisecond)
+			if len(p.deliveries) != 0 || p.connections.Load() != 1 || p.data.Load() != 1 {
+				t.Fatal("expected one SMTP submission and no second")
+			}
+		}
 	})
 }
