@@ -20,9 +20,10 @@ import (
 func TestGroupedMailOAuth(t *testing.T) {
 	const origin = "https://127.0.0.1:8787"
 
-	// Both metadata documents and the bearer challenge list the enabled
-	// groups. Export, Archive and Trash only make tools available within
-	// mail.organize, so they never change the list.
+	// Both metadata documents list the enabled groups, and the bearer
+	// challenge names only the resource metadata URL. Export, Archive and
+	// Trash only make tools available within mail.organize, so they never
+	// change the list.
 	t.Run("Discovery", func(t *testing.T) {
 		on, off := true, false
 		read := []string{owneroauth.ScopeRead}
@@ -69,7 +70,7 @@ func TestGroupedMailOAuth(t *testing.T) {
 				}
 				w := httptest.NewRecorder()
 				handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, origin+"/mcp", strings.NewReader("{}")))
-				want := `Bearer resource_metadata="` + origin + owneroauth.ResourceMetadataPath("") + `", scope="` + strings.Join(tc.want, " ") + `"`
+				want := `Bearer resource_metadata="` + origin + owneroauth.ResourceMetadataPath("") + `"`
 				if w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") != want {
 					t.Fatalf("challenge %q (HTTP %d), want %q", w.Header().Get("WWW-Authenticate"), w.Code, want)
 				}
@@ -165,4 +166,28 @@ func TestGroupedMailOAuth(t *testing.T) {
 			t.Fatal("an organize grant admitted mail.send")
 		}
 	})
+}
+
+// TestPinnedRead pairs a client pinned to mail.read, which would stop at a
+// challenge that demands a scope outside its pin.
+func TestPinnedRead(t *testing.T) {
+	const origin = "https://127.0.0.1:8787"
+	settings := owneroauth.Defaults()
+	settings.SetWrites(bridge.WritesConfig{})
+	a := owneroauth.OpenFixture(t, settings)
+	handler, err := mcpserver.NewHTTP(origin, settings, false, nil, nil, nil, "", nil, nil, time.Second, bridge.Bounds{}, a.Access, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, origin+"/mcp", nil))
+	if challenge := w.Header().Get("WWW-Authenticate"); w.Code != http.StatusUnauthorized || strings.Contains(challenge, "scope=") {
+		t.Fatalf("client pinned to mail.read stopped before registration: challenge %q (HTTP %d)", challenge, w.Code)
+	}
+
+	_, pair := owneroauth.PairFixture(t, a, owneroauth.ScopeRead)
+	if bearer, ok := a.Access(pair.Access); !ok || !bearer.Scopes.ExactOne(owneroauth.ScopeRead) {
+		t.Fatalf("bearer has %v (valid %v), want only mail.read", bearer.Scopes, ok)
+	}
 }

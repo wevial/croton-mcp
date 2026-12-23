@@ -106,7 +106,7 @@ func TestRemoteConnectorSetup(t *testing.T) {
 	}
 
 	headers, _ := p.request(t, "GET", "/mcp", "", "", http.StatusUnauthorized)
-	metadataURL := field([]byte(headers.Get("WWW-Authenticate")), `^Bearer resource_metadata="([^"]+)", scope="mail.read mail.organize"$`)
+	metadataURL := field([]byte(headers.Get("WWW-Authenticate")), `^Bearer resource_metadata="([^"]+)"$`)
 	_, body := p.request(t, "GET", path(metadataURL), "", "", http.StatusOK)
 	var resource struct {
 		Resource string
