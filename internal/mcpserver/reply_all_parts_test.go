@@ -163,6 +163,12 @@ func TestReplyAllParts(t *testing.T) {
 		}
 	})
 
+	// A reply that fits as plain is refused as normal, which only its HTML
+	// alternative pushes over the encoded limit.
+	t.Run("Encoded", func(t *testing.T) {
+		requireNormalOversize(t, replyAllMailTool, replyAllPartsArgs)
+	})
+
 	t.Run("Refuse", func(t *testing.T) {
 		f, _, ids := replyAllPartsFixture(t, exportPayload(100))
 		p := newSMTPPeer(t, "", "")
