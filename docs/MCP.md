@@ -3228,9 +3228,9 @@ admission also uses `access_denied` and `busy`, and `save_attachment` on
 either transport returns `busy` while another save holds the export
 directory and `cleanup_failed` when a failed save leaves its temporary file.
 `unsubscribe` also returns `no_one_click` and `refused_address`.
-`create_draft`, `create_forward_draft` and `send_draft` also return
-`sender_not_approved` when sender authorization refuses a valid explicit
-`from`.
+`create_draft`, `create_forward_draft`, `edit_draft` and `send_draft` also
+return `sender_not_approved` when sender authorization refuses a valid
+explicit `from`.
 `create_draft`, `create_forward_draft`, `edit_draft`, `send_draft`, `send_mail_with_attachments`,
 `reply_mail_with_attachments`, `forward_with_attachments` and
 `reply_all_mail` with `partIds` add only
