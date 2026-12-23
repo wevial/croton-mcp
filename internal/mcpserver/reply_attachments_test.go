@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"mime"
+	"net/mail"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +19,33 @@ import (
 
 func replyAttachArgs(id string, partIDs ...string) map[string]any {
 	return map[string]any{"messageId": id, "to": forwardTo, "text": "See attached", "partIds": partIDs}
+}
+
+// requireThreaded requires got to be one submission from the login to
+// exactly recipients, threaded under replyParent with subject.
+func requireThreaded(t *testing.T, got smtpDelivery, subject string, recipients ...string) {
+	t.Helper()
+	if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != rcptLines(recipients...) {
+		t.Fatalf("SMTP envelope %q, %q differs from the login and approved recipients", got.from, got.to)
+	}
+	msg, err := mail.ReadMessage(strings.NewReader(got.message))
+	requireForwardSetup(t, err)
+	decoded, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject"))
+	requireForwardSetup(t, err)
+	if msg.Header.Get("From") != forwardLogin || decoded != subject || len(msg.Header["In-Reply-To"]) != 1 || msg.Header.Get("In-Reply-To") != replyParent ||
+		len(msg.Header["References"]) != 1 || msg.Header.Get("References") != replyParent {
+		t.Fatal("reply header differs from the login, parent subject and thread links")
+	}
+}
+
+// requireUnseen requires the parent's \Seen flag to be unset.
+func (f *forwardFixture) requireUnseen(t *testing.T, label string) {
+	t.Helper()
+	f.locked(func() {
+		if f.seen {
+			t.Fatalf("%s set \\Seen", label)
+		}
+	})
 }
 
 // parentRead is the Bridge transcript of one reply parent: EXAMINE, the UID
@@ -297,6 +325,148 @@ func TestReplyWithAttachments(t *testing.T) {
 			if strings.Contains(audit.String(), leak) || strings.Contains(lostAudit.String(), leak) {
 				t.Fatalf("audit carried mail content: %s", audit.String())
 			}
+		}
+	})
+
+	// A PDF and a PNG of the parent, selected PNG first, with both names
+	// approved or only the PDF's, are each checked and read by PEEK after
+	// the parent and sent once with unchanged bytes under the approved names
+	// and types or their positional defaults.
+	t.Run("Names", func(t *testing.T) {
+		report, chart := append([]byte("%PDF-1.4\n"), exportPayload(3000)...), append([]byte("\x89PNG\r\n\x1a\n"), exportPayload(900)...)
+		f := plainForwardFixture(t)
+		encoded, ids := f.setFiles(t, namedFile("application/pdf", "report.pdf", report), namedFile("image/png", "chart.png", chart))
+		listed := listParts(t, f.client, f.id)
+		f.takeLog()
+		p := newSMTPPeer(t, "", "")
+		var audit auditLog
+		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeGroupToken), "send.test", "2026-07-28")
+
+		pdfPeek, pngPeek := sectionPeek("2", len(encoded[0])), sectionPeek("3", len(encoded[1]))
+		pdfFile := savedFile{"application/pdf", "report.pdf", report}
+		for _, tc := range []struct {
+			metadata []map[string]any
+			reads    []string
+			want     []savedFile
+		}{
+			{[]map[string]any{listedName(listed[0]), listedName(listed[1])},
+				slices.Concat(parentRead, filesRead(mimeRead("3"), pngPeek), filesRead(mimeRead("2"), pdfPeek)), []savedFile{{"image/png", "chart.png", chart}, pdfFile}},
+			{[]map[string]any{listedName(listed[0])},
+				slices.Concat(parentRead, filesRead(pngPeek), filesRead(mimeRead("2"), pdfPeek)), []savedFile{{"application/octet-stream", "attachment-1.bin", chart}, pdfFile}},
+		} {
+			args := replyAttachArgs(f.id, ids[1], ids[0])
+			args["cc"], args["bcc"], args["partMetadata"] = partsCc, partsBcc, tc.metadata
+			requireRemoteOutcome(t, callTool(t, session, replyAttachmentsTool, args), "accepted")
+			f.requireReads(t, "a named reply", tc.reads)
+			f.requireUnseen(t, "a named reply")
+			got := <-p.deliveries
+			requireThreaded(t, got, "Re: Original subject", slices.Concat([]string{forwardTo}, partsCc, partsBcc)...)
+			requireNamedDelivery(t, got, tc.want...)
+			if strings.Contains(got.message, "blind.test") {
+				t.Fatal("a named reply carried Bcc")
+			}
+		}
+		if p.connections.Load() != 2 || p.data.Load() != 2 {
+			t.Fatal("expected one SMTP transaction per reply")
+		}
+		const event = `{"event":"tool_call","tool":"reply_mail_with_attachments","outcome":"accepted","client_id":"s","client_name":""}` + "\n"
+		if audit.String() != event+event {
+			t.Fatalf("unexpected audit fields: %s", audit.String())
+		}
+	})
+
+	// Empty, null, repeated, unselected, unsupported or colliding names are
+	// refused before Bridge or SMTP.
+	t.Run("Metadata", func(t *testing.T) {
+		pdf, png := "application/pdf", "image/png"
+		f := plainForwardFixture(t)
+		_, ids := f.setFiles(t, namedFile(pdf, "report.pdf", exportPayload(600)), namedFile(png, "chart.png", exportPayload(700)),
+			namedFile("text/plain", "notes.txt", exportPayload(800)))
+		p := newSMTPPeer(t, "", "")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+
+		named := func(metadata any) map[string]any {
+			args := replyAttachArgs(f.id, ids[0], ids[1])
+			args["partMetadata"] = metadata
+			return args
+		}
+		one := func(filename, contentType string) map[string]any {
+			return named([]map[string]any{partName(ids[0], filename, contentType)})
+		}
+		extra := partName(ids[0], "report.pdf", pdf)
+		extra["disposition"] = "attachment"
+		eleven := make([]map[string]any, maxDraftFiles+1)
+		for index := range eleven {
+			eleven[index] = partName(ids[0], "r"+itoa(index)+".pdf", pdf)
+		}
+		for _, tc := range []struct {
+			args map[string]any
+			want string
+		}{
+			{named([]any{}), errInvalidArgument},
+			{named(nil), errInvalidArgument},
+			{named([]map[string]any{partName(ids[0], "report.pdf", pdf), partName(ids[0], "report.pdf", pdf)}), errInvalidArgument},
+			{named([]map[string]any{partName(ids[0], "report.pdf", pdf), partName(ids[0], "chart.png", png)}), errInvalidArgument},
+			{named([]map[string]any{partName(ids[2], "notes.txt", "text/plain")}), errInvalidArgument},
+			{named([]map[string]any{partName(f.id, "report.pdf", pdf)}), errInvalidArgument},
+			{named([]map[string]any{extra}), errInvalidArgument},
+			{named(eleven), errBoundsExceeded},
+			{one("report.pdf", png), errInvalidArgument},
+			{one("report.pdf", "application/pdf; name=report.pdf"), errInvalidArgument},
+			{one("report.exe", pdf), errInvalidArgument},
+			{one("report.html", "text/html"), errInvalidArgument},
+			{one("../report.pdf", pdf), errInvalidArgument},
+			{one("report.pdf\r\nBcc: trap@sender.test", pdf), errInvalidArgument},
+			{one("attachment-2.bin", "application/octet-stream"), errInvalidArgument},
+			{named([]map[string]any{partName(ids[1], "attachment-1.bin", "application/octet-stream")}), errInvalidArgument},
+			{named([]map[string]any{partName(ids[0], "Report.pdf", pdf), partName(ids[1], "report.pdf", pdf)}), errInvalidArgument},
+		} {
+			requireToolError(t, callTool(t, session, replyAttachmentsTool, tc.args), tc.want)
+		}
+		f.requireNoBridgeCommands(t, "refused partMetadata")
+		requireNoSMTP(t, p, "refused partMetadata")
+	})
+
+	// A name the fresh BODYSTRUCTURE does not list exactly, one the part's
+	// own MIME header declares otherwise, or one beside a file whose
+	// metadata the listing truncated, is refused after the parent and
+	// before that section is read, with \Seen unset and the one slot unspent.
+	t.Run("Source", func(t *testing.T) {
+		pdf := "application/pdf"
+		f := plainForwardFixture(t)
+		_, ids := f.setFiles(t, namedFile(pdf, "report.pdf", exportPayload(600)),
+			sourceFile{pdf, `("name" "report.pdf")`, `("filename" "report.pdf")`, exportPayload(700), fileFields(`application/pdf; name="report.pdf"`, `filename="report.exe"`)})
+		listed := listParts(t, f.client, f.id)
+		f.takeLog()
+		if len(listed) != 2 || listed[1].Filename != "report.pdf" {
+			t.Fatalf("listed = %+v, want the BODYSTRUCTURE names", listed)
+		}
+		p := newSMTPPeer(t, "", "")
+		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 1))
+		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+		refuse := func(label string, reads []string, partIDs []string, metadata ...map[string]any) {
+			t.Helper()
+			args := replyAttachArgs(f.id, partIDs...)
+			args["partMetadata"] = metadata
+			requireToolError(t, callTool(t, session, replyAttachmentsTool, args), errInvalidArgument)
+			f.requireReads(t, label, slices.Concat(parentRead, reads))
+			f.requireUnseen(t, label)
+			requireNoSMTP(t, p, label)
+		}
+		refuse("a mismatched name", structureRead, ids[:1], partName(ids[0], "other.pdf", pdf))
+		refuse("a conflicting MIME header", filesRead(mimeRead("3")), ids[1:], listedName(listed[1]))
+
+		_, ids = f.setFiles(t, namedFile(pdf, "report.pdf", exportPayload(600)), namedFile(pdf, strings.Repeat("n", 300)+".pdf", exportPayload(700)))
+		refuse("a truncated listing", structureRead, ids, partName(ids[0], "report.pdf", pdf))
+
+		// The same selection under generated names spends the one slot.
+		requireRemoteOutcome(t, callTool(t, session, replyAttachmentsTool, replyAttachArgs(f.id, ids...)), "accepted")
+		if got := decodeAttached(t, (<-p.deliveries).message); len(got.attachments) != 2 {
+			t.Fatal("the unnamed selection was not sent")
+		}
+		requireToolError(t, callTool(t, session, replyAttachmentsTool, replyAttachArgs(f.id, ids[0])), "quota_reached")
+		if p.connections.Load() != 1 || p.data.Load() != 1 {
+			t.Fatal("expected exactly one submission under the one slot")
 		}
 	})
 }

@@ -156,6 +156,8 @@ func TestReplyAllParts(t *testing.T) {
 		p := newSMTPPeer(t, "", "")
 		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 1))
 		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+		pdf := "application/pdf"
+		named := partName(ids[0], "report.pdf", pdf)
 
 		// A present but null, empty, oversize or wrongly cased selection, and a
 		// recipient error beside a selection, are refused before Bridge.
@@ -173,15 +175,36 @@ func TestReplyAllParts(t *testing.T) {
 			{replyAllPartsArgs(f.id, slices.Repeat(ids, maxDraftFiles+1)...), errBoundsExceeded},
 			{withArgs(func(args map[string]any) { args["PartIds"] = args["partIds"]; delete(args, "partIds") }), errInvalidArgument},
 			{withArgs(func(args map[string]any) { args["cc"] = []string{replyAllTo} }), errInvalidArgument},
+			// Names only beside a selection, under the create_draft rules.
+			{withArgs(func(args map[string]any) { args["partMetadata"] = []map[string]any{named}; delete(args, "partIds") }), errInvalidArgument},
+			{withArgs(func(args map[string]any) { args["partMetadata"] = []any{} }), errInvalidArgument},
+			{withArgs(func(args map[string]any) { args["partMetadata"] = []map[string]any{named, named} }), errInvalidArgument},
+			{withArgs(func(args map[string]any) { args["partMetadata"] = []map[string]any{partName(f.id, "report.pdf", pdf)} }), errInvalidArgument},
+			{withArgs(func(args map[string]any) {
+				args["partMetadata"] = []map[string]any{partName(ids[0], "report.pdf", "image/png")}
+			}), errInvalidArgument},
+			{withArgs(func(args map[string]any) {
+				args["partMetadata"] = []map[string]any{partName(ids[0], "attachment-1.bin", "application/octet-stream")}
+			}), errInvalidArgument},
 		} {
 			requireToolError(t, callTool(t, session, replyAllMailTool, tc.args), tc.want)
 		}
 		f.requireNoBridgeCommands(t, "a refused selection")
 
 		// An envelope other than the projected one reads the parent's header
-		// and fetches no part.
+		// and fetches no part, nor any named part's structure.
 		requireToolError(t, callTool(t, session, replyAllMailTool, withArgs(func(args map[string]any) { args["to"] = "source@sender.test" })), errInvalidArgument)
 		f.requireReads(t, "a mismatched envelope", parentRead)
+		requireToolError(t, callTool(t, session, replyAllMailTool, withArgs(func(args map[string]any) {
+			args["to"], args["partMetadata"] = "source@sender.test", []map[string]any{named}
+		})), errInvalidArgument)
+		f.requireReads(t, "a mismatched envelope beside names", parentRead)
+
+		// A name the part's source does not list is refused after its
+		// structure, before its section is read.
+		requireToolError(t, callTool(t, session, replyAllMailTool, withArgs(func(args map[string]any) { args["partMetadata"] = []map[string]any{named} })), errInvalidArgument)
+		f.requireReads(t, "a mismatched name", slices.Concat(parentRead, structureRead))
+		f.requireUnseen(t, "a mismatched name")
 		requireNoSMTP(t, p, "a refused reply")
 
 		// No refusal spent the one slot, so the corrected reply sends once
@@ -222,5 +245,92 @@ func TestReplyAllParts(t *testing.T) {
 		if a, b := envelope.FindAllString(plainSent, -1), envelope.FindAllString(attachedSent, -1); len(a) != 6 || !slices.Equal(a, b) {
 			t.Fatalf("plain header %q differs from the attached header %q", a, b)
 		}
+	})
+
+	// A PDF and a PNG of the parent, selected PNG first, with both names
+	// approved or only the PDF's, are read only after the envelope matches
+	// and sent once to it with unchanged bytes under the approved names and
+	// types or their positional defaults.
+	t.Run("Names", func(t *testing.T) {
+		report, chart := append([]byte("%PDF-1.4\n"), exportPayload(3000)...), append([]byte("\x89PNG\r\n\x1a\n"), exportPayload(900)...)
+		f := plainForwardFixture(t)
+		encoded, ids := f.setFiles(t, namedFile("application/pdf", "report.pdf", report), namedFile("image/png", "chart.png", chart))
+		f.setHeader(replyAllHeader)
+		listed := listParts(t, f.client, f.id)
+		f.takeLog()
+		p := newSMTPPeer(t, "", "")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+
+		pdfPeek, pngPeek := sectionPeek("2", len(encoded[0])), sectionPeek("3", len(encoded[1]))
+		pdfFile := savedFile{"application/pdf", "report.pdf", report}
+		for _, tc := range []struct {
+			metadata []map[string]any
+			reads    []string
+			want     []savedFile
+		}{
+			{[]map[string]any{listedName(listed[0]), listedName(listed[1])},
+				slices.Concat(parentRead, filesRead(mimeRead("3"), pngPeek), filesRead(mimeRead("2"), pdfPeek)), []savedFile{{"image/png", "chart.png", chart}, pdfFile}},
+			{[]map[string]any{listedName(listed[0])},
+				slices.Concat(parentRead, filesRead(pngPeek), filesRead(mimeRead("2"), pdfPeek)), []savedFile{{"application/octet-stream", "attachment-1.bin", chart}, pdfFile}},
+		} {
+			args := replyAllPartsArgs(f.id, ids[1], ids[0])
+			args["partMetadata"] = tc.metadata
+			requireRemoteOutcome(t, callTool(t, session, replyAllMailTool, args), "accepted")
+			f.requireReads(t, "a named reply to all", tc.reads)
+			f.requireUnseen(t, "a named reply to all")
+			got := <-p.deliveries
+			requireThreaded(t, got, "Re: Status", slices.Concat([]string{replyAllTo}, replyAllCc)...)
+			requireNamedDelivery(t, got, tc.want...)
+		}
+		if p.connections.Load() != 2 || p.data.Load() != 2 {
+			t.Fatal("expected one SMTP transaction per reply")
+		}
+	})
+
+	// Approved names lengthen the file headers. A reply that fits under the
+	// generated name but not under the approved one is refused with its
+	// measured size after the reads and before the quota or SMTP, and the
+	// same reply under the generated name then spends the one slot.
+	t.Run("Encoded", func(t *testing.T) {
+		pdf := "application/pdf"
+		name := strings.Repeat("r", 96) + ".pdf"
+		approvedFields, ok := fileHeaders(name, pdf)
+		if !ok {
+			t.Fatal("fileHeaders refused the approved name")
+		}
+		extra := len(approvedFields) - len("Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"attachment-1.bin\"\r\n")
+
+		f := plainForwardFixture(t)
+		small := exportPayload(57)
+		_, ids := f.setFiles(t, namedFile(pdf, name, small))
+		f.setHeader(replyAllHeader)
+		measure := newSMTPPeer(t, "", "")
+		measured := seenClient(t, forwardEndpoint(t, f, measure.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+		requireRemoteOutcome(t, callTool(t, measured, replyAllMailTool, replyAllPartsArgs(f.id, ids[0])), "accepted")
+		base := len((<-measure.deliveries).message) - base64WireLen(len(small))
+		size := (bridge.MaxDraftMIMEBytes - base) / 78 * 57
+		for base+base64WireLen(size+1) <= bridge.MaxDraftMIMEBytes {
+			size++
+		}
+		generated := base + base64WireLen(size)
+		if generated > bridge.MaxDraftMIMEBytes || generated+extra <= bridge.MaxDraftMIMEBytes {
+			t.Fatal("setup: the file does not fit only under its generated name")
+		}
+
+		encoded, ids := f.setFiles(t, namedFile(pdf, name, exportPayload(size)))
+		p := newSMTPPeer(t, "", "")
+		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 1))
+		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+		args := replyAllPartsArgs(f.id, ids[0])
+		args["partMetadata"] = []map[string]any{partName(ids[0], name, pdf)}
+		requireOversize(t, callTool(t, session, replyAllMailTool, args), generated+extra)
+		f.requireReads(t, "an oversize named reply", slices.Concat(parentRead, filesRead(mimeRead("2"), sectionPeek("2", len(encoded[0])))))
+		requireNoSMTP(t, p, "an oversize named reply")
+
+		requireRemoteOutcome(t, callTool(t, session, replyAllMailTool, replyAllPartsArgs(f.id, ids[0])), "accepted")
+		if got := <-p.deliveries; len(got.message) != generated {
+			t.Fatalf("SMTP delivered %d octets, want %d", len(got.message), generated)
+		}
+		requireToolError(t, callTool(t, session, replyAllMailTool, replyAllPartsArgs(f.id, ids[0])), "quota_reached")
 	})
 }
