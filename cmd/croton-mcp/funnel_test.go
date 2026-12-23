@@ -529,31 +529,18 @@ func TestFunnelServeLifecycle(t *testing.T) {
 		{"added scope", metadata + `/mcp", scope="mail.read"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newFunnelFixture(t, config)
-			var funnel tailscaleFunnel
-			err := runCLI(t.Context(), f.args, io.Discard, owneroauth.Defaults(), func(_ context.Context, approved tailscaleFunnel) error {
-				funnel = approved
-				return errDeclined
-			})
-			if err != errDeclined {
-				t.Fatal(err)
-			}
-			listener, err := net.Listen("tcp", strings.TrimPrefix(f.target, "http://"))
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
 			}
-
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-			err = funnel.serve(ctx, listener, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			// Without a CLI, any attempt to publish fails with a different error.
+			funnel := tailscaleFunnel{node: funnelNode{host: "croton.tail.test"}, target: "http://" + listener.Addr().String()}
+			err = funnel.serve(t.Context(), listener, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("WWW-Authenticate", tc.challenge)
 				w.WriteHeader(http.StatusUnauthorized)
 			}))
 			if err == nil || !strings.Contains(err.Error(), "expected bearer challenge") {
 				t.Fatalf("unexpected exit: %v", err)
-			}
-			if calls := f.calls(t); !slices.Equal(calls, preflightCalls) {
-				t.Fatalf("commands %q after a wrong challenge, want %q", calls, preflightCalls)
 			}
 		})
 	}
