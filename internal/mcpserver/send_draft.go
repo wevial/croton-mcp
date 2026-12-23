@@ -99,12 +99,9 @@ func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 	var message forwardPreview
 	code := errInvalidArgument
 	decoded := strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in)
-	format := "normal"
-	if in.Format != nil {
-		format = *in.Format
-	}
+	format, known := normalPlainFormat(in.Format)
 	if decoded && exactFields(args, "messageId", "to", "cc", "subject", "text", "attachments", "from", "format") &&
-		validMessageIdentifier(in.MessageID) && in.To != nil && validSender(in.From) && (format == "normal" || format == "plain") {
+		validMessageIdentifier(in.MessageID) && in.To != nil && validSender(in.From) && known {
 		message, code = draftMessage(args, createDraftInput{To: in.To, Cc: in.Cc, Subject: in.Subject, Text: in.Text})
 	}
 	if code == "" {
@@ -160,6 +157,15 @@ func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 		return draftSizeError(len(wire))
 	}
 	return submitFrozen(ctx, sendDraftTool, mail, cfg, message, wire, closed, nil, audit)
+}
+
+// normalPlainFormat returns the approved format, normal when absent, and
+// whether it is normal or plain, the only formats a message with files takes.
+func normalPlainFormat(format *string) (string, bool) {
+	if format == nil {
+		return "normal", true
+	}
+	return *format, *format == "normal" || *format == "plain"
 }
 
 // approvedFiles checks the files approved in args, already strictly decoded

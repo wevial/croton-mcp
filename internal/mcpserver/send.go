@@ -30,8 +30,8 @@ type sendMailInput struct {
 	Text    string          `json:"text"`
 }
 
-// sendMailCall adds format, which only send_mail takes, to the shared
-// compose fields.
+// sendMailCall adds format, which send_mail and send_mail_with_attachments
+// take, to the shared compose fields.
 type sendMailCall struct {
 	sendMailInput
 	Format *string `json:"format"`

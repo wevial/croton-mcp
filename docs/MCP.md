@@ -934,11 +934,11 @@ limits apply to every tool that submits mail: `send_mail`,
 
 ### `send_mail_with_attachments`
 
-`send_mail_with_attachments` sends one new message with the caller's plain
-text and one to ten attachments already in this mailbox, in a single call
-over stdio or HTTP. It needs writes on, `mail.send` granted by the stdio
-`writes.groups` list or the HTTP grant, and the Bridge SMTP settings that
-[`send_mail`](#send_mail) needs. Otherwise the catalog omits it and a call by
+`send_mail_with_attachments` sends one new message with the caller's text,
+by default with an HTML alternative, and one to ten attachments already in
+this mailbox, in a single call over stdio or HTTP. It needs writes on,
+`mail.send` granted by the stdio `writes.groups` list or the HTTP grant, and
+the Bridge SMTP settings that [`send_mail`](#send_mail) needs. Otherwise the catalog omits it and a call by
 name is refused before Bridge: stdio returns an unknown tool error and HTTP
 returns `access_denied`. When a restart removes the SMTP settings or turns
 writes off, the listener neither advertises nor honours `mail.send`, so an
@@ -947,9 +947,10 @@ existing grant loses it: a bearer left with no scope is refused with HTTP
 `mail.read`, gets `access_denied` when it calls the writer.
 
 It takes the `send_mail` arguments, `to`, `cc`, `bcc`, `subject` and `text`,
-under the same rules, but not `format`, which returns `invalid_argument`,
-plus `partIds` (required): a list of one to ten
-distinct `partId` values from [`list_attachments`](#list_attachments), each
+under the same rules, and `format` (optional), `normal`, the default, or
+`plain`. Any other `format`, including `simple`, `null` or a different
+letter case such as `Plain`, returns `invalid_argument`. It also takes `partIds` (required): a list of
+one to ten distinct `partId` values from [`list_attachments`](#list_attachments), each
 at most 1366 bytes, and `partMetadata` (optional). Field names are
 case-sensitive, and any other field, such as a path, URL, file name or
 attachment bytes, returns `invalid_argument`. So do an empty list and the
@@ -1009,9 +1010,20 @@ the export directory, and nothing is saved there. Any refusal comes before
 SMTP. If every selected part is read but the session that confirmed the
 login changed, submission refuses the message with `unavailable`.
 
+With `format` omitted or `normal`, Croton sends the text and an HTML
+alternative of the same text, rendered as for `send_mail` `normal`: every
+line stays literal text, including `- ` and `**` markers and any HTML, which
+is escaped, on its own line, with no links, images, styles, fonts or
+scripts. This changes the default: the tool used to send plain text only.
+To keep that, set `plain`, and Croton sends the text alone. Croton never
+sends `plain` instead to make a `normal` message fit.
+
 Within the call, Croton fixes the envelope and the complete MIME before SMTP:
-the `send_mail` header with a `multipart/mixed` body of the text as
-quoted-printable `text/plain; charset=UTF-8`, then each attachment in order as
+the `send_mail` header with a `multipart/mixed` body whose first part is,
+with `normal`, one `multipart/alternative` under its own boundary of the
+text as quoted-printable `text/plain; charset=UTF-8` and then its HTML as
+quoted-printable `text/html; charset=UTF-8`, or, with `plain`, the text
+alone as quoted-printable `text/plain; charset=UTF-8`, then each attachment in order as
 base64 `application/octet-stream` with `Content-Disposition: attachment` and a
 generated file name, `attachment-1.bin` to `attachment-10.bin`. A part named
 in `partMetadata` instead carries its approved `contentType` and file name,
@@ -1019,7 +1031,7 @@ and then every file's headers are encoded as [`send_draft`](#send_draft)
 encodes them, the generated ones included. The sender's file names, types
 and other part headers are never copied, logged or returned, except a name
 and type approved in `partMetadata` that the source listed exactly. The
-complete encoded message, with its headers, text, delimiters
+complete encoded message, with its headers, text, any HTML, delimiters
 and base64 file bodies and their line endings, may be at most 24,000,000
 bytes, inclusive. A larger message returns
 `{"error":{"code":"bounds_exceeded","encodedBytes":N}}`, where `N` is its
@@ -1147,7 +1159,7 @@ A slot already reserved stays spent.
 
 The header is that of `reply_mail`: From, the envelope, the subject,
 `In-Reply-To` and `References`. The body is the
-`send_mail_with_attachments` `multipart/mixed` MIME, with each attachment
+`send_mail_with_attachments` `plain` `multipart/mixed` MIME, with each attachment
 under a generated file name, or a part named in `partMetadata` under its
 approved name and type, every file's headers then encoded as
 `send_mail_with_attachments` encodes them, under its inclusive
@@ -1328,7 +1340,7 @@ The envelope and plain-text MIME are those of `send_mail` with the caller's `to`
 `cc`. Subject, `In-Reply-To`, `References`, the login, the session and their
 failures are those of [`reply_mail`](#reply_mail). With `partIds`, the
 header is the same, but the body is instead the
-`send_mail_with_attachments` `multipart/mixed` MIME, with each attachment
+`send_mail_with_attachments` `plain` `multipart/mixed` MIME, with each attachment
 under a generated file name, `attachment-1.bin` to `attachment-10.bin`, or
 a part named in `partMetadata` under its approved name and type, as for
 `reply_mail_with_attachments`, under its inclusive 24,000,000-byte encoded
