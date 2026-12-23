@@ -242,6 +242,51 @@ func TestSearchFolders(t *testing.T) {
 		}
 	})
 
+	// Under a 4096-byte Bridge output bound, a result whose subject alone
+	// passes it keeps its identity with its subject halved, so every folder
+	// row survives and the folder's cursors still reach each message once.
+	t.Run("Oversized", func(t *testing.T) {
+		t.Parallel()
+
+		subject := "Oversized " + strings.Repeat("s", 7000)
+		messages := []testkit.MessageSeed{
+			{UID: 1, Body: selectedBody("Small one", "Synthetic")},
+			{UID: 2, Body: selectedBody(subject, "Synthetic")},
+			{UID: 3, Body: selectedBody("Small three", "Synthetic")},
+		}
+		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
+			{Name: "INBOX", UIDValidity: 8501, Messages: messages},
+			{Name: "Archive", UIDValidity: 8502, Messages: []testkit.MessageSeed{{UID: 1, Body: selectedBody("Archived", "Synthetic")}}},
+		}}, bridge.BoundsPatch{MaxOutputBytes: bridge.Int(4096)}, 0)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+
+		// search_mail still refuses the page the large subject cannot fit.
+		requireToolError(t, callTool(t, session, "search_mail", map[string]any{"mailbox": "INBOX", "cursor": searchPage(t, session, map[string]any{"mailbox": "INBOX", "limit": 1}).NextCursor}), errBoundsExceeded)
+
+		var seen []uint32
+		arguments := map[string]any{"mailboxes": []string{"Archive", "INBOX"}, "limitPerFolder": 3}
+		for range 4 {
+			page := searchFolders(t, session, arguments)
+			archive, inbox := page.Folders[0], page.Folders[1]
+			if folderStatuses(page) != "searched searched" || fmt.Sprint(folderUIDs(archive)) != "[1]" || len(inbox.Results) == 0 {
+				t.Fatalf("page = %+v", page)
+			}
+			for _, item := range inbox.Results {
+				if item.UID == 2 && (!item.MetadataTruncated || len(item.Subject) >= len(subject) || !strings.HasPrefix(subject, item.Subject)) {
+					t.Fatalf("oversized result = %d-byte subject, metadataTruncated %v", len(item.Subject), item.MetadataTruncated)
+				}
+			}
+			seen = append(seen, folderUIDs(inbox)...)
+			if inbox.NextCursor == "" {
+				break
+			}
+			arguments["cursors"] = []map[string]string{folderCursor("INBOX", inbox.NextCursor)}
+		}
+		if fmt.Sprint(seen) != "[3 2 1]" {
+			t.Fatalf("INBOX UIDs = %v, want each once, newest first", seen)
+		}
+	})
+
 	// A folder whose time runs out after it found a result keeps that
 	// result, and its cursor resumes just below it.
 	t.Run("Partial", func(t *testing.T) {

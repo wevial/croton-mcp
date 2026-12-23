@@ -135,6 +135,11 @@ func runSearchFolders(ctx context.Context, deps Options, arguments json.RawMessa
 			if row.searchMailResult, errCode = newSearchMailResult(page, limit); errCode != "" {
 				return nil, errCode
 			}
+			for index := range row.Results {
+				// A subject the adapter halved to its output bound is
+				// marked even without a sender.
+				row.Results[index].MetadataTruncated = row.Results[index].MetadataTruncated || page.Messages[index].MetadataTruncated
+			}
 			row.Status = threadFolderSearched
 		case errors.Is(ctx.Err(), context.Canceled):
 			return nil, errCanceled

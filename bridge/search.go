@@ -130,7 +130,9 @@ type SearchQuery struct {
 	SameLoginAs string
 	// EndBeforeOverflow ends a page that holds a result, with a cursor just
 	// below it, where the next result would pass Bounds.MaxOutputBytes,
-	// rather than failing the page. Only search_folders sets it.
+	// rather than failing the page. A first result that alone would pass it
+	// is kept with its subject, then its sender, halved until it fits and
+	// MetadataTruncated set. Only search_folders sets it.
 	EndBeforeOverflow bool
 	// SkipEmptyMailbox returns an empty page, sending no UID SEARCH, when
 	// EXAMINE reports no messages, since Bridge refuses a UID SEARCH in an
@@ -469,16 +471,33 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 				if len(attemptResults) > 0 {
 					bytesLeft-- // Comma between items.
 				}
-				if len(encodedItem) > bytesLeft {
-					if !query.EndBeforeOverflow || len(attemptResults) == 0 {
-						return errorCode(CodeBoundsExceeded)
-					}
+				size := len(encodedItem)
+				if size > bytesLeft && query.EndBeforeOverflow && len(attemptResults) > 0 {
 					// The page resumes just below its last result, so this
 					// one stays eligible and only what it shows counts.
 					namesIncomplete, start, ended = incomplete, attemptResults[len(attemptResults)-1].uid, true
 					break
 				}
-				bytesLeft -= len(encodedItem)
+				// A first result keeps its identity with its subject, then
+				// its sender, halved until it fits, so its metadata cannot
+				// hold the cursor in place.
+				for size > bytesLeft {
+					switch {
+					case !query.EndBeforeOverflow:
+						return errorCode(CodeBoundsExceeded)
+					case item.Subject != "":
+						item.Subject, _ = truncateUTF8(item.Subject, len(item.Subject)/2)
+					case item.From != "":
+						item.From, _ = truncateUTF8(item.From, len(item.From)/2)
+					default:
+						return errorCode(CodeBoundsExceeded)
+					}
+					item.MetadataTruncated = true
+					if size, err = encodedSize(item, false); err != nil {
+						return err
+					}
+				}
+				bytesLeft -= size
 				attemptResults = append(attemptResults, item)
 
 				next, err := adapter.sealPayload(filters, payload)

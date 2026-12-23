@@ -765,7 +765,9 @@ per requested mailbox, in request order, each `{"mailbox", "status",
   with no results and no `nextCursor`. Unlike `search_mail`, a page whose
   next result would pass the configured `bounds.maxOutputBytes` ends just
   below its last result, `truncated` with a `nextCursor`, rather than failing
-  the call; only a first result that alone passes it does.
+  the call. A first result that alone would pass it is kept with its
+  `subject`, then its `from`, halved until it fits and marked
+  `metadataTruncated`, so its cursor still advances.
 - `unavailable` when `EXAMINE` is refused and a fresh, bounded `LIST` no
   longer shows the mailbox as selectable, as when it is missing, renamed or
   `\Noselect`.
