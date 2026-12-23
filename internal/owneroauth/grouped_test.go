@@ -166,3 +166,35 @@ func TestGroupedMailOAuth(t *testing.T) {
 		}
 	})
 }
+
+// TestPinnedRead pairs a client pinned to mail.read that treats every
+// challenge scope as mandatory and stops at one outside its pin.
+func TestPinnedRead(t *testing.T) {
+	const origin = "https://127.0.0.1:8787"
+	settings := owneroauth.Defaults()
+	settings.SetWrites(bridge.WritesConfig{})
+	a := owneroauth.OpenFixture(t, settings)
+	handler, err := mcpserver.NewHTTP(origin, settings, false, nil, nil, nil, "", nil, nil, time.Second, bridge.Bounds{}, a.Access, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, origin+"/mcp", nil))
+	challenge := w.Header().Get("WWW-Authenticate")
+	if w.Code != http.StatusUnauthorized || !strings.HasPrefix(challenge, "Bearer ") {
+		t.Fatalf("challenge %q (HTTP %d)", challenge, w.Code)
+	}
+	_, scope, _ := strings.Cut(challenge, `scope="`)
+	scope, _, _ = strings.Cut(scope, `"`)
+	for _, demanded := range strings.Fields(scope) {
+		if demanded != owneroauth.ScopeRead {
+			t.Fatalf("client pinned to mail.read stopped before registration: challenge demands %s", demanded)
+		}
+	}
+
+	_, pair := owneroauth.PairFixture(t, a, owneroauth.ScopeRead)
+	if bearer, ok := a.Access(pair.Access); !ok || !slices.Equal(bearer.Scopes, []string{owneroauth.ScopeRead}) {
+		t.Fatalf("bearer has %v (valid %v), want only mail.read", bearer.Scopes, ok)
+	}
+}
