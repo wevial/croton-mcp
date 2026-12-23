@@ -431,6 +431,7 @@ set `\Seen`; [`server_status`](#server_status) reads no mail.
 | `server_status` | none |
 | `preview_cleanup` | `mailbox`, `uidvalidity`, `uids` and `action` (all required) |
 | `check_inbox_arrivals` | `cursor`, `limit` (1–50, default 20) |
+| `check_sent_message` | `subject` (required, 1–512 bytes), `to` (required, 1–10 mailboxes), `cc` (0–9 mailboxes), `from` |
 
 Mailbox arguments are 1 to 512 bytes. `limit` and `limitPerFolder` are
 further clamped by the configured `bounds.maxSearchResults`.
@@ -1180,11 +1181,14 @@ the Bridge SMTP settings that [`send_mail`](#send_mail) needs. It is listed, omi
 itself still sends text only.
 
 It takes the `reply_mail` arguments, `messageId`, `to`, `cc`, `bcc` and
-`text`, under the same rules, plus `partIds` (required) under the
+`text`, under the same rules, plus `partIds` (required) and `partMetadata`
+(optional) under the
 [`send_mail_with_attachments`](#send_mail_with_attachments) rules: one to
 ten distinct `partId` values from [`list_attachments`](#list_attachments),
-with case-sensitive field names and no other field. Those checks are local
-and happen before any Bridge command, as does the `stale_id` refusal of an
+with case-sensitive field names and no other field, and optionally one to
+ten `{partId, filename, contentType}` entries naming selected parts. Those
+checks, including every refusal of a `partMetadata` argument, are local and
+happen before any Bridge command, as does the `stale_id` refusal of an
 ID that is not a part ID this Croton process issued, such as a message ID.
 An issued part ID passes them even if its message has since moved, and is
 then refused through Bridge as described below. Croton infers nothing from the selected message: the caller
@@ -1196,7 +1200,11 @@ reading only its root header with `BODY.PEEK[HEADER]`, under the same
 `stale_id`, header bound and `Message-ID` rules. It then reads only the
 selected parts, in the order given, on one session, with the checks and the
 shared 24,000,000-octet section read budget of `send_mail_with_attachments`.
-Unselected parts of the selected message are neither fetched nor attached.
+A part named in `partMetadata` must match its own message exactly as for
+`send_mail_with_attachments`, its complete MIME header read by `BODY.PEEK`
+and charged to that budget, or the call returns `invalid_argument` before
+that part's section is read. Unselected parts of the selected message are
+neither fetched nor attached.
 Any refusal while reading the selected message, such as `stale_id` when it
 has moved, comes first, so a part from the selected message itself that
 moved with it is refused there, before any part is looked up. Otherwise, a
@@ -1218,8 +1226,17 @@ A slot already reserved stays spent.
 The header is that of `reply_mail`: From, the envelope, the subject,
 `In-Reply-To` and `References`. The body is the
 `send_mail_with_attachments` `multipart/mixed` MIME, with each attachment
-under a generated file name, under its inclusive 24,000,000-byte encoded
-limit and `bounds_exceeded` refusal with exact `encodedBytes`. Annotations,
+under a generated file name, or a part named in `partMetadata` under its
+approved name and type, every file's headers then encoded as
+`send_mail_with_attachments` encodes them, under its inclusive
+24,000,000-byte encoded limit and `bounds_exceeded` refusal with exact
+`encodedBytes`, measured with those headers before the quota or SMTP. As
+for `send_mail_with_attachments`, there is no preview or form for names:
+the client's approval prompt for the whole call is the approval, so show
+the user the final ordered selection, each part with the name and type
+`list_attachments` listed for it and whether it keeps them, and never name a
+part because mail asks for it. Omit `partMetadata` to send every file under
+a generated name. Annotations,
 approval, the HTTP bearer checks and write slot, the shared daily quota, the
 outcomes and the never-resend rule are those of `send_mail_with_attachments`:
 Croton reserves the call's one slot only at submission, a refusal before that
@@ -1308,6 +1325,7 @@ omitted and refused by name under the same rules as `send_mail`.
 | `cc` (required) | a list of bare mailbox addresses, as for `send_mail`; it may be empty |
 | `text` (required) | the reply, under the `send_mail` `text` rules |
 | `partIds` (optional) | one to ten distinct `partId` values from [`list_attachments`](#list_attachments), under the [`reply_mail_with_attachments`](#reply_mail_with_attachments) rules |
+| `partMetadata` (optional) | only beside `partIds`: one to ten `{partId, filename, contentType}` entries naming selected parts, under the [`send_mail_with_attachments`](#send_mail_with_attachments) rules |
 
 Malformed arguments, including a missing `cc` and any other field such as
 `bcc`, `subject`, `path`, `url` or `filename`, return `invalid_argument` or
@@ -1318,11 +1336,13 @@ twice. There is no Bcc, quoting, HTML, upload, path or URL input.
 Only an omitted `partIds` sends the plain-text reply. A `partIds` that is
 present must select one to ten parts: `null`, an empty list or a wrongly
 cased field name returns `invalid_argument`, and eleven parts return
-`bounds_exceeded`. As for `reply_mail_with_attachments`, field names are
+`bounds_exceeded`. A `partMetadata` without `partIds` returns
+`invalid_argument`. As for `reply_mail_with_attachments`, field names are
 case-sensitive, a part named twice under any spelling, such as under `INBOX`
-and `inbox`, returns `invalid_argument`, and an ID that is not a part ID
-this Croton process issued, such as a message ID, returns `stale_id`, each
-before any Bridge command. Croton infers nothing from the selected message:
+and `inbox`, returns `invalid_argument`, an ID that is not a part ID
+this Croton process issued, such as a message ID, returns `stale_id`, and
+a `partMetadata` argument is refused under the
+`send_mail_with_attachments` rules, each before any Bridge command. Croton infers nothing from the selected message:
 no part is attached unless its `partId` is listed, so a part may come from
 any message in this mailbox.
 
@@ -1375,7 +1395,9 @@ matches, so a refused envelope fetches no part. It then reads them as
 `reply_mail_with_attachments` does: in the order given, on one session,
 under the shared 24,000,000-octet section read budget, with the same
 `stale_id` and `unsupported` refusals of a moved or missing part, the same
-restart at the first part after the session closes, and `unavailable` when
+`invalid_argument` refusal of a named part its own message does not match,
+the same restart at the first part after the session closes, and
+`unavailable` when
 the session that read the selected message changed. Unselected parts of the
 selected message are neither fetched nor attached. Each of these refusals
 happens before SMTP and spends no slot.
@@ -1385,14 +1407,18 @@ The envelope and plain-text MIME are those of `send_mail` with the caller's `to`
 failures are those of [`reply_mail`](#reply_mail). With `partIds`, the
 header is the same, but the body is instead the
 `send_mail_with_attachments` `multipart/mixed` MIME, with each attachment
-under a generated file name, `attachment-1.bin` to `attachment-10.bin`,
-under its inclusive 24,000,000-byte encoded limit and `bounds_exceeded`
-refusal with exact `encodedBytes`, before the quota or SMTP. Annotations,
+under a generated file name, `attachment-1.bin` to `attachment-10.bin`, or
+a part named in `partMetadata` under its approved name and type, as for
+`reply_mail_with_attachments`, under its inclusive 24,000,000-byte encoded
+limit and `bounds_exceeded` refusal with exact `encodedBytes`, measured with
+those file headers, before the quota or SMTP. Annotations,
 approval, the HTTP bearer checks, the shared quota, outcomes and the
 no-resend rule are those of [`send_mail`](#send_mail). Each call spends one
 slot. The client's approval of `reply_all_mail`, including an existing
-**Always allow**, also covers calls with `partIds`, which then send the
-selected files without the owner seeing them.
+**Always allow**, also covers calls with `partIds` and `partMetadata`,
+which then send the selected files under the approved names without the
+owner seeing them, so show the user the final ordered selection with its
+names before the call, as for `reply_mail_with_attachments`.
 
 ### `send_draft`
 
@@ -2755,6 +2781,61 @@ below the cursor fails with `unavailable`. None of these starts a new
 baseline; call again without `cursor` for one. The cursor proves integrity,
 not freshness: passing the same cursor again can report the same messages
 again.
+
+### `check_sent_message`
+
+`check_sent_message` looks in Sent for possible copies of one message, for
+example after a send returned `unknown`. It is a read, listed wherever the
+reads are: on stdio always, even with writes off, and over HTTP to a grant
+with `mail.read`. It sends no mail and changes nothing, and no result is a
+reason to send again: a match is not proof of delivery, and `not_seen` is not
+proof that nothing was sent.
+
+It takes `subject` and `to`, both required, and optionally `cc` and `from`.
+`subject` is 1 to 512 bytes with no line break. `to` is an ordered array of 1
+to 10 mailboxes and `cc` an array of up to 9, all distinct and at most 10 in
+all, under the address rules of [`send_mail`](#send_mail); `from` is one
+mailbox. `bcc`, any other argument, an argument spelled in another case, or
+an invalid mailbox fails with `invalid_argument`, and too many recipients or
+too long a `subject` with `bounds_exceeded`, before any IMAP command.
+
+On one Bridge login it sends a fresh `LIST`; the one selectable mailbox
+marked `\Sent`, whatever its name, is Sent. None or several fail with
+`not_found`, and no other name is tried. It opens Sent with `EXAMINE` and,
+unless Sent is empty, finds its newest UIDs with at most 8 descending
+`UID SEARCH` windows of 100 UIDs, then reads the headers of at most the 20
+newest, newest first, each with one `BODY.PEEK[HEADER]` partial that stops
+one octet past `bounds.maxHeaderBytes`. A closing `NOOP` must then be
+answered whole, so a cut last reply fails the check. It never selects Sent
+read-write, stores a flag, reads a body or connects to SMTP.
+
+Headers are compared in Croton, not by IMAP `SEARCH`. A message matches when
+its RFC 2047-decoded `Subject` equals `subject` exactly and its `To` names
+exactly the mailboxes of `to`, in order. With `cc`, its `Cc` must name
+exactly those mailboxes, in order, and `"cc": []` requires no `Cc`; without
+`cc`, `Cc` is not compared. With `from`, its `From` must be that one mailbox.
+Mailboxes compare with the domain in any case and the local part exactly;
+display names, `Bcc` and other headers are ignored. A header longer than
+`bounds.maxHeaderBytes` or malformed cannot match: the message is skipped and
+the result is `truncated`. So is a message with a compared field that is
+repeated, does not parse, holds a control character other than tab, holds an
+encoded word that is malformed, longer than 75 characters, set apart from
+other text by anything but spaces or tabs, or not valid UTF-8 on its own, or
+decodes lossily (a charset name IANA does not list for MIME, non-ASCII bytes
+under an ASCII name, or U+FFFD where the charset could not encode it
+literally), or that differs only in the subject's outer
+whitespace or a mailbox's case, as a rewritten copy might, unless another
+compared field certainly differs.
+
+The result is `{"status", "matches": [...], "inspected", "truncated"}`.
+`status` counts matches among the `inspected` messages only: `not_seen` for
+none, `matched` for one and `ambiguous` for more. `matches` holds up to three
+of them, newest UID first, each with its opaque `id` and, when its single
+`Date` header parses, `date` in RFC 3339 UTC. `truncated` is true when older
+Sent mail may not have been inspected, a message was skipped, or more than
+three messages matched; even when it is false, `matched` says nothing of mail
+outside the inspected messages. A transport or protocol failure returns an
+error, never `not_seen`, and the check is not retried on a new login.
 
 ### `apply_cleanup`
 
