@@ -807,6 +807,12 @@ func (members *threadMembers) appendLinked(ctx context.Context, deps Options, ta
 	timeout := cmp.Or(deps.threadFolderTimeout, defaultThreadFolderTimeout)
 	// spent is set once no later search may run.
 	spent := len(seeds) == 0
+	// passed reports the call's read deadline gone, even before the call's
+	// context reports its error.
+	passed := func() bool {
+		deadline, ok := ctx.Deadline()
+		return ok && !time.Now().Before(deadline)
+	}
 	skip := func() string {
 		members.truncated = true
 		return threadFolderSkipped
@@ -827,7 +833,7 @@ func (members *threadMembers) appendLinked(ctx context.Context, deps Options, ta
 			// Unlike the folder's own cap or one command's timeout, the
 			// call's read deadline or budget leaves no time for a later
 			// folder.
-			spent = spent || ctx.Err() != nil || bridge.ReadBudgetSpent(ctx)
+			spent = spent || ctx.Err() != nil || passed() || bridge.ReadBudgetSpent(ctx)
 			return threadFolderTimedOut, nil
 		default:
 			return "", err
@@ -892,7 +898,9 @@ func (members *threadMembers) appendLinked(ctx context.Context, deps Options, ta
 		switch {
 		case index >= 0:
 			status = searched[index].Status
-		case spent || members.left == 0:
+		case spent || members.left == 0 || passed():
+			// A folder searched as the deadline passed leaves none for this
+			// one.
 			skip()
 		default:
 			folder, cancel := context.WithTimeout(ctx, timeout)
