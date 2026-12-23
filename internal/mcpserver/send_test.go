@@ -728,7 +728,7 @@ func TestSubmitDeadline(t *testing.T) {
 		}
 		slices.Sort(submitting)
 		want := []string{forwardAttachmentsTool, replyAllMailTool, replyMailTool, replyAttachmentsTool, sendDraftTool, sendForwardTool, sendMailTool, sendAttachmentsTool, unsubscribeTool}
-		if !slices.Equal(submitting, slices.Sorted(slices.Values(want))) {
+		if !slices.Equal(submitting, want) {
 			t.Fatalf("submitting tools = %v", submitting)
 		}
 		call := func(name string) []byte {
