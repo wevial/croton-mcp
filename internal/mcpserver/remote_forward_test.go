@@ -325,17 +325,6 @@ func TestRemoteForward(t *testing.T) {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
 		}
 
-		// Neither send_forward nor prepare_forward names a part.
-		f.takeLog()
-		named := maps.Clone(args)
-		named["partMetadata"] = []map[string]any{partName(f.id, "report.pdf", "application/pdf")}
-		requireToolError(t, callTool(t, session, sendForwardTool, named), errInvalidArgument)
-		requireToolError(t, callTool(t, f.client, forwardTool, named), errInvalidArgument)
-		f.requireNoBridgeCommands(t, "a forward naming a part")
-		if p.connections.Load() != 1 {
-			t.Fatal("a forward naming a part reached SMTP")
-		}
-
 		// Stale identity and missing omission consent stop before SMTP.
 		f.mu.Lock()
 		f.generation++

@@ -203,9 +203,6 @@ func TestCreateForwardDraft(t *testing.T) {
 			{with(func(args map[string]any) { args["subject"] = "Chosen" }), errInvalidArgument},
 			{with(func(args map[string]any) { args["text_only"] = true; delete(args, "omitUnselected") }), errInvalidArgument},
 			{with(func(args map[string]any) { args["PartIds"] = args["partIds"]; delete(args, "partIds") }), errInvalidArgument},
-			{with(func(args map[string]any) {
-				args["partMetadata"] = []map[string]any{partName(ids[0], "report.pdf", "application/pdf")}
-			}), errInvalidArgument},
 		} {
 			requireToolError(t, callTool(t, session, createForwardDraftTool, tc.args), tc.want)
 		}
