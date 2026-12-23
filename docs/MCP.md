@@ -291,8 +291,8 @@ reservation. A full quota returns
 both before SMTP. The whole call shares the draft save allowance from
 request start, under the time limits of [`send_mail`](#send_mail).
 Waiting for the quota directory and database locks ends with `unavailable`
-at whichever comes first: five seconds, that deadline or cancellation of
-the call. That call reserves no slot. Once the slot is reserved, expiry or
+at whichever comes first: five seconds, `imap.commandTimeoutMs`, that
+deadline or cancellation of the call. That call reserves no slot. Once the slot is reserved, expiry or
 cancellation does not release it, even if Croton never connects to SMTP.
 A Bridge session that closes while the call waits for the quota returns
 `unavailable` before SMTP, and its slot stays spent.
@@ -3424,9 +3424,10 @@ Every Bridge operation takes the adapter's operation gate. Each read leases
 one of `bounds.readSessions` Bridge connections (default 1), so up to that
 many reads run at once, each with its own selected mailbox. A write waits
 for every read to finish and then runs alone, and once a write is queued,
-later reads queue behind it. A submission holds the Bridge session until its
-final SMTP reply, for up to the draft save allowance of
-[`send_mail`](#send_mail), so operations queued behind it may wait that long. A write that does not continue a preview's
+later reads queue behind it. A submission holds the Bridge session from its
+lease to its final SMTP reply: up to `imap.commandTimeoutMs` before SMTP,
+then up to the draft save allowance of [`send_mail`](#send_mail), so
+operations queued behind it may wait that long. A write that does not continue a preview's
 session runs under the Bridge login that was current when it queued: if a
 connection has since logged in as another login, or the write's own session
 reopens as one, it fails with `stale_id` before any mailbox command under

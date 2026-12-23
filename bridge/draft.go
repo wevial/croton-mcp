@@ -61,7 +61,8 @@ func (adapter *Adapter) AppendDraft(ctx context.Context, login, sender, message 
 	return adapter.appendDraft(ctx, session, closed, target, message)
 }
 
-// DraftTimeout is the allowance for one draft APPEND, Bounds.DraftTimeoutMs.
+// DraftTimeout is the allowance for one draft APPEND or SMTP submission,
+// Bounds.DraftTimeoutMs.
 func (adapter *Adapter) DraftTimeout() time.Duration {
 	return time.Duration(adapter.config.Bounds.DraftTimeoutMs) * time.Millisecond
 }

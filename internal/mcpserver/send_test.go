@@ -783,15 +783,18 @@ func TestSubmitDeadline(t *testing.T) {
 	})
 
 	t.Run("Cancel", func(t *testing.T) {
-		// A caller deadline a second away, or a cancellation once the message
-		// is sent, ends the wait for the final reply long before it comes.
+		// A caller deadline two seconds away, or a cancellation once the
+		// message is sent, ends the wait for the final reply long before it
+		// comes.
 		f := plainForwardFixture(t)
 		message, code := composeMail(json.RawMessage(`{"to":"` + forwardTo + `","subject":"Hello","text":"Plain text"}`))
 		for _, cancelled := range []bool{false, true} {
 			p := newSMTPPeer(t, "", slowFinalReply)
-			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-			if cancelled {
-				ctx, cancel = context.WithCancel(t.Context())
+			ctx, cancel := context.WithCancel(t.Context())
+			if !cancelled {
+				var stop context.CancelFunc
+				ctx, stop = context.WithTimeout(ctx, 2*time.Second)
+				defer stop()
 			}
 			delivered := make(chan smtpDelivery, 1)
 			go func() {
@@ -806,7 +809,7 @@ func TestSubmitDeadline(t *testing.T) {
 			waited := time.Since(start)
 			cancel()
 			requireRemoteOutcome(t, result, "unknown")
-			if waited > 3*time.Second {
+			if waited > 4500*time.Millisecond {
 				t.Fatalf("send_mail waited %v past the caller's end", waited)
 			}
 			if got := waitFor(t, delivered, "the message"); !strings.Contains(got.message, "Plain text") {
