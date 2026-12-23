@@ -13,8 +13,7 @@ import (
 
 const sendAttachmentsTool = "send_mail_with_attachments"
 
-// partMetadata optionally names some of the selected parts. Absent format
-// is normal.
+// partMetadata optionally names some of the selected parts.
 type sendAttachmentsInput struct {
 	sendMailCall
 	PartIDs      []string            `json:"partIds"`
@@ -75,7 +74,6 @@ func composeAttachments(args json.RawMessage) (forwardPreview, []string, []bridg
 	}
 
 	message, code := composeFields(args, in.sendMailInput)
-	// Only the text just checked is rendered.
 	if code == "" && format == "normal" {
 		message.HTML = normalHTML(message.Body)
 	}

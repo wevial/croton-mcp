@@ -23,8 +23,7 @@ import (
 	"github.com/wevial/croton-mcp/internal/forwardpolicy"
 )
 
-// attachArgs selects partIDs for a plain message, the format the tool sent
-// before normal became its default.
+// attachArgs selects partIDs for a plain message.
 func attachArgs(partIDs ...string) map[string]any {
 	return map[string]any{"to": forwardTo, "subject": "Files", "text": "See attached", "partIds": partIDs, "format": "plain"}
 }
