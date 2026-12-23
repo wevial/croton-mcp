@@ -421,7 +421,7 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 		}
 	}
 
-	return funnel.serve(ctx, listener, handler, settings.Scopes())
+	return funnel.serve(ctx, listener, handler)
 }
 
 // After the one-second HTTP drain, owner IPC and database cleanup share one

@@ -189,7 +189,7 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 	})
 
 	mcpPath := settings.BasePath + "/mcp"
-	challenge := owneroauth.Challenge(origin, settings.BasePath, settings.Scopes())
+	challenge := owneroauth.Challenge(origin, settings.BasePath)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origins := r.Header.Values("Origin")

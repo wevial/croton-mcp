@@ -33,7 +33,7 @@ cd "${0%/*}"
 # Snapshot Croton's own probe result as soon as the publication command starts.
 if [ "$1 ${2-}" = 'funnel --bg' ]; then
   base=$(cat base-path)
-  expected="GET $4$base/mcp croton.tail.test 401 Bearer resource_metadata=\"https://croton.tail.test/.well-known/oauth-protected-resource$base/mcp\", scope=\"mail.read mail.organize\""
+  expected="GET $4$base/mcp croton.tail.test 401 Bearer resource_metadata=\"https://croton.tail.test/.well-known/oauth-protected-resource$base/mcp\""
   if [ ! -f probe-response ] || ! IFS= read -r response < probe-response || [ "$response" != "$expected" ]; then
     printf '%s\n' 'publication started before Croton received the expected bearer challenge' >> calls
   fi
@@ -519,6 +519,41 @@ func TestFunnelServeLifecycle(t *testing.T) {
 			if err == nil {
 				conn.Close()
 				t.Fatal("backend still accepts connections after exit")
+			}
+		})
+	}
+
+	const metadata = `Bearer resource_metadata="https://croton.tail.test/.well-known/oauth-protected-resource`
+	for _, tc := range []struct{ name, challenge string }{
+		{"different resource path", metadata + `/other/mcp"`},
+		{"added scope", metadata + `/mcp", scope="mail.read"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFunnelFixture(t, config)
+			var funnel tailscaleFunnel
+			err := runCLI(t.Context(), f.args, io.Discard, owneroauth.Defaults(), func(_ context.Context, approved tailscaleFunnel) error {
+				funnel = approved
+				return errDeclined
+			})
+			if err != errDeclined {
+				t.Fatal(err)
+			}
+			listener, err := net.Listen("tcp", strings.TrimPrefix(f.target, "http://"))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			err = funnel.serve(ctx, listener, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("WWW-Authenticate", tc.challenge)
+				w.WriteHeader(http.StatusUnauthorized)
+			}))
+			if err == nil || !strings.Contains(err.Error(), "expected bearer challenge") {
+				t.Fatalf("unexpected exit: %v", err)
+			}
+			if calls := f.calls(t); !slices.Equal(calls, preflightCalls) {
+				t.Fatalf("commands %q after a wrong challenge, want %q", calls, preflightCalls)
 			}
 		})
 	}

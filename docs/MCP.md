@@ -97,11 +97,13 @@ or a request that names no client for a confidential client's code or refresh
 token returns `401 invalid_client` and consumes neither. Confidential clients follow every other rule here, PKCE S256 included.
 A `none` client sends no secret and no `Authorization` header.
 
-The protected resource metadata and the `401` challenge list every scope the
-configuration enables, the same `scopes_supported` list as the authorization
-server metadata, so a client that requests the advertised scopes asks for
-every enabled group. Scopes name mail groups, not tools: `mail.read` covers
-the twelve read tools, `mail.organize` the writers that change mailbox state, and
+The protected resource metadata and the authorization server metadata list
+every scope the configuration enables in the same `scopes_supported` list, so
+a client that requests the advertised scopes asks for every enabled group. The
+`401` challenge names only the resource metadata URL and demands no scope, so
+a client configured for `mail.read` can request it alone while writes are on.
+Scopes name mail groups, not tools: `mail.read` covers the twelve read tools,
+`mail.organize` the writers that change mailbox state, and
 `mail.send` the writers that send mail. With writes off, the lists name only
 `mail.read`. Remote writes follow the owner’s `writes.enabled` setting, which
 is on unless the private config sets it to false (see
@@ -378,7 +380,7 @@ Revocation clears it immediately. After idle expiry, the family's next refresh
 attempt or the next approval clears it.
 
 A request without a valid bearer receives a `401` with the resource metadata
-URL and the enabled scopes. The default metadata path is `/.well-known/oauth-protected-resource/mcp`.
+URL and no scope. The default metadata path is `/.well-known/oauth-protected-resource/mcp`.
 The default issuer is the listener origin, and the resource is the full MCP endpoint URL.
 With `--base-path /croton`, the issuer is the origin plus `/croton` and the
 resource is the origin plus `/croton/mcp`. Both discovery documents stay at

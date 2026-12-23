@@ -202,7 +202,7 @@ func (s *Settings) SetExport(attachments bridge.AttachmentsConfig) string {
 }
 
 // Scopes lists every scope the configuration enables. Both metadata documents
-// and the bearer challenge advertise this list.
+// advertise this list.
 func (s Settings) Scopes() oauth2.Arguments {
 	if !s.RemoteWrites {
 		return oauth2.Arguments{ScopeRead}

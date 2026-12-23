@@ -20,9 +20,10 @@ import (
 func TestGroupedMailOAuth(t *testing.T) {
 	const origin = "https://127.0.0.1:8787"
 
-	// Both metadata documents and the bearer challenge list the enabled
-	// groups. Export, Archive and Trash only make tools available within
-	// mail.organize, so they never change the list.
+	// Both metadata documents list the enabled groups, and the bearer
+	// challenge names only the resource metadata URL. Export, Archive and
+	// Trash only make tools available within mail.organize, so they never
+	// change the list.
 	t.Run("Discovery", func(t *testing.T) {
 		on, off := true, false
 		read := []string{owneroauth.ScopeRead}
@@ -69,7 +70,7 @@ func TestGroupedMailOAuth(t *testing.T) {
 				}
 				w := httptest.NewRecorder()
 				handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, origin+"/mcp", strings.NewReader("{}")))
-				want := `Bearer resource_metadata="` + origin + owneroauth.ResourceMetadataPath("") + `", scope="` + strings.Join(tc.want, " ") + `"`
+				want := `Bearer resource_metadata="` + origin + owneroauth.ResourceMetadataPath("") + `"`
 				if w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") != want {
 					t.Fatalf("challenge %q (HTTP %d), want %q", w.Header().Get("WWW-Authenticate"), w.Code, want)
 				}

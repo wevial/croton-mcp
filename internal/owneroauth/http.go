@@ -29,8 +29,10 @@ func ResourceMetadataPath(basePath string) string {
 }
 
 // Challenge is the WWW-Authenticate value for a request without a valid bearer.
-func Challenge(origin, basePath string, scopes []string) string {
-	return `Bearer resource_metadata="` + origin + ResourceMetadataPath(basePath) + `", scope="` + strings.Join(scopes, " ") + `"`
+// It names no scope: some clients treat challenge scopes as mandatory, and one
+// pinned to mail.read would stop before registration.
+func Challenge(origin, basePath string) string {
+	return `Bearer resource_metadata="` + origin + ResourceMetadataPath(basePath) + `"`
 }
 
 var (

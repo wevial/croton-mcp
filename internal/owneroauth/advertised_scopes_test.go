@@ -18,7 +18,8 @@ import (
 
 // TestAdvertisedScopes serves under a base path, which NewHTTP takes from the
 // same settings as the authority: both metadata documents at their prefixed
-// paths and the challenge on the prefixed MCP path list the same groups.
+// paths list the same groups, and the challenge on the prefixed MCP path names
+// only the resource metadata URL.
 func TestAdvertisedScopes(t *testing.T) {
 	const origin, base = "https://127.0.0.1:8787", "/croton"
 	on, off := true, false
@@ -54,7 +55,7 @@ func TestAdvertisedScopes(t *testing.T) {
 			}
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, origin+base+"/mcp", strings.NewReader("{}")))
-			want := `Bearer resource_metadata="` + origin + owneroauth.ResourceMetadataPath(base) + `", scope="` + strings.Join(tc.want, " ") + `"`
+			want := `Bearer resource_metadata="` + origin + owneroauth.ResourceMetadataPath(base) + `"`
 			if w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") != want {
 				t.Fatalf("challenge %q (HTTP %d), want %q", w.Header().Get("WWW-Authenticate"), w.Code, want)
 			}

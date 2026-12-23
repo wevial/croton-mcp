@@ -31,7 +31,7 @@ func TestHTTPTransportAdmission(t *testing.T) {
 			req.Header.Set("Authorization", credential)
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, req)
-			if w.Code != 401 || w.Header().Get("WWW-Authenticate") != `Bearer resource_metadata="http://127.0.0.1:8787/.well-known/oauth-protected-resource/mcp", scope="mail.read"` || w.Body.Len() != 0 {
+			if w.Code != 401 || w.Header().Get("WWW-Authenticate") != `Bearer resource_metadata="http://127.0.0.1:8787/.well-known/oauth-protected-resource/mcp"` || w.Body.Len() != 0 {
 				t.Fatal("incorrect bearer rejection for", method)
 			}
 		}
