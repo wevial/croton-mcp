@@ -333,8 +333,10 @@ type DraftEdit struct {
 
 // DraftChoice is one file of a replacement draft: Keep, a part ID of the
 // selected original, or Part, a part ID of the message Source names.
+// Filename, only beside Keep, is the name the caller approved for the kept
+// file.
 type DraftChoice struct {
-	Keep, Source, Part string
+	Keep, Source, Part, Filename string
 }
 
 // EditDraft saves a complete replacement of one selected draft, then moves
@@ -346,9 +348,11 @@ type DraftChoice struct {
 // refused for a multipart original; an empty one drops every file.
 // Before any Bridge command, each kept part must be of the selected original
 // and each added part of its Source, and no part may be chosen twice under
-// any spelling. Unless addressed, the replacement has no To, so an original
-// naming more than one To mailbox is refused: its recipients must be given
-// again explicitly. Unless copied, the replacement has no Cc, so an original
+// any spelling. A kept part with a Filename must, in the original's whole
+// read, be listed under exactly that decoded name as
+// application/octet-stream; compose names it so. Unless addressed, the
+// replacement has no To, so an original naming more than one To mailbox is
+// refused: its recipients must be given again explicitly. Unless copied, the replacement has no Cc, so an original
 // with any Cc field is refused the same way. An original with any Bcc field
 // is always refused. compose returns the replacement's complete MIME for the
 // decoded files in order. It runs inside this operation, so it must not call
@@ -474,7 +478,11 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, sender
 			if kept < 0 {
 				return errorCode(CodeUnsupported)
 			}
-			contents[index] = whole.files[kept].Content
+			file := whole.files[kept]
+			if named := files[index].Filename; named != "" && (file.Filename != named || file.ContentType != "application/octet-stream") {
+				return errorCode(CodeInvalidRequest)
+			}
+			contents[index] = file.Content
 		}
 		return nil
 	})
@@ -609,7 +617,7 @@ func (adapter *Adapter) draftChoices(id messageIDPayload, files []DraftChoice) (
 	for _, file := range files {
 		message, partID := id, file.Keep
 		switch {
-		case (file.Keep == "") == (file.Source == "" && file.Part == ""):
+		case (file.Keep == "") == (file.Source == "" && file.Part == ""), file.Keep == "" && file.Filename != "":
 			return nil, errorCode(CodeInvalidRequest)
 		case file.Keep == "":
 			source, err := adapter.decodeMessageID(file.Source)

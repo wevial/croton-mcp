@@ -4,7 +4,9 @@ package mcpserver
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"mime"
@@ -205,6 +207,70 @@ func TestEditDraftParts(t *testing.T) {
 		// A part ID of the original that is no longer a file is refused.
 		requireToolError(t, callTool(t, local, editDraftTool, editPartsArgs(id, keep(kept[0]))), errUnsupported)
 		f.requireEditRefused(t, f.editReads())
+	})
+
+	t.Run("Names", func(t *testing.T) {
+		payload := exportPayload(900)
+		named := []draftPart{filePart("payload.bin", "application/octet-stream", payload), filePart("report.pdf", "application/pdf", report)}
+		f, id, kept, added, _ := editPartsFixture(t, named, substitute)
+		organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
+		local := connectTestClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true, WriteGroups: &organize})
+		named0 := map[string]any{"keep": kept[0], "filename": "payload.bin"}
+
+		// A named keep reopens under its name, type and bytes, beside a
+		// generated name for an unnamed keep.
+		requireEdit(t, callTool(t, local, editDraftTool, editPartsArgs(id, named0, keep(kept[1]))), "accepted", bridge.OutcomeApplied, "")
+		literal := f.requireEditParts(t, f.wholeDraftReads(), f.editMoved()...)
+		g := draftFixture(t)
+		g.serveSavedDraft(t, literal)
+		reopened := listFingerprints(t, g.client, g.draftID(t, g.client))
+		want := []sentFile{{"payload.bin", "application/octet-stream", payload}, {"attachment-2.bin", "application/octet-stream", report}}
+		if len(reopened) != len(want) {
+			t.Fatal("the replacement lost a file")
+		}
+		for index, file := range want {
+			sum := sha256.Sum256(file.content)
+			if reopened[index]["filename"] != file.filename || reopened[index]["contentType"] != file.contentType || reopened[index]["sha256"] != hex.EncodeToString(sum[:]) {
+				t.Fatalf("file %d reopened as %v", index, reopened[index])
+			}
+		}
+
+		// Without filename, a first kept file still saves as
+		// attachment-1.bin.
+		requireEdit(t, callTool(t, local, editDraftTool, editPartsArgs(id, keep(kept[0]))), "accepted", bridge.OutcomeApplied, "")
+		literal = f.requireEditParts(t, f.wholeDraftReads(), f.editMoved()...)
+		if decoded := decodeAttached(t, literal); len(decoded.attachments) != 1 || !bytes.Equal(decoded.attachments[0], payload) ||
+			!strings.Contains(literal, `filename="attachment-1.bin"`) || strings.Contains(literal, "payload.bin") {
+			t.Fatal("an unnamed keep did not save under attachment-1.bin")
+		}
+
+		// A name the original part does not carry exactly, or a part that
+		// is not application/octet-stream, is refused after the read.
+		for _, choice := range []map[string]any{
+			{"keep": kept[0], "filename": "other.bin"},
+			{"keep": kept[0], "filename": "Payload.bin"},
+			{"keep": kept[1], "filename": "report.pdf"},
+		} {
+			requireToolError(t, callTool(t, local, editDraftTool, editPartsArgs(id, choice)), errInvalidArgument)
+			f.requireEditRefused(t, f.wholeDraftReads())
+		}
+
+		// An unsafe or colliding name, or a filename beside add, is refused
+		// before any Bridge command.
+		for _, files := range [][]any{
+			{map[string]any{"keep": kept[0], "filename": "../payload.bin"}},
+			{map[string]any{"keep": kept[0], "filename": "dir/payload.bin"}},
+			{map[string]any{"keep": kept[0], "filename": ".payload.bin"}},
+			{map[string]any{"keep": kept[0], "filename": ""}},
+			{map[string]any{"keep": kept[0], "filename": "p" + strings.Repeat("a", 100)}},
+			{named0, map[string]any{"keep": kept[1], "filename": "PAYLOAD.BIN"}},
+			{map[string]any{"keep": kept[0], "filename": "Attachment-2.bin"}, keep(kept[1])},
+			{named0, add(f.id, added[0]), map[string]any{"keep": kept[1], "filename": "attachment-2.bin"}},
+			{map[string]any{"add": map[string]any{"messageId": f.id, "partId": added[0]}, "filename": "source-1.bin"}},
+		} {
+			requireToolError(t, callTool(t, local, editDraftTool, editPartsArgs(id, files...)), errInvalidArgument)
+			f.requireEditRefused(t, nil)
+		}
 	})
 
 	t.Run("Guard", func(t *testing.T) {

@@ -2101,7 +2101,7 @@ before Bridge: stdio returns an unknown tool error and HTTP returns
 | `text` (required) | the replacement's text, under the `create_draft` rules |
 | `to` (optional) | the replacement's recipients, one address or an ordered array, under the `create_draft` rules; omit it for an unaddressed draft, which an original naming more than one To address refuses |
 | `cc` (optional) | the replacement's Cc addresses, under the `create_draft` rules; `[]` saves no Cc; required when the original has any Cc field |
-| `attachments` (optional) | the replacement's files in order: zero to ten entries, each exactly `{"keep": partId}` or `{"add": {"messageId": messageId, "partId": partId}}`; required when the original is multipart |
+| `attachments` (optional) | the replacement's files in order: zero to ten entries, each exactly `{"keep": partId}`, `{"keep": partId, "filename": name}` or `{"add": {"messageId": messageId, "partId": partId}}`; required when the original is multipart |
 | `from` (optional) | one bare mailbox address, under the `create_draft` `from` rules; omit it, or name the login, for the Bridge login, or name the original's From when the owner approved that address for the login in `writes.draftSenders` |
 
 Malformed arguments, including a `to` or `cc` that `create_draft` refuses
@@ -2110,19 +2110,29 @@ and any other field such as `bcc`, `mailbox` or `MessageId`, return
 recipients returns `bounds_exceeded`, both before any Bridge connection. The
 replacement is exactly these fields. Croton keeps nothing else from the
 original: no recipient, Cc, subject, text, header, flag, file name or other
-MIME part.
+MIME part, except a file name that a `keep` explicitly names.
 
 `keep` names a file of the original by a `partId` that
 [`list_attachments`](#list_attachments) listed for it. `add` names a file of
 any message, by that message's `messageId` and a `partId` listed for it, as
 `create_draft` selects one, and is read as `create_draft` reads it even
-when that message is the original. An empty list removes every file and
+when that message is the original. Every file is saved as
+`application/octet-stream` under a generated name, `attachment-1.bin` for
+the first, unless its `keep` also gives `filename`. That opt-in name must be
+exactly the `filename` that `list_attachments` listed for that part of the
+original and the user approved: an ASCII letter or digit, then at most 99
+ASCII letters, digits, `.`, `_` or `-`, so no path separator or leading dot.
+No two names of the replacement, generated names included, may be alike in
+any case. Croton never infers a name from mail: a `keep` without `filename`
+and every `add` get a generated name. An empty list removes every file and
 saves plain text. Without `attachments`, the original must not be
 multipart. An entry with both keys, neither, any other key or a malformed
 or empty ID, a `null` list or `attachments` naming the same part twice under
 any spelling, including a file both kept and added from the original,
-returns `invalid_argument`. So does a `keep` of another message's part or an
-`add` whose part is not of its `messageId`. More than ten entries return
+returns `invalid_argument`. So do a `filename` beside `add`, an empty or
+unsafe `filename`, two names alike in any case, including a name that
+matches another position's generated name, a `keep` of another message's
+part and an `add` whose part is not of its `messageId`. More than ten entries return
 `bounds_exceeded`, and an ID this Croton process did not issue, or a message
 ID used as a part ID, returns `stale_id`. These checks are local, so each of
 these refusals happens before any mailbox is selected or read.
@@ -2159,7 +2169,10 @@ body or file that does not decode under its declarations returns
 `unsupported` or `bounds_exceeded`. A section shorter than its declared
 size returns `unavailable`, and a section longer than declared returns
 `bounds_exceeded`. A `keep` that is not one of the
-original's files returns `unsupported`. Without `to`, an original whose To
+original's files returns `unsupported`. A `keep` with `filename` whose part,
+as this read lists it under the `draftFingerprints` rules, is not exactly
+that decoded name, comparing case, or is not `application/octet-stream`
+returns `invalid_argument`. Without `to`, an original whose To
 fields name more than one mailbox, or cannot be read as at most one, returns
 `invalid_argument`: the replacement keeps no recipient, so give every
 address it should have in `to`. Without `cc`, an original with any Cc
@@ -2193,8 +2206,10 @@ share one 24,000,000-octet selection read budget, including section octets
 read on retry. Verification of the original has its own budget, so the
 reads of its headers, text and unselected files do not consume the selection
 budget. Croton fixes the replacement's MIME as [`create_draft`](#create_draft)
-does, carrying each chosen file in order under a generated name. A kept file
-keeps only its decoded bytes. The same inclusive 24,000,000-byte encoded
+does, carrying each chosen file in order as `application/octet-stream` under
+its generated name or the name its `keep` approved, with fresh
+Content-Type and Content-Disposition fields. A kept file keeps only its
+decoded bytes and any approved name, never its stored MIME header. The same inclusive 24,000,000-byte encoded
 limit and `bounds_exceeded` refusal with exact `encodedBytes` apply. Each of
 these refusals writes nothing.
 
