@@ -220,6 +220,23 @@ type SearchPage struct {
 	AttachmentNamesIncomplete bool
 }
 
+// examineSearched runs EXAMINE of mailbox. Under WithSelection, a refused
+// EXAMINE of a mailbox a fresh, bounded LIST does not show as selectable
+// names a missing mailbox.
+func (adapter *Adapter) examineSearched(ctx context.Context, session bridgeSession, mailbox string) (mailboxSnapshot, error) {
+	snapshot, err := session.Examine(ctx, mailbox)
+	if _, selected := ctx.Value(selectionKey{}).(*selection); selected && CodeOf(mapIMAPError(ctx, err)) == CodeIMAPCommand {
+		listed, listErr := adapter.mailboxListed(ctx, session, mailbox)
+		if listErr != nil {
+			return mailboxSnapshot{}, listErr
+		}
+		if !listed {
+			return mailboxSnapshot{}, errorCode(CodeMailboxNotFound)
+		}
+	}
+	return snapshot, err
+}
+
 // SearchMailPage searches a finite sequence of descending UID windows and
 // returns the highest matching UIDs that fit the result budget, newest UID
 // first. UID order is not header-Date or delivery-date order. Truncated reports
@@ -258,19 +275,8 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 		if query.Cursor != "" && cursor.Account != worker.account || query.SameLoginAs != "" && root.Account != worker.account {
 			return errorCode(CodeStaleMessageID)
 		}
-		snapshot, err := session.Examine(operationContext, query.Mailbox)
-		if _, selected := operationContext.Value(selectionKey{}).(*selection); selected && CodeOf(mapIMAPError(operationContext, err)) == CodeIMAPCommand {
-			// Under WithSelection, a refused EXAMINE of a mailbox a fresh,
-			// bounded LIST does not show as selectable names a missing
-			// mailbox.
-			listed, listErr := adapter.mailboxListed(operationContext, session, query.Mailbox)
-			if listErr != nil {
-				return listErr
-			}
-			if !listed {
-				return errorCode(CodeMailboxNotFound)
-			}
-		}
+		_, selected := operationContext.Value(selectionKey{}).(*selection)
+		snapshot, err := adapter.examineSearched(operationContext, session, query.Mailbox)
 		if err != nil {
 			return err
 		}
@@ -317,7 +323,8 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 		}
 		// reopen replaces the session a failed structure batch left unusable
 		// and confirms the login and mailbox generation the page began
-		// under.
+		// under. Under WithSelection, another login fails the whole
+		// selection.
 		account := worker.account
 		reopen := func() error {
 			fresh, err := adapter.connect(work, worker)
@@ -325,10 +332,12 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 				return mapIMAPError(work, err)
 			}
 			session = fresh
-			if worker.account != account {
+			if worker.account != account && selected {
+				return errorCode(CodeLoginChanged)
+			} else if worker.account != account {
 				return errorCode(CodeStaleMessageID)
 			}
-			again, err := session.Examine(work, query.Mailbox)
+			again, err := adapter.examineSearched(work, session, query.Mailbox)
 			if err != nil {
 				return err
 			}

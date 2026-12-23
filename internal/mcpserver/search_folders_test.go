@@ -626,6 +626,65 @@ func TestSearchFolders(t *testing.T) {
 		}
 	})
 
+	// A structure batch that fails reconnects within the page. A folder
+	// removed by then is unavailable and keeps its cursor beside the rows
+	// searched before it; a login changed by then fails the whole call.
+	t.Run("Reconnect", func(t *testing.T) {
+		t.Parallel()
+
+		// Removing Folders/Work before its first structure FETCH of more
+		// than one UID answers that FETCH NO.
+		start := func(change func(*threadSentFixture) error) (*threadSentFixture, *atomic.Bool) {
+			var armed atomic.Bool
+			var f *threadSentFixture
+			options := &testkit.StatefulOptions{Mailboxes: folderSearchMailboxes()}
+			options.BeforeUIDFetch = func() {
+				commands := f.server.Commands()
+				raw := strings.ToUpper(commands[len(commands)-1].Raw)
+				if lastExamined(f.server) == "Folders/Work" && strings.Contains(raw, "BODYSTRUCTURE") && strings.Contains(raw, ":") && armed.CompareAndSwap(true, false) {
+					if err := change(f); err != nil {
+						panic(err)
+					}
+					if err := f.server.RemoveMailbox("Folders/Work"); err != nil {
+						panic(err)
+					}
+				}
+			}
+			f = newThreadSentFixture(t, options, bridge.BoundsPatch{}, 0)
+			return f, &armed
+		}
+
+		f, armed := start(func(*threadSentFixture) error { return nil })
+		session := connectTestClient(t, Options{Mail: f.adapter})
+		for range 2 {
+			if _, err := f.server.InsertMessage("Folders/Work", testkit.MessageSeed{Body: selectedBody("Work more", "Synthetic work more body")}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		work := searchPage(t, session, map[string]any{"mailbox": "Folders/Work", "limit": 1}).NextCursor
+		before := len(f.server.Commands())
+		armed.Store(true)
+		removed := searchFolders(t, session, map[string]any{"mailboxes": []string{"INBOX", "Folders/Work"}, "cursors": []map[string]string{folderCursor("Folders/Work", work)}})
+		if folderStatuses(removed) != "searched unavailable" || !removed.Incomplete || fmt.Sprint(folderUIDs(removed.Folders[0])) != "[5 4 3 2 1]" || removed.Folders[1].NextCursor != work {
+			t.Fatalf("removed = %+v", removed)
+		}
+		if got := fmt.Sprint(examined(f.server, before)); got != "[INBOX Folders/Work Folders/Work]" {
+			t.Fatalf("examined %s, want the first folder, then the second and its reopening", got)
+		}
+
+		f, armed = start(func(f *threadSentFixture) error { return f.login("other@croton.test") })
+		session = connectTestClient(t, Options{Mail: f.adapter})
+		searchPage(t, session, map[string]any{"mailbox": "INBOX", "limit": 1})
+		before = len(f.server.Commands())
+		armed.Store(true)
+		requireToolError(t, callTool(t, session, searchFoldersTool, map[string]any{"mailboxes": []string{"INBOX", "Folders/Work"}}), errStaleID)
+		commands := f.server.Commands()[before:]
+		last := slices.IndexFunc(commands, func(command testkit.Command) bool { return command.Name == "LOGIN" })
+		if last < 0 || slices.ContainsFunc(commands[last:], func(command testkit.Command) bool { return command.Name == "EXAMINE" || command.Name == "LIST" }) {
+			t.Fatalf("a command ran under the other login: %v", commands)
+		}
+	})
+
 	// The caller's cancellation and a Bridge failure that a replay does not
 	// cure each fail the whole call, keeping no folder searched before it.
 	t.Run("Failure", func(t *testing.T) {

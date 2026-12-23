@@ -777,8 +777,8 @@ per requested mailbox, in request order, each `{"mailbox", "status",
   longer shows the mailbox as selectable, as when it is missing, renamed or
   `\Noselect`.
 - `stale_id` when the row's cursor was issued under another Bridge login or
-  mailbox UIDVALIDITY, or the mailbox's UIDVALIDITY or login changed while
-  its page was read; the row then has no results. Search that mailbox again
+  mailbox UIDVALIDITY, or the mailbox's UIDVALIDITY changed while its page
+  was read; the row then has no results. Search that mailbox again
   without a cursor.
 - `timed_out` when that mailbox's cap, the call's read deadline or budget,
   or one IMAP command ran out before its page finished any window or
