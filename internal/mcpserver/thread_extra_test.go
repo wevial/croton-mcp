@@ -59,20 +59,32 @@ func lastExamined(server *testkit.Server) string {
 // context can just after that deadline passes.
 type lateDeadline struct {
 	context.Context
-	deadline time.Time
+	deadline atomic.Int64
 }
 
-func (ctx lateDeadline) Deadline() (time.Time, bool) { return ctx.deadline, true }
+func newLateDeadline(parent context.Context, deadline time.Time) *lateDeadline {
+	ctx := &lateDeadline{Context: parent}
+	ctx.deadline.Store(deadline.UnixNano())
+	return ctx
+}
+
+func (ctx *lateDeadline) Deadline() (time.Time, bool) { return time.Unix(0, ctx.deadline.Load()), true }
 
 func TestThreadDeadlineSpent(t *testing.T) {
 	t.Parallel()
 
 	var f *threadSentFixture
+	var passing atomic.Pointer[lateDeadline]
 	options := &testkit.StatefulOptions{Mailboxes: threadExtraMailboxes()}
 	hold := make(chan struct{})
 	options.BeforeUIDSearch = func() {
-		if lastExamined(f.server) == "Stalled" {
+		switch lastExamined(f.server) {
+		case "Stalled":
 			<-hold
+		case "Archive":
+			if ctx := passing.Load(); ctx != nil {
+				ctx.deadline.Store(time.Now().UnixNano())
+			}
 		}
 	}
 	f = newThreadSentFixture(t, options, bridge.BoundsPatch{}, 0)
@@ -88,7 +100,7 @@ func TestThreadDeadlineSpent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, code := runGetThread(lateDeadline{Context: t.Context(), deadline: time.Now().Add(time.Second)}, deps, arguments)
+	result, code := runGetThread(newLateDeadline(t.Context(), time.Now().Add(time.Second)), deps, arguments)
 	if code != "" {
 		t.Fatalf("get_thread returned %q", code)
 	}
@@ -96,6 +108,24 @@ func TestThreadDeadlineSpent(t *testing.T) {
 	want := []threadFolderStatus{{"Stalled", threadFolderTimedOut}, {"Archive", threadFolderSkipped}}
 	if !slices.Equal(thread.ExtraFolderStatuses, want) {
 		t.Fatalf("thread after the deadline passed = %+v, want statuses %v", thread, want)
+	}
+
+	// Archive's search succeeds as the call's deadline passes, whose context
+	// has not yet reported an error: Folders/Tax is skipped.
+	arguments, err = json.Marshal(map[string]any{"messageId": anchor, "extraFolders": []string{"Archive", "Folders/Tax"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := newLateDeadline(t.Context(), time.Now().Add(time.Minute))
+	passing.Store(ctx)
+	result, code = runGetThread(ctx, deps, arguments)
+	if code != "" {
+		t.Fatalf("get_thread returned %q", code)
+	}
+	thread = result.(*getThreadResult)
+	want = []threadFolderStatus{{"Archive", threadFolderSearched}, {"Folders/Tax", threadFolderSkipped}}
+	if !slices.Equal(thread.ExtraFolderStatuses, want) {
+		t.Fatalf("thread after a search passed the deadline = %+v, want statuses %v", thread, want)
 	}
 }
 
