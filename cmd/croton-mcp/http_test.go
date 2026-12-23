@@ -781,7 +781,7 @@ func TestWritesConfig(t *testing.T) {
 	p := startHTTP(t, path, nil)
 	checkCatalog(p.session(t, p.pair(t), "2026-07-28"), 10)
 	// Without an explicit writes.enabled, Archive and Trash stay off.
-	organize := []string{"apply_label", "create_draft", "create_mailbox", "delete_mailbox", "discard_draft", "edit_draft", "mark_read", "mark_spam", "mark_unread", "move_mail", "remove_label", "rename_mailbox", "restore_from_trash", "star_mail", "unmark_spam", "unstar_mail"}
+	organize := []string{"apply_label", "create_draft", "create_forward_draft", "create_mailbox", "delete_mailbox", "discard_draft", "edit_draft", "mark_read", "mark_spam", "mark_unread", "move_mail", "remove_label", "rename_mailbox", "restore_from_trash", "star_mail", "unmark_spam", "unstar_mail"}
 	paired := approveClient(t, p, "mail.read", "mail.organize")
 	paired.tokens(t, p, paired.exchangeForm(t, p))
 	// Reading plus organizing also lists apply_cleanup; organizing alone does not.

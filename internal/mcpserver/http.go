@@ -53,11 +53,12 @@ func (dispatch httpDispatch) readCall(method string, req mcp.Request) bool {
 // the exact configured origin, under settings.BasePath. Only the Seen and
 // Flagged writers, the ordinary-folder move_mail, restore_from_trash,
 // mark_spam, unmark_spam, apply_label, remove_label, create_mailbox,
-// rename_mailbox, delete_mailbox, create_draft, edit_draft and discard_draft
-// over a Bridge adapter, and with writes.exposeDraftSenders the read-only
-// list_sender_addresses under the same grant, with explicitly
-// enabled writes archive_mail and trash_mail, with forward SMTP settings,
-// send_forward, send_mail, send_mail_with_attachments, reply_mail,
+// rename_mailbox, delete_mailbox, create_draft, create_forward_draft,
+// edit_draft and discard_draft over a Bridge adapter, and with
+// writes.exposeDraftSenders the read-only list_sender_addresses under the
+// same grant, with explicitly enabled writes archive_mail and trash_mail,
+// with forward SMTP settings, send_forward, send_mail,
+// send_mail_with_attachments, reply_mail,
 // reply_mail_with_attachments, forward_with_attachments, reply_all_mail,
 // send_draft and unsubscribe and, with an export directory, save_attachment
 // can be registered over HTTP, and over a Bridge adapter apply_cleanup, which
@@ -141,7 +142,7 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 			return attachments != nil
 		case applyCleanupTool:
 			return plans != nil
-		case createDraftTool, editDraftTool, discardDraftTool:
+		case createDraftTool, createForwardDraftTool, editDraftTool, discardDraftTool:
 			return drafts != nil
 		case listSenderAddressesTool:
 			return drafts != nil && drafts.ExposesDraftSenders()
@@ -308,8 +309,9 @@ func labelBatchSize(body []byte) int {
 	return min(len(input.MessageIDs), bridge.MaxTriageUIDs)
 }
 
-// draftSaveCall reports whether body is a tools/call of create_draft or
-// edit_draft. The SDK matches the envelope's keys exactly, so this does too.
+// draftSaveCall reports whether body is a tools/call of create_draft,
+// create_forward_draft or edit_draft. The SDK matches the envelope's keys
+// exactly, so this does too.
 func draftSaveCall(body []byte) bool {
 	var call struct {
 		Method string `json:"method"`
@@ -317,7 +319,7 @@ func draftSaveCall(body []byte) bool {
 			Name string `json:"name"`
 		} `json:"params"`
 	}
-	return json.Unmarshal(body, &call) == nil && call.Method == "tools/call" && (call.Params.Name == createDraftTool || call.Params.Name == editDraftTool)
+	return json.Unmarshal(body, &call) == nil && call.Method == "tools/call" && slices.Contains([]string{createDraftTool, createForwardDraftTool, editDraftTool}, call.Params.Name)
 }
 
 // auditLimited records a registration, authorization or token request that

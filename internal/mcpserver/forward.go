@@ -47,22 +47,22 @@ type forwardPreview struct {
 	// Parent is the replied-to Message-ID, which only reply_mail sets.
 	Parent string `json:"-"`
 	// AlsoTo follows To in the one To field and in the envelope. Only
-	// send_mail, send_mail_with_attachments, create_draft, edit_draft and
-	// send_draft set it.
+	// send_mail, send_mail_with_attachments, create_draft,
+	// create_forward_draft, edit_draft and send_draft set it.
 	AlsoTo []string `json:"-"`
 	// HTML is the text/html alternative of Body, rendered from it. Only
 	// send_mail sets it, for format normal or simple and never beside
 	// Attachments, and send_draft, for normal, with or without them.
 	HTML string `json:"-"`
 	// Cc and Bcc follow To in the envelope. send_mail and reply_mail set
-	// them; create_draft, edit_draft and send_draft set only Cc. The MIME
-	// never carries Bcc.
+	// them; create_draft, create_forward_draft, edit_draft and send_draft
+	// set only Cc. The MIME never carries Bcc.
 	Cc, Bcc []string `json:"-"`
 	// Attachments are decoded bytes that only send_mail_with_attachments,
-	// reply_mail_with_attachments, forward_with_attachments, create_draft and
-	// send_draft set. Each follows the text as an inert part under a generated
-	// name, or under the matching FileHeaders entry when send_draft or
-	// create_draft sets them.
+	// reply_mail_with_attachments, forward_with_attachments, create_draft,
+	// create_forward_draft and send_draft set. Each follows the text as an
+	// inert part under a generated name, or under the matching FileHeaders
+	// entry when send_draft or create_draft sets them.
 	Attachments [][]byte `json:"-"`
 	// FileHeaders are the Content-Type and Content-Disposition fields, each
 	// line ending in CRLF, that fileHeaders encoded for each attachment.
@@ -160,16 +160,17 @@ func registerForward(server *mcp.Server, options Options) {
 // to the caller's explicit recipient. Mail content never chooses a recipient.
 func renderForward(ctx context.Context, mail *bridge.Adapter, args json.RawMessage) (forwardPreview, <-chan struct{}, string) {
 	var in forwardInput
-	if !strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) {
+	if !strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) || !bridge.ValidForwardMailbox(in.To) {
 		return forwardPreview{}, nil, errInvalidArgument
 	}
 	return renderForwardParts(ctx, mail, args, in, nil)
 }
 
 // renderForwardParts renders the forward in, already strictly decoded from
-// args, with the attachments partIDs select from the same message.
+// args, with the attachments partIDs select from the same message. Its
+// callers check in.To: only create_forward_draft leaves it empty.
 func renderForwardParts(ctx context.Context, mail *bridge.Adapter, args json.RawMessage, in forwardInput, partIDs []string) (forwardPreview, <-chan struct{}, string) {
-	if !validMessageIdentifier(in.MessageID) || !bridge.ValidForwardMailbox(in.To) {
+	if !validMessageIdentifier(in.MessageID) {
 		return forwardPreview{}, nil, errInvalidArgument
 	}
 	// encoding/json repairs malformed UTF-8 and unpaired surrogate escapes.
