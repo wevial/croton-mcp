@@ -418,7 +418,7 @@ configured, `send_mail`, `send_mail_with_attachments`, `reply_mail`,
 [Save attachments on the Croton host](#save-attachments-on-the-croton-host)).
 
 HTTP clients pair for mail groups rather than tools. One paired with
-`mail.read` lists the eleven reads. One paired with `mail.organize` lists
+`mail.read` lists the twelve reads. One paired with `mail.organize` lists
 `mark_read`, `mark_unread`, `star_mail`, `unstar_mail`, `move_mail`,
 `restore_from_trash`, `mark_spam`, `unmark_spam`, `apply_label`,
 `remove_label`, `create_mailbox`, `rename_mailbox`, `delete_mailbox`,
