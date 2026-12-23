@@ -773,9 +773,9 @@ per requested mailbox, in request order, each `{"mailbox", "status",
   `subject`, then its `from`, halved until it fits and marked
   `metadataTruncated`, so its cursor still advances; one that still cannot
   fit makes the row `bounds_exceeded`.
-- `unavailable` when `EXAMINE` is refused and a fresh, bounded `LIST` no
-  longer shows the mailbox as selectable, as when it is missing, renamed or
-  `\Noselect`.
+- `unavailable` when `EXAMINE` is refused, at the page's start or when the
+  page reconnects, and a complete, fresh `LIST` no longer shows the mailbox
+  as selectable, as when it is missing, renamed or `\Noselect`.
 - `stale_id` when the row's cursor was issued under another Bridge login or
   mailbox UIDVALIDITY, or the mailbox's UIDVALIDITY changed while its page
   was read; the row then has no results. Search that mailbox again
@@ -786,7 +786,10 @@ per requested mailbox, in request order, each `{"mailbox", "status",
 - `bounds_exceeded` when a result cannot fit the configured
   `bounds.maxOutputBytes` even with its `subject` and `from` emptied, as
   when a long mailbox name and the ID that carries it pass a small bound, or
-  when Bridge answers that mailbox's search past Croton's bounds.
+  when Bridge answers that mailbox's search past Croton's bounds. A refused
+  `EXAMINE` whose `LIST` passes `bounds.maxFolderResults` or the response
+  limit is `bounds_exceeded` too, since that `LIST` shows neither that the
+  mailbox is missing nor that it is selectable.
 - `skipped` once the call's read deadline has passed or its read budget has
   run out.
 

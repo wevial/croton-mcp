@@ -114,9 +114,10 @@ func (adapter *Adapter) SearchThreadLinks(ctx context.Context, query ThreadLinkQ
 		snapshot, err := session.Examine(operationContext, query.Mailbox)
 		if CodeOf(mapIMAPError(operationContext, err)) == CodeIMAPCommand {
 			// A refused EXAMINE of a mailbox a fresh, bounded LIST no
-			// longer shows names a missing mailbox.
+			// longer shows, or a LIST cut at its bounds, names a missing
+			// mailbox.
 			listed, listErr := adapter.mailboxListed(operationContext, session, query.Mailbox)
-			if listErr != nil {
+			if listErr != nil && CodeOf(listErr) != CodeBoundsExceeded {
 				return listErr
 			}
 			if !listed {

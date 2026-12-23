@@ -685,6 +685,61 @@ func TestSearchFolders(t *testing.T) {
 		}
 	})
 
+	// A refused EXAMINE whose LIST passes its two-folder bound establishes
+	// neither that the folder is missing nor that it is selectable, at the
+	// page's first EXAMINE or at its reopening, so that folder alone is
+	// bounds_exceeded, keeping its cursor beside the folders searched around
+	// it.
+	t.Run("ListBounds", func(t *testing.T) {
+		t.Parallel()
+
+		// Removing Folders/Work before its first structure FETCH of more
+		// than one UID answers that FETCH NO.
+		var armed atomic.Bool
+		var f *threadSentFixture
+		options := &testkit.StatefulOptions{Mailboxes: folderSearchMailboxes()}
+		options.BeforeUIDFetch = func() {
+			commands := f.server.Commands()
+			raw := strings.ToUpper(commands[len(commands)-1].Raw)
+			if lastExamined(f.server) == "Folders/Work" && strings.Contains(raw, "BODYSTRUCTURE") && strings.Contains(raw, ":") && armed.CompareAndSwap(true, false) {
+				if err := f.server.RemoveMailbox("Folders/Work"); err != nil {
+					panic(err)
+				}
+			}
+		}
+		f = newThreadSentFixture(t, options, bridge.BoundsPatch{MaxFolderResults: bridge.Int(2)}, 0)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+		gone := searchPage(t, session, map[string]any{"mailbox": "Folders/Other", "limit": 1}).NextCursor
+		if err := f.server.RemoveMailbox("Folders/Other"); err != nil {
+			t.Fatal(err)
+		}
+
+		before := len(f.server.Commands())
+		result := searchFolders(t, session, map[string]any{"mailboxes": []string{"INBOX", "Folders/Other", "Folders/Old"}, "cursors": []map[string]string{folderCursor("Folders/Other", gone)}})
+		if got := folderStatuses(result); got != "searched bounds_exceeded searched" || !result.Incomplete || result.Folders[1].NextCursor != gone {
+			t.Fatalf("result = %+v", result)
+		}
+		if fmt.Sprint(folderUIDs(result.Folders[0]), folderUIDs(result.Folders[2])) != "[5 4 3 2 1] [3 2 1]" || !listed(f.server, before) {
+			t.Fatalf("rows = %+v", result.Folders)
+		}
+
+		for range 2 {
+			if _, err := f.server.InsertMessage("Folders/Work", testkit.MessageSeed{Body: selectedBody("Work more", "Synthetic work more body")}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		work := searchPage(t, session, map[string]any{"mailbox": "Folders/Work", "limit": 1}).NextCursor
+		before = len(f.server.Commands())
+		armed.Store(true)
+		reopened := searchFolders(t, session, map[string]any{"mailboxes": []string{"INBOX", "Folders/Work"}, "cursors": []map[string]string{folderCursor("Folders/Work", work)}})
+		if folderStatuses(reopened) != "searched bounds_exceeded" || !reopened.Incomplete || fmt.Sprint(folderUIDs(reopened.Folders[0])) != "[5 4 3 2 1]" || reopened.Folders[1].NextCursor != work {
+			t.Fatalf("reopened = %+v", reopened)
+		}
+		if got := fmt.Sprint(examined(f.server, before)); got != "[INBOX Folders/Work Folders/Work]" {
+			t.Fatalf("examined %s, want the first folder, then the second and its reopening", got)
+		}
+	})
+
 	// The caller's cancellation and a Bridge failure that a replay does not
 	// cure each fail the whole call, keeping no folder searched before it.
 	t.Run("Failure", func(t *testing.T) {

@@ -266,13 +266,13 @@ func (adapter *Adapter) GetMessageHeaders(ctx context.Context, identifier string
 
 // mailboxListed reports whether a fresh, bounded LIST shows mailbox as
 // selectable. One renamed or removed since, or shown only as a nonselectable
-// entry such as a hierarchy root, is not. A LIST cut at its bounds does not
-// show it either, and leaves the session unusable.
+// entry such as a hierarchy root, is not. A LIST cut at its bounds returns
+// its CodeBoundsExceeded error, since it shows neither, and leaves the
+// session unusable.
 func (adapter *Adapter) mailboxListed(ctx context.Context, session bridgeSession, mailbox string) (bool, error) {
 	listing, err := session.ListMailboxes(ctx, adapter.config.Bounds.MaxFolderResults)
 	if CodeOf(err) == CodeBoundsExceeded {
 		adapter.invalidate(session)
-		return false, nil
 	}
 	if err != nil {
 		return false, err
@@ -284,15 +284,16 @@ func (adapter *Adapter) mailboxListed(ctx context.Context, session bridgeSession
 
 // checkMessage runs checkUID. Under WithSelection, it marks a refused
 // command Gone, its code kept, when a fresh LIST no longer shows the ID's
-// mailbox as selectable, and a LIST that fails, such as by timing out,
-// returns its own error. Any other read sends no LIST.
+// mailbox as selectable, a LIST cut at its bounds counting as not showing
+// it, and a LIST that fails otherwise, such as by timing out, returns its
+// own error. Any other read sends no LIST.
 func (adapter *Adapter) checkMessage(ctx context.Context, worker *bridgeWorker, payload messageIDPayload) error {
 	err := payload.checkUID(ctx, worker)
 	if _, selected := ctx.Value(selectionKey{}).(*selection); !selected || CodeOf(mapIMAPError(ctx, err)) != CodeIMAPCommand {
 		return err
 	}
 	listed, listErr := adapter.mailboxListed(ctx, worker.session, payload.Mailbox)
-	if listErr != nil {
+	if listErr != nil && CodeOf(listErr) != CodeBoundsExceeded {
 		return listErr
 	}
 	if listed {

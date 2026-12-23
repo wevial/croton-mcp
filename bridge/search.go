@@ -221,8 +221,9 @@ type SearchPage struct {
 }
 
 // examineSearched runs EXAMINE of mailbox. Under WithSelection, a refused
-// EXAMINE of a mailbox a fresh, bounded LIST does not show as selectable
-// names a missing mailbox.
+// EXAMINE of a mailbox a complete, fresh LIST does not show as selectable
+// names a missing mailbox. A LIST cut at its bounds establishes neither, so
+// it returns CodeBoundsExceeded.
 func (adapter *Adapter) examineSearched(ctx context.Context, session bridgeSession, mailbox string) (mailboxSnapshot, error) {
 	snapshot, err := session.Examine(ctx, mailbox)
 	if _, selected := ctx.Value(selectionKey{}).(*selection); selected && CodeOf(mapIMAPError(ctx, err)) == CodeIMAPCommand {
