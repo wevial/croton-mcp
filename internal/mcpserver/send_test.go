@@ -687,3 +687,22 @@ func TestSendSimple(t *testing.T) {
 		}
 	})
 }
+
+func TestSubmitDeadline(t *testing.T) {
+	t.Run("Slow", func(t *testing.T) {
+		// Default configuration over stdio, with an SMTP peer that sends its
+		// final 250 six seconds after the message.
+		f := plainForwardFixture(t)
+		p := newSMTPPeer(t, "", slowFinalReply)
+		store := NewForwardPreviews(f.store.adapter)
+		store.Submission = p.config
+		send := bridge.WriteGroups{bridge.WriteGroupSend}
+		session := connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: true, WriteGroups: &send})
+
+		result := callTool(t, session, sendMailTool, sendArgs(forwardTo, "Hello", "Plain text"))
+		if got := <-p.deliveries; !strings.Contains(got.message, "Plain text") || p.connections.Load() != 1 || p.data.Load() != 1 {
+			t.Fatal("expected one complete SMTP submission")
+		}
+		requireRemoteOutcome(t, result, "accepted")
+	})
+}

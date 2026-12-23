@@ -52,6 +52,8 @@ type smtpDelivery struct {
 
 const (
 	holdFinalReply = "hold final reply"
+	// slowFinalReply sends the final 250 six seconds after the message.
+	slowFinalReply = "slow final reply"
 	holdGreeting   = "hold greeting"
 	holdRcpt       = "hold rcpt"
 	refuseRcpt2    = "second rcpt refused"
@@ -249,6 +251,9 @@ func (p *smtpPeer) serve(conn net.Conn, policy *tls.Config, mode, fault string) 
 				case <-time.After(3 * time.Second):
 					return
 				}
+			}
+			if fault == slowFinalReply {
+				time.Sleep(6 * time.Second)
 			}
 			switch fault {
 			case "lost final reply":
