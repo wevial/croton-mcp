@@ -403,9 +403,14 @@ esac
 type uploadCroton struct {
 	dir, issuer, destination string
 	client                   *http.Client // trusts both origins and refuses redirects
+	bridge                   *testkit.Server
+	authority                *owneroauth.Authority
+	uploads                  *mcpserver.DraftUploads
 }
 
-func newUploadCroton(t *testing.T) *uploadCroton {
+// draftBridge starts a stateful synthetic Bridge for owner@example.test and
+// returns it with the configuration that reaches it.
+func draftBridge(t *testing.T) (*testkit.Server, string) {
 	t.Helper()
 	fake, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{UIDPlus: true, MaxAppendBytes: bridge.MaxDraftMIMEBytes, Mailboxes: []testkit.MailboxSeed{
 		{Name: "INBOX"}, {Name: "Drafts", Attributes: []string{`\Drafts`}},
@@ -429,6 +434,12 @@ func newUploadCroton(t *testing.T) *uploadCroton {
 		imap["credentialCommand"] = []string{cat, credentials}
 		imap["commandTimeoutMs"] = 30000
 	})
+	return fake, configPath
+}
+
+func newUploadCroton(t *testing.T) *uploadCroton {
+	t.Helper()
+	fake, configPath := draftBridge(t)
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		t.Fatal(err)
@@ -444,7 +455,7 @@ func newUploadCroton(t *testing.T) *uploadCroton {
 		t.Fatal(err)
 	}
 	public, private := httptest.NewUnstartedServer(nil), httptest.NewUnstartedServer(nil)
-	c := &uploadCroton{dir: httpStateDir(t), issuer: "https://" + public.Listener.Addr().String()}
+	c := &uploadCroton{dir: httpStateDir(t), issuer: "https://" + public.Listener.Addr().String(), bridge: fake, uploads: mcpserver.NewDraftUploads(adapter)}
 	settings := owneroauth.Defaults()
 	settings.SetWrites(cfg.Writes)
 	settings.Tailnet = owneroauth.Tailnet{Origin: "https://" + private.Listener.Addr().String(), CLI: cli, TailnetID: "Towner.test", Owner: 7}
@@ -454,6 +465,7 @@ func newUploadCroton(t *testing.T) *uploadCroton {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = authority.Close() })
+	c.authority = authority
 	stop, err := authority.ListenOwner(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -472,12 +484,11 @@ func newUploadCroton(t *testing.T) *uploadCroton {
 		send()
 		return true
 	}
-	uploads := mcpserver.NewDraftUploads(adapter)
-	handler, err := mcpserver.NewHTTP(c.issuer, settings, false, adapter, dispatch, nil, "", uploads, nil, 30*time.Second, bridge.Bounds{}, organize, authority)
+	handler, err := mcpserver.NewHTTP(c.issuer, settings, false, adapter, dispatch, nil, "", c.uploads, nil, 30*time.Second, bridge.Bounds{}, organize, authority)
 	if err != nil {
 		t.Fatal(err)
 	}
-	public.Config.Handler, private.Config.Handler = handler, authority.PrivateHandler(uploads)
+	public.Config.Handler, private.Config.Handler = handler, authority.PrivateHandler(c.uploads)
 	public.StartTLS()
 	private.StartTLS()
 	t.Cleanup(public.Close)
@@ -588,13 +599,79 @@ func call(t *testing.T, session *mcp.ClientSession, name string, arguments map[s
 	return ""
 }
 
+type draftFile struct {
+	name    string
+	content []byte
+}
+
+func writeDraftFiles(t *testing.T, files []draftFile) []string {
+	t.Helper()
+	dir := t.TempDir()
+	var paths []string
+	for _, file := range files {
+		path := filepath.Join(dir, file.name)
+		if err := os.WriteFile(path, file.content, 0600); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, path)
+	}
+	return paths
+}
+
+type listedFile struct {
+	Filename    string `json:"filename"`
+	DecodedSize int    `json:"decodedSize"`
+	SHA256      string `json:"sha256"`
+}
+
+// listing is what list_attachments must report for files in a draft.
+func listing(files []draftFile) []listedFile {
+	var listed []listedFile
+	for _, file := range files {
+		sum := sha256.Sum256(file.content)
+		listed = append(listed, listedFile{file.name, len(file.content), hex.EncodeToString(sum[:])})
+	}
+	return listed
+}
+
+type reopenedDraft struct {
+	from, to string
+	files    []listedFile
+}
+
+// reopenDraft reads the only message in Drafts back over synthetic IMAP.
+func reopenDraft(t *testing.T, session *mcp.ClientSession) reopenedDraft {
+	t.Helper()
+	var found struct {
+		Results []struct {
+			ID string `json:"id"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal([]byte(call(t, session, "search_mail", map[string]any{"mailbox": "Drafts"})), &found); err != nil || len(found.Results) != 1 {
+		t.Fatalf("Drafts holds %d messages, want one", len(found.Results))
+	}
+	var message struct {
+		Headers struct {
+			From string `json:"from"`
+			To   string `json:"to"`
+		} `json:"headers"`
+	}
+	if err := json.Unmarshal([]byte(call(t, session, "get_message", map[string]any{"messageId": found.Results[0].ID})), &message); err != nil {
+		t.Fatal(err)
+	}
+	var listed struct {
+		Attachments []listedFile `json:"attachments"`
+	}
+	if err := json.Unmarshal([]byte(call(t, session, "list_attachments", map[string]any{"messageId": found.Results[0].ID, "draftFingerprints": true})), &listed); err != nil {
+		t.Fatal(err)
+	}
+	return reopenedDraft{message.Headers.From, message.Headers.To, listed.Attachments}
+}
+
 func TestUploadCLI(t *testing.T) {
 	report := bytes.Repeat([]byte{0, 1, 2, 0xfe}, (15<<20)/4)
 	copy(report, "%PDF-1.4\n% synthetic report\n")
-	files := []struct {
-		name    string
-		content []byte
-	}{
+	files := []draftFile{
 		{"report.pdf", report},
 		{"notes.txt", bytes.Repeat([]byte("synthetic notes line\n"), 900)},
 		{"photo.jpg", append([]byte{0xff, 0xd8, 0xff, 0xe0}, bytes.Repeat([]byte("synthetic photo "), 1500)...)},
@@ -613,11 +690,7 @@ func TestUploadCLI(t *testing.T) {
 		c := newUploadCroton(t)
 		store := &memoryKeychain{items: map[string][]byte{}}
 		c.pair(t, store)
-		args := []string{"--destination", c.destination}
-		dir := t.TempDir()
-		for _, file := range files {
-			args = append(args, write(t, dir, file.name, file.content))
-		}
+		args := append([]string{"--destination", c.destination}, writeDraftFiles(t, files)...)
 		open := func() (keychain, error) { return store, nil }
 
 		var stdout bytes.Buffer
@@ -641,39 +714,8 @@ func TestUploadCLI(t *testing.T) {
 			t.Fatalf("create_draft = %s", result)
 		}
 
-		var found struct {
-			Results []struct {
-				ID string `json:"id"`
-			} `json:"results"`
-		}
-		if err := json.Unmarshal([]byte(call(t, session, "search_mail", map[string]any{"mailbox": "Drafts"})), &found); err != nil || len(found.Results) != 1 {
-			t.Fatalf("Drafts holds %d messages, want one", len(found.Results))
-		}
-		var message struct {
-			Headers struct {
-				To string `json:"to"`
-			} `json:"headers"`
-		}
-		if err := json.Unmarshal([]byte(call(t, session, "get_message", map[string]any{"messageId": found.Results[0].ID})), &message); err != nil || message.Headers.To != strings.Join(to, ", ") {
-			t.Fatalf("reopened To = %q, want all four addresses in order", message.Headers.To)
-		}
-
-		// Each file's bytes, read back over synthetic IMAP, are the staged ones.
-		var listed struct {
-			Attachments []struct {
-				Filename    string `json:"filename"`
-				DecodedSize int    `json:"decodedSize"`
-				SHA256      string `json:"sha256"`
-			} `json:"attachments"`
-		}
-		if err := json.Unmarshal([]byte(call(t, session, "list_attachments", map[string]any{"messageId": found.Results[0].ID, "draftFingerprints": true})), &listed); err != nil || len(listed.Attachments) != len(files) {
-			t.Fatalf("draft lists %d files, want %d", len(listed.Attachments), len(files))
-		}
-		for i, file := range files {
-			sum := sha256.Sum256(file.content)
-			if got := listed.Attachments[i]; got.Filename != file.name || got.DecodedSize != len(file.content) || got.SHA256 != hex.EncodeToString(sum[:]) {
-				t.Fatalf("draft file %d is not %s with its bytes", i, file.name)
-			}
+		if draft := reopenDraft(t, session); draft.to != strings.Join(to, ", ") || !slices.Equal(draft.files, listing(files)) {
+			t.Fatalf("reopened draft has To %q and files %v, want all four addresses and the staged files in order", draft.to, draft.files)
 		}
 	})
 

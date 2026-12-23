@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -65,6 +66,8 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 		case "upload":
 			// A local agent runs this without a terminal: stdout gets the handle alone.
 			return runUpload(ctx, command, arguments, os.Stdout, uploadClient, openKeychain)
+		case "upload-local":
+			return runLocalUpload(ctx, arguments, os.Stdout)
 		case "limits", "allow", "forget":
 			forwardOwner = true
 		case "serve", "init-forward-state", "doctor", "setup-send":
@@ -77,6 +80,7 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 	flags.SetOutput(io.Discard)
 	var configPath, bind, authorizer, cert, key, dir, publicOrigin, publicMode string
 	var tailnetBind, tailnetOwner, tailnetCert, tailnetKey string
+	var localUpload bool
 	flags.StringVar(&configPath, "config", "", "absolute path to the Croton configuration file")
 	if command == "serve" {
 		flags.Func("base-path", "absolute URL path prefix for MCP and owner OAuth", func(raw string) error {
@@ -115,6 +119,7 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 		flags.StringVar(&tailnetOwner, "tailnet-owner", "", "owner's Tailscale user ID")
 		flags.StringVar(&tailnetCert, "tailnet-tls-cert", "", "private approval HTTPS certificate")
 		flags.StringVar(&tailnetKey, "tailnet-tls-key", "", "private approval HTTPS private key")
+		flags.BoolVar(&localUpload, "local-upload", false, "let every program of the serving user stage draft files on this Linux host")
 		flags.DurationVar(&settings.PairingWindow, "pairing-window", settings.PairingWindow, "registration and authorization window")
 		flags.IntVar(&settings.PendingLimit, "pending-limit", settings.PendingLimit, "maximum pending registrations")
 		flags.DurationVar(&settings.CodeLifetime, "code-lifetime", settings.CodeLifetime, "authorization code lifetime")
@@ -163,6 +168,9 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 		if err != nil || !address.Addr().IsLoopback() || address.Addr().Zone() != "" || address.Port() == 0 {
 			return errors.New("invalid loopback bind")
 		}
+		if localUpload && runtime.GOOS != "linux" {
+			return errLocalUploadOS
+		}
 
 		var private *privateListener
 		if tailnetBind != "" || tailnetOwner != "" || tailnetCert != "" || tailnetKey != "" || settings.Tailnet != (owneroauth.Tailnet{}) {
@@ -185,7 +193,7 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 			publicOrigin = "https://" + funnel.node.host
 		}
 
-		return serveHTTP(ctx, loaded, address, dir, cert, key, publicOrigin, settings, auditor, funnel, private)
+		return serveHTTP(ctx, loaded, address, dir, cert, key, publicOrigin, settings, auditor, funnel, private, localUpload)
 	}
 
 	if command == "doctor" {
@@ -269,7 +277,7 @@ func runOwnerCommand(ctx context.Context, command string, args []string, tty io.
 	return owneroauth.Terminal(ctx, *dir, command, tty)
 }
 
-func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, dir, cert, key, publicOrigin string, settings owneroauth.Settings, auditor *mcpserver.Auditor, funnel *tailscaleFunnel, private *privateListener) (err error) {
+func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, dir, cert, key, publicOrigin string, settings owneroauth.Settings, auditor *mcpserver.Auditor, funnel *tailscaleFunnel, private *privateListener, localUpload bool) (err error) {
 	hostPort := net.JoinHostPort(httpHostname(address.Addr()), strconv.Itoa(int(address.Port())))
 	origin := "http://" + strings.TrimSuffix(hostPort, ":80")
 	var tlsConfig *tls.Config
@@ -340,10 +348,11 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 	if settings.RemoteWrites {
 		dispatchWrite = authority.DispatchWrite
 	}
-	// The private listener serves the only upload page, so only with it
-	// does create_draft take the owner's uploaded file.
+	localUpload = localUpload && settings.RemoteWrites
+	// Only the private listener and the upload socket take files, so only
+	// with one of them does create_draft take an upload. They share one slot.
 	var uploads *mcpserver.DraftUploads
-	if private != nil {
+	if private != nil || localUpload {
 		uploads = mcpserver.NewDraftUploads(adapter)
 	}
 	handler, err := mcpserver.NewHTTP(origin, settings, publicOrigin != "", adapter, dispatchWrite, forward, exportDir, uploads, auditor, time.Duration(validated.IMAP.CommandTimeoutMs)*time.Millisecond, validated.Bounds, authority.Access, authority)
@@ -356,25 +365,39 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 		return errors.New("HTTP listener unavailable")
 	}
 	defer listener.Close()
+
+	// Each dedicated listener runs as long as the main one: when any of them
+	// stops, all do.
+	ctx, cancel := context.WithCancel(ctx)
+	var dedicated []chan error
+	defer func() {
+		cancel()
+		for _, done := range dedicated {
+			err = errors.Join(err, <-done)
+		}
+	}()
+	serveDedicated := func(listener net.Listener, handler http.Handler) {
+		done := make(chan error, 1)
+		dedicated = append(dedicated, done)
+		go func() {
+			done <- runHTTP(ctx, listener, handler)
+			cancel()
+		}()
+	}
 	if private != nil {
 		// A dedicated listener, never behind a proxy, so each peer is the accepted socket.
 		raw, listenErr := net.Listen("tcp", private.address.String())
 		if listenErr != nil {
 			return errors.New("tailnet listener unavailable")
 		}
-		defer raw.Close()
-
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithCancel(ctx)
-		done := make(chan error, 1)
-		go func() {
-			done <- runHTTP(ctx, tls.NewListener(raw, private.tls), authority.PrivateHandler(uploads))
-			cancel()
-		}()
-		defer func() {
-			cancel()
-			err = errors.Join(err, <-done)
-		}()
+		serveDedicated(tls.NewListener(raw, private.tls), authority.PrivateHandler(uploads))
+	}
+	if localUpload {
+		socket, listenErr := authority.ListenUpload()
+		if listenErr != nil {
+			return errors.New("upload socket unavailable")
+		}
+		serveDedicated(socket, authority.LocalHandler(uploads))
 	}
 	stopOwner, err = authority.ListenOwner(ctx)
 	if err != nil {
@@ -444,6 +467,8 @@ func runHTTP(parent context.Context, listener net.Listener, handler http.Handler
 			}
 		},
 	}
+	// The upload socket takes one request per connection.
+	server.SetKeepAlivesEnabled(listener.Addr().Network() != "unix")
 	stop := context.AfterFunc(ctx, func() { _ = listener.Close() })
 	defer stop()
 	err := server.Serve(listener)

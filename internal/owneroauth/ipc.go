@@ -29,13 +29,16 @@ var (
 // client name. The remaining space covers the loopback resource, IDs and framing.
 const maxOwnerReplyBytes = 16 << 10
 
+// peerCheck asks the kernel about a peer. Tests replace it.
+var peerCheck = ownerPeer
+
 func sameUser(c *net.UnixConn) bool {
 	raw, err := c.SyscallConn()
 	if err != nil {
 		return false
 	}
 	ok := false
-	return raw.Control(func(fd uintptr) { ok = ownerPeer(int(fd), os.Geteuid()) }) == nil && ok
+	return raw.Control(func(fd uintptr) { ok = peerCheck(int(fd), os.Geteuid()) }) == nil && ok
 }
 
 type reply struct {
@@ -47,9 +50,10 @@ type reply struct {
 	Unknown       bool          `json:",omitempty"` // the store could not confirm whether an approval committed
 }
 
-// ListenOwner runs only while the caller holds the exclusive database lock.
-func (a *Authority) ListenOwner(ctx context.Context) (func(), error) {
-	path := filepath.Join(filepath.Dir(a.db.Path()), socketName)
+// listenSocket replaces the socket name that an earlier process left in the
+// state directory. The caller holds the exclusive database lock.
+func (a *Authority) listenSocket(name string) (*net.UnixListener, error) {
+	path := filepath.Join(filepath.Dir(a.db.Path()), name)
 	info, err := os.Lstat(path)
 	switch {
 	case err == nil:
@@ -63,6 +67,15 @@ func (a *Authority) ListenOwner(ctx context.Context) (func(), error) {
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
 		return nil, errState
+	}
+	return listener, nil
+}
+
+// ListenOwner runs only while the caller holds the exclusive database lock.
+func (a *Authority) ListenOwner(ctx context.Context) (func(), error) {
+	listener, err := a.listenSocket(socketName)
+	if err != nil {
+		return nil, err
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -179,12 +192,14 @@ func (a *Authority) handleOwner(conn *net.UnixConn) {
 	_ = encoder.Encode(out)
 }
 
-func sendOwnerRequest(ctx context.Context, dir, command string) (net.Conn, error) {
+// dialSocket connects to the socket name in the state directory and returns
+// the connection only once the kernel confirms the same user serves it.
+func dialSocket(ctx context.Context, dir, name string) (net.Conn, error) {
 	if err := secureDir(dir, false); err != nil {
 		return nil, err
 	}
 
-	path := filepath.Join(dir, socketName)
+	path := filepath.Join(dir, name)
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, errOffline
@@ -204,6 +219,14 @@ func sendOwnerRequest(ctx context.Context, dir, command string) (net.Conn, error
 	if !sameUser(conn.(*net.UnixConn)) {
 		conn.Close()
 		return nil, errDenied
+	}
+	return conn, nil
+}
+
+func sendOwnerRequest(ctx context.Context, dir, command string) (net.Conn, error) {
+	conn, err := dialSocket(ctx, dir, socketName)
+	if err != nil {
+		return nil, err
 	}
 
 	if conn.SetDeadline(time.Now().Add(2*time.Second)) != nil {

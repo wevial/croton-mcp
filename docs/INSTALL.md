@@ -328,7 +328,9 @@ enabled.
 **State and lifetimes.** Use the same absolute, symlink-free `--state-dir`
 for every command. Croton creates it with mode `0700` and stores paired
 grants in `oauth.db` (mode `0600`). The running server accepts local owner
-commands on `owner.sock`. Without the flag, Linux uses
+commands on `owner.sock`, and with `--local-upload` it takes draft files on
+`upload.sock` (see
+[Stage files on the Linux host](#stage-files-on-the-linux-host)). Without `--state-dir`, Linux uses
 `$XDG_STATE_HOME/croton-mcp` when the variable is absolute, otherwise
 `~/.local/state/croton-mcp`. macOS uses `~/Library/Application Support/croton-mcp`.
 
@@ -663,14 +665,17 @@ path, a URL or file bytes.
   `messageId`, on either transport (see [MCP.md](MCP.md#create_draft)).
   `create_forward_draft` copies them the same way into a forward of that
   message (see [MCP.md](MCP.md#create_forward_draft)).
-- **Owner uploads.** Files on your own devices reach Croton only on the HTTP
+- **Owner uploads.** Files on your own devices reach Croton on the HTTP
   listener's private origin, [from a browser](#upload-files-from-a-browser-on-your-tailnet)
   or [from a paired Mac](#stage-files-from-a-paired-mac). Both need mail
   writes on and the tailnet flags under **Optionally approve from a browser
   on your tailnet** in the
-  [remote connector setup](#remote-connector-on-claudeai-read-only). Each
-  upload returns one `uploadId`, which `create_draft` over HTTP uses once.
-  Stdio takes no upload.
+  [remote connector setup](#remote-connector-on-claudeai-read-only). Files
+  already on the Linux host that runs `serve` can be staged
+  [there](#stage-files-on-the-linux-host), with mail writes on and
+  `--local-upload` but without a tailnet. Each upload returns one
+  `uploadId`, which `create_draft` over HTTP uses once. Stdio takes no
+  upload.
 
 Either way, a draft holds one to ten files. The complete encoded draft, with
 its headers, text, MIME delimiters and base64 file bodies, must fit within
@@ -758,6 +763,40 @@ To remove the pairing, run `croton-mcp upload-unpair --destination URL` on
 the Mac, which removes only that pairing from the Keychain, and
 `croton-mcp clients` and `croton-mcp unpair CLIENT_ID` on the server, which
 revoke it there.
+
+#### Stage files on the Linux host
+
+An agent that runs on the same Linux host as `serve`, under the same user,
+can stage files you selected in chat without a browser, a tailnet or a
+pairing. It is off by default. To turn it on, add `--local-upload` to your
+`serve` command while mail writes are on. With mail writes off, the flag
+opens nothing; on another system, `serve` refuses it.
+
+**Every program running as the user that runs `serve` can then stage
+files**, not only your agent: Croton checks the user ID of the connecting
+process with the kernel, and nothing else about it. Staging grants no
+access to mail. Saving a draft still takes a client with its own
+`mail.organize` grant and the ID.
+
+Name one to ten files, with the same state directory as `serve`:
+
+```sh
+croton-mcp upload-local --state-dir /absolute/state -- report.pdf notes.txt photo.jpg
+```
+
+The command reads only the regular files you name, with your own
+permissions, up to 18,000,000 bytes together, each named as on the upload
+page. It sends their names, without directories, and bytes over
+`upload.sock` in the state directory, once it has checked that the same user
+runs the server, and prints only the upload ID on stdout. The agent passes
+that ID to `create_draft` over HTTP, a write your client asks you about, as
+any `create_draft` is. The ID works once for one draft and cannot send it
+(see [MCP.md](MCP.md#create_draft)).
+
+The files share the page's one slot, limits and 15-minute expiry, so another
+upload from anywhere is refused while they wait. The socket has mode `0600`,
+takes one upload per connection and nothing else, and is removed when
+`serve` stops. It is separate from `owner.sock` and gives no owner command.
 
 ### Measure a large draft
 

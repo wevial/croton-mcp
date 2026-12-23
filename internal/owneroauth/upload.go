@@ -13,9 +13,9 @@ import (
 	"time"
 )
 
-// DraftUpload is the batch of one to ten files the owner shared together
-// from the private upload page, as that page shows it: one ID and one expiry
-// for the files in the order the owner picked them. It carries no bytes.
+// DraftUpload is the batch of one to ten files shared together, as the
+// private upload page shows it: one ID and one expiry for the files in the
+// order the owner picked them. It carries no bytes.
 type DraftUpload struct {
 	ID      string
 	Files   []DraftUploadFile
@@ -121,8 +121,13 @@ func (a *Authority) routeAgentUpload(w http.ResponseWriter, r *http.Request, upl
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-	live := func() bool { return a.uploadGrant(client) }
+	stageUpload(w, r, uploads, func() bool { return a.uploadGrant(client) })
+}
 
+// stageUpload reserves the slot, then reads and keeps the files of a request
+// its caller admitted, and replies with their handle alone. When live is set,
+// it must also report true once the whole request passed.
+func stageUpload(w http.ResponseWriter, r *http.Request, uploads DraftUploads, live func() bool) {
 	if !uploads.Reserve() {
 		w.WriteHeader(http.StatusConflict)
 		return
@@ -134,7 +139,7 @@ func (a *Authority) routeAgentUpload(w http.ResponseWriter, r *http.Request, upl
 		}
 	}()
 	filenames, contents, status := readUpload(w, r)
-	if status == 0 && !live() {
+	if status == 0 && live != nil && !live() {
 		status = http.StatusUnauthorized
 	}
 	if status != 0 {

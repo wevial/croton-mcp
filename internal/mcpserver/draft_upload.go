@@ -21,14 +21,14 @@ const (
 	draftUploadIDLength = 22
 )
 
-// DraftUploads holds, in memory only, at most one batch of one to ten
-// files the owner uploaded together from the private page, or a paired Mac
-// staged, for one HTTP create_draft. The batch is bound to the Bridge login
-// and session that Sender returned when it was kept, never to an OAuth
-// token, and a staged batch also to its upload grant. It leaves the slot when
-// a call takes it, at expiry, or when that session closes, and a restart
-// forgets it. A staged batch whose grant ended works for no call and gives
-// up the slot to the next upload.
+// DraftUploads holds, in memory only, at most one batch of one to ten files
+// the owner uploaded together from the private page, or a paired Mac or a
+// program on the serving host staged, for one HTTP create_draft. The batch
+// is bound to the Bridge login and session that Sender returned when it was
+// kept, never to an OAuth token, and a paired Mac's batch also to its
+// upload grant. It leaves the slot when a call takes it, at expiry, or when
+// that session closes, and a restart forgets it. A batch whose grant ended
+// works for no call and gives up the slot to the next upload.
 type DraftUploads struct {
 	mail     *bridge.Adapter
 	now      func() time.Time
@@ -45,7 +45,7 @@ type draftUpload struct {
 	contents [][]byte
 	login    string
 	closed   <-chan struct{}
-	live     func() bool // set for a staged batch: whether its grant still holds
+	live     func() bool // set for a paired Mac's batch: whether its grant still holds
 	expires  time.Time
 	done     chan struct{} // closed when it leaves the slot
 }
@@ -56,7 +56,7 @@ func NewDraftUploads(mail *bridge.Adapter) *DraftUploads {
 }
 
 // Reserve takes the slot while it is neither reserved nor holding a batch,
-// after dropping a staged batch whose grant ended.
+// after dropping a batch whose grant ended.
 func (uploads *DraftUploads) Reserve() bool {
 	uploads.mu.Lock()
 	defer uploads.mu.Unlock()
