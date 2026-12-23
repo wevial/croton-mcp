@@ -87,9 +87,6 @@ func requireNormalText(t *testing.T, label, plain, html string) {
 	if want := strings.ReplaceAll(strings.ReplaceAll(normalReplyText, "\r\n", "\n"), "\n", "\r\n"); plain != want || html != normalReplyHTML {
 		t.Fatalf("%s sent %q and %q, want %q and %q", label, plain, html, want, normalReplyHTML)
 	}
-	if strings.Contains(strings.ReplaceAll(html, "<br>", ""), "<") {
-		t.Fatalf("%s HTML carries markup beyond line breaks", label)
-	}
 }
 
 // TestNormalReplies sends an omitted or normal format from every immediate
@@ -236,17 +233,15 @@ func TestNormalReplies(t *testing.T) {
 				return args
 			}
 			cases := []map[string]any{
-				with(func(args map[string]any) { args["format"] = "Plain" }),
 				with(func(args map[string]any) { args["Format"] = "plain" }),
 				with(func(args map[string]any) { args["Text"] = args["text"]; delete(args, "text") }),
-				with(func(args map[string]any) { args["format"] = []string{"normal"} }),
 				with(func(args map[string]any) { args["partIds"] = []string{} }),
 				with(func(args map[string]any) {
 					args["partMetadata"] = []map[string]any{partName(ids[0], "report.pdf", "application/pdf")}
 					delete(args, "partIds")
 				}),
 			}
-			for _, format := range []any{"simple", nil, "html", "", "NORMAL", 1, true} {
+			for _, format := range []any{"Plain", "simple", nil, "html", "", "NORMAL", 1, true, []string{"normal"}} {
 				cases = append(cases, with(func(args map[string]any) { args["format"] = format }))
 			}
 			if reply.tool == replyAllMailTool {
