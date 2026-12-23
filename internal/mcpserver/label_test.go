@@ -961,15 +961,20 @@ func TestApplyLabelBatch(t *testing.T) {
 		})
 	}
 
-	// Every recovery pass shares the batch's one check budget. Each FETCH here
-	// takes half a command timeout, and pass after pass another client moves
-	// the last message left before its header FETCH, so passes that each had
-	// fresh per-message budgets would hold the slot for quadratically many
-	// timeouts. The call instead fails within the 2n + 2 its size counts,
-	// with no COPY.
+	// Every recovery pass shares the batch's one check budget. Each UID
+	// SEARCH and FETCH here waits 200 ms of its 500 ms command timeout, and
+	// pass after pass another client moves the last message left before its
+	// header FETCH. A pass with m messages left confirms each, FETCHes their
+	// metadata and each header, then confirms each again on a fresh session:
+	// 3m + 1 delayed commands. With 3 messages the passes with 3 and 2 left
+	// and the last pass's at least 6 take 23 delays, 4.6 s, past the 2n + 1
+	// timeouts, 3.5 s, the checks share, while each pass fits a budget of its
+	// own, so passes that each had one would label the last message. The
+	// call instead fails within the 2n + 2 its size counts, with no COPY.
 	t.Run("RecoveryBudget", func(t *testing.T) {
-		const timeout = 150 * time.Millisecond
-		const count = 12
+		const delay = 200 * time.Millisecond
+		const timeout = delay + 300*time.Millisecond
+		const count = 3
 		var armed atomic.Bool
 		var left, fetches atomic.Uint32
 		left.Store(count)
@@ -982,13 +987,18 @@ func TestApplyLabelBatch(t *testing.T) {
 			uids = append(uids, uid)
 		}
 		seeds.Mailboxes = append(seeds.Mailboxes, bulk)
+		seeds.BeforeUIDSearch = func() {
+			if armed.Load() {
+				time.Sleep(delay)
+			}
+		}
 		// A pass with m messages left FETCHes their metadata, then each
 		// header in request order, so its (m+1)th FETCH reads message m's.
 		seeds.BeforeUIDFetch = func() {
 			if !armed.Load() {
 				return
 			}
-			time.Sleep(timeout / 2)
+			time.Sleep(delay)
 			if last := left.Load(); fetches.Add(1) == last+1 && last > 1 {
 				if err := server.RemoveMessage("Folders/Bulk", last); err != nil {
 					t.Error(err)

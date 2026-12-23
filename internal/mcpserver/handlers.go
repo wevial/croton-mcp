@@ -826,8 +826,9 @@ func (members *threadMembers) appendLinked(ctx context.Context, deps Options, ta
 			members.truncated = true
 			// Unlike the folder's own cap or one command's timeout, the
 			// call's read deadline or budget leaves no time for a later
-			// folder.
-			spent = spent || ctx.Err() != nil || bridge.ReadBudgetSpent(ctx)
+			// folder, even before the call's context reports its error.
+			deadline, ok := ctx.Deadline()
+			spent = spent || ctx.Err() != nil || (ok && !time.Now().Before(deadline)) || bridge.ReadBudgetSpent(ctx)
 			return threadFolderTimedOut, nil
 		default:
 			return "", err

@@ -306,8 +306,21 @@ func dialStateful(t *testing.T, server *Server) *imapclient.Client {
 	client := imapclient.New(connection, nil)
 	t.Cleanup(func() { _ = client.Close() })
 
+	// go-imap sends CAPABILITY in the background after the greeting and after
+	// LOGIN, and closing the client while one is pending races inside the
+	// library. Caps waits for the greeting's. LOGIN's is requested once a
+	// later NOOP completes, and Caps then waits for it unless its reply has
+	// begun, which a last NOOP outlasts.
+	client.Caps()
 	if err := client.Login("fixture-user@client.test", "not-a-secret").Wait(); err != nil {
 		t.Fatalf("login: %v", err)
+	}
+	if err := client.Noop().Wait(); err != nil {
+		t.Fatalf("noop: %v", err)
+	}
+	client.Caps()
+	if err := client.Noop().Wait(); err != nil {
+		t.Fatalf("noop: %v", err)
 	}
 
 	return client
