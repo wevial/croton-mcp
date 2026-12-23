@@ -221,12 +221,14 @@ type selection struct {
 }
 
 // WithSelection marks the reads of one call that reads a selection of
-// messages, one at a time. They run under one Bridge login: the first read to
-// hold a session records its login, and any later session, a replay's
-// included, under another login fails with CodeLoginChanged before any
-// command. A message read whose mailbox is refused is told apart from other
-// failures with a LIST, and one whose mailbox is empty fails as gone without
-// a UID SEARCH; see checkMessage and checkUID.
+// messages or mailboxes, one at a time. They run under one Bridge login: the
+// first read to hold a session records its login, and any later session, a
+// replay's included, under another login fails with CodeLoginChanged before
+// any command. A message read whose mailbox is refused is told apart from
+// other failures with a LIST, and one whose mailbox is empty fails as gone
+// without a UID SEARCH; see checkMessage and checkUID. A SearchMailPage whose
+// EXAMINE is refused and that a fresh LIST does not show as selectable fails
+// as CodeMailboxNotFound.
 func WithSelection(ctx context.Context) context.Context {
 	return context.WithValue(ctx, selectionKey{}, &selection{})
 }

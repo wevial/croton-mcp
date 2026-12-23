@@ -101,14 +101,14 @@ The protected resource metadata and the `401` challenge list every scope the
 configuration enables, the same `scopes_supported` list as the authorization
 server metadata, so a client that requests the advertised scopes asks for
 every enabled group. Scopes name mail groups, not tools: `mail.read` covers
-the ten read tools, `mail.organize` the writers that change mailbox state, and
+the eleven read tools, `mail.organize` the writers that change mailbox state, and
 `mail.send` the writers that send mail. With writes off, the lists name only
 `mail.read`. Remote writes follow the owner’s `writes.enabled` setting, which
 is on unless the private config sets it to false (see
 [INSTALL.md](INSTALL.md#7-mail-writes)). With writes on, they add
 `mail.organize`, and they add `mail.send` only when the configuration also
 names `forward.smtpPort`. An omitted authorization scope or a grant from
-before scope support allows the ten read tools. No list names `draft.upload`,
+before scope support allows the eleven read tools. No list names `draft.upload`,
 and a public registration or authorization that names it is refused: only a
 Mac paired with `croton-mcp upload-pair` holds it, alone and never with a mail
 scope (see [INSTALL.md](INSTALL.md)).
@@ -413,7 +413,7 @@ IPC and OAuth database cleanup and up to one second for Bridge logout.
 
 ## Read tools
 
-Ten tools are always registered, with `readOnlyHint: true` and
+Eleven tools are always registered, with `readOnlyHint: true` and
 `openWorldHint: false`. Reads use `EXAMINE` and `BODY.PEEK`, so they never
 set `\Seen`; [`server_status`](#server_status) reads no mail.
 
@@ -423,6 +423,7 @@ set `\Seen`; [`server_status`](#server_status) reads no mail.
 | `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny` (2–4 terms of 1–255 bytes), `excludeSubject` (1–255 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required), `includeLinks` (default false) |
 | `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes) |
+| `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each) |
 | `list_attachments` | `messageId` (required), `draftFingerprints` (default false) |
 | `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail) |
@@ -430,8 +431,8 @@ set `\Seen`; [`server_status`](#server_status) reads no mail.
 | `preview_cleanup` | `mailbox`, `uidvalidity`, `uids` and `action` (all required) |
 | `check_inbox_arrivals` | `cursor`, `limit` (1–50, default 20) |
 
-Mailbox arguments are 1 to 512 bytes. `limit` is further clamped by the
-configured `bounds.maxSearchResults`.
+Mailbox arguments are 1 to 512 bytes. `limit` and `limitPerFolder` are
+further clamped by the configured `bounds.maxSearchResults`.
 
 Over HTTP, a read's bearer is checked at dispatch and again each time a
 Bridge connection admits the read, before any command, on a private listener
@@ -457,14 +458,14 @@ no draft has used is held only in memory, so a restart drops it and its
 `uploadId` returns `not_found`; the owner must upload the files again. A
 saved draft stays in Drafts and needs only a fresh ID.
 
-Search results, digest candidates, `get_thread` nodes, `get_messages`
-messages and the parent of `get_message` and `list_attachments` also carry
-the exact `mailbox` and positive 32-bit `uidvalidity` and `uid` from the same
-read, or the read fails.
+Search results, `search_folders` results, digest candidates, `get_thread`
+nodes, `get_messages` messages and the parent of `get_message` and
+`list_attachments` also carry the exact `mailbox` and positive 32-bit
+`uidvalidity` and `uid` from the same read, or the read fails.
 These fields are the input to the triage writes; they grant no write
 authority. Output shrinking removes whole items, so retained identity is exact;
-`search_mail` keeps at least one result and halves its `subject` instead,
-marking it `metadataTruncated`.
+`search_mail`, and each `search_folders` row, keeps at least one result and
+halves its `subject` instead, marking it `metadataTruncated`.
 
 ### `list_folders`
 
@@ -729,6 +730,86 @@ time setting that message's `truncation.output` and `truncated`. Once
 neither is left, it replaces the largest message's row with `{"id",
 "status": "error", "code": "bounds_exceeded"}`, so every requested ID keeps
 its row. Shrinking sets the overall `truncated`.
+
+### `search_folders`
+
+`search_folders` searches several named mailboxes in one call. It takes
+`mailboxes`, 1 to 5 exact mailbox names from `list_folders` of 1 to 512
+bytes each; `INBOX` in any case counts as one mailbox. It takes every
+[`search_mail`](#search_mail) filter with the same meaning, applied to each
+mailbox, `limitPerFolder` (1 to 50, default 10, further clamped by
+`bounds.maxSearchResults`) and `cursors`. A missing, null or empty list,
+more than 5 names, a blank, control-character, overlong or duplicate name,
+any filter `search_mail` would refuse, or any other argument, including one
+spelled in another case, fails with `invalid_argument` before any IMAP
+command. So does an empty `cursors` list, or an entry that is not exactly
+`{"mailbox", "cursor"}`, names no requested mailbox exactly, repeats a
+mailbox, or holds a cursor that is forged or was issued for another mailbox
+or other filters.
+
+It searches the mailboxes one after another, never concurrently, each
+exactly as one `search_mail` page: `EXAMINE`, bounded `UID SEARCH` windows
+and the metadata and structure `UID FETCH`es. It never reads a body or sets
+`\Seen`, never examines a mailbox it was not given, and holds at most one
+Bridge session, and over a public listener one active read, at a time.
+
+The result is `{"folders": [...], "incomplete"}`; `incomplete` is always
+present and is true when any row is not `searched`. `folders` holds one row
+per requested mailbox, in request order, each `{"mailbox", "status",
+"results"}`, with `mailbox` as requested. `status` is:
+
+- `searched`, with up to `limitPerFolder` `results` shaped as `search_mail`
+  results, in descending UID order, and that mailbox's own `truncated`,
+  `nextCursor` and `attachmentNamesIncomplete` with the meaning they have in
+  `search_mail`. A mailbox that `EXAMINE` reports as empty is `searched`
+  with no results and no `nextCursor`.
+- `unavailable` when `EXAMINE` is refused and a fresh, bounded `LIST` no
+  longer shows the mailbox as selectable, as when it is missing, renamed or
+  `\Noselect`.
+- `stale_id` when the row's cursor was issued under another Bridge login or
+  mailbox UIDVALIDITY, or the mailbox's UIDVALIDITY or login changed while
+  its page was read; the row then has no results. Search that mailbox again
+  without a cursor.
+- `timed_out` when that mailbox's cap, the call's read deadline or budget,
+  or one IMAP command ran out before its page finished any window or
+  structure.
+- `skipped` once the call's read deadline has passed or its read budget has
+  run out.
+
+A row other than `searched` has empty `results`. A `timed_out` or `skipped`
+row returns the cursor it was given, if any, as `nextCursor`, unchanged, so
+passing it back retries from the same place.
+
+The call has one read deadline: over HTTP, its request deadline or, behind
+the public listener, its read queue and budget; over stdio, which sets none,
+10 seconds from the call's start. Each mailbox's Bridge work is capped at 4
+seconds from when a session admits its first read, so time spent waiting
+for a session is charged only to the call's deadline or queue. A page that
+has finished a window or structure ends early, as `search_mail` does, before
+its cap or command timeout cuts it, keeping what it found: `searched` and
+`truncated` with a `nextCursor`. Once the call's deadline has passed, or the
+public queue deadline passed before any session admitted it, or its read
+budget has run out, every later row is `skipped`.
+
+To continue, pass each row's `nextCursor` back in `cursors` as `{"mailbox",
+"cursor"}` with the same filters; `limitPerFolder` may change. Naming only
+some mailboxes continues those alone, and a mailbox named without a cursor
+starts again from its newest message. Cursors are interchangeable with
+`search_mail` cursors for the same mailbox and filters.
+
+The caller's cancellation (`canceled`), a grant revoked over HTTP
+(`access_denied`), a Bridge session that reopened as another login than the
+first search's (`stale_id`, so results from two logins are never combined),
+a result lacking a positive identity (`unavailable`), and any other Bridge
+failure, such as a transport or protocol failure, fail the whole call with
+no partial results.
+
+When the result exceeds 100 000 bytes, output shrinking keeps every row. It
+halves the results of the mailbox with the most, keeping at least one, and
+sets that row's `truncated` and a `nextCursor` just below its last retained
+result, so no match is skipped or repeated. Once no row keeps more than one
+result, it halves the longest `subject` and marks that result
+`metadataTruncated`.
 
 ### `prepare_forward` (local stdio)
 

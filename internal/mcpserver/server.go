@@ -94,6 +94,13 @@ type Options struct {
 	// transport sets none. Only tests set it; zero uses
 	// defaultMessagesDeadline.
 	messagesDeadline time.Duration
+	// folderSearchTimeout caps each folder search_folders searches. Only
+	// tests set it; zero uses defaultFolderSearchCap.
+	folderSearchTimeout time.Duration
+	// foldersDeadline is a search_folders call's read deadline where the
+	// transport sets none. Only tests set it; zero uses
+	// defaultFoldersDeadline.
+	foldersDeadline time.Duration
 	// cleanupPlans registers apply_cleanup and lets preview_cleanup issue
 	// plan handles. New sets it for a stdio Triage over a Bridge adapter
 	// that the owner's groups grant mail.organize, and NewHTTP over a Bridge

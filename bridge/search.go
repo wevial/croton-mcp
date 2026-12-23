@@ -220,17 +220,9 @@ type SearchPage struct {
 // matches omitted from an examined window or an older range left unexamined.
 // It never issues an unbounded whole-mailbox SEARCH.
 func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (SearchPage, error) {
-	if query.Mailbox == "" {
-		return SearchPage{}, errorCode(CodeMailboxNotFound)
-	}
-	if len(query.Mailbox) > maxMailboxNameBytes || max(len(query.Sender), len(query.Subject), len(query.Text), len(query.To), len(query.Cc)) > maxSearchTermBytes || len(query.AttachmentName) > maxAttachmentNameBytes ||
-		len(query.SenderAny) > maxSenderAlternatives || slices.ContainsFunc(query.SenderAny, func(term string) bool { return len(term) > maxAlternativeTermBytes }) || len(query.ExcludeSubject) > maxAlternativeTermBytes ||
-		adapter.config.Bounds.MaxOutputBytes < 2 {
-		return SearchPage{}, errorCode(CodeBoundsExceeded)
-	}
-	// An empty alternative would match every sender.
-	if slices.Contains(query.SenderAny, "") {
-		return SearchPage{}, errorCode(CodeInvalidRequest)
+	filters, cursor, err := adapter.checkSearch(query)
+	if err != nil {
+		return SearchPage{}, err
 	}
 
 	budget := adapter.config.Bounds.MaxSearchResults
@@ -239,20 +231,6 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 	}
 	structure := query.Attachments || query.HasAttachments != nil || query.AttachmentName != ""
 	name := strings.ToLower(query.AttachmentName)
-
-	filters, err := searchFilterHash(query)
-	if err != nil {
-		return SearchPage{}, err
-	}
-
-	var cursor messageIDPayload
-	if query.Cursor != "" {
-		var ok bool
-		cursor, ok = adapter.openPayload(filters, query.Cursor)
-		if !ok || cursor.Mailbox != query.Mailbox {
-			return SearchPage{}, errorCode(CodeInvalidRequest)
-		}
-	}
 
 	var root messageIDPayload
 	if query.SameLoginAs != "" {
@@ -275,6 +253,18 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 			return errorCode(CodeStaleMessageID)
 		}
 		snapshot, err := session.Examine(operationContext, query.Mailbox)
+		if _, selected := operationContext.Value(selectionKey{}).(*selection); selected && CodeOf(mapIMAPError(operationContext, err)) == CodeIMAPCommand {
+			// Under WithSelection, a refused EXAMINE of a mailbox a fresh,
+			// bounded LIST does not show as selectable names a missing
+			// mailbox.
+			listed, listErr := adapter.mailboxListed(operationContext, session, query.Mailbox)
+			if listErr != nil {
+				return listErr
+			}
+			if !listed {
+				return errorCode(CodeMailboxNotFound)
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -502,6 +492,47 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 	}
 
 	return page, nil
+}
+
+// CheckSearch refuses, without any IMAP command, a query SearchMailPage
+// would refuse before its first: a missing mailbox, an oversized term, an
+// empty sender alternative, or a cursor that is forged or was issued for
+// another mailbox or other filters. A cursor's login and generation are
+// checked only once a session holds the mailbox.
+func (adapter *Adapter) CheckSearch(query SearchQuery) error {
+	_, _, err := adapter.checkSearch(query)
+	return err
+}
+
+// checkSearch returns the query's filter hash and its opened cursor, the
+// zero payload without one.
+func (adapter *Adapter) checkSearch(query SearchQuery) ([]byte, messageIDPayload, error) {
+	if query.Mailbox == "" {
+		return nil, messageIDPayload{}, errorCode(CodeMailboxNotFound)
+	}
+	if len(query.Mailbox) > maxMailboxNameBytes || max(len(query.Sender), len(query.Subject), len(query.Text), len(query.To), len(query.Cc)) > maxSearchTermBytes || len(query.AttachmentName) > maxAttachmentNameBytes ||
+		len(query.SenderAny) > maxSenderAlternatives || slices.ContainsFunc(query.SenderAny, func(term string) bool { return len(term) > maxAlternativeTermBytes }) || len(query.ExcludeSubject) > maxAlternativeTermBytes ||
+		adapter.config.Bounds.MaxOutputBytes < 2 {
+		return nil, messageIDPayload{}, errorCode(CodeBoundsExceeded)
+	}
+	// An empty alternative would match every sender.
+	if slices.Contains(query.SenderAny, "") {
+		return nil, messageIDPayload{}, errorCode(CodeInvalidRequest)
+	}
+
+	filters, err := searchFilterHash(query)
+	if err != nil {
+		return nil, messageIDPayload{}, err
+	}
+	var cursor messageIDPayload
+	if query.Cursor != "" {
+		var ok bool
+		cursor, ok = adapter.openPayload(filters, query.Cursor)
+		if !ok || cursor.Mailbox != query.Mailbox {
+			return nil, messageIDPayload{}, errorCode(CodeInvalidRequest)
+		}
+	}
+	return filters, cursor, nil
 }
 
 // selectHighestUIDs validates one decoded window and returns at most budget of
