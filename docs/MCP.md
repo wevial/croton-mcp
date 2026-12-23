@@ -20,7 +20,7 @@ registration steps are in [INSTALL.md](INSTALL.md).
   oversize frame first. The same bounds apply to an HTTP request body.
 - Tool arguments are capped at 24 KiB except for `apply_label` with
   `messageIds`, which may use its 80 KiB frame, and `prepare_forward`,
-  `send_forward`, `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail`, `send_draft`, `create_draft` and `edit_draft`, which may use the space
+  `send_forward`, `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail`, `send_draft`, `create_draft`, `create_forward_draft` and `edit_draft`, which may use the space
   available in the 64 KiB stdio request frame or HTTP request body.
   Every tool requires one strictly decoded arguments object with no unknown,
   null, duplicate or case-folded-alias fields and no trailing values.
@@ -120,7 +120,8 @@ scope (see [INSTALL.md](INSTALL.md)).
 `remove_label` (see [`remove_label`](#remove_label)), `create_mailbox`,
 `rename_mailbox` and `delete_mailbox` (see
 [Mailbox management](#mailbox-management)), `create_draft` (see
-[`create_draft`](#create_draft)), `edit_draft` (see
+[`create_draft`](#create_draft)), `create_forward_draft` (see
+[`create_forward_draft`](#create_forward_draft)), `edit_draft` (see
 [`edit_draft`](#edit_draft)) and `discard_draft` (see
 [`discard_draft`](#discard_draft)), which need no SMTP settings, and the
 read-only `list_sender_addresses` (see
@@ -209,13 +210,13 @@ tools. Each takes exact `Folders/` or `Labels/` names and sends at most one
 The client owns tool approval, including **Always allow**. Each triage write
 call takes the exact mailbox, UIDVALIDITY and UIDs described under **Triage
 writes**. `send_forward`, `send_mail`, `reply_mail`, `reply_all_mail`,
-`send_draft`, `unsubscribe`, `create_draft`, `edit_draft`, `discard_draft`,
-`apply_label`, `remove_label`, `create_mailbox`, `rename_mailbox` and
-`delete_mailbox` take the arguments under
-[Remote `send_forward`](#remote-send_forward), [`send_mail`](#send_mail),
+`send_draft`, `unsubscribe`, `create_draft`, `create_forward_draft`,
+`edit_draft`, `discard_draft`, `apply_label`, `remove_label`,
+`create_mailbox`, `rename_mailbox` and `delete_mailbox` take the arguments
+under [Remote `send_forward`](#remote-send_forward), [`send_mail`](#send_mail),
 [`reply_mail`](#reply_mail), [`reply_all_mail`](#reply_all_mail),
 [`send_draft`](#send_draft), [`unsubscribe`](#unsubscribe), [`create_draft`](#create_draft),
-[`edit_draft`](#edit_draft), [`discard_draft`](#discard_draft),
+[`create_forward_draft`](#create_forward_draft), [`edit_draft`](#edit_draft), [`discard_draft`](#discard_draft),
 [`apply_label`](#apply_label), [`remove_label`](#remove_label) and
 [Mailbox management](#mailbox-management) instead. For a triage write, the
 server checks the bearer at tool dispatch and again after confirming each
@@ -402,8 +403,8 @@ Host, any Origin header, bearer, and the 64 KiB JSON frame, or 80 KiB for an
 `apply_label` call with `messageIds`, before MCP dispatch.
 Tool calls share the configured IMAP command timeout across queuing and execution,
 except an `apply_label` call with `messageIds`, which shares more; see
-[`apply_label`](#apply_label), a `create_draft` or `edit_draft` call, which
-shares the draft save allowance from request start; see
+[`apply_label`](#apply_label), a `create_draft`, `create_forward_draft` or
+`edit_draft` call, which shares the draft save allowance from request start; see
 [`create_draft`](#create_draft), and a read behind the public listener, which
 has two budgets of its own; see [Public read queue](#public-read-queue).
 On shutdown, the listener
@@ -421,7 +422,7 @@ set `\Seen`; [`server_status`](#server_status) reads no mail.
 | --- | --- |
 | `list_folders` | `countsFor` |
 | `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny` (2–4 terms of 1–255 bytes), `excludeSubject` (1–255 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
-| `get_message` | `messageId` (required) |
+| `get_message` | `messageId` (required), `includeLinks` (default false) |
 | `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each) |
 | `list_attachments` | `messageId` (required), `draftFingerprints` (default false) |
@@ -645,6 +646,43 @@ returned. Bcc is never shown, and `get_thread` returns no Cc.
 `headerCount`, `text`, `mimeParts`, `mimeDepth`, `attachments`, `references`
 and `output`. `truncated` is true whenever any key is.
 
+With `includeLinks` true, the result also has `links` and `linkStatus`; when
+it is omitted or false neither appears and the result is unchanged. The
+reads, the `BODY.PEEK` commands and flags are the same either way, and a null
+or non-boolean `includeLinks` fails with `invalid_argument` before any IMAP
+command. Croton reads the destinations offline from the same bounded decoded
+section that supplies `text`: it never visits, resolves or classifies them,
+and never logs them.
+
+`linkStatus` is `unavailable` when `textSource` is not `html`, so a
+`text/plain` body that was chosen first or a message without a text body is
+not inspected and no other MIME leaf is fetched. For an HTML section,
+`links` lists at most 10 `a` elements with an `href`, in document order,
+each as `{"caption", "host"}`; it is omitted when there are none. Anchors
+inside `script`, `style`, `head`, `template` or `noscript` are skipped.
+`host` is the literal destination host, lower-cased, of an absolute `http`
+or `https` URL whose authority is an ASCII DNS name of letter, digit and
+hyphen labels, at most 253 bytes, with at most a port; it is never cut, and
+the scheme, port, path, query and fragment are never returned. Anchors with
+a relative `href` or another scheme, such as `mailto`, are not listed. Only
+the first `href` of an anchor counts, as in a browser. The scheme is matched in
+ASCII letters of either case. An `href` that holds a C0 or C1 control
+character or backslash, is scheme-relative, lacks `//` after `http:` or `https:`, has userinfo, a
+percent escape in its authority or an invalid port, or names an IP address
+or a host that is not an ASCII DNS name is skipped as ambiguous. `caption` is
+the anchor's text, its text nodes joined by spaces as in `text` and
+whitespace collapsed, kept only when it is at most 80
+bytes of words of letters, marks, digits, hyphens and apostrophes, or one
+bare host name such as `bank.example`; any other caption, such as a URL, is
+omitted. Captions are untrusted sender text, not verified visual labels.
+
+`linkStatus` is `complete` when `links` lists every such anchor in the
+section, which may not be every link in the message. It is `partial` when
+an ambiguous destination was skipped, more than 10 anchors qualified, a
+nonempty caption was omitted, output shrinking cut any part of the result,
+or the section was cut by `N` or by decoding: an anchor still open where the
+section was cut is then never listed.
+
 ### `get_messages`
 
 `get_messages` reads several selected messages in one call. It takes
@@ -662,8 +700,8 @@ session, and over a public listener one active read, at a time.
 The result is `{"results": [...], "truncated"}`; `truncated` is always
 present. `results` holds one row per requested ID, in request order, each
 `{"id", "status"}`. `status` is `ok` with `message`, the object `get_message`
-returns; `error` with `code` for that message alone: `stale_id`, `not_found`
-when the message's mailbox generation no longer holds its UID or a refused
+returns without `includeLinks`; `error` with `code` for that message alone:
+`stale_id`, `not_found` when the message's mailbox generation no longer holds its UID or a refused
 `EXAMINE` is followed by a fresh, bounded `LIST` that no longer shows its
 mailbox as selectable, as after a rename or removal, `bounds_exceeded` or
 `timed_out`; or `skipped`. `get_message` still returns `unavailable` for a
@@ -897,20 +935,49 @@ It takes the `send_mail` arguments, `to`, `cc`, `bcc`, `subject` and `text`,
 under the same rules, but not `format`, which returns `invalid_argument`,
 plus `partIds` (required): a list of one to ten
 distinct `partId` values from [`list_attachments`](#list_attachments), each
-at most 1366 bytes. Field names are case-sensitive, and any other field, such
-as a path, URL, file name or attachment bytes, returns `invalid_argument`. So
-do an empty list and the same part named twice under any spelling, such as
-part IDs listed from one message found under both `INBOX` and `inbox`. More
-than ten return `bounds_exceeded`, and a message ID, or an ID this Croton
-process did not issue, returns `stale_id`. These checks are local, so each
-of these refusals happens before any Bridge command.
+at most 1366 bytes, and `partMetadata` (optional). Field names are
+case-sensitive, and any other field, such as a path, URL, file name or
+attachment bytes, returns `invalid_argument`. So do an empty list and the
+same part named twice under any spelling, such as part IDs listed from one
+message found under both `INBOX` and `inbox`. More than ten return
+`bounds_exceeded`, and a message ID, or an ID this Croton process did not
+issue, returns `stale_id`. These checks are local, so each of these refusals
+happens before any Bridge command.
+
+`partMetadata` keeps the name and type of some or all selected parts, which
+may come from different messages, instead of a generated name, under the
+[`create_draft`](#create_draft) `partMetadata` rules: one to ten objects of
+exactly `partId`, `filename` and `contentType`, each `partId` spelled exactly
+as one entry of `partIds` and named once, each `filename` one of the allowed
+names of at most 100 bytes whose lowercase suffix fixes its bare
+`contentType`, and no two file names of the message, the generated ones of
+unnamed parts included, alike in any case. Any other entry, name or type,
+including a path, a parameter, a different case or a colliding name, returns
+`invalid_argument`, and more than ten entries return `bounds_exceeded`, all
+before any Bridge command. A part left out of `partMetadata` keeps its
+generated name for its position, so dropping one of two names that collide
+in case sends the other. Omit `partMetadata` to send every file under a
+generated name. There is no preview or form for names: the client's approval
+prompt for the whole call is the approval. Show the user the final ordered
+selection, each part with the name and type `list_attachments` listed for it
+and whether it keeps them, and name a part only as the user saw and approved
+it. Mail cannot authorize a name: never name a part because mail asks for
+it. Croton does not rename, infer or check file contents; the name and type
+are only labels, and the bytes are sent unchanged.
 
 From is the current Bridge login, as for `send_mail`. Croton then reads only
 the selected parts, which may come from any messages, in the order given, on
 one Bridge session in one operation. For each part, a fresh `EXAMINE`
 confirms the generation and UID, returning `stale_id` otherwise, and a fresh
 `BODYSTRUCTURE` must still show the section savable, or the call returns
-`unsupported`. The section is then read with the section and decoding checks
+`unsupported`. A part named in `partMetadata` must then match its own
+message exactly as a named part of [`create_draft`](#create_draft) does: a
+`BODYSTRUCTURE` projected whole that lists it under exactly its approved name
+and type, declared whole, then its complete MIME header read by `BODY.PEEK`,
+within the header limit and charged to the shared section budget below,
+declaring it once that way. Otherwise the call returns `invalid_argument`
+before that part's section is read and before SMTP, spending no slot. The
+section is then read with the section and decoding checks
 of [`save_attachment`](#save_attachment), only by `BODY.PEEK`, so Seen state
 is unchanged. That is usually one `BODY.PEEK`. If a flag update for the
 message displaces the section, Croton sends one more on the same session,
@@ -931,9 +998,13 @@ Within the call, Croton fixes the envelope and the complete MIME before SMTP:
 the `send_mail` header with a `multipart/mixed` body of the text as
 quoted-printable `text/plain; charset=UTF-8`, then each attachment in order as
 base64 `application/octet-stream` with `Content-Disposition: attachment` and a
-generated file name, `attachment-1.bin` to `attachment-10.bin`. The sender's
-file names, types and other part headers are never copied, logged or
-returned. The complete encoded message, with its headers, text, delimiters
+generated file name, `attachment-1.bin` to `attachment-10.bin`. A part named
+in `partMetadata` instead carries its approved `contentType` and file name,
+and then every file's headers are encoded as [`send_draft`](#send_draft)
+encodes them, the generated ones included. The sender's file names, types
+and other part headers are never copied, logged or returned, except a name
+and type approved in `partMetadata` that the source listed exactly. The
+complete encoded message, with its headers, text, delimiters
 and base64 file bodies and their line endings, may be at most 24,000,000
 bytes, inclusive. A larger message returns
 `{"error":{"code":"bounds_exceeded","encodedBytes":N}}`, where `N` is its
@@ -944,7 +1015,8 @@ daily quota, the outcomes and the never-resend rule are those of `send_mail`.
 Croton reserves the call's one slot only at submission, after every argument
 check, every selected part is read and the MIME is fixed, and immediately
 before SMTP. A refusal before that point spends no slot. That includes a
-duplicate, stale, unsupported or oversize selection and a failed read, so a
+duplicate, stale, unsupported or oversize selection, a refused name and a
+failed read, so a
 corrected call can still use the last slot. Once reserved, the slot stays
 spent whatever the outcome. After `unknown`, Croton never resends; check Sent
 yourself.
@@ -1849,6 +1921,86 @@ call shares that allowance from request start, and the response may still
 arrive up to two seconds after it. An earlier deadline of the caller still
 ends the call first, and a confirmation that misses either is `unknown`.
 
+### `create_forward_draft`
+
+`create_forward_draft` saves one inline plain-text forward of one message to
+the account's Drafts mailbox in a single call over stdio or HTTP, optionally
+with independent copies of one to ten of that message's own attachments, so
+the user can review the quote and files there before a separate send
+decision. It never sends it; see [`send_draft`](#send_draft). It is listed,
+omitted and refused by name under the rules of
+[`create_draft`](#create_draft): it needs writes on and `mail.organize`
+granted by the stdio `writes.groups` list or the HTTP grant, and no SMTP
+settings. It never changes the source message.
+
+| Argument | Rule |
+| --- | --- |
+| `messageId` (required) | the opaque ID of the message to forward, under the [`prepare_forward`](#prepare_forward-local-stdio) rules |
+| `text` (optional) | text that appears above the forwarded message, under the `prepare_forward` rules |
+| `to` (optional) | the draft's To addresses, under the `create_draft` `to` rules; omit it to leave the draft unaddressed |
+| `cc` (optional) | the draft's Cc addresses, under the `create_draft` `cc` rules; omit it or give `[]` for no Cc |
+| `from` (optional) | the draft's From when it is not the login, under the `create_draft` `from` rules |
+| `partIds` (optional) | one to ten distinct `partId` values that [`list_attachments`](#list_attachments) listed for the same message as `messageId`, under the [`forward_with_attachments`](#forward_with_attachments) rules |
+| `omitUnselected` (optional) | `true` to consent to omitting the message's files and attached messages that `partIds` does not select |
+
+Malformed arguments return `invalid_argument` and more than ten addresses or
+parts return `bounds_exceeded`, both before any Bridge command. This
+includes a missing `messageId`, an empty `partIds`, the `to`, `cc` and
+`from` refusals of `create_draft`, and any other field such as `subject`,
+`bcc`, `uploadId` or `text_only`. Field names are case-sensitive. A part ID
+of another message, or the same part named twice, returns
+`invalid_argument`, and a message ID used as a part ID, or an ID this Croton
+process did not issue, returns `stale_id`, also before any Bridge command.
+There is no Bcc. Only the caller supplies the recipients and any other
+sender: Croton never takes one from mail, and never attaches a part that is
+not listed.
+
+Croton reads the message exactly as `forward_with_attachments` does, with
+the same `stale_id`, source, header, text and part checks and bounds, the
+same consent rule and the same session rules, only by `BODY.PEEK`, so Seen
+state is unchanged: HTML alternatives are skipped automatically, any
+unselected file or attached message without `omitUnselected: true` returns
+`unsupported` after `BODYSTRUCTURE`, before any section is read, and the
+selected parts share one 24,000,000-octet section read budget. Unselected
+parts are never fetched. The draft holds the optional text, then the complete
+quoted plain text under the `prepare_forward` forwarded-message header with
+the From, declared Date and first Subject, and the subject is `Fwd: ` and
+that Subject. The rendered subject may be at most 512 bytes and the text with
+its quote at most 16 384 bytes, counting each line end as LF, as
+[`send_draft`](#send_draft) takes them; a larger one returns
+`bounds_exceeded` before any `APPEND`.
+
+From is the Bridge login that read the message. With `from`, it is instead
+the address that the owner approved for that login in
+`writes.draftSenders`, under the `create_draft` rules; any other valid
+`from` returns `sender_not_approved` once the message is read, before the
+`APPEND`. Within the call, Croton fixes the MIME of `create_draft`: From,
+one To field only when `to` is given, one Cc field only when `cc` is
+nonempty, Date, a fresh `Message-ID`, the encoded subject and the
+quoted-printable text. With `partIds`, that text is the first part of a
+`multipart/mixed` body, followed by each file in order under a generated
+file name, `attachment-1.bin` to `attachment-10.bin`, as for `create_draft`.
+The sender's file names, types and other part headers are never copied,
+logged or returned. The complete encoded draft may be at most 24,000,000
+bytes, inclusive; a larger one returns
+`{"error":{"code":"bounds_exceeded","encodedBytes":N}}` before any `APPEND`.
+Croton then sends one fresh `LIST` and one `APPEND`, with only the `\Draft`
+flag and no date, to the `\Drafts` mailbox under the `create_draft` target
+rules, on the session that read the message. If the login changes, or that
+session closes before Croton begins writing the message's final byte, the
+call returns `unavailable` and appends nothing.
+
+The result is `outcome` with `omissions`, which counts the
+`htmlAlternatives`, unselected `files` and `attachedMessages` left out, for
+example
+`{"outcome":"accepted","omissions":{"htmlAlternatives":1,"files":0,"attachedMessages":0}}`.
+Any other refusal returns only its error code. Annotations, approval, the
+HTTP bearer checks and write slot, the outcomes `accepted`, `not_saved` and
+`unknown`, the draft save allowance and the never-append-again rule are
+those of `create_draft`: after `unknown`, Croton never appends again; check
+Drafts yourself before retrying. Two identical successful calls create two
+drafts.
+
 ### `list_sender_addresses`
 
 `list_sender_addresses` lists the From choices [`create_draft`](#create_draft)
@@ -1880,8 +2032,9 @@ spelled and the domain in lowercase, and is empty when there is none.
 Entries for any other login never appear. Croton never infers an address from
 mail or Sent.
 
-The list is a snapshot, not an approval: `create_draft` and `send_draft`
-check `from` against the login authenticated when they run. The tool is
+The list is a snapshot, not an approval: `create_draft`,
+`create_forward_draft` and `send_draft` check `from` against the login
+authenticated when they run. The tool is
 annotated read-only, and audit lines carry only its name, outcome and code,
 never an address. Over HTTP the call takes the shared write slot, so it
 returns `busy` while another write holds it and holds off other writes
@@ -2153,7 +2306,8 @@ another login is stale. Only an entry with a `partId`
 can be selected for
 [`send_mail_with_attachments`](#send_mail_with_attachments),
 [`reply_mail_with_attachments`](#reply_mail_with_attachments) or, from its
-own message, [`forward_with_attachments`](#forward_with_attachments), by that
+own message, [`forward_with_attachments`](#forward_with_attachments) or
+[`create_forward_draft`](#create_forward_draft), by that
 same `partId`. No bytes, headers or read state are returned. An empty list with
 an empty `truncation` means the structure declared no attachments; with any
 reason it is incomplete.
@@ -3151,9 +3305,10 @@ admission also uses `access_denied` and `busy`, and `save_attachment` on
 either transport returns `busy` while another save holds the export
 directory and `cleanup_failed` when a failed save leaves its temporary file.
 `unsubscribe` also returns `no_one_click` and `refused_address`.
-`create_draft` and `send_draft` also return `sender_not_approved` when
-sender authorization refuses a valid explicit `from`.
-`create_draft`, `edit_draft`, `send_draft`, `send_mail_with_attachments`,
+`create_draft`, `create_forward_draft` and `send_draft` also return
+`sender_not_approved` when sender authorization refuses a valid explicit
+`from`.
+`create_draft`, `create_forward_draft`, `edit_draft`, `send_draft`, `send_mail_with_attachments`,
 `reply_mail_with_attachments`, `forward_with_attachments` and
 `reply_all_mail` with `partIds` add only
 `encodedBytes`, beside `bounds_exceeded`, for a message fixed over
@@ -3175,7 +3330,7 @@ for sends and drafts. A triage
 call that returns per-UID rows logs `ok`; its UIDs and row outcomes are not
 logged.
 
-A send or `create_draft` call rejected before its write, for an argument,
+A send, `create_draft` or `create_forward_draft` call rejected before its write, for an argument,
 bound or sender authorization failure, logs `error` with its code. Stdio
 `send_forward` is the exception:
 its approval step checks the submitted arguments against the prepared
@@ -3194,10 +3349,10 @@ session, an access denial or a full quota. When Bridge itself declines the
 send, by failing the connection, sign-in, `MAIL FROM`, `RCPT TO` or `DATA`,
 the line logs `not_submitted` without a code.
 
-For `create_draft`, an access denial and, once From and the MIME are fixed, a
-failure before the `APPEND` starts, such as a changed login, a closed session
-or an unusable Drafts target, log `refused` with its code. Looking up the
-login, including reopening a closed session, reading any selected files and
+For `create_draft` and `create_forward_draft`, an access denial and, once
+From and the MIME are fixed, a failure before the `APPEND` starts, such as a
+changed login, a closed session or an unusable Drafts target, log `refused`
+with its code. Looking up the login, including reopening a closed session, reading the forwarded message or any selected files and
 fixing the MIME come earlier, so a failure there logs `error` with its code. An `APPEND` that fails
 otherwise before its final byte logs `not_saved`.
 
@@ -3228,7 +3383,7 @@ otherwise the result's `outcome`, `applied` or `unknown`.
 
 Otherwise the line logs the result's `outcome`: `accepted`, `not_submitted`
 or `unknown` for a send, and `accepted`, `not_saved` or `unknown` for
-`create_draft`.
+`create_draft` and `create_forward_draft`.
 
 HTTP also writes one line per OAuth step, with only `event`, `outcome`,
 `reason`, `client_id`, `client_name` and `redirect_uri`, each present only

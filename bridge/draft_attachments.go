@@ -154,8 +154,14 @@ func (adapter *Adapter) ReadSelectedFiles(ctx context.Context, identifier string
 // their own. A transport retry starts again at the first part on the new
 // authenticated session, so every section is read on one session. It never
 // writes.
-func (adapter *Adapter) ReadParts(ctx context.Context, partIDs []string) ([][]byte, error) {
-	if len(partIDs) == 0 {
+//
+// approved is nil or holds, at each part's index, the name and bare media
+// type the caller approved for it, or no name for a part it did not, each
+// checked against its own message under the rules of ReadSelectedFiles
+// before that part's section is read, its header read charged to the shared
+// budget.
+func (adapter *Adapter) ReadParts(ctx context.Context, partIDs []string, approved []AttachmentMetadata) ([][]byte, error) {
+	if len(partIDs) == 0 || (approved != nil && len(approved) != len(partIDs)) {
 		return nil, errorCode(CodeInvalidRequest)
 	}
 	ids := make([]messageIDPayload, len(partIDs))
@@ -171,8 +177,12 @@ func (adapter *Adapter) ReadParts(ctx context.Context, partIDs []string) ([][]by
 	var selected [][]byte
 	err := adapter.execute(ctx, "read_parts", func(ctx context.Context, worker *bridgeWorker) error {
 		files := make([][]byte, 0, len(ids))
-		for _, id := range ids {
-			file, err := adapter.readSelectedFiles(ctx, worker, id, []string{id.Part}, nil, budget)
+		for index, id := range ids {
+			var named []AttachmentMetadata
+			if approved != nil {
+				named = approved[index : index+1]
+			}
+			file, err := adapter.readSelectedFiles(ctx, worker, id, []string{id.Part}, named, budget)
 			if err != nil {
 				return err
 			}

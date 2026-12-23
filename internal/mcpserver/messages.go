@@ -95,7 +95,7 @@ func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage
 			continue
 		}
 
-		message, err := getMessage(bridge.WithReadCap(ctx, timeout), deps, identifier)
+		message, err := getMessage(bridge.WithReadCap(ctx, timeout), deps, identifier, false)
 		row := selectedMessageResult{ID: identifier, Status: selectedMessageError}
 		var failure *bridge.Error
 		switch code := bridge.CodeOf(err); {

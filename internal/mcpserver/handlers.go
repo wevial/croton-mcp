@@ -425,10 +425,9 @@ type getMessageResult struct {
 	Attachments []attachmentResult      `json:"attachments,omitempty"`
 	Truncation  messageTruncation       `json:"truncation"`
 	Truncated   bool                    `json:"truncated,omitempty"`
-}
-
-type messageIdentifierInput struct {
-	MessageID string `json:"messageId"`
+	// Links and LinkStatus are set only when includeLinks is true.
+	Links      []bridge.LinkHost `json:"links,omitempty"`
+	LinkStatus string            `json:"linkStatus,omitempty"`
 }
 
 func validMessageIdentifier(identifier string) bool {
@@ -455,12 +454,15 @@ func attachmentResults(attachments []bridge.AttachmentMetadata) []attachmentResu
 }
 
 func runGetMessage(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
-	var input messageIdentifierInput
+	var input struct {
+		MessageID    string `json:"messageId"`
+		IncludeLinks bool   `json:"includeLinks"`
+	}
 	if !decodeArguments(arguments, &input) || !validMessageIdentifier(input.MessageID) {
 		return nil, errInvalidArgument
 	}
 
-	message, err := getMessage(ctx, deps, input.MessageID)
+	message, err := getMessage(ctx, deps, input.MessageID, input.IncludeLinks)
 	if err != nil {
 		return nil, mapAdapterError(err)
 	}
@@ -473,8 +475,8 @@ func runGetMessage(ctx context.Context, deps Options, arguments json.RawMessage)
 
 // getMessage composes the two read-only adapter operations behind
 // get_message. It returns nil without an error when the adapter supplied no
-// read identity.
-func getMessage(ctx context.Context, deps Options, identifier string) (*getMessageResult, error) {
+// read identity. Links are set only when includeLinks is true.
+func getMessage(ctx context.Context, deps Options, identifier string, includeLinks bool) (*getMessageResult, error) {
 	metadata, err := deps.Mail.GetMessageMetadata(ctx, identifier)
 	if err != nil {
 		return nil, err
@@ -487,7 +489,7 @@ func getMessage(ctx context.Context, deps Options, identifier string) (*getMessa
 		return nil, nil
 	}
 
-	return &getMessageResult{
+	result := &getMessageResult{
 		ID:          metadata.ID,
 		Mailbox:     metadata.Mailbox,
 		UIDValidity: metadata.UIDValidity,
@@ -507,7 +509,13 @@ func getMessage(ctx context.Context, deps Options, identifier string) (*getMessa
 			References:  normalized.Truncation.References,
 		},
 		Truncated: normalized.Truncation.Any(),
-	}, nil
+	}
+	if includeLinks {
+		result.Links = normalized.Links
+		result.LinkStatus = string(normalized.LinkStatus)
+	}
+
+	return result, nil
 }
 
 // threadNodeTruncation names the header limits that shaped one thread node.
