@@ -38,12 +38,14 @@ type checkSentPage struct {
 }
 
 func TestCheckSentMessage(t *testing.T) {
+	t.Parallel()
 	report := map[string]any{"subject": "Synthetic report", "to": []string{"friend@example.test"}}
 
 	// Over stdio, with sending configured, the one match in the localized
 	// Sent mailbox is found without any SMTP connection, and its ID opens
 	// the message.
 	t.Run("Stdio", func(t *testing.T) {
+		t.Parallel()
 		_, adapter := startIntegrationAdapter(t, sentFixture())
 		forward := NewForwardPreviews(adapter)
 		smtp := newSMTPPeer(t, "", "")
@@ -85,6 +87,7 @@ func TestCheckSentMessage(t *testing.T) {
 	})
 
 	t.Run("Annotations", func(t *testing.T) {
+		t.Parallel()
 		_, adapter := startIntegrationAdapter(t, sentFixture())
 		session := connectTestClient(t, Options{Mail: adapter})
 		if hints := listedTool(t, session, checkSentMessageTool).Annotations; hints == nil || !hints.ReadOnlyHint || hints.OpenWorldHint == nil || *hints.OpenWorldHint {
@@ -94,6 +97,7 @@ func TestCheckSentMessage(t *testing.T) {
 
 	// Invalid arguments are refused before any IMAP command.
 	t.Run("Validation", func(t *testing.T) {
+		t.Parallel()
 		server, adapter := startIntegrationAdapter(t, sentFixture())
 		session := connectTestClient(t, Options{Mail: adapter})
 		to := []string{"friend@example.test"}
@@ -141,6 +145,7 @@ func TestCheckSentMessage(t *testing.T) {
 	// Over HTTP with writes on or off, a mail.read bearer lists and runs the
 	// check; an organize-only bearer is refused before any IMAP command.
 	t.Run("HTTP", func(t *testing.T) {
+		t.Parallel()
 		server, adapter := startIntegrationAdapter(t, sentFixture())
 		for _, writes := range []bool{false, true} {
 			endpoint := seenEndpoint(t, adapter, writes, nil, authorizeGroupToken)
@@ -166,6 +171,7 @@ func TestCheckSentMessage(t *testing.T) {
 	// Without a mailbox marked \Sent the check fails rather than guess one by
 	// name.
 	t.Run("NoSentRole", func(t *testing.T) {
+		t.Parallel()
 		_, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
 			{Name: "INBOX", Messages: []testkit.MessageSeed{{Body: arrivalBody("Synthetic report")}}},
 			{Name: "Sent", Messages: []testkit.MessageSeed{{Body: "To: friend@example.test\r\nSubject: Synthetic report\r\n\r\nSynthetic\r\n"}}},
