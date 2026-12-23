@@ -353,7 +353,7 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 	// with one of them does create_draft take an upload. They share one slot.
 	var uploads *mcpserver.DraftUploads
 	if private != nil || localUpload {
-		uploads = mcpserver.NewDraftUploads(adapter)
+		uploads = mcpserver.NewDraftUploads(adapter, authority.UploadRoutes(localUpload))
 	}
 	handler, err := mcpserver.NewHTTP(origin, settings, publicOrigin != "", adapter, dispatchWrite, forward, exportDir, uploads, auditor, time.Duration(validated.IMAP.CommandTimeoutMs)*time.Millisecond, validated.Bounds, authority.Access, authority)
 	if err != nil {

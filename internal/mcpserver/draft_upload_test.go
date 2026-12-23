@@ -68,7 +68,7 @@ func newUploadFixture(t *testing.T, senders ...bridge.DraftSender) *uploadFixtur
 	if senders != nil {
 		f.useDraftSenders(t, senders...)
 	}
-	x := &uploadFixture{forwardFixture: f, uploads: NewDraftUploads(f.store.adapter), cli: t.TempDir()}
+	x := &uploadFixture{forwardFixture: f, uploads: NewDraftUploads(f.store.adapter, []string{owneroauth.UploadPrivatePicker}), cli: t.TempDir()}
 	for name, data := range map[string]string{"tailscale": uploadTailscale, "status": uploadStatus, "whois": ownerWhois} {
 		x.write(t, name, data)
 	}
@@ -493,7 +493,7 @@ func TestDraftUpload(t *testing.T) {
 		x.requireEmpty(t, "a reconnect")
 
 		id = x.share(t, "report.pdf", uploadedReport(2))
-		restarted := seenClient(t, x.endpoint(t, NewDraftUploads(x.store.adapter), nil), "organize.test", "2026-07-28")
+		restarted := seenClient(t, x.endpoint(t, NewDraftUploads(x.store.adapter, x.uploads.routes), nil), "organize.test", "2026-07-28")
 		requireToolError(t, callTool(t, restarted, createDraftTool, uploadArgs(id)), errNotFound)
 		x.requireNoBridge(t, "a redemption after a restart")
 

@@ -31,6 +31,7 @@ const (
 // works for no call and gives up the slot to the next upload.
 type DraftUploads struct {
 	mail     *bridge.Adapter
+	routes   []string // the configured ways to fill the slot, never changed
 	now      func() time.Time
 	mu       sync.Mutex
 	reserved bool
@@ -50,9 +51,10 @@ type draftUpload struct {
 	done     chan struct{} // closed when it leaves the slot
 }
 
-// NewDraftUploads returns an empty slot whose uploads mail binds.
-func NewDraftUploads(mail *bridge.Adapter) *DraftUploads {
-	return &DraftUploads{mail: mail, now: time.Now}
+// NewDraftUploads returns an empty slot whose uploads mail binds and that
+// routes, the Authority's UploadRoutes, can fill.
+func NewDraftUploads(mail *bridge.Adapter, routes []string) *DraftUploads {
+	return &DraftUploads{mail: mail, routes: routes, now: time.Now}
 }
 
 // Reserve takes the slot while it is neither reserved nor holding a batch,
