@@ -320,11 +320,8 @@ func draftAllowanceCall(body []byte) bool {
 			Name string `json:"name"`
 		} `json:"params"`
 	}
-	return json.Unmarshal(body, &call) == nil && call.Method == "tools/call" && slices.Contains([]string{
-		createDraftTool, createForwardDraftTool, editDraftTool,
-		sendMailTool, sendAttachmentsTool, replyMailTool, replyAllMailTool, replyAttachmentsTool,
-		sendForwardTool, forwardAttachmentsTool, sendDraftTool, unsubscribeTool,
-	}, call.Params.Name)
+	return json.Unmarshal(body, &call) == nil && call.Method == "tools/call" &&
+		(slices.Contains([]string{createDraftTool, createForwardDraftTool, editDraftTool}, call.Params.Name) || mailGroups[call.Params.Name] == bridge.WriteGroupSend)
 }
 
 // auditLimited records a registration, authorization or token request that
