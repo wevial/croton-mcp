@@ -235,6 +235,15 @@ func TestEditDraftParts(t *testing.T) {
 			}
 		}
 
+		// Without filename, a first kept file still saves as
+		// attachment-1.bin.
+		requireEdit(t, callTool(t, local, editDraftTool, editPartsArgs(id, keep(kept[0]))), "accepted", bridge.OutcomeApplied, "")
+		literal = f.requireEditParts(t, f.wholeDraftReads(), f.editMoved()...)
+		if decoded := decodeAttached(t, literal); len(decoded.attachments) != 1 || !bytes.Equal(decoded.attachments[0], payload) ||
+			!strings.Contains(literal, `filename="attachment-1.bin"`) || strings.Contains(literal, "payload.bin") {
+			t.Fatal("an unnamed keep did not save under attachment-1.bin")
+		}
+
 		// A name the original part does not carry exactly, or a part that
 		// is not application/octet-stream, is refused after the read.
 		for _, choice := range []map[string]any{
