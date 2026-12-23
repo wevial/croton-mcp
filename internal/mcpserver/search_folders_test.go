@@ -287,6 +287,43 @@ func TestSearchFolders(t *testing.T) {
 		}
 	})
 
+	// Under a 1024-byte Bridge output bound, a result in a folder whose
+	// 402-byte name, carried by its ID too, passes the bound even with no
+	// subject or sender fails that folder's row alone, keeping its cursor,
+	// beside the folders searched before and after it.
+	t.Run("Identity", func(t *testing.T) {
+		t.Parallel()
+
+		long := "Folders/" + strings.Repeat("n", 394)
+		small := func(uid uint32) testkit.MessageSeed {
+			return testkit.MessageSeed{UID: uid, Body: selectedBody("Small", "Synthetic")}
+		}
+		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
+			{Name: "INBOX", UIDValidity: 8601, Messages: []testkit.MessageSeed{small(1)}},
+			{Name: "Folders", Attributes: []string{`\Noselect`}},
+			{Name: long, UIDValidity: 8602, Messages: []testkit.MessageSeed{small(1000), small(2000)}},
+			{Name: "Archive", UIDValidity: 8603, Messages: []testkit.MessageSeed{small(1)}},
+		}}, bridge.BoundsPatch{MaxOutputBytes: bridge.Int(1024)}, 0)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+		// With UID 2000 gone, the first page walks only empty windows and
+		// returns a cursor above UID 1000.
+		if err := f.server.RemoveMessage(long, 2000); err != nil {
+			t.Fatal(err)
+		}
+		empty := searchPage(t, session, map[string]any{"mailbox": long})
+		if len(empty.Results) != 0 || empty.NextCursor == "" {
+			t.Fatalf("empty page = %+v", empty)
+		}
+
+		result := searchFolders(t, session, map[string]any{"mailboxes": []string{"INBOX", long, "Archive"}, "cursors": []map[string]string{folderCursor(long, empty.NextCursor)}})
+		if got := folderStatuses(result); got != "searched bounds_exceeded searched" || !result.Incomplete {
+			t.Fatalf("statuses = %s, incomplete %v", got, result.Incomplete)
+		}
+		if fmt.Sprint(folderUIDs(result.Folders[0]), folderUIDs(result.Folders[2])) != "[1] [1]" || result.Folders[1].NextCursor != empty.NextCursor {
+			t.Fatalf("rows = %+v", result.Folders)
+		}
+	})
+
 	// A folder whose time runs out after it found a result keeps that
 	// result, and its cursor resumes just below it.
 	t.Run("Partial", func(t *testing.T) {

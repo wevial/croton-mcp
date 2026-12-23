@@ -767,7 +767,8 @@ per requested mailbox, in request order, each `{"mailbox", "status",
   below its last result, `truncated` with a `nextCursor`, rather than failing
   the call. A first result that alone would pass it is kept with its
   `subject`, then its `from`, halved until it fits and marked
-  `metadataTruncated`, so its cursor still advances.
+  `metadataTruncated`, so its cursor still advances; one that still cannot
+  fit makes the row `bounds_exceeded`.
 - `unavailable` when `EXAMINE` is refused and a fresh, bounded `LIST` no
   longer shows the mailbox as selectable, as when it is missing, renamed or
   `\Noselect`.
@@ -778,11 +779,15 @@ per requested mailbox, in request order, each `{"mailbox", "status",
 - `timed_out` when that mailbox's cap, the call's read deadline or budget,
   or one IMAP command ran out before its page finished any window or
   structure.
+- `bounds_exceeded` when a result cannot fit the configured
+  `bounds.maxOutputBytes` even with its `subject` and `from` emptied, as
+  when a long mailbox name and the ID that carries it pass a small bound, or
+  when Bridge answers that mailbox's search past Croton's bounds.
 - `skipped` once the call's read deadline has passed or its read budget has
   run out.
 
 A row other than `searched` has empty `results`. An `unavailable`,
-`timed_out` or `skipped` row returns the cursor it was given, if any, as
+`timed_out`, `bounds_exceeded` or `skipped` row returns the cursor it was given, if any, as
 `nextCursor`, unchanged, so passing it back once the mailbox is selectable
 again, under the same UIDVALIDITY, or once time allows, retries from the same
 place.

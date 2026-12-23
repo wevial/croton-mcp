@@ -30,8 +30,8 @@ const defaultFoldersDeadline = 10 * time.Second
 // folderSearchResult is one requested folder's row, by its requested name.
 // Only a searched row carries results and its own truncated, nextCursor and
 // attachmentNamesIncomplete, as search_mail returns them. An unavailable,
-// skipped or timed_out row returns the cursor it was given as nextCursor,
-// unchanged.
+// skipped, timed_out or bounds_exceeded row returns the cursor it was given
+// as nextCursor, unchanged.
 type folderSearchResult struct {
 	Mailbox string `json:"mailbox"`
 	Status  string `json:"status"`
@@ -51,7 +51,7 @@ func searchFoldersToolDefinition() toolDefinition {
 	cursor := itoa(maxMessageIDArgumentBytes)
 	return toolDefinition{
 		name:        searchFoldersTool,
-		description: "Search 1 to 5 named mailboxes, exact names from list_folders, one after another with the search_mail filters, and return one row per mailbox in request order. No other mailbox is searched. Each row has status searched, with up to limitPerFolder results, newest UID first, and its own truncated, nextCursor and attachmentNamesIncomplete as search_mail returns them; unavailable when the mailbox is missing or not selectable; stale_id when its cursor's mailbox generation or login has changed, so start that mailbox again without cursor; timed_out when its time ran out before its page made progress; or skipped once the call's read deadline ran out. incomplete is set when any row is not searched. To continue, pass each nextCursor back in cursors as {mailbox, cursor} with the same filters; naming only some mailboxes continues those alone. An unavailable, timed_out or skipped row returns the cursor it was given as nextCursor. A login change, a lost grant, cancellation or a Bridge failure fails the whole call.",
+		description: "Search 1 to 5 named mailboxes, exact names from list_folders, one after another with the search_mail filters, and return one row per mailbox in request order. No other mailbox is searched. Each row has status searched, with up to limitPerFolder results, newest UID first, and its own truncated, nextCursor and attachmentNamesIncomplete as search_mail returns them; unavailable when the mailbox is missing or not selectable; stale_id when its cursor's mailbox generation or login has changed, so start that mailbox again without cursor; timed_out when its time ran out before its page made progress; bounds_exceeded when a result or Bridge answer cannot fit its bounds; or skipped once the call's read deadline ran out. incomplete is set when any row is not searched. To continue, pass each nextCursor back in cursors as {mailbox, cursor} with the same filters; naming only some mailboxes continues those alone. An unavailable, timed_out, bounds_exceeded or skipped row returns the cursor it was given as nextCursor. A login change, a lost grant, cancellation or a Bridge failure fails the whole call.",
 		schema: objectSchema(searchFilterSchemas(map[string]json.RawMessage{
 			"mailboxes":      mailboxListSchema(maxSearchFolders),
 			"limitPerFolder": integerSchema(1, maxFolderSearchLimit),
@@ -65,11 +65,11 @@ func searchFoldersToolDefinition() toolDefinition {
 // runSearchFolders searches each named folder with one SearchMailPage under
 // its own time cap, from its first lease, inside the call's one read
 // deadline, all under the login of the first search. Every name, filter and
-// cursor is checked before any IMAP. A missing folder, a stale cursor or a
-// search that timed out before any result fails its row alone; the call's
-// read deadline or budget running out skips every later row. The caller's
-// cancellation, a changed login, a lost grant and any other failure fail the
-// call.
+// cursor is checked before any IMAP. A missing folder, a stale cursor, a
+// search that timed out before any result or one past its bounds fails its
+// row alone; the call's read deadline or budget running out skips every
+// later row. The caller's cancellation, a changed login, a lost grant and
+// any other failure fail the call.
 func runSearchFolders(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input struct {
 		Mailboxes []string `json:"mailboxes"`
@@ -149,6 +149,10 @@ func runSearchFolders(ctx context.Context, deps Options, arguments json.RawMessa
 			row.Status = errStaleID
 		case code == bridge.CodeCommandTimedOut:
 			row.Status, row.NextCursor = threadFolderTimedOut, folder.Cursor
+		case code == bridge.CodeBoundsExceeded:
+			// A result whose identity alone passes the output bound, or a
+			// Bridge answer past its bounds, fails this folder alone.
+			row.Status, row.NextCursor = errBoundsExceeded, folder.Cursor
 		default:
 			return nil, mapAdapterError(err)
 		}
