@@ -201,16 +201,15 @@ func keptFileHeaders(files []bridge.DraftChoice) ([]string, string) {
 		return nil, ""
 	}
 	approved := make([]bridge.AttachmentMetadata, len(files))
-	names := make([]string, len(files))
 	for index, file := range files {
-		names[index] = "attachment-" + itoa(index+1) + ".bin"
-		if file.Filename != "" {
-			approved[index] = bridge.AttachmentMetadata{Filename: file.Filename, ContentType: "application/octet-stream"}
-			names[index] = file.Filename
+		name := file.Filename
+		if name == "" {
+			name = "attachment-" + itoa(index+1) + ".bin"
 		}
-		if slices.ContainsFunc(names[:index], func(name string) bool { return strings.EqualFold(name, names[index]) }) {
+		if slices.ContainsFunc(approved[:index], func(other bridge.AttachmentMetadata) bool { return strings.EqualFold(other.Filename, name) }) {
 			return nil, errInvalidArgument
 		}
+		approved[index] = bridge.AttachmentMetadata{Filename: name, ContentType: "application/octet-stream"}
 	}
 	headers, ok := approvedFileHeaders(approved)
 	if !ok {
