@@ -57,13 +57,10 @@ const (
 )
 
 // UploadRoutes lists, in the order an agent should try them, the configured
-// ways to stage draft files: none with mail writes off, and localHost only
-// when the caller serves the upload socket.
+// ways to stage draft files, localHost only when the caller serves the
+// upload socket. With mail writes off, no tool uses them.
 func (a *Authority) UploadRoutes(local bool) []string {
 	routes := []string{}
-	if !a.settings.RemoteWrites {
-		return routes
-	}
 	if local {
 		routes = append(routes, UploadLocalHost)
 	}
