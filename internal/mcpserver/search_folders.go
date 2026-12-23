@@ -32,14 +32,9 @@ const defaultFoldersDeadline = 10 * time.Second
 // attachmentNamesIncomplete, as search_mail returns them. A skipped or
 // timed_out row returns the cursor it was given as nextCursor, unchanged.
 type folderSearchResult struct {
-	Mailbox                   string          `json:"mailbox"`
-	Status                    string          `json:"status"`
-	Results                   []messageResult `json:"results"`
-	Truncated                 bool            `json:"truncated,omitempty"`
-	NextCursor                string          `json:"nextCursor,omitempty"`
-	AttachmentNamesIncomplete bool            `json:"attachmentNamesIncomplete,omitempty"`
-
-	resume []string
+	Mailbox string `json:"mailbox"`
+	Status  string `json:"status"`
+	searchMailResult
 }
 
 // searchFoldersResult keeps one row per requested folder, in request order.
@@ -122,7 +117,7 @@ func runSearchFolders(ctx context.Context, deps Options, arguments json.RawMessa
 	timeout := cmp.Or(deps.folderSearchTimeout, defaultFolderSearchCap)
 	result := &searchFoldersResult{Folders: make([]folderSearchResult, 0, len(queries))}
 	for _, folder := range queries {
-		row := folderSearchResult{Mailbox: folder.Mailbox, Results: []messageResult{}}
+		row := folderSearchResult{Mailbox: folder.Mailbox, searchMailResult: searchMailResult{Results: []messageResult{}}}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) || bridge.ReadBudgetSpent(ctx) {
 			row.Status, row.NextCursor = threadFolderSkipped, folder.Cursor
 			result.Folders, result.Incomplete = append(result.Folders, row), true
@@ -132,15 +127,11 @@ func runSearchFolders(ctx context.Context, deps Options, arguments json.RawMessa
 		page, err := mail.SearchMailPage(bridge.WithReadCap(ctx, timeout), folder)
 		switch code := bridge.CodeOf(err); {
 		case err == nil:
-			results, limited, errCode := flatMessageResults(page.Messages, limit)
-			if errCode != "" {
+			var errCode string
+			if row.searchMailResult, errCode = newSearchMailResult(page, limit); errCode != "" {
 				return nil, errCode
 			}
-			row.Status, row.Results, row.Truncated, row.NextCursor = threadFolderSearched, results, page.Truncated || limited, page.NextCursor
-			row.AttachmentNamesIncomplete, row.resume = page.AttachmentNamesIncomplete, page.Resume
-			if limited && len(results) <= len(page.Resume) {
-				row.NextCursor = page.Resume[len(results)-1]
-			}
+			row.Status = threadFolderSearched
 		case errors.Is(ctx.Err(), context.Canceled):
 			return nil, errCanceled
 		case code == bridge.CodeMailboxNotFound:

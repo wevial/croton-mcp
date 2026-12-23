@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -223,7 +224,7 @@ type searchFilterArguments struct {
 }
 
 // searchFilterFields names the searchFilterArguments fields.
-var searchFilterFields = []string{"since", "before", "sender", "senderAny", "subject", "excludeSubject", "text", "to", "cc", "unreadOnly", "starred", "largerThanBytes", "smallerThanBytes", "hasAttachments", "attachmentName"}
+var searchFilterFields = slices.Collect(maps.Keys(searchFilterSchemas(map[string]json.RawMessage{})))
 
 // query validates the filters and returns them as a query that reads each
 // result's attachment structure, with no mailbox, cursor or limit.
@@ -319,12 +320,23 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 		return nil, mapAdapterError(err)
 	}
 
-	results, limited, errCode := flatMessageResults(page.Messages, limit)
+	result, errCode := newSearchMailResult(page, limit)
 	if errCode != "" {
 		return nil, errCode
 	}
 
-	result := &searchMailResult{Results: results, Truncated: page.Truncated || limited, NextCursor: page.NextCursor, AttachmentNamesIncomplete: page.AttachmentNamesIncomplete, resume: page.Resume}
+	return &result, ""
+}
+
+// newSearchMailResult keeps at most limit results of page, resuming just
+// below the last kept one when limit cut it.
+func newSearchMailResult(page bridge.SearchPage, limit int) (searchMailResult, string) {
+	results, limited, errCode := flatMessageResults(page.Messages, limit)
+	if errCode != "" {
+		return searchMailResult{}, errCode
+	}
+
+	result := searchMailResult{Results: results, Truncated: page.Truncated || limited, NextCursor: page.NextCursor, AttachmentNamesIncomplete: page.AttachmentNamesIncomplete, resume: page.Resume}
 	if limited && len(results) <= len(page.Resume) {
 		result.NextCursor = page.Resume[len(results)-1]
 	}
