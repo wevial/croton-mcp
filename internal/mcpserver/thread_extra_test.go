@@ -89,8 +89,7 @@ func TestThreadDeadlineSpent(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := len(f.server.Commands())
-	ctx := lateDeadline{Context: t.Context(), deadline: time.Now().Add(time.Second)}
-	result, code := runGetThread(ctx, deps, arguments)
+	result, code := runGetThread(lateDeadline{Context: t.Context(), deadline: time.Now().Add(time.Second)}, deps, arguments)
 	if code != "" {
 		t.Fatalf("get_thread returned %q", code)
 	}
