@@ -64,10 +64,8 @@ func replyFields(args json.RawMessage, in replyMailInput) (forwardPreview, strin
 	if code := checkRecipients(in.To, in.Cc, in.Bcc); code != "" {
 		return forwardPreview{}, code
 	}
-	message := forwardPreview{To: in.To, Cc: in.Cc, Bcc: in.Bcc}
-	var code string
-	message.Body, message.HTML, code = replyText(args, in.Text, in.Format)
-	return message, code
+	body, html, code := replyText(args, in.Text, in.Format)
+	return forwardPreview{To: in.To, Cc: in.Cc, Bcc: in.Bcc, Body: body, HTML: html}, code
 }
 
 // replyText checks one caller-authored reply text and its format, normal
