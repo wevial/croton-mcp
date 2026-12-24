@@ -167,15 +167,29 @@ func TestSendMail(t *testing.T) {
 			t.Fatal("a changed Bridge login reached SMTP")
 		}
 
-		// A session Bridge closed while idle is reopened for the next call.
-		closeIMAP := func() {
+		// closedSignal returns the current session's closed signal. It waits
+		// for any call in flight, so take it before starting one.
+		closedSignal := func() <-chan struct{} {
+			_, closed, err := f.store.adapter.Sender(t.Context())
+			requireForwardSetup(t, err)
+			return closed
+		}
+		// closeIMAP returns once the Bridge client has seen the close. The
+		// guard below calls it off the test goroutine, so it cannot use waitFor.
+		closeIMAP := func(closed <-chan struct{}) {
 			f.mu.Lock()
 			source := f.conn
 			f.mu.Unlock()
 			_ = source.Close()
-			time.Sleep(100 * time.Millisecond)
+			select {
+			case <-closed:
+			case <-time.After(2 * time.Second):
+				t.Error("the Bridge client did not close its session")
+			}
 		}
-		closeIMAP()
+
+		// A session Bridge closed while idle is reopened for the next call.
+		closeIMAP(closedSignal())
 		requireRemoteOutcome(t, callTool(t, session, sendMailTool, args), "accepted")
 		if got := <-p.deliveries; got.from != "MAIL FROM:<"+forwardLogin+">\r\n" {
 			t.Fatal("reopened session changed the sender")
@@ -185,6 +199,7 @@ func TestSendMail(t *testing.T) {
 		// message before DATA.
 		held := newSMTPPeer(t, "", holdRcpt)
 		heldSession := seenClient(t, forwardEndpoint(t, f, held.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+		closed := closedSignal()
 		heldDone := make(chan *mcp.CallToolResult, 1)
 		go func() {
 			result, _ := heldSession.CallTool(t.Context(), &mcp.CallToolParams{Name: sendMailTool, Arguments: args})
@@ -195,7 +210,7 @@ func TestSendMail(t *testing.T) {
 				t.Fatal("send_mail did not reach RCPT")
 			}
 		}
-		closeIMAP()
+		closeIMAP(closed)
 		close(held.hold)
 		if result := waitFor(t, heldDone, "send_mail after the session closed during RCPT"); result == nil {
 			t.Fatal("missing tool result after the session closed during RCPT")
@@ -211,13 +226,14 @@ func TestSendMail(t *testing.T) {
 		guarded := newSMTPPeer(t, "", "")
 		guardedCfg := guarded.config
 		guardedCfg.Enabled = false
+		guardedClosed := closedSignal()
 		server := httptest.NewUnstartedServer(nil)
 		handler, err := NewHTTP("http://"+server.Listener.Addr().String(), owneroauth.Settings{RemoteWrites: true}, false, f.store.adapter, func(group, token string, send func()) bool {
 			if grant, ok := authorizeGroupToken(token); !ok || !grant.Scopes.Has(group) {
 				return false
 			}
 			if guarded.data.Load() != 0 {
-				closeIMAP() // Bridge disconnects while the guard waits.
+				closeIMAP(guardedClosed) // Bridge disconnects while the guard waits.
 			}
 			send()
 			return true
@@ -233,6 +249,9 @@ func TestSendMail(t *testing.T) {
 
 		// A Bridge session that closes while the reservation waits for its
 		// lock stops the message before SMTP.
+		server, guard := guardedEndpoint(t, f, p.config, nil, authorizeGroupToken)
+		session = seenClient(t, server, "send.test", "2026-07-28")
+		closed = closedSignal()
 		lock, err := os.Open(p.config.StateDir)
 		requireForwardSetup(t, err)
 		defer lock.Close()
@@ -242,8 +261,8 @@ func TestSendMail(t *testing.T) {
 			result, _ := session.CallTool(t.Context(), &mcp.CallToolParams{Name: sendMailTool, Arguments: args})
 			done <- result
 		}()
-		time.Sleep(300 * time.Millisecond)
-		closeIMAP()
+		waitFor(t, guard.entered, "send_mail reaching its reservation")
+		closeIMAP(closed)
 		requireForwardSetup(t, unix.Flock(int(lock.Fd()), unix.LOCK_UN))
 		result := waitFor(t, done, "send_mail after the session closed")
 		if result == nil {

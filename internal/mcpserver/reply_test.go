@@ -6,22 +6,17 @@ import (
 	"io"
 	"mime"
 	"mime/quotedprintable"
-	"net/http"
-	"net/http/httptest"
 	"net/mail"
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/forwardpolicy"
-	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"golang.org/x/sys/unix"
 )
 
@@ -281,23 +276,7 @@ func TestReplyMail(t *testing.T) {
 		// guard runs immediately before the reservation, and the spent slot
 		// shows that the refusal came after it.
 		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 1))
-		reached := make(chan struct{})
-		var once sync.Once
-		cfg := p.config
-		cfg.Enabled = false
-		server := httptest.NewUnstartedServer(nil)
-		handler, err := NewHTTP("http://"+server.Listener.Addr().String(), owneroauth.Settings{RemoteWrites: true}, false, f.store.adapter, func(group, token string, send func()) bool {
-			if grant, ok := authorizeGroupToken(token); !ok || !grant.Scopes.Has(group) {
-				return false
-			}
-			once.Do(func() { close(reached) })
-			send()
-			return true
-		}, &cfg, "", nil, auditor, 10*time.Second, bridge.Bounds{}, authorizeGroupToken, http.NotFoundHandler())
-		requireForwardSetup(t, err)
-		server.Config.Handler = handler
-		server.Start()
-		t.Cleanup(server.Close)
+		server, guard := guardedEndpoint(t, f, p.config, auditor, authorizeGroupToken)
 		guarded := seenClient(t, server, "send.test", "2026-07-28")
 
 		lock, err := os.Open(p.config.StateDir)
@@ -313,7 +292,7 @@ func TestReplyMail(t *testing.T) {
 			result, _ := guarded.CallTool(t.Context(), &mcp.CallToolParams{Name: replyMailTool, Arguments: args})
 			done <- result
 		}()
-		waitFor(t, reached, "reply_mail reaching its reservation")
+		waitFor(t, guard.entered, "reply_mail reaching its reservation")
 		// Bridge ends the session; the client closes its side in response.
 		f.mu.Lock()
 		source := f.conn
