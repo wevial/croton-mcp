@@ -70,6 +70,18 @@ func newLateDeadline(parent context.Context, deadline time.Time) *lateDeadline {
 
 func (ctx *lateDeadline) Deadline() (time.Time, bool) { return time.Unix(0, ctx.deadline.Load()), true }
 
+// slowAnchorSearch is a BeforeUIDFetch that holds the anchor search's read of
+// UIDs 8 and 7, its third UID FETCH, for budget, as a slow runner can. A search
+// under that budget ends its page at UID 9; one without it reads the anchor.
+func slowAnchorSearch(budget time.Duration) func() {
+	var fetches atomic.Int32
+	return func() {
+		if fetches.Add(1) == 3 {
+			time.Sleep(budget)
+		}
+	}
+}
+
 func TestThreadDeadlineSpent(t *testing.T) {
 	t.Parallel()
 
@@ -244,13 +256,14 @@ func TestThreadExtraFolders(t *testing.T) {
 				<-held
 			}
 		}
+		budget := 1500
+		budgetOptions.BeforeUIDFetch = slowAnchorSearch(time.Duration(budget) * time.Millisecond)
 		budgetServer, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: budgetOptions})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = budgetServer.Close() })
 		t.Cleanup(func() { close(held) })
-		budget := 1500
 		_, endpoint := serveReads(t, budgetServer, true, bridge.BoundsPatch{ReadTimeoutMs: &budget}, nil, 0, threadReadAccess)
 		remote := seenClient(t, endpoint, "reader.test", "2026-07-28")
 		remoteCall := func(name string, arguments map[string]any, target any) { callJSON(t, remote, name, arguments, target) }
@@ -270,10 +283,10 @@ func TestThreadExtraFolders(t *testing.T) {
 		// call's deadline still run, moves on to the next folder. A private
 		// listener's request deadline running out instead keeps the anchor
 		// and skips every later folder.
-		stalled := func(commandTimeoutMs int) *threadSentFixture {
+		stalled := func(commandTimeoutMs int, beforeFetch func()) *threadSentFixture {
 			hold := make(chan struct{})
 			var s *threadSentFixture
-			options := &testkit.StatefulOptions{Mailboxes: threadExtraMailboxes()}
+			options := &testkit.StatefulOptions{Mailboxes: threadExtraMailboxes(), BeforeUIDFetch: beforeFetch}
 			options.BeforeUIDSearch = func() {
 				if lastExamined(s.server) == "Stalled" {
 					<-hold
@@ -294,7 +307,11 @@ func TestThreadExtraFolders(t *testing.T) {
 			{"command_timeout", 1000, 10 * time.Second, threadFolderSearched, map[string]string{"INBOX/7": "", "Archive/7": "INBOX/7"}, "[INBOX Stalled Archive]"},
 			{"private_deadline", 0, 2500 * time.Millisecond, threadFolderSkipped, map[string]string{"INBOX/7": ""}, "[INBOX Stalled]"},
 		} {
-			s := stalled(tc.commandTimeoutMs)
+			var beforeFetch func()
+			if tc.name == "private_deadline" {
+				beforeFetch = slowAnchorSearch(tc.deadline)
+			}
+			s := stalled(tc.commandTimeoutMs, beforeFetch)
 			private := seenClient(t, timedEndpoint(t, s.adapter, false, nil, nil, threadReadAccess, tc.deadline), "reader.test", "2026-07-28")
 			privateCall := func(name string, arguments map[string]any, target any) { callJSON(t, private, name, arguments, target) }
 			privateAnchor := threadSentIDs(t, privateCall, "INBOX")["INBOX"][7]
