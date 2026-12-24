@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -67,21 +68,24 @@ func requireRemoteOutcome(t *testing.T, result *mcp.CallToolResult, want string)
 
 // guardProbe observes the write guard that stands in for the owner's authority.
 type guardProbe struct {
+	entered chan struct{} // closed at the first entry, just before the reservation
 	held    atomic.Bool
 	longest atomic.Int64 // nanoseconds
 }
 
 // guardedEndpoint serves remote writes through an observed guard.
-func guardedEndpoint(t *testing.T, f *forwardFixture, cfg bridge.ForwardConfig, access func(string) (owneroauth.BearerAccess, bool)) (*httptest.Server, *guardProbe) {
+func guardedEndpoint(t *testing.T, f *forwardFixture, cfg bridge.ForwardConfig, audit *Auditor, access func(string) (owneroauth.BearerAccess, bool)) (*httptest.Server, *guardProbe) {
 	t.Helper()
 	cfg.Enabled = false
-	probe := &guardProbe{}
+	probe := &guardProbe{entered: make(chan struct{})}
+	enter := sync.OnceFunc(func() { close(probe.entered) })
 	server := httptest.NewUnstartedServer(nil)
 	handler, err := NewHTTP("http://"+server.Listener.Addr().String(), owneroauth.Settings{RemoteWrites: true}, false, f.store.adapter, func(group, token string, send func()) bool {
 		grant, ok := access(token)
 		if !ok || !grant.Scopes.Has(group) {
 			return false
 		}
+		enter()
 		probe.held.Store(true)
 		start := time.Now()
 		defer func() {
@@ -92,7 +96,7 @@ func guardedEndpoint(t *testing.T, f *forwardFixture, cfg bridge.ForwardConfig, 
 		}()
 		send()
 		return true
-	}, &cfg, "", nil, nil, 10*time.Second, bridge.Bounds{}, access, http.NotFoundHandler())
+	}, &cfg, "", nil, audit, 10*time.Second, bridge.Bounds{}, access, http.NotFoundHandler())
 	requireForwardSetup(t, err)
 	server.Config.Handler = handler
 	server.Start()
@@ -258,7 +262,7 @@ func TestRemoteForward(t *testing.T) {
 		// that completes during it stops the forward before its final dot.
 		stalled := newSMTPPeer(t, "", holdRcpt)
 		unpaired.Store(false)
-		server, guard := guardedEndpoint(t, f, stalled.config, access)
+		server, guard := guardedEndpoint(t, f, stalled.config, nil, access)
 		session = seenClient(t, server, "send.test", "2026-07-28")
 		result = startForward(t, session, args, func() bool { return stalled.rcpt.Load() != 0 },
 			"forward did not reach RCPT", "forward after unpair during RCPT", "missing tool result after unpair")
@@ -279,7 +283,7 @@ func TestRemoteForward(t *testing.T) {
 		defer lock.Close()
 		requireForwardSetup(t, unix.Flock(int(lock.Fd()), unix.LOCK_EX))
 		f.set(plainStructure("Hello"), "1", "Hello")
-		server, guard = guardedEndpoint(t, f, contended.config, authorizeGroupToken)
+		server, guard = guardedEndpoint(t, f, contended.config, nil, authorizeGroupToken)
 		session = seenClient(t, server, "send.test", "2026-07-28")
 		result = startForward(t, session, args, f.fetchedBody,
 			"forward did not read its source", "forward after quota contention", "missing tool result after quota contention")
@@ -372,22 +376,28 @@ func TestRemoteForward(t *testing.T) {
 			})
 		}
 
-		// A source session that closes while the reservation waits for its
-		// lock stops the forward before SMTP.
+		// A source session that closes after the source read, while the
+		// reservation waits for its lock, stops the forward before SMTP.
 		closing := newSMTPPeer(t, "", "")
 		lock, err := os.Open(closing.config.StateDir)
 		requireForwardSetup(t, err)
 		defer lock.Close()
 		requireForwardSetup(t, unix.Flock(int(lock.Fd()), unix.LOCK_EX))
 		f.set(plainStructure("Hello"), "1", "Hello")
-		session = seenClient(t, forwardEndpoint(t, f, closing.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+		server, guard := guardedEndpoint(t, f, closing.config, nil, authorizeGroupToken)
+		session = seenClient(t, server, "send.test", "2026-07-28")
+		// The forward reads its source on this session, whose closed signal
+		// is the one its submission checks.
+		_, closed, err := f.store.adapter.Sender(t.Context())
+		requireForwardSetup(t, err)
 		result := startForward(t, session, args, f.fetchedBody,
 			"forward did not read its source", "forward after the source closed", "missing tool result after the source closed")
+		waitFor(t, guard.entered, "the forward reaching its reservation")
 		f.mu.Lock()
 		source := f.conn
 		f.mu.Unlock()
 		_ = source.Close()
-		time.Sleep(300 * time.Millisecond)
+		waitFor(t, closed, "the Bridge client closing its session")
 		requireForwardSetup(t, unix.Flock(int(lock.Fd()), unix.LOCK_UN))
 		requireToolError(t, result(), errUnavailable)
 		if closing.connections.Load() != 0 {
