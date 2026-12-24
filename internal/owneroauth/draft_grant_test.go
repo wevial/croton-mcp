@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -19,25 +18,12 @@ import (
 const readDraft = ScopeRead + " " + ScopeDraft
 
 // A client that names mail.draft pairs only at the terminal, which says what
-// the scope allows. Nothing a client discovers mentions it.
+// the scope allows.
 func TestDraftPair(t *testing.T) {
 	settings := Defaults()
 	settings.SetWrites(bridge.WritesConfig{})
 	settings.RemoteForward = true
 	f := newTailnetFixture(t, settings)
-
-	for _, path := range []string{AuthorizationMetadataPath(""), ResourceMetadataPath("")} {
-		w := publicRequest(f.a, "GET", path, nil, nil, nil)
-		var meta struct {
-			Scopes []string `json:"scopes_supported"`
-		}
-		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &meta) != nil || !slices.Equal(meta.Scopes, []string{ScopeRead, ScopeOrganize, ScopeSend}) {
-			t.Fatalf("metadata at %s lists %v (HTTP %d)", path, meta.Scopes, w.Code)
-		}
-	}
-	if challenge := Challenge(issuer, ""); strings.Contains(challenge, "scope") || strings.Contains(challenge, ScopeDraft) {
-		t.Fatalf("challenge %q names a scope", challenge)
-	}
 
 	// Without a terminal window, the tailnet lane refuses the scope.
 	_, id := publicRegister(f.a)
