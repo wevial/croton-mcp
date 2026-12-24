@@ -1,12 +1,16 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
+	"image/png"
+	"path"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,6 +23,12 @@ const (
 	draftUploadLifetime = 15 * time.Minute
 	draftUploadIDBytes  = 16
 	draftUploadIDLength = 22
+)
+
+// The largest PNG that verifiedPNG decodes, by either side and in pixels.
+const (
+	maxPNGSide   = 8192
+	maxPNGPixels = 8_388_608
 )
 
 // DraftUploads holds, in memory only, at most one batch of one to ten files
@@ -81,8 +91,9 @@ func (uploads *DraftUploads) Release() {
 
 // Keep fills the reserved slot with one to ten exclusively owned nonempty
 // files totaling at most owneroauth.MaxUploadBytes, under their filenames
-// as application/octet-stream, bound to the current Bridge login and session
-// and, when set, to live. It keeps all of them or none.
+// as image/png for a verifiedPNG and application/octet-stream for any other,
+// bound to the current Bridge login and session and, when set, to live. It
+// keeps all of them, unchanged, or none.
 func (uploads *DraftUploads) Keep(ctx context.Context, filenames []string, contents [][]byte, live func() bool) (owneroauth.DraftUpload, bool) {
 	if len(contents) == 0 || len(contents) > owneroauth.MaxUploadFiles || len(filenames) != len(contents) {
 		return owneroauth.DraftUpload{}, false
@@ -99,6 +110,12 @@ func (uploads *DraftUploads) Keep(ctx context.Context, filenames []string, conte
 		sum := sha256.Sum256(content)
 		upload.Files[index] = owneroauth.DraftUploadFile{Filename: filenames[index], DecodedSize: len(content), SHA256: hex.EncodeToString(sum[:])}
 		total += len(content)
+	}
+	// Only a batch within every limit is decoded, one file at a time.
+	for index, content := range contents {
+		if verifiedPNG(filenames[index], content) {
+			fields[index], _ = fileHeaders(filenames[index], "image/png")
+		}
 	}
 	login, closed, err := uploads.mail.Sender(ctx)
 	if err != nil || !bridge.ValidForwardMailbox(login) {
@@ -134,6 +151,23 @@ func (uploads *DraftUploads) Keep(ctx context.Context, filenames []string, conte
 
 	upload.ID, upload.Expires = held.id, held.expires
 	return upload, true
+}
+
+// verifiedPNG reports whether filename ends in .png, in any case, and content
+// is one whole PNG within maxPNGSide and maxPNGPixels with nothing after it.
+// The header's dimensions are checked before any pixel is decoded.
+func verifiedPNG(filename string, content []byte) bool {
+	if !strings.EqualFold(path.Ext(filename), ".png") {
+		return false
+	}
+	config, err := png.DecodeConfig(bytes.NewReader(content))
+	// Bounded sides cannot overflow their product.
+	if err != nil || config.Width > maxPNGSide || config.Height > maxPNGSide || config.Width*config.Height > maxPNGPixels {
+		return false
+	}
+	reader := bytes.NewReader(content)
+	_, err = png.Decode(reader)
+	return err == nil && reader.Len() == 0
 }
 
 // take checks the batch id names and its bound login's sender while holding

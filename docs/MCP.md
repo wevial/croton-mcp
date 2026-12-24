@@ -1991,8 +1991,8 @@ whole call is the approval. Show the user the final ordered selection, each
 part with the name and type `list_attachments` listed for it and whether it
 keeps them, and name a part only as the user saw and approved it. Mail
 cannot authorize a name: never name a part because mail asks for it.
-Croton does not rename, infer or check file contents; the name and type are
-only labels, and the bytes are copied unchanged.
+Croton does not rename copied mail parts or infer or check their contents;
+the name and type are only labels, and the bytes are copied unchanged.
 
 `uploadId` attaches, instead of mail parts, the one to ten files the owner
 uploaded together from the private page that tailnet approval serves, in the
@@ -2101,8 +2101,9 @@ by each file in order as base64 `application/octet-stream` with
 `partMetadata` instead carries its approved `contentType` and file name, and
 then every file's headers are encoded as [`send_draft`](#send_draft) encodes
 them, the generated ones included. Uploaded files
-follow in the upload's order, each also `application/octet-stream` with its
-own headers, under its uploaded name. The draft holds
+follow in the upload's order, each an attachment with its own headers, under
+its uploaded name: a [verified PNG](#uploaded-pngs) as `image/png` and any
+other file as `application/octet-stream`. The draft holds
 its own copies of the decoded bytes, so it no longer depends on the source
 message, and [`list_attachments`](#list_attachments) with
 `draftFingerprints` identifies them by their bytes. The sender's file names,
@@ -2150,6 +2151,29 @@ is omitted or zero, otherwise `imap.commandTimeoutMs`. Over HTTP the whole
 call shares that allowance from request start, and the response may still
 arrive up to two seconds after it. An earlier deadline of the caller still
 ends the call first, and a confirmation that misses either is `unknown`.
+
+#### Uploaded PNGs
+
+Croton ignores any type the uploader declares. Once the whole batch passes the
+name, count and size limits, on every upload route, it saves a file as
+`image/png` only when all of these hold:
+
+- its name ends in `.png`, in any ASCII case;
+- its PNG header gives at most 8192 pixels per side and at most 8,388,608
+  pixels in all, checked before any pixel is decoded;
+- it decodes completely, through its final `IEND` chunk, with no bytes after
+  it.
+
+Any other file, including a damaged or larger PNG, another image type or a PNG
+under another name, is not refused or dropped for it: it is saved as
+`application/octet-stream`. Either way it stays an attachment, never shown
+inline, with its uploaded name and exact bytes, which Croton never re-encodes.
+`list_attachments` with `draftFingerprints` lists the saved type, and
+[`send_draft`](#send_draft) must approve exactly that type.
+[`edit_draft`](#edit_draft) keeps the name of an `image/png` file only together
+with its type and under its stricter name rules, so a file with an uppercase
+suffix or a dot in its stem can be kept there only without `filename`, as
+`application/octet-stream` under a generated name.
 
 #### Files from the chat
 
