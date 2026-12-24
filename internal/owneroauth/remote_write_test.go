@@ -277,8 +277,11 @@ func terminalPair(t *testing.T, a *Authority, dir, scope string) (tokenPair, str
 	if err != nil {
 		t.Fatal(err)
 	}
-	display := bytes.NewBufferString(details.Code + "\n")
-	err = Terminal(t.Context(), dir, "approve", display)
+	display := new(bytes.Buffer)
+	err = Terminal(t.Context(), dir, "approve", struct {
+		io.Reader
+		io.Writer
+	}{strings.NewReader(details.Code + "\n"), display})
 	stop()
 	if err != nil {
 		t.Fatal(err)

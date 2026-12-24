@@ -321,8 +321,8 @@ Until then, or until either deadline passes, the request keeps its place in
 the queue, and restarting `serve` drops it with any approval. A request
 approved in a terminal window is recorded at approval, as with
 `croton-mcp approve`.
-Opening the page approves nothing. A request for `mail.organize`
-needs a terminal window and terminal approval even when remote writes are
+Opening the page approves nothing. A request for `mail.organize`,
+`mail.send` or `mail.draft` needs a terminal window and terminal approval even when remote writes are
 enabled.
 
 **State and lifetimes.** Use the same absolute, symlink-free `--state-dir`
@@ -437,6 +437,17 @@ client needs when pairing: a tool that later joins an approved group, such as
 but a group you did not approve does. A client paired before groups for any
 write needs one fresh pairing; its earlier grant is refused rather than
 widened. A client paired before groups for reads only keeps reading.
+
+To let a client save drafts, including your selected files, without moving,
+deleting or sending mail, configure it to request exactly `mail.read
+mail.draft`, pair it and approve it with `croton-mcp approve`, which says what
+`mail.draft` allows. This needs a build after `v0.1.0-beta.12`. The client then lists the reads, `create_draft` and, when
+`writes.exposeDraftSenders` is true, `list_sender_addresses`. It cannot edit
+or discard a draft, so do that in Proton Mail. Without `mail.read` it cannot
+reopen what it saved. Croton never advertises `mail.draft`, so a client that requests the
+advertised scopes asks for `mail.organize` instead. An existing grant is never
+converted: unpair the client, then pair it again with the narrower scopes.
+The scope is for HTTP only; `writes.groups` does not take it.
 
 Remote Archive and Trash stay off unless you opt in explicitly:
 
@@ -644,10 +655,10 @@ Every client that may call `create_draft` then also lists
 addresses paired with it here (see
 [MCP.md](MCP.md#list_sender_addresses)). This shares your identities with
 those clients, including every HTTP client already paired with
-`mail.organize`, without a new pairing. An HTTP client without that group
-and any client of a read-only configuration never see them. A `writes.groups`
+`mail.organize` or `mail.draft`, without a new pairing. An HTTP client with
+neither and any client of a read-only configuration never see them. A `writes.groups`
 list without `mail.organize` hides them from stdio clients only: HTTP ignores
-that list, so paired `mail.organize` clients still see them. Omitted or
+that list, so paired `mail.organize` and `mail.draft` clients still see them. Omitted or
 false, the tool is neither listed nor callable.
 The listing approves nothing: `create_draft`, `create_forward_draft` and
 `send_draft` still check each `from` when they run. Croton reads the
@@ -705,7 +716,7 @@ same way. Croton keeps all of them or none. The next page lists each file
 in the order your browser sent them, with its name, decoded size and
 SHA-256, then one expiry and one upload ID for all of them. Give that ID to
 your MCP client yourself, with the exact draft you approve: one client with
-`mail.organize` can then save the files, in the listed order, in one new
+`mail.organize` or `mail.draft` can then save the files, in the listed order, in one new
 draft with `create_draft` (see [MCP.md](MCP.md#create_draft)). The ID cannot
 send the draft. Croton checks the Host, TLS, your device and the page's exact
 `Origin` on every upload, keeps the files only in memory and holds one upload
@@ -749,7 +760,7 @@ It refreshes the pairing's token from the Keychain and posts the files, in the
 order named, to the destination with no `Origin` and no redirects, then
 prints only the upload ID on stdout. A local agent can run it and pass the
 ID unchanged to `create_draft` over HTTP, with no handoff through you: that
-call still needs the agent's own `mail.organize` grant and is a write your
+call still needs the agent's own `mail.organize` or `mail.draft` grant and is a write your
 client asks you about, as any `create_draft` is. The ID works once for one
 draft, as an ID from the page does, and cannot send it (see
 [MCP.md](MCP.md#create_draft)). Croton accepts the files only over TLS at
@@ -776,7 +787,7 @@ opens nothing; on another system, `serve` refuses it.
 files**, not only your agent: Croton checks the user ID of the connecting
 process with the kernel, and nothing else about it. Staging grants no
 access to mail. Saving a draft still takes a client with its own
-`mail.organize` grant and the ID.
+`mail.organize` or `mail.draft` grant and the ID.
 
 Name one to ten files, with the same state directory as `serve`:
 

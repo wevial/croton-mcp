@@ -259,7 +259,9 @@ func TestLocalUpload(t *testing.T) {
 		}
 	})
 
-	t.Run("RoundTrip", func(t *testing.T) {
+	// Three staged files, four recipients and an approved alternate sender
+	// reach one draft that reads back the same.
+	roundTrip := func(t *testing.T, write string) {
 		bridge, config := draftBridge(t)
 		editConfig(t, config, func(cfg map[string]any) {
 			cfg["writes"] = map[string]any{"draftSenders": []map[string]string{{"login": "owner@example.test", "address": "Alias@example.test"}}}
@@ -279,7 +281,7 @@ func TestLocalUpload(t *testing.T) {
 			t.Fatal("a read-only client saved the draft")
 		}
 
-		session := connect("mail.read", "mail.organize")
+		session := connect("mail.read", write)
 		if result := call(t, session, "create_draft", draft); result != `{"outcome":"accepted"}` {
 			t.Fatalf("create_draft = %s", result)
 		}
@@ -287,6 +289,11 @@ func TestLocalUpload(t *testing.T) {
 		if got.from != "Alias@example.test" || got.to != strings.Join(to, ", ") || !slices.Equal(got.files, listing(files)) {
 			t.Fatalf("reopened draft = %+v", got)
 		}
+		if appended := bridge.Appended(); len(appended) != 1 {
+			t.Fatalf("Bridge got %d APPENDs, want one", len(appended))
+		}
 		p.stop(t)
-	})
+	}
+	t.Run("RoundTrip", func(t *testing.T) { roundTrip(t, "mail.organize") })
+	t.Run("Narrow", func(t *testing.T) { roundTrip(t, "mail.draft") })
 }

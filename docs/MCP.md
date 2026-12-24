@@ -98,8 +98,8 @@ token returns `401 invalid_client` and consumes neither. Confidential clients fo
 A `none` client sends no secret and no `Authorization` header.
 
 The protected resource metadata and the authorization server metadata list
-every scope the configuration enables in the same `scopes_supported` list, so
-a client that requests the advertised scopes asks for every enabled group. The
+every mail group the configuration enables in the same `scopes_supported`
+list, so a client that requests the advertised scopes asks for every enabled group. The
 `401` challenge names only the resource metadata URL and demands no scope, so
 a client configured for `mail.read` can request it alone while writes are on.
 Scopes name mail groups, not tools: `mail.read` covers the twelve read tools,
@@ -114,6 +114,20 @@ before scope support allows the twelve read tools. No list names `draft.upload`,
 and a public registration or authorization that names it is refused: only a
 Mac paired with `croton-mcp upload-pair` holds it, alone and never with a mail
 scope (see [INSTALL.md](INSTALL.md)).
+
+No list or challenge names `mail.draft` either, but in builds after
+`v0.1.0-beta.12` a client may request it by name while writes are on, and only
+terminal approval grants it. It is a narrower choice than `mail.organize`: it
+grants `create_draft` and, when the config sets `writes.exposeDraftSenders`,
+`list_sender_addresses`, and nothing else. Its client cannot move, delete,
+edit, discard or send mail, manage mailboxes, forward or save attachments to
+the host. It brings no access to the read tools, so request `mail.read
+mail.draft` for a client that must also reopen the draft it saved. As with
+`mail.organize`, `create_draft` can still copy attachments of a message whose
+IDs the client already holds. The terminal approval says that the scope covers
+creating drafts and listing sender addresses. A refresh keeps or narrows such a
+grant and never adds `mail.organize`; an existing grant gains `mail.draft` only
+by pairing again with that scope.
 
 `mail.organize` grants `mark_read`, `mark_unread`, `star_mail`,
 `unstar_mail`, `apply_cleanup` together with `mail.read` (see
@@ -148,14 +162,16 @@ holds needs no new pairing: naming an export directory, for example, lists
 never requested needs a new pairing. `mail.read` is independent of the write
 groups, so a request for only write groups grants just their tools. Unknown
 or disabled authorization scopes, including the per-tool scopes of earlier
-releases, return `invalid_scope`.
+releases other than `mail.send` and `mail.draft`, which now name current
+scopes, return `invalid_scope`.
 
 Grants approved before mail groups named one scope per tool. Croton records
 which grants it approved for groups and never maps an earlier per-tool scope
-to a group, not even `mail.send`, which is spelled like one. An earlier code,
+to a current one, not even `mail.send` or `mail.draft`, which are spelled the
+same. An earlier code,
 access token or refresh token that holds any write scope is refused, with
 `invalid_grant` at the token endpoint and `401` at the MCP endpoint, so its
-client pairs once more and requests the groups it needs. An earlier
+client pairs once more and requests the scopes it needs. An earlier
 read-only grant keeps its reads and gains nothing.
 
 Remote `move_mail` is narrower than on stdio. Its destination must be exactly
@@ -236,11 +252,12 @@ in flight. An IMAP write already issued may have applied even if its
 reply was lost. Croton reports that UID as unknown and never replays it.
 
 The switch changes availability, not authorization: a bearer still needs
-`mail.organize` or `mail.send` for the writer's group, and no existing grant
-gains a group. Restarting the listener with `"writes": {"enabled": false}`
+`mail.organize` or `mail.send` for the writer's group, or `mail.draft` for
+`create_draft` and `list_sender_addresses`, and no existing grant
+gains a scope. Restarting the listener with `"writes": {"enabled": false}`
 removes every HTTP writer, and restarting it with `writes.enabled` omitted
 removes `archive_mail` and `trash_mail`, including for previously issued
-tokens, which keep their groups. Removing `forward.smtpPort` removes
+tokens, which keep their scopes. Removing `forward.smtpPort` removes
 `mail.send` and its writers the same way, and removing
 `attachments.exportDir` removes `save_attachment`. The same setting controls
 stdio writes.
@@ -1695,8 +1712,8 @@ and one approved sender for the login that the credential helper prints:
    [INSTALL.md](INSTALL.md#attach-files-to-a-draft)), and gives the upload ID
    to the client. An agent on the Linux host that runs Croton can instead
    stage them itself with `croton-mcp upload-local`.
-2. A client with `mail.organize` saves the draft, and the client asks the
-   owner to approve this write:
+2. A client with `mail.organize`, or over HTTP `mail.read mail.draft`, saves
+   the draft, and the client asks the owner to approve this write:
 
    ```json
    {
@@ -1902,7 +1919,7 @@ copies of one to ten attachments of one message. It never sends it; see
 their approved fingerprints. [`edit_draft`](#edit_draft) replaces one,
 keeping, replacing or removing its files. It needs
 writes on and `mail.organize` granted by the stdio `writes.groups` list or
-the HTTP grant. It needs no SMTP settings: `forward` settings and `mail.send`
+the HTTP grant, or `mail.draft` in the HTTP grant. It needs no SMTP settings: `forward` settings and `mail.send`
 neither grant nor remove it. Otherwise the catalog omits
 `create_draft` and a call by name is refused before Bridge: stdio returns an
 unknown tool error and HTTP returns `access_denied`.
@@ -2003,7 +2020,7 @@ A paired Mac's batch also works only while the Mac's
 `draft.upload` grant does: once the owner revokes it or it ends, the ID
 returns `not_found` before any Bridge command, and the next upload may take
 its place. The call still
-needs its own `mail.organize` bearer, as neither the upload grant nor local
+needs its own `mail.organize` or `mail.draft` bearer, as neither the upload grant nor local
 staging has mail access. An ID it no longer holds returns `not_found` before
 any Bridge command. After argument validation, Croton checks the ID,
 session, expiry and any grant, then authorizes the sender against the
@@ -2241,7 +2258,8 @@ drafts.
 and [`edit_draft`](#edit_draft) accept for the login authenticated on the
 current Bridge session, so a client can offer them before it stages files. It is offered only where
 `create_draft` is, needing writes on and `mail.organize` granted by the stdio
-`writes.groups` list or the HTTP grant, and only once the owner sets
+`writes.groups` list or the HTTP grant, or `mail.draft` in the HTTP grant,
+and only once the owner sets
 `writes.exposeDraftSenders` to true (see
 [INSTALL.md](INSTALL.md#send-drafts-from-another-address)). It adds no grant.
 Otherwise the catalog omits it and a call by name is refused before Bridge:
@@ -2881,8 +2899,8 @@ address or token.
 Over HTTP the bearer is checked at dispatch and again once the quota check
 ends, before the result is released: a grant revoked meanwhile returns
 `access_denied`, one that lost `mail.send` gets `sendDraft: false` and no
-`sendQuota`, and one that lost `mail.organize` gets `createDraft: false` and
-no routes.
+`sendQuota`, and one left with neither `mail.organize` nor `mail.draft` gets
+`createDraft: false` and no routes. Either scope reports the same routes.
 
 ### `preview_cleanup`
 

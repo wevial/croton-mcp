@@ -108,7 +108,7 @@ func (a *Authority) refresh(ctx context.Context, form url.Values, presented cred
 			return errState
 		}
 		// A mail family never gains draft.upload, nor an upload family a mail scope.
-		resource, allowed := a.issuer+"/mcp", a.settings.Scopes()
+		resource, allowed := a.issuer+"/mcp", a.settings.requestable()
 		s.enabled = a.settings.EffectiveScopes(s.family.Scopes, s.family.Grouped)
 		if s.family.Node != "" {
 			resource, allowed, s.enabled = upload, oauth2.Arguments{ScopeUpload}, a.uploadScopes(s.family.Scopes)

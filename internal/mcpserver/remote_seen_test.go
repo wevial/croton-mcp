@@ -38,15 +38,15 @@ func timedEndpoint(t *testing.T, mail Mail, enabled bool, forward *bridge.Forwar
 }
 
 // httpEndpoint serves HTTP under settings as the listener does: the write
-// dispatch exists only while writes are on and admits a client's granted group.
+// dispatch exists only while writes are on and admits a client's granted scope.
 func httpEndpoint(t *testing.T, mail Mail, settings owneroauth.Settings, forward *bridge.ForwardConfig, exportDir string, uploads *DraftUploads, audit *Auditor, access func(string) (owneroauth.BearerAccess, bool), timeout time.Duration) *httptest.Server {
 	t.Helper()
 	s := httptest.NewUnstartedServer(nil)
 	var dispatchWrite func(string, string, func()) bool
 	if settings.RemoteWrites {
-		dispatchWrite = func(group, token string, send func()) bool {
+		dispatchWrite = func(scope, token string, send func()) bool {
 			grant, ok := access(token)
-			if !ok || grant.Client == "" || !grant.Scopes.Has(group) {
+			if !ok || grant.Client == "" || !grant.Scopes.Has(scope) {
 				return false
 			}
 
@@ -114,6 +114,8 @@ var groupTokens = map[string]owneroauth.BearerAccess{
 	"reader.test":     {Client: "r", Scopes: []string{owneroauth.ScopeRead}},
 	"organize.test":   {Client: "o", Scopes: []string{owneroauth.ScopeOrganize}},
 	"send.test":       {Client: "s", Scopes: []string{owneroauth.ScopeSend}},
+	"drafter.test":    {Client: "d", Scopes: []string{owneroauth.ScopeDraft}},
+	"draft.test":      {Client: "d", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeDraft}},
 	"both.test":       {Client: "b", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeOrganize}},
 	"all.test":        {Client: "a", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeOrganize, owneroauth.ScopeSend}},
 	"clientless.test": {Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeOrganize, owneroauth.ScopeSend}},

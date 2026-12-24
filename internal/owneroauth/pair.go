@@ -341,7 +341,7 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	}
 
 	// An upload client names draft.upload alone for the private resource.
-	resource, allowed, scopes := a.issuer+"/mcp", a.settings.Scopes(), oauth2.Arguments{ScopeRead}
+	resource, allowed, scopes := a.issuer+"/mcp", a.settings.requestable(), oauth2.Arguments{ScopeRead}
 	if client.Node != "" {
 		resource, allowed, scopes = a.uploadResource(), oauth2.Arguments{ScopeUpload}, nil
 	}
