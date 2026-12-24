@@ -247,7 +247,8 @@ func TestThreadExtraFolders(t *testing.T) {
 
 		// Over HTTP, the call's read budget running out while a folder is
 		// held, before that folder's own cap, keeps what was read and skips
-		// every later folder.
+		// every later folder. The anchor is looked up in process, over the
+		// same adapter its ID is bound to, so no budget cuts that search.
 		held := make(chan struct{})
 		var budgetServer *testkit.Server
 		budgetOptions := &testkit.StatefulOptions{Mailboxes: threadExtraMailboxes()}
@@ -264,10 +265,11 @@ func TestThreadExtraFolders(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = budgetServer.Close() })
 		t.Cleanup(func() { close(held) })
-		_, endpoint := serveReads(t, budgetServer, true, bridge.BoundsPatch{ReadTimeoutMs: &budget}, nil, 0, threadReadAccess)
+		budgetAdapter, endpoint := serveReads(t, budgetServer, true, bridge.BoundsPatch{ReadTimeoutMs: &budget}, nil, 0, threadReadAccess)
 		remote := seenClient(t, endpoint, "reader.test", "2026-07-28")
 		remoteCall := func(name string, arguments map[string]any, target any) { callJSON(t, remote, name, arguments, target) }
-		remoteAnchor := threadSentIDs(t, remoteCall, "INBOX")["INBOX"][7]
+		local := connectTestClient(t, Options{Mail: budgetAdapter})
+		remoteAnchor := threadSentIDs(t, func(name string, arguments map[string]any, target any) { callJSON(t, local, name, arguments, target) }, "INBOX")["INBOX"][7]
 		before = len(budgetServer.Commands())
 		var spent getThreadResult
 		remoteCall("get_thread", map[string]any{"messageId": remoteAnchor, "extraFolders": []string{"Stalled", "Archive"}}, &spent)
@@ -282,7 +284,8 @@ func TestThreadExtraFolders(t *testing.T) {
 		// A held folder's own command timing out, while its cap and the
 		// call's deadline still run, moves on to the next folder. A private
 		// listener's request deadline running out instead keeps the anchor
-		// and skips every later folder.
+		// and skips every later folder. The anchor is again looked up in
+		// process, outside that deadline.
 		stalled := func(commandTimeoutMs int, beforeFetch func()) *threadSentFixture {
 			hold := make(chan struct{})
 			var s *threadSentFixture
@@ -314,7 +317,8 @@ func TestThreadExtraFolders(t *testing.T) {
 			s := stalled(tc.commandTimeoutMs, beforeFetch)
 			private := seenClient(t, timedEndpoint(t, s.adapter, false, nil, nil, threadReadAccess, tc.deadline), "reader.test", "2026-07-28")
 			privateCall := func(name string, arguments map[string]any, target any) { callJSON(t, private, name, arguments, target) }
-			privateAnchor := threadSentIDs(t, privateCall, "INBOX")["INBOX"][7]
+			local := connectTestClient(t, Options{Mail: s.adapter})
+			privateAnchor := threadSentIDs(t, func(name string, arguments map[string]any, target any) { callJSON(t, local, name, arguments, target) }, "INBOX")["INBOX"][7]
 			before = len(s.server.Commands())
 			var thread getThreadResult
 			privateCall("get_thread", map[string]any{"messageId": privateAnchor, "extraFolders": []string{"Stalled", "Archive"}}, &thread)
