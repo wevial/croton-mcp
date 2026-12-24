@@ -125,13 +125,17 @@ func (f *threadSentFixture) login(address string) error {
 }
 
 // threadSentIDs searches each mailbox for the opaque ID of every message,
-// by mailbox and UID.
+// by mailbox and UID. A partial page, which may lack any of them, fails the
+// test.
 func threadSentIDs(t *testing.T, call func(string, map[string]any, any), mailboxes ...string) map[string]map[uint32]string {
 	t.Helper()
 	ids := map[string]map[uint32]string{}
 	for _, mailbox := range mailboxes {
 		var page wireSearch
 		call("search_mail", map[string]any{"mailbox": mailbox}, &page)
+		if page.Truncated {
+			t.Fatalf("search_mail in %s returned a partial page of %d messages", mailbox, len(page.Results))
+		}
 		ids[mailbox] = map[uint32]string{}
 		for _, item := range page.Results {
 			ids[mailbox][item.UID] = item.ID
