@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
 )
 
@@ -19,8 +18,7 @@ func fullDraftEndpoint(t *testing.T, f *forwardFixture, audit *Auditor, access f
 	t.Helper()
 	adapter := listingAdapter(t, f, true, aliasSender)
 	p := newSMTPPeer(t, "", "")
-	settings := owneroauth.Settings{RemoteForward: true}
-	settings.SetWrites(bridge.WritesConfig{Enabled: new(true)})
+	settings := owneroauth.Settings{RemoteWrites: true, ExplicitWrites: true, RemoteForward: true}
 	uploads := NewDraftUploads(adapter, []string{owneroauth.UploadLocalHost, owneroauth.UploadPairedMac, owneroauth.UploadPrivatePicker})
 	return httpEndpoint(t, adapter, settings, &p.config, newExportDir(t), uploads, audit, access, 10*time.Second), p
 }
