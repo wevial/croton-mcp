@@ -8,6 +8,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"mime/multipart"
 	"net"
@@ -749,5 +752,101 @@ func TestDraftUploadBatch(t *testing.T) {
 		requireToolError(t, callTool(t, session, createDraftTool, uploadArgs(id)), errNotFound)
 		x.requireNoBridge(t, "a retry after an unknown save")
 		x.requireEmpty(t, "an unknown save")
+	})
+}
+
+// pngBytes is a valid synthetic PNG of width by height pixels.
+func pngBytes(t *testing.T, width, height int) []byte {
+	t.Helper()
+	var encoded bytes.Buffer
+	requireForwardSetup(t, png.Encode(&encoded, image.NewPaletted(image.Rect(0, 0, width, height), color.Palette{color.Black, color.White})))
+	return encoded.Bytes()
+}
+
+// pngBatch is a valid PNG, text and a valid PNG with an uppercase suffix, as
+// a draft or message carries them, not in alphabetical order.
+func pngBatch(t *testing.T) []sentFile {
+	t.Helper()
+	return []sentFile{
+		{"zebra.png", "image/png", pngBytes(t, 3, 2)},
+		{"notes.txt", "application/octet-stream", []byte("synthetic notes\r\n")},
+		{"Alpha.PNG", "image/png", pngBytes(t, 5, 4)},
+	}
+}
+
+// saveBatch uploads files, saves them by uploadId and returns the draft that
+// Bridge received, which must carry exactly files in order.
+func (x *uploadFixture) saveBatch(t *testing.T, files []sentFile) string {
+	t.Helper()
+	id := x.shareBatch(t, files)
+	requireRemoteOutcome(t, callTool(t, seenClient(t, x.public, "organize.test", "2026-07-28"), createDraftTool, uploadArgs(id)), "accepted")
+	literal, _ := x.requireOneAppend(t)
+	requireFiles(t, requireComposedParts(t, literal, uploadTo...), files)
+	return literal
+}
+
+func TestUploadPNG(t *testing.T) {
+	// Verified PNGs are saved as image/png beside a generic file, in order
+	// and unchanged.
+	t.Run("Batch", func(t *testing.T) {
+		newUploadFixture(t).saveBatch(t, pngBatch(t))
+	})
+
+	// Only a whole PNG within the limits, here exactly at both, under a
+	// .png name is image/png. Every other file is kept as a generic one. The
+	// oversized PNGs are otherwise valid, so only the limits exclude them.
+	t.Run("Fallback", func(t *testing.T) {
+		small, octets := pngBytes(t, 3, 2), "application/octet-stream"
+		iend := len(small) - 12 // the IEND chunk is 12 bytes
+		newUploadFixture(t).saveBatch(t, []sentFile{
+			{"exact.png", "image/png", pngBytes(t, 8192, 1024)},
+			{"truncated.png", octets, small[:iend]},
+			{"signature.png", octets, small[:8]},
+			{"trailing.png", octets, append(slices.Clone(small), 0)},
+			{"wide.png", octets, pngBytes(t, 8193, 1)},
+			{"tall.png", octets, pngBytes(t, 1, 8193)},
+			{"large.png", octets, pngBytes(t, 4096, 2049)},
+			{"photo.bin", octets, small},
+		})
+	})
+
+	// The reopened draft lists the saved types, and only an approval of
+	// exactly those types sends it.
+	t.Run("Approval", func(t *testing.T) {
+		x := newUploadFixture(t)
+		files := pngBatch(t)
+		x.serveSavedDraft(t, x.saveBatch(t, files))
+		var found wireSearch
+		callJSON(t, x.client, "search_mail", map[string]any{"mailbox": draftsMailbox}, &found)
+		if len(found.Results) != 1 {
+			t.Fatal("saved draft not found")
+		}
+		draft := found.Results[0].ID
+		var names, types []string
+		var contents [][]byte
+		for _, file := range files {
+			names, types, contents = append(names, file.filename), append(types, file.contentType), append(contents, file.content)
+		}
+		requireFingerprints(t, x.client, draft, names, types, contents...)
+
+		p := newSMTPPeer(t, "", "")
+		session := seenClient(t, forwardEndpoint(t, x.forwardFixture, p.config, nil, authorizeGroupToken), "all.test", "2026-07-28")
+		args := sendPartsArgs(draft, listFingerprints(t, session, draft))
+		args["to"] = uploadTo
+		changed := listFingerprints(t, session, draft)
+		changed[2]["contentType"] = "application/octet-stream"
+		generic := sendPartsArgs(draft, changed)
+		generic["to"] = uploadTo
+		x.takeLog()
+		requireToolError(t, callTool(t, session, sendDraftTool, generic), errInvalidArgument)
+		requireNoSMTP(t, p, "a generic approval of a PNG")
+
+		requireRemoteOutcome(t, callTool(t, session, sendDraftTool, args), "accepted")
+		requireFiles(t, requireSentParts(t, <-p.deliveries, uploadTo...), files)
+		time.Sleep(100 * time.Millisecond)
+		if p.connections.Load() != 1 || p.data.Load() != 1 || len(p.deliveries) != 0 {
+			t.Fatal("expected exactly one SMTP transaction")
+		}
+		x.requireNoWrite(t)
 	})
 }
