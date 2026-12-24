@@ -30,7 +30,7 @@ var (
 )
 
 type Settings struct {
-	RemoteWrites       bool   // owner config permits terminal grants of mail.organize
+	RemoteWrites       bool   // owner config permits terminal grants of mail.organize and mail.draft
 	ExplicitWrites     bool   // owner config explicitly enabled writes, also making archive_mail and trash_mail available to mail.organize
 	RemoteForward      bool   // with RemoteWrites, owner config names Bridge SMTP for mail.send
 	BasePath           string // validated serve prefix, empty at the host root
@@ -159,7 +159,12 @@ const (
 	ScopeSend     = bridge.WriteGroupSend
 )
 
-var writeScopes = []string{ScopeOrganize, ScopeSend}
+// ScopeDraft lets a client create drafts and list the owner's sender addresses
+// without the rest of mail.organize. A client must ask for it by name: no
+// metadata document or challenge advertises it, and it brings no read access.
+const ScopeDraft = "mail.draft"
+
+var writeScopes = []string{ScopeOrganize, ScopeSend, ScopeDraft}
 
 // ScopeUpload lets a native client paired from the private listener stage
 // files, and nothing else. No metadata document or challenge advertises it,
@@ -183,7 +188,7 @@ func (a *Authority) uploadAccess(now, until time.Time) time.Time {
 }
 
 // SetWrites applies the owner's writes.enabled. Omitted or true permits
-// mail.organize. Remote Archive and Trash are default-off: only an explicit
+// mail.organize and mail.draft. Remote Archive and Trash are default-off: only an explicit
 // true makes them available to mail.organize.
 func (s *Settings) SetWrites(writes bridge.WritesConfig) {
 	s.RemoteWrites = writes.On()
@@ -201,8 +206,8 @@ func (s *Settings) SetExport(attachments bridge.AttachmentsConfig) string {
 	return attachments.ExportDir
 }
 
-// Scopes lists every scope the configuration enables. Both metadata documents
-// advertise this list.
+// Scopes lists every scope the configuration advertises, in both metadata
+// documents.
 func (s Settings) Scopes() oauth2.Arguments {
 	if !s.RemoteWrites {
 		return oauth2.Arguments{ScopeRead}
@@ -214,9 +219,19 @@ func (s Settings) Scopes() oauth2.Arguments {
 	return scopes
 }
 
+// requestable lists every scope a mail client may ask for: the advertised ones
+// and, with writes on, mail.draft.
+func (s Settings) requestable() oauth2.Arguments {
+	scopes := s.Scopes()
+	if s.RemoteWrites {
+		scopes = append(scopes, ScopeDraft)
+	}
+	return scopes
+}
+
 // retired reports whether a stored grant predates mail groups and names a
-// write. Its per-tool scopes cannot map to a group by name, mail.send
-// included, so it confers nothing until its client pairs again.
+// write. Its per-tool scopes cannot map to a current scope by name, mail.send
+// and mail.draft included, so it confers nothing until its client pairs again.
 func retired(stored oauth2.Arguments, grouped bool) bool {
 	return !grouped && slices.ContainsFunc(stored, func(scope string) bool { return scope != ScopeRead })
 }
@@ -233,7 +248,7 @@ func (s Settings) EffectiveScopes(stored oauth2.Arguments, grouped bool) oauth2.
 		return oauth2.Arguments{ScopeRead}
 	}
 
-	return slices.DeleteFunc(s.Scopes(), func(scope string) bool {
+	return slices.DeleteFunc(s.requestable(), func(scope string) bool {
 		return !stored.Has(scope)
 	})
 }
@@ -253,7 +268,7 @@ func requestedScopes(raw string, allowed oauth2.Arguments) (oauth2.Arguments, er
 }
 
 // Grouped marks a record approved for mail groups. Older records name
-// per-tool scopes, one of them spelled like the mail.send group.
+// per-tool scopes, two of them spelled like mail.send and mail.draft.
 type grant struct {
 	Scopes                                oauth2.Arguments
 	Grouped                               bool
@@ -452,7 +467,7 @@ func (a *Authority) redeem(form url.Values, presented credentials) (tokenPair, e
 }
 
 // DispatchWrite holds off unpair and token rotation until send has issued one
-// STORE or MOVE, or sent one message's final dot, under a write group. The
+// STORE or MOVE, or sent one message's final dot, under a write scope. The
 // caller waits for the Bridge reply after this returns.
 func (a *Authority) DispatchWrite(scope, token string, send func()) bool {
 	a.mu.Lock()

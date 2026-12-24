@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -330,6 +331,11 @@ func Terminal(ctx context.Context, dir, command string, tty io.ReadWriter) error
 		shown = append(shown, r.Listing)
 		if r.Device != "" {
 			if _, err := fmt.Fprintf(tty, "Upload-only client from verified device: %+q\nTailnet account: %+q\n", r.Device, r.Account); err != nil {
+				return errDenied
+			}
+		}
+		if slices.Contains(strings.Fields(r.Scopes), ScopeDraft) {
+			if _, err := fmt.Fprintln(tty, "mail.draft lets this client create drafts and list your sender addresses."); err != nil {
 				return errDenied
 			}
 		}

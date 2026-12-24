@@ -62,10 +62,11 @@ func (dispatch httpDispatch) readCall(method string, req mcp.Request) bool {
 // reply_mail_with_attachments, forward_with_attachments, reply_all_mail,
 // send_draft and unsubscribe and, with an export directory, save_attachment
 // can be registered over HTTP, and over a Bridge adapter apply_cleanup, which
-// also needs mail.read. With uploads, the owner's upload slot, that
+// also needs mail.read. A bearer's mail.draft grants create_draft and
+// list_sender_addresses alone. With uploads, the owner's upload slot, that
 // create_draft also takes an uploadId. A public listener queues reads as
 // bounds sets out.
-func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail, dispatchWrite func(group, token string, send func()) bool, forward *bridge.ForwardConfig, exportDir string, uploads *DraftUploads, audit *Auditor, timeout time.Duration, bounds bridge.Bounds, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
+func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail, dispatchWrite func(scope, token string, send func()) bool, forward *bridge.ForwardConfig, exportDir string, uploads *DraftUploads, audit *Auditor, timeout time.Duration, bounds bridge.Bounds, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" || authorize == nil || oauth == nil || timeout <= 0 {
 		return nil, errors.New("HTTP authorizer unavailable")
@@ -342,8 +343,21 @@ func auditLimited(audit *Auditor, base string, r *http.Request) {
 	audit.OAuth(event)
 }
 
+// grantedScope returns the scope in access that grants a writer: the tool's
+// mail group, or else mail.draft for the two tools that scope covers. It is
+// empty when neither does.
+func grantedScope(access owneroauth.BearerAccess, name string) string {
+	if group := mailGroups[name]; access.Scopes.Has(group) {
+		return group
+	}
+	if (name == createDraftTool || name == listSenderAddressesTool) && access.Scopes.Has(owneroauth.ScopeDraft) {
+		return owneroauth.ScopeDraft
+	}
+	return ""
+}
+
 // All paired clients of this account share one write slot.
-func scopedTools(dispatchWrite func(group, token string, send func()) bool, offered func(string) bool, authorize func(string) (owneroauth.BearerAccess, bool), audit *Auditor) mcp.Middleware {
+func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offered func(string) bool, authorize func(string) (owneroauth.BearerAccess, bool), audit *Auditor) mcp.Middleware {
 	writeSlot := make(chan struct{}, 1)
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
@@ -358,9 +372,9 @@ func scopedTools(dispatchWrite func(group, token string, send func()) bool, offe
 			}
 			allowedTo := func(access owneroauth.BearerAccess, valid bool) func(string) bool {
 				return func(name string) bool {
-					if group, write := mailGroups[name]; write {
+					if _, write := mailGroups[name]; write {
 						// Only a client that can preview may apply a plan.
-						return valid && access.Client != "" && dispatchWrite != nil && offered(name) && access.Scopes.Has(group) &&
+						return valid && access.Client != "" && dispatchWrite != nil && offered(name) && grantedScope(access, name) != "" &&
 							(name != applyCleanupTool || access.Scopes.Has(owneroauth.ScopeRead))
 					}
 					return valid && access.Scopes.Has(owneroauth.ScopeRead)
@@ -395,7 +409,7 @@ func scopedTools(dispatchWrite func(group, token string, send func()) bool, offe
 					return access.Client
 				})
 			}
-			if group, write := mailGroups[name]; write {
+			if _, write := mailGroups[name]; write {
 				if !allowed(name) {
 					audit.ToolCall(ctx, name, "error", errAccessDenied, false)
 					return errorResult(errAccessDenied), nil
@@ -409,10 +423,8 @@ func scopedTools(dispatchWrite func(group, token string, send func()) bool, offe
 				}
 
 				ctx = bridge.WithWriteDispatch(ctx, func(send func()) bool {
-					if name == applyCleanupTool && !allowedTo(authorize(dispatch.token))(name) {
-						return false
-					}
-					return dispatchWrite(group, dispatch.token, send)
+					access, valid := authorize(dispatch.token)
+					return allowedTo(access, valid)(name) && dispatchWrite(grantedScope(access, name), dispatch.token, send)
 				})
 			} else if !allowed(name) {
 				return errorResult(errAccessDenied), nil
