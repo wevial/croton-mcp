@@ -2134,6 +2134,27 @@ call shares that allowance from request start, and the response may still
 arrive up to two seconds after it. An earlier deadline of the caller still
 ends the call first, and a confirmation that misses either is `unknown`.
 
+#### Files from the chat
+
+Files the user adds in the chat are not mail parts: no `partId` selects
+them, and `send_mail` and `send_mail_with_attachments` cannot take them. The
+descriptions of those tools and `create_draft` tell the agent to:
+
+1. Check `draftUploadRoutes` in [`server_status`](#server_status), stage all
+   the files together itself through a listed route it is authorized to use,
+   and pass the `uploadId` to `create_draft`. The user selects the files once.
+2. Verify every requested file before saving, and again after reopening the
+   draft, with `list_attachments` and `"draftFingerprints": true`.
+3. Get separate approval to send.
+
+If any file cannot be attached, the agent stops before saving or sending,
+explains why and offers one alternative it has verified. It never silently
+omits a file, replaces it with a link or requires the user to relay an
+upload ID or receipt. It cannot run `privatePicker` itself, so it may only
+offer that route: a user who chooses it uploads the files on the private page
+and gives the agent the upload ID. Only the client knows which files the user asked for,
+so Croton cannot detect a missing one.
+
 ### `create_forward_draft`
 
 `create_forward_draft` saves one inline plain-text forward of one message to
@@ -2818,7 +2839,7 @@ and over HTTP to a grant with `mail.read`. It takes no arguments; any
 argument returns `invalid_argument`. The result is:
 
 ```json
-{"version": "v1.2.3", "createDraft": true, "sendDraft": true, "sendQuota": "checked"}
+{"version": "v1.2.3", "createDraft": true, "draftUploadRoutes": ["localHost"], "sendDraft": true, "sendQuota": "checked"}
 ```
 
 `version` is the Croton build. `createDraft` and `sendDraft` say whether this
@@ -2827,6 +2848,23 @@ caller's `tools/list` offers [`create_draft`](#create_draft) and
 `writes.groups` and SMTP settings register them; over HTTP, as the bearer's
 grant and the listener's configuration allow them. A tool the owner did not
 configure and one the caller was not granted both read as `false`.
+
+`draftUploadRoutes` lists the configured ways to stage new files, such as
+files from the chat, for this caller's `create_draft`, always in this order:
+
+| Route | Configured by | Files staged with |
+| --- | --- | --- |
+| `localHost` | `serve --local-upload` | `croton-mcp upload-local` on the Linux host that runs Croton |
+| `pairedMac` | the tailnet flags and an `https://` issuer, which upload grants need | `croton-mcp upload` on the paired Mac |
+| `privatePicker` | the tailnet flags | the private upload page |
+
+It is `[]` whenever `createDraft` is false, on stdio, and over HTTP with
+none of these configured; `create_draft` then takes no `uploadId`. The list
+reports configuration only. It does not say that this client can use a
+route, that a Mac is paired, that a file is available or that the one upload
+slot is free, and it names no host, path, upload ID or file. A result
+without the field comes from an older build and means unknown, not none.
+[Files from the chat](#files-from-the-chat) says how to use it.
 
 `sendQuota` is present only when `sendDraft` is true. It is `checked` when
 the existing quota state in `forward.stateDir` is initialized and intact,
@@ -2842,8 +2880,9 @@ address or token.
 
 Over HTTP the bearer is checked at dispatch and again once the quota check
 ends, before the result is released: a grant revoked meanwhile returns
-`access_denied`, and one that lost `mail.send` gets `sendDraft: false` and no
-`sendQuota`.
+`access_denied`, one that lost `mail.send` gets `sendDraft: false` and no
+`sendQuota`, and one that lost `mail.organize` gets `createDraft: false` and
+no routes.
 
 ### `preview_cleanup`
 

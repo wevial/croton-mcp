@@ -123,6 +123,38 @@ func TestLocalUpload(t *testing.T) {
 		}
 	})
 
+	// With only the upload socket, status and create_draft name no other way
+	// to stage files.
+	t.Run("Discovery", func(t *testing.T) {
+		_, config := draftBridge(t)
+		p := startLocalUpload(t, config, "--local-upload")
+		waitForMarker(t, filepath.Join(p.dir, "owner.sock"))
+		client := approveClient(t, p, owneroauth.ScopeRead, owneroauth.ScopeOrganize)
+		client.tokens(t, p, client.exchangeForm(t, p))
+		session := p.session(t, client.Access, "2026-07-28")
+
+		if status := call(t, session, "server_status", map[string]any{}); !strings.Contains(status, `"createDraft":true,"draftUploadRoutes":["localHost"]`) {
+			t.Fatalf("server_status = %s, want the localHost route alone", status)
+		}
+		listed, err := session.ListTools(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(listed.Tools, func(tool *mcp.Tool) bool { return tool.Name == "create_draft" })
+		if i < 0 {
+			t.Fatal("create_draft not listed")
+		}
+		tool := listed.Tools[i]
+		if _, ok := tool.InputSchema.(map[string]any)["properties"].(map[string]any)["uploadId"]; !ok || !strings.Contains(tool.Description, "croton-mcp upload-local") {
+			t.Fatal("create_draft does not offer uploadId through upload-local")
+		}
+		for _, other := range []string{"Mac", "Picker", "upload page"} {
+			if strings.Contains(tool.Description, other) {
+				t.Errorf("create_draft names %q, which is not configured", other)
+			}
+		}
+	})
+
 	t.Run("Bounds", func(t *testing.T) {
 		_, config := draftBridge(t)
 		p := startLocalUpload(t, config, "--local-upload")

@@ -24,7 +24,7 @@ const agentPath = "/owner/agent-upload"
 func storyAgentServer(t *testing.T) (*uploadFixture, *owneroauth.Authority, string) {
 	t.Helper()
 	f := draftFixture(t)
-	x := &uploadFixture{forwardFixture: f, uploads: NewDraftUploads(f.store.adapter), cli: t.TempDir()}
+	x := &uploadFixture{forwardFixture: f, cli: t.TempDir()}
 	for name, data := range map[string]string{"tailscale": uploadTailscale, "status": uploadStatus, "whois": ownerWhois} {
 		x.write(t, name, data)
 	}
@@ -38,6 +38,7 @@ func storyAgentServer(t *testing.T) (*uploadFixture, *owneroauth.Authority, stri
 	a, err := owneroauth.Open(dir, "https://issuer.test", x.settings)
 	requireForwardSetup(t, err)
 	t.Cleanup(func() { _ = a.Close() })
+	x.uploads = NewDraftUploads(f.store.adapter, a.UploadRoutes(false))
 	x.private.Config.Handler = a.PrivateHandler(x.uploads)
 	x.private.StartTLS()
 	return x, a, dir

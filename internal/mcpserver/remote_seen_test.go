@@ -34,12 +34,12 @@ func seenEndpoint(t *testing.T, mail Mail, enabled bool, audit *Auditor, access 
 func timedEndpoint(t *testing.T, mail Mail, enabled bool, forward *bridge.ForwardConfig, audit *Auditor, access func(string) (owneroauth.BearerAccess, bool), timeout time.Duration) *httptest.Server {
 	t.Helper()
 	settings := owneroauth.Settings{RemoteWrites: enabled, ExplicitWrites: enabled, RemoteForward: enabled && forward != nil}
-	return httpEndpoint(t, mail, settings, forward, "", audit, access, timeout)
+	return httpEndpoint(t, mail, settings, forward, "", nil, audit, access, timeout)
 }
 
 // httpEndpoint serves HTTP under settings as the listener does: the write
 // dispatch exists only while writes are on and admits a client's granted group.
-func httpEndpoint(t *testing.T, mail Mail, settings owneroauth.Settings, forward *bridge.ForwardConfig, exportDir string, audit *Auditor, access func(string) (owneroauth.BearerAccess, bool), timeout time.Duration) *httptest.Server {
+func httpEndpoint(t *testing.T, mail Mail, settings owneroauth.Settings, forward *bridge.ForwardConfig, exportDir string, uploads *DraftUploads, audit *Auditor, access func(string) (owneroauth.BearerAccess, bool), timeout time.Duration) *httptest.Server {
 	t.Helper()
 	s := httptest.NewUnstartedServer(nil)
 	var dispatchWrite func(string, string, func()) bool
@@ -55,7 +55,7 @@ func httpEndpoint(t *testing.T, mail Mail, settings owneroauth.Settings, forward
 		}
 	}
 
-	handler, err := NewHTTP("http://"+s.Listener.Addr().String(), settings, false, mail, dispatchWrite, forward, exportDir, nil, audit, timeout, bridge.Bounds{}, access, http.NotFoundHandler())
+	handler, err := NewHTTP("http://"+s.Listener.Addr().String(), settings, false, mail, dispatchWrite, forward, exportDir, uploads, audit, timeout, bridge.Bounds{}, access, http.NotFoundHandler())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -526,7 +526,7 @@ func TestGroupedMailPolicy(t *testing.T) {
 				grant.Scopes = settings.EffectiveScopes(grant.Scopes, true)
 				return grant, ok && len(grant.Scopes) > 0
 			}
-			return httpEndpoint(t, adapter, settings, forward, exportDir, audit, access, 10*time.Second)
+			return httpEndpoint(t, adapter, settings, forward, exportDir, nil, audit, access, 10*time.Second)
 		}
 		var audit auditLog
 		full := endpoint(bridge.WritesConfig{Enabled: &on}, true, t.TempDir(), nil)

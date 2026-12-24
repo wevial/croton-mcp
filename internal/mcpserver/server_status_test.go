@@ -25,8 +25,12 @@ import (
 
 // statusText is the documented server_status result, with sendQuota only
 // when quota is not empty.
-func statusText(createDraft, sendDraft bool, quota string) string {
-	text := fmt.Sprintf(`{"version":%q,"createDraft":%t,"sendDraft":%t`, version, createDraft, sendDraft)
+func statusText(createDraft, sendDraft bool, quota string, routes ...string) string {
+	list := ""
+	if len(routes) > 0 {
+		list = `"` + strings.Join(routes, `","`) + `"`
+	}
+	text := fmt.Sprintf(`{"version":%q,"createDraft":%t,"draftUploadRoutes":[%s],"sendDraft":%t`, version, createDraft, list, sendDraft)
 	if quota != "" {
 		text += `,"sendQuota":"` + quota + `"`
 	}
@@ -34,9 +38,9 @@ func statusText(createDraft, sendDraft bool, quota string) string {
 }
 
 // requireStatus requires session's tools/list to offer create_draft and
-// send_draft exactly as wanted, server_status to report the same, and
-// sendQuota to be quota.
-func requireStatus(t *testing.T, session *mcp.ClientSession, createDraft, sendDraft bool, quota string) {
+// send_draft exactly as wanted, server_status to report the same, sendQuota
+// to be quota and draftUploadRoutes to be routes.
+func requireStatus(t *testing.T, session *mcp.ClientSession, createDraft, sendDraft bool, quota string, routes ...string) {
 	t.Helper()
 	list, err := session.ListTools(t.Context(), nil)
 	requireForwardSetup(t, err)
@@ -51,7 +55,7 @@ func requireStatus(t *testing.T, session *mcp.ClientSession, createDraft, sendDr
 		t.Fatalf("server_status hints = %+v, want read-only", hints)
 	}
 	result := callTool(t, session, serverStatusTool, map[string]any{})
-	if want := statusText(createDraft, sendDraft, quota); result.IsError || resultText(t, result) != want {
+	if want := statusText(createDraft, sendDraft, quota, routes...); result.IsError || resultText(t, result) != want {
 		t.Fatalf("server_status = %s, want %s", resultText(t, result), want)
 	}
 }
@@ -121,6 +125,38 @@ func holdQuota(t *testing.T, dir string) func() {
 	requireForwardSetup(t, err)
 	requireForwardSetup(t, syscall.Flock(int(held.Fd()), syscall.LOCK_EX))
 	return func() { _ = held.Close() }
+}
+
+// statusDuringQuota calls server_status on session, runs change while its
+// quota check waits for dir's lock, and returns its result. checks counts
+// the bearer checks.
+func statusDuringQuota(t *testing.T, session *mcp.ClientSession, dir string, checks *atomic.Int32, change func()) *mcp.CallToolResult {
+	t.Helper()
+	release := holdQuota(t, dir)
+	checks.Store(0)
+	done := make(chan *mcp.CallToolResult, 1)
+	go func() {
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: serverStatusTool, Arguments: map[string]any{}})
+		if err != nil {
+			result = &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}
+		}
+		done <- result
+	}()
+	// The listener, tool dispatch and the handler check the bearer.
+	for deadline := time.Now().Add(5 * time.Second); checks.Load() < 3; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("server_status never reached its quota check")
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case result := <-done:
+		t.Fatalf("server_status returned while the quota was held: %s", resultText(t, result))
+	default:
+	}
+	change()
+	release()
+	return <-done
 }
 
 func TestServerStatus(t *testing.T) {
@@ -259,31 +295,8 @@ func TestRemoteServerStatus(t *testing.T) {
 
 		// A grant revoked while the quota check waits for its lock, after
 		// dispatch passed, discloses nothing.
-		release := holdQuota(t, p.config.StateDir)
-		checks.Store(0)
-		done := make(chan *mcp.CallToolResult, 1)
-		go func() {
-			result, err := sendSession.CallTool(t.Context(), &mcp.CallToolParams{Name: serverStatusTool, Arguments: map[string]any{}})
-			if err != nil {
-				result = &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}
-			}
-			done <- result
-		}()
-		// The listener, tool dispatch and the handler check the bearer.
-		for deadline := time.Now().Add(5 * time.Second); checks.Load() < 3; time.Sleep(10 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatal("server_status never reached its quota check")
-			}
-		}
-		time.Sleep(100 * time.Millisecond)
-		select {
-		case result := <-done:
-			t.Fatalf("server_status returned while the quota was held: %s", resultText(t, result))
-		default:
-		}
-		revoked.Store(true)
-		release()
-		requireToolError(t, <-done, errAccessDenied)
+		result := statusDuringQuota(t, sendSession, p.config.StateDir, &checks, func() { revoked.Store(true) })
+		requireToolError(t, result, errAccessDenied)
 		if result, err := sendSession.CallTool(t.Context(), &mcp.CallToolParams{Name: serverStatusTool, Arguments: map[string]any{}}); err == nil && !result.IsError {
 			t.Fatalf("a revoked grant saw status: %s", resultText(t, result))
 		}

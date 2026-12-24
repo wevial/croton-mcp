@@ -49,6 +49,30 @@ const (
 	MaxUploadRequestBytes = 18_065_536
 )
 
+// The names server_status reports for the ways to stage draft files.
+const (
+	UploadLocalHost     = "localHost"
+	UploadPairedMac     = "pairedMac"
+	UploadPrivatePicker = "privatePicker"
+)
+
+// UploadRoutes lists, in the order an agent should try them, the configured
+// ways to stage draft files, localHost only when the caller serves the
+// upload socket. With mail writes off, no tool uses them.
+func (a *Authority) UploadRoutes(local bool) []string {
+	routes := []string{}
+	if local {
+		routes = append(routes, UploadLocalHost)
+	}
+	if a.uploadResource() != "" {
+		routes = append(routes, UploadPairedMac)
+	}
+	if a.settings.Tailnet.Origin != "" {
+		routes = append(routes, UploadPrivatePicker)
+	}
+	return routes
+}
+
 var uploadName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
 
 // routeUpload serves the draft upload page on the private listener. Each

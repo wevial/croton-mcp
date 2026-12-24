@@ -455,7 +455,7 @@ func newUploadCroton(t *testing.T) *uploadCroton {
 		t.Fatal(err)
 	}
 	public, private := httptest.NewUnstartedServer(nil), httptest.NewUnstartedServer(nil)
-	c := &uploadCroton{dir: httpStateDir(t), issuer: "https://" + public.Listener.Addr().String(), bridge: fake, uploads: mcpserver.NewDraftUploads(adapter)}
+	c := &uploadCroton{dir: httpStateDir(t), issuer: "https://" + public.Listener.Addr().String(), bridge: fake}
 	settings := owneroauth.Defaults()
 	settings.SetWrites(cfg.Writes)
 	settings.Tailnet = owneroauth.Tailnet{Origin: "https://" + private.Listener.Addr().String(), CLI: cli, TailnetID: "Towner.test", Owner: 7}
@@ -465,7 +465,7 @@ func newUploadCroton(t *testing.T) *uploadCroton {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = authority.Close() })
-	c.authority = authority
+	c.authority, c.uploads = authority, mcpserver.NewDraftUploads(adapter, authority.UploadRoutes(false))
 	stop, err := authority.ListenOwner(t.Context())
 	if err != nil {
 		t.Fatal(err)
