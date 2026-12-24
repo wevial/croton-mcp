@@ -56,8 +56,6 @@ func TestDraftLimits(t *testing.T) {
 		server, p := fullDraftEndpoint(t, f, audit.Auditor(), authorizeGroupToken)
 		session := seenClient(t, server, "draft.test", "2026-07-28")
 		connections := bridgeConnections(f)
-		// These include move_mail, delete_mailbox, edit_draft, discard_draft,
-		// create_forward_draft, save_attachment and send_draft.
 		for _, name := range mailWriteTools {
 			if name == createDraftTool {
 				continue

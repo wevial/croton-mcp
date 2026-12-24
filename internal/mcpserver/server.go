@@ -114,10 +114,9 @@ type Options struct {
 // mailGroups maps each writer, and list_sender_addresses, which create_draft's
 // group gates, to the mail group that grants it, on stdio by the owner's
 // writes.groups and over HTTP by the bearer's scopes, which share the group
-// identifiers. Over HTTP a bearer's mail.draft also grants create_draft and
-// list_sender_addresses. Discovery and dispatch both follow it; a writer the
-// configuration does not make available is never registered, so the SDK
-// refuses a call by name before any handler runs.
+// identifiers; grantedScope adds mail.draft. Discovery and dispatch both
+// follow it; a writer the configuration does not make available is never
+// registered, so the SDK refuses a call by name before any handler runs.
 var mailGroups = map[string]string{
 	markReadTool:            bridge.WriteGroupOrganize,
 	markUnreadTool:          bridge.WriteGroupOrganize,
